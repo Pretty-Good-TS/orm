@@ -13,8 +13,12 @@
     "build": "tsdown",
     "prepublishOnly": "pnpm build"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@effect/schema": "^0.75.5",
+    "effect": "4.0.0-beta.59"
+  },
   "devDependencies": {
-    "tsdown": "^0.20.1"
+    "tsdown": "^0.20.1",
+    "typescript": "^6.0.3"
   }
 }

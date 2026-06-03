@@ -1,9 +1,10 @@
 import Chainable from "./utils/Chainable.mjs";
 import UFunction from "./utils/UFunction.mjs";
 import UObject from "./utils/UObject.mjs";
+import { Schema } from "effect";
 
 namespace Model {
-  export type Query<M extends Model<string>> = (
+  export type Query<M extends Model.Any> = (
     model: M
   ) => UFunction.Maybe<any[], M>;
 
@@ -11,9 +12,20 @@ namespace Model {
     export type Context<Table extends string> = {
       staticMethods: Record<string, UFunction.Any>;
       instanceProperties: Record<string, any>;
+      methods: Record<string, UFunction.Any>;
+      belongsTo: Record<string, () => any>;
+      hasOne: Record<string, () => any>;
+      hasMany: Record<string, () => any>;
     };
     export namespace Context {
-      export type Empty = { staticMethods: {}; instanceProperties: {} };
+      export type Empty = {
+        staticMethods: {};
+        instanceProperties: {};
+        belongsTo: {};
+        hasOne: {};
+        hasMany: {};
+        methods: {};
+      };
     }
   }
 
@@ -22,37 +34,85 @@ namespace Model {
   declare const isThis: unique symbol;
   type This<T> = T & { [isThis]: true };
 
+  // The `inverse` callback receives the associated model's record. The associated
+  // model is referenced via a thunk, so it may be defined later in the file. This
+  // option only type-checks (without a circular-reference error) when the
+  // associated model is already defined at this point — i.e. declare `inverse` on
+  // the side whose target already exists (by convention, the `belongsTo` side).
+  type OtherRecord<Assoc> = Assoc[keyof Assoc] extends () => infer M
+    ? M extends Model.Any
+      ? RecordType<M>
+      : never
+    : never;
+
   type Define<
     Table extends string,
+    Columns extends Record<string, any>,
     Ctx extends Define.Context<Table> = Define.Context.Empty
   > = {
-    scope: <ScopeDef extends Record<string, Query<This<Model<Table, Ctx>>>>>(
+    scope: <
+      ScopeDef extends Record<string, Query<This<Model<Table, Columns, Ctx>>>>
+    >(
       scopeDef: ScopeDef
     ) => Define<
       Table,
+      Columns,
       Ctx & {
         staticMethods: {
           [Scope in keyof ScopeDef]: ReturnType<ScopeDef[Scope]>;
         };
       }
     >;
-    belongsTo: <RelatedModel extends Model<string>>(
-      relatedModel: RelatedModel
-    ) => Define<Table, Ctx & { belongsTo: RelatedModel }>;
-    hasOne: <RelatedModel extends Model<string>>(
-      relatedModel: RelatedModel
-    ) => Define<Table, Ctx & { hasOne: RelatedModel }>;
+    belongsTo: <Assoc extends Record<string, () => any>>(
+      assoc: Assoc,
+      options?: { inverse: (other: OtherRecord<Assoc>) => any }
+    ) => Define<
+      Table,
+      Columns,
+      Ctx & {
+        belongsTo: (Ctx extends { belongsTo: infer A } ? A : {}) & Assoc;
+      }
+    >;
+    hasOne: <Assoc extends Record<string, () => any>>(
+      assoc: Assoc
+    ) => Define<
+      Table,
+      Columns,
+      Ctx & {
+        hasOne: (Ctx extends { hasOne: infer A } ? A : {}) & Assoc;
+      }
+    >;
+    hasMany: <Assoc extends Record<string, () => any>>(
+      assoc: Assoc
+    ) => Define<
+      Table,
+      Columns,
+      Ctx & {
+        hasMany: (Ctx extends { hasMany: infer A } ? A : {}) & Assoc;
+      }
+    >;
     staticMethods: <StaticMethods extends Record<string, UFunction.Any> = {}>(
       staticMethods: StaticMethods &
-        ThisType<This<Model<Table, Ctx> & StaticMethods>>
-    ) => Define<Table, Ctx & { staticMethods: StaticMethods }>;
-    methods: <Methods extends Record<string, UFunction.Any>>(
-      methods: Methods & ThisType<Model<Table, Ctx> & Methods>
-    ) => Define<Table, Ctx & { methods: Methods }>;
-    build: () => Model<Table, Ctx>;
+        ThisType<This<Model<Table, Columns, Ctx> & StaticMethods>>
+    ) => Define<Table, Columns, Ctx & { staticMethods: StaticMethods }>;
+    methods: <Methods extends Record<string, UFunction.Any> = {}>(
+      methods: Methods &
+        ThisType<RecordType<Model<Table, Columns, Ctx>> & Methods>
+    ) => Define<Table, Columns, Ctx & { methods: Methods }>;
+    build: () => Model<Table, Columns, Ctx>;
   };
 
+  declare const internal: unique symbol;
+
   namespace Model {
+    // Structural bound rather than `Model<string, any, ...>`: the full Model type
+    // references Define.Context (which references Model.Any), so a nominal
+    // definition is self-referential. A concrete model also doesn't structurally
+    // satisfy the fully-parameterized form. RecordType/OtherRecord only need the
+    // `internal` payload, so we bound on that shape directly.
+    export type Any = {
+      [internal]: { columns: any; defineCtx: any; modelCtx: any };
+    };
     export type Context<Table extends string> = {
       staticMethods: Record<string, UFunction.Any>;
     };
@@ -62,18 +122,63 @@ namespace Model {
   }
 
   type Model<
-    Table extends string,
-    DefineCtx extends Define.Context<Table> = Define.Context.Empty,
-    ModelCtx extends Model.Context<Table> = Model.Context.Empty
+    TableName extends string,
+    Columns extends Record<string, any>,
+    DefineCtx extends Define.Context<TableName> = Define.Context.Empty,
+    ModelCtx extends Model.Context<TableName> = Model.Context.Empty
   > = {
+    [internal]: {
+      columns: Columns;
+      defineCtx: DefineCtx;
+      modelCtx: ModelCtx;
+    };
     where: (
-      predicate: (query: Model<Table, DefineCtx, ModelCtx>) => boolean
-    ) => Model<Table, DefineCtx, ModelCtx>;
-  } & ReturnType<typeof build> & {
-      [K in keyof DefineCtx["staticMethods"]]: ResolveModelThis<
-        DefineCtx["staticMethods"][K],
-        Model<Table, DefineCtx, ModelCtx>
+      predicate: (
+        query: Model<TableName, Columns, DefineCtx, ModelCtx>
+      ) => boolean
+    ) => Model<TableName, Columns, DefineCtx, ModelCtx>;
+  } & {
+    [K in keyof DefineCtx["staticMethods"]]: ResolveModelThis<
+      DefineCtx["staticMethods"][K],
+      Model<TableName, Columns, DefineCtx, ModelCtx>
+    >;
+  } & (DefineCtx extends {
+      [_ in "belongsTo" | "hasOne" | "hasMany"]: infer R;
+    }
+      ? { [K in keyof R]: R[K] extends () => infer M ? M : never }
+      : {}) & {
+      find(
+        id: number
+      ): Promise<
+        RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>> | undefined
       >;
+      find(
+        ...ids: number[]
+      ): Promise<RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>>[]>;
+      findBy<Fields extends Record<string, any>>(
+        fields: Fields
+      ): Promise<
+        RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>> | undefined
+      >;
+      first(): Promise<
+        RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>> | undefined
+      >;
+      first(
+        count: number
+      ): Promise<RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>>[]>;
+      last(): Promise<
+        RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>> | undefined
+      >;
+      last(
+        count: number
+      ): Promise<RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>>[]>;
+      all(): Promise<
+        RecordType<Model<TableName, Columns, DefineCtx, ModelCtx>>[]
+      >;
+      count(): Promise<number>;
+      exists(): Promise<boolean>;
+      updateAll(fields: Record<string, any>): Promise<number>;
+      deleteAll(): Promise<number>;
     };
 
   type ResolveModelThis<T, _This> = T extends This<{}>
@@ -84,10 +189,20 @@ namespace Model {
         [K in keyof T]: ResolveModelThis<T[K], _This>;
       };
 
-  export const define = <Table extends string>(table: Table) =>
+  export const define = <
+    Name extends string,
+    Table extends string,
+    Columns extends Record<string, any>
+  >(
+    name: Name,
+    table: Table,
+    columns: Columns
+  ) =>
     Chainable.create(
       Chainable.wrapFactory(
-        ({ staticMethods = {} as Record<string, Query<Model<Table>>> }) => ({
+        ({
+          staticMethods = {} as Record<string, Query<Model<Table, Columns>>>,
+        }) => ({
           build: () =>
             Chainable.create(
               build,
@@ -100,15 +215,34 @@ namespace Model {
       ),
       {
         scope:
-          (options) => (scopeDef: Record<string, Query<Model<Table>>>) => ({
+          (options) =>
+          (scopeDef: Record<string, Query<Model<Table, Columns>>>) => ({
             ...options,
             staticMethods: { ...options.staticMethods, ...scopeDef },
           }),
       }
-    ) as unknown as Define<Table>;
+    ) as unknown as Define<Table, Columns>;
+
+  export type RecordType<M extends Model.Any> = {
+    [Column in keyof M[typeof internal]["columns"]]: Schema.Schema.Type<
+      M[typeof internal]["columns"][Column]
+    >;
+  } & {
+    [K in keyof M[typeof internal]["defineCtx"]["belongsTo"]]: Promise<
+      RecordType<ReturnType<M[typeof internal]["defineCtx"]["belongsTo"][K]>>
+    >;
+  } & {
+    [K in keyof M[typeof internal]["defineCtx"]["hasOne"]]: Promise<
+      RecordType<ReturnType<M[typeof internal]["defineCtx"]["hasOne"][K]>>
+    >;
+  } & {
+    [K in keyof M[typeof internal]["defineCtx"]["hasMany"]]: Promise<
+      RecordType<ReturnType<M[typeof internal]["defineCtx"]["hasMany"][K]>>[]
+    >;
+  } & M[typeof internal]["defineCtx"]["methods"];
 
   const build = ({}) => ({
-    find: (...ids: number[]) => ({}),
+    find: (id: number) => ({}),
     findBy: (fields: Record<string, any>) => ({}),
     first: (count?: number) => ({}),
     last: (count?: number) => ({}),
@@ -118,13 +252,43 @@ namespace Model {
     updateAll: (fields: Record<string, any>) => ({}),
     deleteAll: () => ({}),
   });
+
+  export const Number = Schema.Number;
+  export const String = Schema.String;
 }
 
 export default Model;
 
-const User = Model.define("users")
+const User = Model.define("User", "users", {
+  id: Model.Number,
+  email: Model.String,
+  passwordDigest: Model.String,
+})
   .scope({ scope1: (model) => model })
-  .hasOne({ profile: () => Profile }, { inverse: (profile) => profile.user })
+  .hasOne({ profile: () => CustomerProfile })
+  .hasMany({ paymentMethods: () => PaymentMethod })
+  .staticMethods({
+    test() {
+      return this;
+    },
+    test2(a: string) {
+      return this.test();
+    },
+  })
+  .methods({
+    test3() {
+      return this;
+    },
+  })
+  .build();
+
+const PaymentMethod = Model.define("PaymentMethod", "payment_methods", {})
+  .belongsTo({ user: () => User }, { inverse: (other) => other.paymentMethods })
+  .build();
+
+const CustomerProfile = Model.define("CustomerProfile", "customer_profiles", {})
+  .scope({ scope1: (model) => model })
+  .belongsTo({ user: () => User }, { inverse: (other) => other.profile })
   .staticMethods({
     test() {
       return this;
@@ -135,19 +299,10 @@ const User = Model.define("users")
   })
   .build();
 
-const Profile = Model.define("profiles")
-  .scope({ scope1: (model) => model })
-  .belongsTo({ user: () => User }, { inverse: (user) => user.profile })
-  .staticMethods({
-    test() {
-      return this;
-    },
-    test2(a: string) {
-      return this.test();
-    },
-  })
-  .build();
-
-User.test().scope1.scope1.test().test2("a").scope1;
+User.test()
+  .scope1.scope1.test()
+  .test2("a")
+  .scope1.first()
+  .then((user) => user?.paymentMethods);
 User.test().test().scope1.test();
 User.scope1.test().scope1.test();
