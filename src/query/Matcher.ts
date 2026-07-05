@@ -6,21 +6,39 @@ import Query from "./Query.js";
 // carry Postgres-flavored semantics; an adapter may override ops to match its
 // database (e.g. case-insensitive `like`); the app may register custom ops.
 // Resolution layers, later wins: defaults ← adapter.matcher ← app config.
+//
+// The invariant that matters: identical IR must select the same rows here
+// and in SQL. That forces THREE-VALUED logic — a comparison touching NULL is
+// UNKNOWN (encoded as `undefined`), `not` of UNKNOWN stays UNKNOWN (so
+// `not(eq)` excludes NULL rows exactly like SQL), and only conditions that
+// evaluate to `true` select a row. The one deliberate definition: `eq`/`neq`
+// with a null CONDITION VALUE mean IS (NOT) NULL — the builder normalizes
+// `.eq(null)` that way, and SQL adapters compile it that way.
 namespace Matcher {
-  /** Evaluates one operator: `columnValue <op> conditionValue`. */
-  export type OpEvaluator = (columnValue: unknown, conditionValue: unknown) => boolean;
+  /** Evaluates one operator: `columnValue <op> conditionValue`. Returning
+   * `undefined` means SQL UNKNOWN (the row is not selected, and `not` keeps
+   * it unselected). */
+  export type OpEvaluator = (
+    columnValue: unknown,
+    conditionValue: unknown,
+  ) => boolean | undefined;
 
   export type Extension = {
     readonly ops?: { readonly [op: string]: OpEvaluator };
   };
 
   export type Instance = {
-    evaluate(condition: Query.Condition, row: { readonly [column: string]: unknown }): boolean;
+    evaluate(
+      condition: Query.Condition,
+      row: { readonly [column: string]: unknown },
+    ): boolean;
     evaluateAll(
       conditions: readonly Query.Condition[],
       row: { readonly [column: string]: unknown },
     ): boolean;
   };
+
+  const isNullish = (value: unknown) => value === null || value === undefined;
 
   // Dates compare by instant; everything else by strict equality (SQL `=` on
   // decoded values).
@@ -30,8 +48,7 @@ namespace Matcher {
   const compare = (a: unknown, b: unknown): number | undefined => {
     const ca = comparable(a);
     const cb = comparable(b);
-    if (ca === null || ca === undefined || cb === null || cb === undefined)
-      return undefined; // SQL three-valued logic: comparisons with NULL are not true
+    if (isNullish(ca) || isNullish(cb)) return undefined;
     if (typeof ca === "number" && typeof cb === "number")
       return ca === cb ? 0 : ca < cb ? -1 : 1;
     if (typeof ca === "string" && typeof cb === "string")
@@ -46,38 +63,93 @@ namespace Matcher {
 
   export const defaults: { readonly [op: string]: OpEvaluator } = {
     eq: (a, b) =>
-      a !== null && a !== undefined && b !== null && b !== undefined
-        ? comparable(a) === comparable(b)
-        : false,
+      isNullish(b)
+        ? isNullish(a) // eq null ≡ IS NULL (see module comment)
+        : isNullish(a)
+          ? undefined
+          : comparable(a) === comparable(b),
     neq: (a, b) =>
-      a !== null && a !== undefined && b !== null && b !== undefined
-        ? comparable(a) !== comparable(b)
-        : false,
-    gt: (a, b) => compare(a, b) !== undefined && compare(a, b)! > 0,
-    gte: (a, b) => compare(a, b) !== undefined && compare(a, b)! >= 0,
-    lt: (a, b) => compare(a, b) !== undefined && compare(a, b)! < 0,
-    lte: (a, b) => compare(a, b) !== undefined && compare(a, b)! <= 0,
-    in: (a, b) =>
-      Array.isArray(b) && b.some((v) => defaults["eq"]!(a, v)),
+      isNullish(b)
+        ? !isNullish(a) // neq null ≡ IS NOT NULL
+        : isNullish(a)
+          ? undefined
+          : comparable(a) !== comparable(b),
+    gt: (a, b) => {
+      const order = compare(a, b);
+      return order === undefined ? undefined : order > 0;
+    },
+    gte: (a, b) => {
+      const order = compare(a, b);
+      return order === undefined ? undefined : order >= 0;
+    },
+    lt: (a, b) => {
+      const order = compare(a, b);
+      return order === undefined ? undefined : order < 0;
+    },
+    lte: (a, b) => {
+      const order = compare(a, b);
+      return order === undefined ? undefined : order <= 0;
+    },
+    // SQL IN: true on a match; UNKNOWN when the column is NULL (unless the
+    // list is empty) or when there is no match but the list contains NULL.
+    in: (a, b) => {
+      if (!Array.isArray(b)) return false;
+      if (isNullish(a)) return b.length === 0 ? false : undefined;
+      let sawNull = false;
+      for (const candidate of b) {
+        if (isNullish(candidate)) {
+          sawNull = true;
+          continue;
+        }
+        if (comparable(a) === comparable(candidate)) return true;
+      }
+      return sawNull ? undefined : false;
+    },
     // Postgres LIKE is case-sensitive; adapters for databases with other
     // collations override this via their `matcher` extension.
     like: (a, b) =>
-      typeof a === "string" && typeof b === "string" && likeToRegExp(b).test(a),
-    isNull: (a) => a === null || a === undefined,
+      isNullish(a) || isNullish(b)
+        ? undefined
+        : typeof a === "string" &&
+          typeof b === "string" &&
+          likeToRegExp(b).test(a),
+    isNull: (a) => isNullish(a),
   };
 
-  export const create = (...extensions: readonly (Extension | undefined)[]): Instance => {
+  export const create = (
+    ...extensions: readonly (Extension | undefined)[]
+  ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
     for (const extension of extensions)
       if (extension?.ops) Object.assign(ops, extension.ops);
 
-    const evaluate = (
+    // Three-valued evaluation: undefined = SQL UNKNOWN.
+    const evaluate3 = (
       condition: Query.Condition,
       row: { readonly [column: string]: unknown },
-    ): boolean => {
-      if ("or" in condition) return condition.or.some((c) => evaluate(c, row));
-      if ("and" in condition) return condition.and.every((c) => evaluate(c, row));
-      if ("not" in condition) return !evaluate(condition.not, row);
+    ): boolean | undefined => {
+      if ("or" in condition) {
+        let unknown = false;
+        for (const c of condition.or) {
+          const v = evaluate3(c, row);
+          if (v === true) return true;
+          if (v === undefined) unknown = true;
+        }
+        return unknown ? undefined : false;
+      }
+      if ("and" in condition) {
+        let unknown = false;
+        for (const c of condition.and) {
+          const v = evaluate3(c, row);
+          if (v === false) return false;
+          if (v === undefined) unknown = true;
+        }
+        return unknown ? undefined : true;
+      }
+      if ("not" in condition) {
+        const v = evaluate3(condition.not, row);
+        return v === undefined ? undefined : !v;
+      }
       if ("column" in condition) {
         const evaluator = ops[condition.op];
         if (!evaluator)
@@ -96,8 +168,9 @@ namespace Matcher {
     };
 
     return {
-      evaluate,
-      evaluateAll: (conditions, row) => conditions.every((c) => evaluate(c, row)),
+      evaluate: (condition, row) => evaluate3(condition, row) === true,
+      evaluateAll: (conditions, row) =>
+        conditions.every((condition) => evaluate3(condition, row) === true),
     };
   };
 }

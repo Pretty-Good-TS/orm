@@ -53,6 +53,70 @@ describe("scoped preloads (subset semantics)", () => {
     void prefix[0];
   });
 
+  test("union-typed args are dynamic on BOTH sides — never typed as served", async () => {
+    // Two independent union-typed variables can hold different runtime
+    // values; a distributive literal check would falsely mark this served.
+    const k1: "card" | "bank" = Math.random() > 0.5 ? "card" : "bank";
+    const k2: "card" | "bank" = Math.random() > 0.5 ? "card" : "bank";
+    const user = (await User.includes({
+      paymentMethods: PaymentMethod.scopes.byKind(k1),
+    }).first())!;
+    const access = user.paymentMethods.byKind(k2);
+    // @ts-expect-error — dynamic args: not served, no synchronous indexing
+    void access[0];
+    expectTypeOf(await access).toMatchTypeOf<{ id: number }[]>();
+    // boolean is a union of literals too — a boolean-typed arg is dynamic
+    class Flagged extends Model.define("Flagged", "flagged", {
+      id: Model.Number,
+      on: Model.Boolean,
+    })
+      .scope({ by: (q) => (on: boolean) => q.where({ on }) })
+      .base() {}
+    class Holder extends Model.define("Holder", "holders", {
+      id: Model.Number,
+    }).base() {
+      flags = Model.hasMany(() => Flagged);
+    }
+    const dynamic: boolean = Math.random() > 0.5;
+    const holder = (await Holder.includes({
+      flags: Flagged.scopes.by(dynamic),
+    }).first())!;
+    const flagged = holder.flags.by(dynamic);
+    // @ts-expect-error — dynamic boolean arg: not served
+    void flagged[0];
+    // literal true/false still serve exactly
+    const literal = (await Holder.includes({
+      flags: Flagged.scopes.by(true),
+    }).first())!;
+    void literal.flags.by(true)[0];
+  });
+
+  test("Preloaded demands require literal scope args", () => {
+    const dynamic: "card" | "bank" = Math.random() > 0.5 ? "card" : "bank";
+    const dynamicSpec = {
+      paymentMethods: PaymentMethod.scopes.byKind(dynamic),
+    };
+    const literalSpec = {
+      paymentMethods: PaymentMethod.scopes.byKind("card"),
+    };
+    const subset = null! as Model.Preloaded<typeof User, typeof literalSpec>;
+    void subset.paymentMethods;
+    // a dynamic-arg demand guarantees nothing — rejected wholesale
+    const bogus = null! as Model.Preloaded<typeof User, typeof dynamicSpec>;
+    // @ts-expect-error — the demand resolves to an explanatory error type
+    void bogus.paymentMethods;
+  });
+
+  test("record.include cannot re-scope an already-scoped branch", async () => {
+    const user = (await User.includes({
+      paymentMethods: PaymentMethod.scopes.cards,
+    }).first())!;
+    // @ts-expect-error — second scoped include of the same key
+    void user.include({ paymentMethods: PaymentMethod.scopes.ok });
+    // widening to the full set is allowed
+    void user.include({ paymentMethods: {} });
+  });
+
   test("scope args participate via literal types; non-literal args type as lazy", async () => {
     const user = (await User.includes({
       paymentMethods: PaymentMethod.scopes.byKind("card"),
@@ -229,6 +293,24 @@ describe("scoped preloads (subset semantics)", () => {
     void User.includes({ paymentMethods: PaymentMethod.scopes.cards }).includes(
       { profile: {} },
     );
+  });
+
+  test("typed scope-call chains cap at 8 links (runtime keeps serving)", async () => {
+    const user = (await User.includes({ paymentMethods: {} }).first())!;
+    // 8 chained links typecheck…
+    const eight = user.paymentMethods
+      .cards()
+      .ok()
+      .busy()
+      .byKind("card")
+      .cards()
+      .ok()
+      .busy()
+      .byKind("card");
+    void eight[0];
+    // …the 9th is past the cap: the handle stops offering scope calls.
+    // @ts-expect-error — typed chain depth is capped (ChainAtCap)
+    void eight.cards;
   });
 
   test("scope expressions are model-checked", () => {

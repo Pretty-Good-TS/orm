@@ -80,8 +80,8 @@ export class FakeAdapter implements Adapter {
 
   async count(query: Query.Select) {
     this.calls.push({ method: "count", query });
-    return this.rowsFor({ ...query, limit: undefined, offset: undefined })
-      .length;
+    // limit/offset bound the counted set — same semantics as KyselyAdapter.
+    return this.rowsFor(query).length;
   }
 
   async update(query: Query.Update) {

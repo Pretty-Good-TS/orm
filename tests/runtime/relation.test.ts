@@ -24,6 +24,80 @@ describe("relation IR building", () => {
     ]);
   });
 
+  it("explicitly-undefined criteria values contribute no filter", async () => {
+    const maybeEmail: string | undefined = undefined;
+    await User.on(adapter).where({ email: maybeEmail, role: "admin" }).all();
+    expect(adapter.lastSelect().conditions).toEqual([
+      { column: "role", op: "eq", value: "admin" },
+    ]);
+  });
+
+  it("expression-builder eq/neq with null normalize to IS (NOT) NULL", async () => {
+    const { Profile } = await import("../helpers/models.js");
+    await Profile.on(adapter)
+      .where((p) => p.bio.eq(null))
+      .all();
+    expect(adapter.lastSelect().conditions).toEqual([
+      { column: "bio", op: "isNull", value: null },
+    ]);
+    await Profile.on(adapter)
+      .where((p) => p.bio.neq(null))
+      .all();
+    expect(adapter.lastSelect().conditions).toEqual([
+      { not: { column: "bio", op: "isNull", value: null } },
+    ]);
+  });
+
+  it("find with a spread of no ids resolves [] without querying", async () => {
+    const none: number[] = [];
+    adapter.calls = [];
+    const found = await User.on(adapter).find(...none);
+    expect(found).toEqual([]);
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  it("count honors limit and offset (count the page, not the table)", async () => {
+    const { PaymentMethod: PM } = await import("../helpers/models.js");
+    expect(await PM.on(adapter).limit(2).count()).toBe(2);
+    expect(await PM.on(adapter).offset(10).count()).toBe(0);
+    expect(await PM.on(adapter).count()).toBe(4);
+  });
+
+  it("resolves has-side foreign keys through the inverse that points BACK, not by name alone", async () => {
+    // Two owners both declare `notes`; Note declares belongsTo inverses for
+    // each — name-only matching could pick the wrong foreign key.
+    class Author extends Model.define("Author", "fk_authors", {
+      id: Model.Number,
+    }).base() {
+      notes = Model.hasMany(() => Note);
+    }
+    class Post extends Model.define("Post", "fk_posts", {
+      id: Model.Number,
+    }).base() {
+      notes = Model.hasMany(() => Note);
+    }
+    class Note extends Model.define("Note", "fk_notes", {
+      id: Model.Number,
+    }).base() {
+      // author first, so a name-only match would wrongly serve Post too
+      author = Model.belongsTo(() => Author, { inverse: (a) => a.notes });
+      post = Model.belongsTo(() => Post, { inverse: (p) => p.notes });
+    }
+    const local = new FakeAdapter({
+      fk_authors: [{ id: 1 }],
+      fk_posts: [{ id: 9 }],
+      fk_notes: [
+        { id: 1, author_id: 1, post_id: 9 },
+        { id: 2, author_id: 1, post_id: 7 },
+      ],
+    });
+    const post = await Post.on(local).includes({ notes: {} }).find(9);
+    expect(post!.notes.map((n) => n.id)).toEqual([1]);
+    expect(local.lastSelect().includes[0]!.foreignKey).toBe("post_id");
+    const author = await Author.on(local).find(1);
+    expect((await author!.notes).map((n: any) => n.id)).toEqual([1, 2]);
+  });
+
   it("snake_cases property names into IR column names", async () => {
     await PaymentMethod.on(adapter).where({ chargesCount: 3 }).all();
     expect(adapter.lastSelect().conditions).toEqual([

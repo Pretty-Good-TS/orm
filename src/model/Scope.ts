@@ -248,17 +248,29 @@ namespace Scope {
     ? [[...S, ...BH], ...PrependAll<S, BR>]
     : [];
 
-  export type IsLiteral<T> = T extends string
-    ? string extends T
-      ? false
-      : true
-    : T extends number
-      ? number extends T
+  type IsUnion<T, U = T> = (
+    T extends unknown ? ([U] extends [T] ? false : true) : never
+  ) extends false
+    ? false
+    : true;
+
+  // A SINGLE literal only. Deliberately non-distributive: a union of literals
+  // ("card" | "bank", or boolean = true | false) is a dynamic value at
+  // runtime, so treating it as literal would type dynamic-arg accesses as
+  // served even though the two sides' runtime values are independent.
+  export type IsLiteral<T> = IsUnion<T> extends true
+    ? false
+    : [T] extends [string]
+      ? string extends T
         ? false
         : true
-      : T extends boolean | null | undefined
-        ? true
-        : false;
+      : [T] extends [number]
+        ? number extends T
+          ? false
+          : true
+        : [T] extends [boolean | null | undefined]
+          ? true
+          : false;
 
   export type LiteralArgs<A> = A extends readonly []
     ? true
@@ -267,6 +279,24 @@ namespace Scope {
         ? LiteralArgs<R>
         : false
       : false;
+
+  /** Every scope call in the DNF has all-literal args — the precondition for
+   * a `Preloaded` demand to be a meaningful guarantee. */
+  export type DNFArgsLiteral<D> = D extends readonly [
+    infer S extends readonly unknown[],
+    ...infer R,
+  ]
+    ? SetArgsLiteral<S> extends true
+      ? DNFArgsLiteral<R>
+      : false
+    : true;
+  type SetArgsLiteral<S> = S extends readonly [infer H, ...infer R]
+    ? H extends { args: infer A }
+      ? LiteralArgs<A> extends true
+        ? SetArgsLiteral<R>
+        : false
+      : false
+    : true;
 
   // Mutual-extends structural equality; a non-literal arg at the access site
   // never matches (sound — it re-queries).
@@ -335,10 +365,25 @@ namespace Scope {
     return node.kind === "or" ? { or: exprs } : { and: exprs };
   };
 
-  // Scope args are JSON data by construction (the IR constraint), so
-  // structural equality via stable stringification is exact.
+  // Scope args are JSON-ish data by construction (the IR constraint).
+  // Equality goes through a stable serializer rather than JSON.stringify:
+  // JSON drops undefined-valued keys and renders undefined array elements as
+  // null, which equated semantically different args (and could collide the
+  // serving memo keys).
+  const stable = (value: unknown): string => {
+    if (value === undefined) return "undefined";
+    if (value === null) return "null";
+    if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+    if (typeof value === "object")
+      return `{${Object.keys(value)
+        .sort()
+        .map((k) => `${JSON.stringify(k)}:${stable((value as any)[k])}`)
+        .join(",")}}`;
+    return typeof value === "string" ? JSON.stringify(value) : String(value);
+  };
+
   const argsEqual = (a: readonly unknown[], b: readonly unknown[]) =>
-    JSON.stringify(a) === JSON.stringify(b);
+    stable(a) === stable(b);
 
   export const entryEqual = (a: RuntimeEntry, b: RuntimeEntry): boolean =>
     a.name === b.name && argsEqual(a.args, b.args);
@@ -359,7 +404,7 @@ namespace Scope {
   ): boolean => dnf.some((andSet) => subsetOf(andSet, chain));
 
   export const chainKey = (chain: readonly RuntimeEntry[]): string =>
-    JSON.stringify(chain.map((e) => [e.name, e.args]));
+    chain.map((e) => `${JSON.stringify(e.name)}(${stable(e.args)})`).join(".");
 }
 
 export default Scope;

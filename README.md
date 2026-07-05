@@ -87,7 +87,9 @@ Code splitting is **automatic**: you always write static imports, and a
 build-time babel transform rewrites association targets into dynamic imports
 — importing a model doesn't pull its whole association graph into the chunk.
 Types, inverses, and preloads are unaffected; the target class loads when a
-query actually needs it.
+query actually needs it. The transform only touches calls on the ORM's own
+`Model` import (configurable via the plugin's `{ modules }` option), so
+same-named methods on other libraries are never rewritten.
 
 ## Querying
 
@@ -190,9 +192,14 @@ set, a wider `or`, or a subset of the demanded AND-chain) satisfies a narrower
 demand, provided the demanded branch's nested includes were loaded too — the
 remaining scope conditions are evaluated in memory against the loaded rows. The
 in-memory matcher is configurable — adapters ship their database's comparison
-semantics, and apps can register evaluators for custom condition kinds. If a
-scope uses something with no registered evaluator, serving it from a preload
-fails with a descriptive runtime error rather than wrong data.
+semantics, and apps can register evaluators for custom condition kinds — and
+it speaks SQL's three-valued logic, so a scope like
+`Model.not(n.tag.eq("x"))` selects the same rows whether it runs in SQL or
+against loaded rows (NULLs excluded both ways). If a scope uses something
+with no registered evaluator, serving it from a preload fails with a
+descriptive runtime error rather than wrong data. Scope args must be literals
+for loadedness typing to engage: a dynamic (union-typed) arg types as lazy at
+access sites, and a `Preloaded` demand containing one is rejected outright.
 
 Preloads carry **no ordering guarantee** — ordering doesn't change which rows
 a subset contains, and a loaded array can always be sorted in memory, so a
@@ -290,7 +297,10 @@ User.on(tenants.get(tenantId)).where({ ... }); // multi-tenant
 ```
 
 Records remember the adapter they were loaded through, so lazy loads and
-`record.include` stay on the same tenant or transaction.
+`record.include` stay on the same tenant or transaction. A nested
+`transaction` joins the current one (the Rails default): the callback runs
+against the same scoped adapter, and completion is tied to the outermost
+transaction.
 
 ## Development notes
 

@@ -9,7 +9,7 @@ import Scope from "./Scope.js";
 // Function-level runtime cycle with Relation.ts (it materializes records; our
 // lazy handles compile scope chains through it). Safe: neither module touches
 // the other's bindings at module-evaluation time.
-import { resolveIncludes, scopeChainConditions } from "./Relation.js";
+import { mergeIncludes, resolveIncludes, scopeChainConditions } from "./Relation.js";
 
 // ============================== types ====================================
 
@@ -42,8 +42,14 @@ type ChainServed<B, Chain extends readonly unknown[]> = B extends "all"
 // recursion limiter gets ASSUMED true and cached, silently breaking the
 // subset-vs-full-set soundness rule for later checks. Capping the typed chain
 // depth keeps every comparison finite (the runtime supports longer chains;
-// past the cap the type simply stops offering further calls).
+// past the cap the type simply stops offering further calls). When changing
+// the cap, re-run the poisoning-order fixtures (tests/types) and watch
+// typecheck time — the finite space deepens with it.
 type ChainAtCap<Chain> = Chain extends readonly [
+  unknown,
+  unknown,
+  unknown,
+  unknown,
   unknown,
   unknown,
   unknown,
@@ -288,9 +294,11 @@ export type RecordType<Inst, I = {}> = {
         : Inst[K];
 } & {
   // `I2 & Includes<Inst>` (not bare `I2`) carries the concrete contextual
-  // type into the object literal so association keys rename.
+  // type into the object literal so association keys rename. NoRescope keeps
+  // the include tree monotone: re-scoping an already-scoped branch is a type
+  // error here just as on the relation.
   include<I2 extends Includes<Inst>>(
-    includes: I2 & Includes<Inst>,
+    includes: I2 & Includes<Inst> & NoRescope<I>,
   ): Promise<RecordType<Inst, I & I2>>;
 };
 
@@ -309,6 +317,44 @@ export type IncludeValue<TI> =
   | Scope.ExprFor<TI>
   | ({ readonly [Scope.scopedKey]?: Scope.ExprFor<TI> } & Includes<TI>);
 
+// One scoped entry per association per chain: a second scoped include of the
+// same key is a type error, not a silent merge — compose the union in one
+// entry with Model.or(...) instead. (Used by both relation.includes and
+// record.include.)
+export type NoRescope<I> = {
+  [K in keyof I]?: I[K] extends
+    | { readonly [Scope.scopedKey]: any }
+    | { readonly [Scope.exprBrand]: any }
+    ? {
+        readonly [Scope.scopedKey]?: never;
+        readonly [Scope.exprBrand]?: never;
+      }
+    : unknown;
+};
+
+// Every scope arg in a spec is a literal. This is the demand-side gate for
+// `Model.Preloaded`: the serves-phantom encodes non-literal SOURCE branches
+// as unsatisfiable, but a non-literal DEMAND entry (`never`-typed) would be
+// accepted by any same-named source even though the runtime args are
+// independent values — so demands with dynamic args are rejected wholesale.
+type IncludeValueArgsLiteral<V> = V extends {
+  readonly [Scope.exprBrand]: any;
+}
+  ? Scope.DNFArgsLiteral<Scope.DNF<V>>
+  : V extends { readonly [Scope.scopedKey]: infer E }
+    ? Scope.DNFArgsLiteral<Scope.DNF<E>> extends true
+      ? SpecArgsLiteral<ChildrenOf<V>>
+      : false
+    : SpecArgsLiteral<V>;
+
+export type SpecArgsLiteral<I> = [keyof I] extends [never]
+  ? true
+  : {
+        [K in keyof I]-?: IncludeValueArgsLiteral<NonNullable<I[K]>>;
+      }[keyof I] extends true
+    ? true
+    : false;
+
 // ============================== runtime ==================================
 
 export const $state = Symbol("orm.record.state");
@@ -319,6 +365,9 @@ export type ResolvedInclude = {
   readonly dnf: Scope.RuntimeDNF | null;
   readonly children: ResolvedTree;
   readonly node: Query.IncludeNode;
+  /** The raw spec value this entry resolved from — kept so record.include can
+   * merge new demands with what is already loaded. */
+  readonly raw: unknown;
 };
 export type ResolvedTree = { readonly [key: string]: ResolvedInclude };
 
@@ -326,6 +375,7 @@ type PreloadBranch = {
   readonly dnf: Scope.RuntimeDNF | "all";
   readonly target: any;
   readonly children: ResolvedTree;
+  readonly raw: unknown;
   /** Materialized target records: array for hasMany, record|null otherwise. */
   readonly value: unknown;
 };
@@ -403,6 +453,7 @@ const storePreload = (
     dnf: entry.dnf ?? "all",
     target: entry.target,
     children: entry.children,
+    raw: entry.raw,
     value,
   });
   // Refresh anything derived from the previous branch of this association.
@@ -472,10 +523,13 @@ const resolveServed = (
       };
 };
 
-/** Scope-call chaining for handle property access. When the target class is
- * not yet synchronously known (a code-split dynamic import still in flight on
- * an UNLOADED association), chaining stays optimistic — the chain is
- * validated when it executes. */
+/** Scope-call chaining for handle property access. Scope-name lookup uses
+ * own-property checks (never prototype-ful `in`/index access, which would
+ * turn `hasOwnProperty`/`valueOf` into bogus chains). When the target class
+ * is not yet synchronously known (a code-split dynamic import still in flight
+ * on an UNLOADED association), chaining stays optimistic — except for
+ * object-protocol names, so coercion and inspection of a handle behave — and
+ * the chain is validated when it executes. */
 const chainProp = (
   record: any,
   key: string,
@@ -484,10 +538,14 @@ const chainProp = (
   prop: string | symbol,
 ): unknown => {
   if (typeof prop !== "string") return undefined;
-  const target = Association.syncTarget(association);
-  if (target && !Reflect_.scopeDefs(target)[prop]) return undefined;
-  return (...args: unknown[]) =>
+  const chained = (...args: unknown[]) =>
     handleFor(record, key, [...chain, { name: prop, args }]);
+  const target = Association.syncTarget(association);
+  if (target)
+    return Object.hasOwn(Reflect_.scopeDefs(target), prop)
+      ? chained
+      : undefined;
+  return prop in Object.prototype ? undefined : chained;
 };
 
 const promiseMethods = (make: () => Promise<unknown>) => ({
@@ -512,8 +570,14 @@ const manyHandle = (
       get(target, prop, receiver) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        // Scope calls win over same-named Array members — the surface must
+        // not flip with preload state (a scope named `filter` chains whether
+        // or not the set is loaded; the array method stays reachable via
+        // spread or await).
+        const chained = chainProp(record, key, association, chain, prop);
+        if (chained) return chained;
         if (prop in target) return Reflect.get(target, prop, receiver);
-        return chainProp(record, key, association, chain, prop);
+        return undefined;
       },
     });
   }
@@ -522,10 +586,14 @@ const manyHandle = (
   return new Proxy(
     {},
     {
-      get(_target, prop) {
+      get(target, prop) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
-        return chainProp(record, key, association, chain, prop);
+        const chained = chainProp(record, key, association, chain, prop);
+        if (chained) return chained;
+        // Fall through to Object.prototype so String(handle),
+        // handle.hasOwnProperty(...), inspection, etc. behave.
+        return Reflect.get(target, prop);
       },
     },
   );
@@ -548,8 +616,12 @@ const oneHandle = (
       get(t, prop, receiver) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        // Same precedence rule as plural handles: scope calls first, so the
+        // surface doesn't flip with preload state.
+        const chained = chainProp(record, key, association, chain, prop);
+        if (chained) return chained;
         if (prop in t) return Reflect.get(t, prop, receiver);
-        return chainProp(record, key, association, chain, prop);
+        return undefined;
       },
     });
   }
@@ -558,10 +630,12 @@ const oneHandle = (
   return new Proxy(
     {},
     {
-      get(_target, prop) {
+      get(target, prop) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
-        return chainProp(record, key, association, chain, prop);
+        const chained = chainProp(record, key, association, chain, prop);
+        if (chained) return chained;
+        return Reflect.get(target, prop);
       },
     },
   );
@@ -621,8 +695,11 @@ const lazyLoad = (
 };
 
 /** `record.include({...})` — after-the-fact preloading in one adapter round
- * trip; the returned record is the same instance with the new branches
- * merged into its preload store. */
+ * trip. The new spec is MERGED with every branch already in the preload
+ * store and the merged branches are refetched, so loadedness only ever grows
+ * (the type contract is `I & I2` — a plain replace could downgrade a branch
+ * out from under a binding whose type still says it is loaded). Same-key
+ * scoped-over-scoped conflicts throw, mirroring the relation-level rule. */
 const includeInto = async (record: any, includes: unknown): Promise<any> => {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);
@@ -631,7 +708,9 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     throw new Error(
       `Cannot include(...) on a ${meta.name} record with no "id" column value.`,
     );
-  const tree = await resolveIncludes(state.cls, includes);
+  const loaded: { [key: string]: unknown } = {};
+  for (const [key, branch] of state.preloads) loaded[key] = branch.raw;
+  const tree = await resolveIncludes(state.cls, mergeIncludes(loaded, includes));
   const rows = await state.adapter.select({
     type: "select",
     model: meta.name,

@@ -24,7 +24,6 @@
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
-    "@effect/schema": "^0.75.5",
     "effect": "4.0.0-beta.59"
   },
   "peerDependencies": {
@@ -43,6 +42,7 @@
     "@babel/core": "^8.0.1",
     "@electric-sql/pglite": "^0.5.4",
     "@types/node": "^26.1.0",
+    "@typescript/native-preview": "7.0.0-dev.20260704.1",
     "kysely": "^0.29.2",
     "tsdown": "^0.20.1",
     "typescript": "^6.0.3",

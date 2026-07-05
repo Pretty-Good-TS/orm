@@ -65,6 +65,25 @@ describe("execution routing", () => {
     expect(defaultAdapter.selects()).toHaveLength(2);
   });
 
+  it("nested transactions join the current one and stay guarded", async () => {
+    Orm.configure({ adapter: defaultAdapter });
+    const record: any = await Orm.transaction(async (tx) => {
+      let inner: any;
+      // joining: the nested callback gets the SAME guarded adapter
+      await tx.transaction!(async (nested) => {
+        expect(nested).toBe(tx);
+        inner = await User.on(nested).find(1);
+      });
+      // records from the nested block stay usable while the outer tx is open
+      expect((await inner.paymentMethods).length).toBeGreaterThan(0);
+      return inner;
+    });
+    // ...and refuse once the OUTER transaction completes
+    await expect(async () => {
+      await record.profile;
+    }).rejects.toThrow(/transaction has completed/);
+  });
+
   it("Orm.transaction demands the capability", async () => {
     const incapable: Adapter = {
       select: async () => [],

@@ -135,6 +135,23 @@ export type ModelClass<
   Scopes extends Scope.AnyScopes,
 > = (new () => Column.Props<Columns>) & ModelStatics<Name, Table, Columns, Scopes>;
 
+/** Names a scope may not take: it would silently replace a built-in static /
+ * relation method (`count` returning a Relation instead of a number), the
+ * reserved statics, or the thenable protocol on association handles. */
+export type ReservedScopeName =
+  | (typeof relationMethods)[number]
+  | "on"
+  | "scopes"
+  | "adapter"
+  | "modelName"
+  | "table"
+  | "include"
+  | "then"
+  | "catch"
+  | "finally";
+
+type NoReservedScopes = { readonly [K in ReservedScopeName]?: never };
+
 export type Define<
   Name extends string,
   Table extends string,
@@ -144,7 +161,7 @@ export type Define<
   scope<
     S extends Record<string, Scope.Def<Relation<Column.Props<Columns>, Scopes>>>,
   >(
-    scopes: S,
+    scopes: S & NoReservedScopes,
   ): Define<Name, Table, Columns, Scopes & S>;
   base(): ModelClass<Name, Table, Columns, Scopes>;
 };
@@ -168,14 +185,34 @@ const relationMethods = [
   "deleteAll",
 ] as const;
 
+const reservedScopeNames = new Set<string>([
+  ...relationMethods,
+  "on",
+  "scopes",
+  "adapter",
+  "modelName",
+  "table",
+  "include",
+  "then",
+  "catch",
+  "finally",
+]);
+
 const defineChain = (
   name: string,
   table: string,
   columns: { readonly [prop: string]: Column.Any },
   scopes: Scope.AnyScopes,
 ): any => ({
-  scope: (next: Scope.AnyScopes) =>
-    defineChain(name, table, columns, { ...scopes, ...next }),
+  scope: (next: Scope.AnyScopes) => {
+    for (const scopeName of Object.keys(next))
+      if (reservedScopeNames.has(scopeName))
+        throw new Error(
+          `Scope "${scopeName}" on model ${name} collides with a built-in ` +
+            `relation/static member and would silently replace it; rename the scope.`,
+        );
+    return defineChain(name, table, columns, { ...scopes, ...next });
+  },
   base: () => {
     class Base {}
     Object.defineProperty(Base, "name", { value: name });

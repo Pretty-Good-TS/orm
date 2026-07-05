@@ -40,6 +40,19 @@ describe("scope registry", () => {
     ]);
   });
 
+  it("reserved scope names fail loudly at the definition", () => {
+    expect(() =>
+      Model.define("Bad", "bads", { id: Model.Number }).scope({
+        count: (q: any) => q,
+      } as any),
+    ).toThrow(/Scope "count" .* collides with a built-in/);
+    expect(() =>
+      Model.define("Bad2", "bads", { id: Model.Number }).scope({
+        then: (q: any) => q,
+      } as any),
+    ).toThrow(/collides with a built-in/);
+  });
+
   it("data-driven invocation: membership check then dynamic call", async () => {
     const name = "byEmail" as string; // arrives as data, e.g. a saved query
     expect(name in User.scopes).toBe(true);

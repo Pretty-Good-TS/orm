@@ -721,7 +721,7 @@ Everything above landed as specified. Where reality pushed back:
   the wrong way for them — so a demand's nested tree must actually be loaded:
   a full-set load without the demanded branch's children is rejected.
   Mismatches on either phantom fail fast — see the next point.
-- **The typed scope-call chain depth is capped (at 4).** Chains accumulate a
+- **The typed scope-call chain depth is capped (at 8).** Chains accumulate a
   growing tuple, making the handle type space infinitely deep. A comparison
   that trips TypeScript's recursion limiter is *assumed true and cached*,
   which silently broke the subset-vs-full-set rule for later, unrelated
@@ -754,3 +754,60 @@ Everything above landed as specified. Where reality pushed back:
 - **`Orm` lives at `src/Orm.ts`** (configure / default adapter / guarded
   `transaction`), exported alongside `Model` from the package root. `kysely`
   and `@babel/core` are optional peer dependencies.
+
+### Review fixes (adversarial multi-agent review, 2026-07-05)
+
+A six-dimension review with per-finding adversarial verification confirmed 18
+distinct defects; all are fixed, each with a regression test. The semantic
+decisions they forced:
+
+- **`IsLiteral` is non-distributive.** A union of literals (`"card" | "bank"`,
+  `boolean`) is a dynamic value; the old distributive check typed
+  same-union-on-both-sides scope args as served. Union-typed args now type as
+  lazy everywhere, and **`Model.Preloaded` rejects demands containing
+  non-literal scope args wholesale** (a `never`-poisoned demand entry would
+  otherwise be accepted vacuously by any same-named source).
+- **`record.include` merges monotonically.** The new spec merges with every
+  branch already in the preload store (same `mergeIncludes` as the relation,
+  same `NoRescope` type guard) and merged branches are refetched — the
+  `I & I2` type contract means loadedness may only grow.
+- **Scope calls shadow same-named Array/record members** on served handles —
+  the surface must not flip with preload state. Scope-name lookup is
+  own-property only (`Object.hasOwn`), unknown-target optimism excludes
+  object-protocol names, and lazy handles fall through to `Object.prototype`
+  (so `String(handle)`, `hasOwnProperty`, inspection behave).
+- **Has-side foreign keys verify the inverse points back at the owner** —
+  inverse member names alone are ambiguous across models; an unverifiable
+  (code-split, still in flight) candidate is used only when it is the sole
+  name match.
+- **The matcher speaks SQL three-valued logic** (UNKNOWN = `undefined` from
+  op evaluators; `not`/`and`/`or` propagate it), so served-from-preload and
+  re-queried paths select identical rows — including `not(eq)` over NULLs and
+  `in` lists containing NULL. One definition closes the remaining gap:
+  **`eq`/`neq` with a null condition value mean IS (NOT) NULL** — the
+  expression builder normalizes `.eq(null)` at build time and adapters compile
+  it the same way.
+- **Scope-arg equality and serving-memo keys use a stable structural
+  serializer**, not `JSON.stringify` (which dropped undefined-valued keys and
+  equated null with undefined).
+- **Scope names colliding with built-in statics/relation methods or the
+  thenable protocol are rejected** at the definition, type-level and runtime
+  (`ReservedScopeName`).
+- **Explicitly-undefined criteria values contribute no filter** (optional
+  request params); `find(...ids)` with an empty spread resolves `[]` without
+  querying.
+- **`count()` honors `limit`/`offset`** — count the page, not the table
+  (kysely uses a bounded subquery; `Select.limit` semantics documented for
+  all adapters).
+- **Nested transactions JOIN the current one** (the Rails default): the
+  guarded tx always exposes `transaction`, hands the callback the same
+  guarded adapter, and completion is tied to the OUTER transaction; the
+  KyselyAdapter joins likewise when already transactional.
+- **The babel transform fires only when the receiver is the ORM's own
+  import** (`options.modules`, default `["@repo/orm"]`) — other libraries'
+  `.hasMany(...)` calls are untouched. It also handles namespace-import
+  targets (`() => Models.Booking`) and string-named exports (computed member
+  access) instead of crashing.
+- **Core isomorphism is now enforced by a test** that walks the import graph
+  from `src/index.ts` (only `effect` may appear); the unused `@effect/schema`
+  dependency was dropped.

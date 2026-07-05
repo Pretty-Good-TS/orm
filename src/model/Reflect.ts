@@ -90,7 +90,12 @@ namespace Reflect_ {
   ): string => association.foreignKey ?? `${snakeCase(key)}_id`;
 
   /** Foreign-key column on the target table for a hasMany/hasOne: the inverse
-   * belongsTo's foreign key when declared, else the owner-name convention. */
+   * belongsTo's foreign key when declared, else the owner-name convention.
+   * An inverse only counts if its belongsTo actually points back at the OWNER
+   * class — inverse member names alone are ambiguous (two models can both
+   * declare `comments` and Comment a belongsTo per each). A candidate whose
+   * target class isn't synchronously known yet (code-split import in flight)
+   * is used only when it is the sole name match. */
   export const hasForeignKey = (
     ownerCls: any,
     key: string,
@@ -98,9 +103,17 @@ namespace Reflect_ {
     targetCls: any,
   ): string => {
     if (association.foreignKey) return association.foreignKey;
-    for (const [targetKey, targetAssoc] of of(targetCls).associations)
-      if (targetAssoc.kind === "belongsTo" && targetAssoc.inverse === key)
+    const unverified: [string, Association.Any][] = [];
+    for (const [targetKey, targetAssoc] of of(targetCls).associations) {
+      if (targetAssoc.kind !== "belongsTo" || targetAssoc.inverse !== key)
+        continue;
+      const pointsAt = Association.syncTarget(targetAssoc);
+      if (pointsAt === ownerCls)
         return belongsToForeignKey(targetKey, targetAssoc);
+      if (pointsAt === undefined) unverified.push([targetKey, targetAssoc]);
+    }
+    if (unverified.length === 1)
+      return belongsToForeignKey(unverified[0]![0], unverified[0]![1]);
     return `${snakeCase(of(ownerCls).name)}_id`;
   };
 

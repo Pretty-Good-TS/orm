@@ -176,4 +176,80 @@ describe("kysely + PGlite integration", () => {
       await leaked!.paymentMethods;
     }).rejects.toThrow(/transaction has completed/);
   });
+
+  it("count honors limit/offset via a bounded subquery", async () => {
+    expect(await PaymentMethod.on(adapter).limit(2).count()).toBe(2);
+    expect(await PaymentMethod.on(adapter).offset(3).count()).toBe(1);
+    expect(await PaymentMethod.on(adapter).count()).toBe(4);
+  });
+
+  it("nested transactions join the current one instead of crashing", async () => {
+    Orm.configure({ adapter });
+    await Orm.transaction(async (tx) => {
+      await tx.transaction!(async (nested) => {
+        await PaymentMethod.on(nested).where({ id: 1 }).updateAll({
+          status: "expired",
+        });
+      });
+      const inside = await PaymentMethod.on(tx).find(1);
+      expect(inside!.status).toBe("expired");
+    });
+    await resetTables();
+    // and directly on the adapter: a tx-scoped KyselyAdapter joins too
+    await adapter.transaction(async (outer) => {
+      await outer.transaction!(async (inner) => {
+        expect(await inner.count({
+          type: "select",
+          model: "User",
+          table: "users",
+          conditions: [],
+          order: [],
+          includes: [],
+        })).toBe(2);
+      });
+    });
+  });
+
+  it("SQL and the in-memory matcher agree on NOT over NULL columns", async () => {
+    class TagUser extends Model.define("TagUser", "tag_users", {
+      id: Model.Number,
+    }).base() {
+      notes = Model.hasMany(() => TagNote, { foreignKey: "user_id" });
+    }
+    class TagNote extends Model.define("TagNote", "tag_notes", {
+      id: Model.Number,
+      userId: Model.Number,
+      tag: Model.Nullable(Model.String),
+    })
+      .scope({
+        notX: (q) => q.where((n) => Model.not(n.tag.eq("x"))),
+        untagged: (q) => q.where({ tag: null }),
+      })
+      .base() {}
+    await sql`create table tag_users (id integer primary key)`.execute(db);
+    await sql`create table tag_notes (
+      id integer primary key,
+      user_id integer not null,
+      tag text
+    )`.execute(db);
+    await db.insertInto("tag_users").values({ id: 1 }).execute();
+    for (const row of [
+      { id: 1, user_id: 1, tag: "x" },
+      { id: 2, user_id: 1, tag: "y" },
+      { id: 3, user_id: 1, tag: null },
+    ])
+      await db.insertInto("tag_notes").values(row).execute();
+
+    // lazy path — evaluated by Postgres (NULL row excluded by NOT)
+    const lazyUser = await TagUser.on(adapter).find(1);
+    const viaSql = await (lazyUser!.notes as any).notX();
+    expect(viaSql.map((n: any) => n.id)).toEqual([2]);
+    // served path — evaluated by the matcher from the full preloaded set
+    const loadedUser = await TagUser.on(adapter).includes({ notes: {} }).find(1);
+    const viaMatcher = (loadedUser!.notes as any).notX();
+    expect(viaMatcher.map((n: any) => n.id)).toEqual([2]);
+    // and the eq-null ≡ IS NULL definition agrees both ways too
+    expect((await (lazyUser!.notes as any).untagged()).map((n: any) => n.id)).toEqual([3]);
+    expect((loadedUser!.notes as any).untagged().map((n: any) => n.id)).toEqual([3]);
+  });
 });

@@ -5,6 +5,7 @@ import Association from "./Association.js";
 import {
   materialize,
   type Includes,
+  type NoRescope,
   type Overlay,
   type RecordType,
   type ResolvedTree,
@@ -106,19 +107,8 @@ export type WhereRefs<Inst> = {
 
 export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
 
-// One scoped entry per association per relation chain: a second scoped
-// include of the same key is a type error, not a silent merge — compose the
-// union in one entry with Model.or(...) instead.
-type NoRescope<I> = {
-  [K in keyof I]?: I[K] extends
-    | { readonly [Scope.scopedKey]: any }
-    | { readonly [Scope.exprBrand]: any }
-    ? {
-        readonly [Scope.scopedKey]?: never;
-        readonly [Scope.exprBrand]?: never;
-      }
-    : unknown;
-};
+// One scoped entry per association per chain — NoRescope lives in Record.ts
+// (shared with record.include).
 
 // =========================== the Relation ================================
 
@@ -203,8 +193,17 @@ const whereRefs = (): any =>
           (value: unknown = null): Query.Condition => ({ column, op, value });
         return {
           [columnSym]: column,
-          eq: op("eq"),
-          neq: op("neq"),
+          // eq/neq with null normalize to IS (NOT) NULL — SQL `= NULL` is
+          // never true, which is never what the caller meant, and this keeps
+          // the IR's meaning identical across SQL and the in-memory matcher.
+          eq: (value: unknown = null): Query.Condition =>
+            value === null
+              ? { column, op: "isNull", value: null }
+              : { column, op: "eq", value },
+          neq: (value: unknown = null): Query.Condition =>
+            value === null
+              ? { not: { column, op: "isNull", value: null } }
+              : { column, op: "neq", value },
           gt: op("gt"),
           gte: op("gte"),
           lt: op("lt"),
@@ -221,12 +220,17 @@ const whereRefs = (): any =>
 const criteriaConditions = (criteria: {
   [prop: string]: unknown;
 }): Query.Condition[] =>
-  Object.entries(criteria).map(([prop, value]) => {
-    const column = Reflect_.snakeCase(prop);
-    if (value === null) return { column, op: "isNull", value: null };
-    if (Array.isArray(value)) return { column, op: "in", value };
-    return { column, op: "eq", value };
-  });
+  Object.entries(criteria)
+    // An explicitly-undefined value means "not provided" (optional request
+    // params), never `= undefined` — the entry contributes no filter. null
+    // means IS NULL.
+    .filter(([, value]) => value !== undefined)
+    .map(([prop, value]) => {
+      const column = Reflect_.snakeCase(prop);
+      if (value === null) return { column, op: "isNull", value: null };
+      if (Array.isArray(value)) return { column, op: "in", value };
+      return { column, op: "eq", value };
+    });
 
 const whereConditions = (argument: unknown): Query.Condition[] =>
   typeof argument === "function"
@@ -244,7 +248,7 @@ const scopedChildren = (value: any): object => {
   return children;
 };
 
-const mergeIncludes = (base: any, extra: any): any => {
+export const mergeIncludes = (base: any, extra: any): any => {
   const merged: any = { ...base };
   for (const key of Object.keys(extra ?? {})) {
     const previous = merged[key];
@@ -358,7 +362,7 @@ export const resolveIncludes = async (
       conditions: scopeCondition === undefined ? [] : [scopeCondition],
       children: Object.values(children).map((child: any) => child.node),
     };
-    tree[key] = { association, target, dnf, children, node };
+    tree[key] = { association, target, dnf, children, node, raw };
   }
   return tree;
 };
@@ -438,7 +442,10 @@ export const create = (model: any, seed?: Partial<State>): any => {
     offset: (count: number) => chain({ offset: count }),
 
     find: (...ids: readonly (number | string)[]) =>
-      ids.length <= 1
+      // A spread of an empty array means "find nothing", not `id = undefined`.
+      ids.length === 0
+        ? Promise.resolve([])
+        : ids.length === 1
         ? runAll(
             {
               ...state,

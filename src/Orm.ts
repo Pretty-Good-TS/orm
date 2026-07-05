@@ -94,14 +94,14 @@ namespace Orm {
             },
           }
         : {}),
-      ...(inner.transaction
-        ? {
-            transaction: <T>(fn: (tx: Adapter) => Promise<T>) => {
-              check();
-              return inner.transaction!(fn);
-            },
-          }
-        : {}),
+      // A nested transaction JOINS the current one (the Rails default): the
+      // callback runs against the same guarded adapter, needing no adapter
+      // capability, never leaking the raw inner adapter, and completing only
+      // when the OUTER transaction does.
+      transaction: async <T>(fn: (nested: Adapter) => Promise<T>) => {
+        check();
+        return fn(tx);
+      },
       ...(inner.matcher ? { matcher: inner.matcher } : {}),
     };
     return [tx, () => (done = true)];

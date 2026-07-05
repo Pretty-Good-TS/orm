@@ -12,12 +12,64 @@ const row = {
 describe("matcher defaults (Postgres-flavored)", () => {
   const m = Matcher.create();
 
-  it("eq/neq use strict equality; comparisons with NULL are never true", () => {
+  it("eq/neq use strict equality; a null CONDITION value means IS (NOT) NULL", () => {
     expect(m.evaluate({ column: "age", op: "eq", value: 36 }, row)).toBe(true);
     expect(m.evaluate({ column: "age", op: "eq", value: "36" }, row)).toBe(false);
     expect(m.evaluate({ column: "age", op: "neq", value: 35 }, row)).toBe(true);
-    expect(m.evaluate({ column: "deleted_at", op: "eq", value: null }, row)).toBe(false);
+    // eq null ≡ IS NULL / neq null ≡ IS NOT NULL — the builder normalizes
+    // .eq(null) this way and SQL adapters compile it this way.
+    expect(m.evaluate({ column: "deleted_at", op: "eq", value: null }, row)).toBe(true);
+    expect(m.evaluate({ column: "name", op: "eq", value: null }, row)).toBe(false);
+    expect(m.evaluate({ column: "deleted_at", op: "neq", value: null }, row)).toBe(false);
+    expect(m.evaluate({ column: "name", op: "neq", value: null }, row)).toBe(true);
+    // comparisons touching a NULL column value are UNKNOWN → not selected
     expect(m.evaluate({ column: "deleted_at", op: "neq", value: 1 }, row)).toBe(false);
+    expect(m.evaluate({ column: "deleted_at", op: "eq", value: 1 }, row)).toBe(false);
+  });
+
+  it("three-valued logic: NOT over NULL comparisons matches SQL", () => {
+    // SQL: NOT (deleted_at = 'x') is UNKNOWN for a NULL column → excluded.
+    expect(
+      m.evaluate(
+        { not: { column: "deleted_at", op: "eq", value: "x" } },
+        row,
+      ),
+    ).toBe(false);
+    expect(
+      m.evaluate({ not: { column: "name", op: "eq", value: "x" } }, row),
+    ).toBe(true);
+    // UNKNOWN propagates through and/or the SQL way
+    expect(
+      m.evaluate(
+        {
+          or: [
+            { column: "deleted_at", op: "gt", value: 1 },
+            { column: "age", op: "eq", value: 36 },
+          ],
+        },
+        row,
+      ),
+    ).toBe(true);
+    expect(
+      m.evaluate(
+        {
+          and: [
+            { column: "deleted_at", op: "gt", value: 1 },
+            { column: "age", op: "eq", value: 36 },
+          ],
+        },
+        row,
+      ),
+    ).toBe(false);
+    // IN with a NULL element: match wins; no-match is UNKNOWN, not false
+    expect(m.evaluate({ column: "age", op: "in", value: [36, null] }, row)).toBe(true);
+    expect(m.evaluate({ column: "age", op: "in", value: [1, null] }, row)).toBe(false);
+    expect(
+      m.evaluate(
+        { not: { column: "age", op: "in", value: [1, null] } },
+        row,
+      ),
+    ).toBe(false); // NOT UNKNOWN is still UNKNOWN
   });
 
   it("ordering operators, including Date instants", () => {

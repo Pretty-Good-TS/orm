@@ -74,6 +74,69 @@ describe("association code-splitting transform", () => {
     expect(out).toContain('import("./models.js").then(m => m.Booking)');
   });
 
+  it("only rewrites calls whose receiver is the ORM's own import", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import EventEmitter from "events";
+      import { collection } from "other-lib";
+      collection.hasMany(() => EventEmitter);
+    `);
+    // an unrelated library's same-named method is untouched
+    expect(out).toContain("collection.hasMany(() => EventEmitter)");
+    expect(out).toContain('import EventEmitter from "events"');
+    // a Model imported from somewhere else is not ours either
+    const foreign = await transform(`
+      import Model from "some-other-orm";
+      import Booking from "./Booking.js";
+      class X extends Model.define("X", "xs", {}).base() {
+        bookings = Model.hasMany(() => Booking);
+      }
+    `);
+    expect(foreign).toContain("Model.hasMany(() => Booking)");
+    expect(foreign).toContain('import Booking from "./Booking.js"');
+  });
+
+  it("accepts additional ORM module sources via options.modules", async () => {
+    const out = (await transformAsync(
+      `
+      import Model from "../../src/Model.js";
+      import Booking from "./Booking.js";
+      class X extends Model.define("X", "xs", {}).base() {
+        bookings = Model.hasMany(() => Booking);
+      }
+    `,
+      {
+        plugins: [[plugin, { modules: ["../../src/Model.js"] }]],
+        configFile: false,
+      },
+    ))!.code!;
+    expect(out).toContain('import("./Booking.js").then(m => m.default)');
+  });
+
+  it("rewrites namespace-import targets", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import * as Models from "./models.js";
+      class X extends Model.define("X", "xs", {}).base() {
+        bookings = Model.hasMany(() => Models.Booking);
+      }
+    `);
+    expect(out).toContain('import("./models.js").then(m => m.Booking)');
+    expect(out).not.toContain('import * as Models');
+  });
+
+  it("handles string-named imports via computed access instead of crashing", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import { "weird name" as B } from "./models.js";
+      class X extends Model.define("X", "xs", {}).base() {
+        bookings = Model.hasMany(() => B);
+      }
+    `);
+    expect(out).toContain('import("./models.js").then(m => m["weird name"])');
+    expect(out).not.toContain("as B");
+  });
+
   it("leaves non-association thunks, local classes, and other calls alone", async () => {
     const source = `
       import Model from "@repo/orm";

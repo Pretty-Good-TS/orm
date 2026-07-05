@@ -48,6 +48,20 @@ describe("where", () => {
     void User.order((u) => u.nope);
   });
 
+  test("reserved scope names are rejected at the definition", () => {
+    void Model.define("Ok", "oks", { id: Model.Number }).scope({
+      recent: (q) => q,
+    });
+    void Model.define("Bad", "bads", { id: Model.Number }).scope({
+      // @ts-expect-error — `count` would silently replace the static
+      count: (q) => q,
+    });
+    void Model.define("Bad2", "bads", { id: Model.Number }).scope({
+      // @ts-expect-error — thenable protocol name
+      then: (q) => q,
+    });
+  });
+
   test("updateAll accepts partial column values only", () => {
     void PaymentMethod.updateAll({ status: "ok" });
     // @ts-expect-error — wrong value type

@@ -1,4 +1,4 @@
-import type { PluginObject, PluginPass, types as t } from "@babel/core";
+import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core";
 
 // The association code-splitting transform. Authored associations are always
 // static — `bookings = Model.hasMany(() => Booking)` with a normal import;
@@ -17,8 +17,18 @@ import type { PluginObject, PluginPass, types as t } from "@babel/core";
 // (Association.resolveTarget) accepts what this emits. Imports that are still
 // referenced elsewhere (e.g. `Booking.scopes.upcoming` in a preload spec) are
 // kept — those sites are about to consume the class's data.
+//
+// The transform only fires when the RECEIVER of `.hasMany/.hasOne/.belongsTo`
+// is an import from this ORM (`options.modules`, default ["@repo/orm"]) —
+// same-named methods on other libraries' objects are never touched.
 
 const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo"]);
+const DEFAULT_MODULES = ["@repo/orm"];
+
+export type Options = {
+  /** Module specifiers whose imports count as the ORM's `Model` binding. */
+  readonly modules?: readonly string[];
+};
 
 type State = PluginPass & { ormRewrote?: Set<string> };
 
@@ -27,8 +37,29 @@ export type BabelApi = { readonly types: typeof t };
 
 export default function ormAssociationCodeSplit(
   api: BabelApi,
+  options: Options = {},
 ): PluginObject<State> {
   const t = api.types;
+  const modules = new Set(options.modules ?? DEFAULT_MODULES);
+
+  const importSourceOf = (
+    bindingPath: NodePath | undefined,
+  ): string | undefined =>
+    bindingPath &&
+    (bindingPath.isImportDefaultSpecifier() ||
+      bindingPath.isImportSpecifier() ||
+      bindingPath.isImportNamespaceSpecifier())
+      ? (bindingPath.parent as t.ImportDeclaration).source.value
+      : undefined;
+
+  // `m.<name>` — computed with a string literal when the exported name is not
+  // a valid identifier (`import { "weird name" as B }` is legal ES2022).
+  // Reserved words are fine in member position (`m.default`).
+  const moduleMember = (imported: string): t.MemberExpression =>
+    t.isValidIdentifier(imported, false)
+      ? t.memberExpression(t.identifier("m"), t.identifier(imported))
+      : t.memberExpression(t.identifier("m"), t.stringLiteral(imported), true);
+
   return {
     name: "orm-association-code-split",
     visitor: {
@@ -63,41 +94,62 @@ export default function ormAssociationCodeSplit(
         if (!t.isMemberExpression(callee)) return;
         if (!t.isIdentifier(callee.property)) return;
         if (!ASSOCIATION_METHODS.has(callee.property.name)) return;
+        // Receiver gate: only the ORM's own Model binding.
+        if (!t.isIdentifier(callee.object)) return;
+        const receiverSource = importSourceOf(
+          path.scope.getBinding(callee.object.name)?.path,
+        );
+        if (receiverSource === undefined || !modules.has(receiverSource))
+          return;
+
         const thunk = path.node.arguments[0];
         if (!t.isArrowFunctionExpression(thunk)) return;
         if (thunk.params.length > 0) return;
         const body = thunk.body;
-        if (!t.isIdentifier(body)) return;
-        const binding = path.scope.getBinding(body.name);
-        if (!binding) return;
-        const bindingPath = binding.path;
+
+        let localName: string | undefined;
         let source: string | undefined;
         let imported: string | undefined;
-        if (bindingPath.isImportDefaultSpecifier()) {
-          source = (bindingPath.parent as t.ImportDeclaration).source.value;
-          imported = "default";
-        } else if (bindingPath.isImportSpecifier()) {
-          source = (bindingPath.parent as t.ImportDeclaration).source.value;
-          const importedNode = bindingPath.node.imported;
-          imported = t.isIdentifier(importedNode)
-            ? importedNode.name
-            : importedNode.value;
-        }
-        if (source === undefined || imported === undefined) return;
+        if (t.isIdentifier(body)) {
+          // () => Booking, where Booking is a default or named import
+          const bindingPath = path.scope.getBinding(body.name)?.path;
+          if (!bindingPath) return;
+          if (bindingPath.isImportDefaultSpecifier()) {
+            source = importSourceOf(bindingPath);
+            imported = "default";
+          } else if (bindingPath.isImportSpecifier()) {
+            source = importSourceOf(bindingPath);
+            const importedNode = bindingPath.node.imported;
+            imported = t.isIdentifier(importedNode)
+              ? importedNode.name
+              : importedNode.value;
+          } else return;
+          localName = body.name;
+        } else if (
+          // () => Models.Booking, where Models is a namespace import
+          t.isMemberExpression(body) &&
+          t.isIdentifier(body.object) &&
+          !body.computed &&
+          t.isIdentifier(body.property)
+        ) {
+          const bindingPath = path.scope.getBinding(body.object.name)?.path;
+          if (!bindingPath?.isImportNamespaceSpecifier()) return;
+          source = importSourceOf(bindingPath);
+          imported = body.property.name;
+          localName = body.object.name;
+        } else return;
+
+        if (source === undefined || imported === undefined || !localName)
+          return;
         // () => import("<source>").then((m) => m.<imported>)
         thunk.body = t.callExpression(
           t.memberExpression(
             t.callExpression(t.import(), [t.stringLiteral(source)]),
             t.identifier("then"),
           ),
-          [
-            t.arrowFunctionExpression(
-              [t.identifier("m")],
-              t.memberExpression(t.identifier("m"), t.identifier(imported)),
-            ),
-          ],
+          [t.arrowFunctionExpression([t.identifier("m")], moduleMember(imported))],
         );
-        state.ormRewrote!.add(body.name);
+        state.ormRewrote!.add(localName);
       },
     },
   };

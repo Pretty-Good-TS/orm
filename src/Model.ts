@@ -122,11 +122,18 @@ namespace Model {
   /** "A record of M with this include tree loaded" — the serializer-facing
    * alias. Demands are written in the same tree language as `includes(...)`;
    * the recommended idiom is sharing the spec constant
-   * (`Preloaded<typeof User, typeof withBookings>`). */
+   * (`Preloaded<typeof User, typeof withBookings>`). Scope args in a demand
+   * must be literals: a dynamic argument is an independent runtime value on
+   * each side, so nothing could be guaranteed loaded — such demands are
+   * rejected wholesale rather than accepted vacuously. */
   export type Preloaded<
     M extends Class,
     I extends Record_.Includes<InstanceType<M>>,
-  > = Record_.RecordType<InstanceType<M>, I>;
+  > = Record_.SpecArgsLiteral<I> extends true
+    ? Record_.RecordType<InstanceType<M>, I>
+    : {
+        "a Preloaded demand requires literal scope args — a dynamic argument cannot be guaranteed loaded": I;
+      };
 
   export type WhereExpr = Relation_.WhereExpr;
   export type Criteria<Inst> = Relation_.Criteria<Inst>;

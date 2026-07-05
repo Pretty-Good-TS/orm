@@ -140,6 +140,21 @@ export class KyselyAdapter implements Adapter {
   }
 
   async count(query: Query.Select): Promise<number> {
+    // limit/offset in the IR bound the counted set (count the page, not the
+    // table) — that needs a subquery.
+    if (query.limit !== undefined || query.offset !== undefined) {
+      let inner = this.db.selectFrom(query.table).selectAll();
+      inner = this.withConditions(inner, query.conditions);
+      for (const { column, direction } of query.order)
+        inner = inner.orderBy(column, direction);
+      if (query.limit !== undefined) inner = inner.limit(query.limit);
+      if (query.offset !== undefined) inner = inner.offset(query.offset);
+      const row = await this.db
+        .selectFrom(inner.as("bounded"))
+        .select((eb) => eb.fn.countAll().as("count"))
+        .executeTakeFirst();
+      return Number((row as { count: unknown } | undefined)?.count ?? 0);
+    }
     let qb = this.db
       .selectFrom(query.table)
       .select((eb) => eb.fn.countAll().as("count"));
@@ -163,6 +178,9 @@ export class KyselyAdapter implements Adapter {
   }
 
   async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
+    // Nested transactions JOIN the current one (kysely's Transaction cannot
+    // open another); matches Orm.transaction's join semantics.
+    if (this.db.isTransaction) return fn(this);
     return this.db
       .transaction()
       .execute((trx) => fn(new KyselyAdapter(trx)));
