@@ -1,0 +1,42 @@
+@use "../global/typography/typography.scss";
+
+.detail {
+  &.variant\: {
+    &stacked {
+      margin: 16px 0;
+
+      > header {
+        @each $property, $value in typography.$small {
+          #{$property}: #{$value} !important;
+        }
+        margin-bottom: 4px;
+        color: var(--moderate-weak);
+      }
+    }
+    &row {
+      display: flex;
+      align-items: center;
+      margin: 16px 0;
+      > header {
+        flex: 1;
+        color: var(--moderate);
+      }
+    }
+  }
+}
+
+.detail-layout\: {
+  &stacked-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+
+    .detail {
+      margin: 0;
+    }
+
+    > * {
+      flex: 1;
+    }
+  }
+}

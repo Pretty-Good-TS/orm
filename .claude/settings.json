@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "DENO_COMPILE_FLAGS=--no-check \"$CLAUDE_PROJECT_DIR/scripts/deno-run-cached\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/icons.ts\" to-escapes 2>/dev/null || true",
+            "statusMessage": "Surfacing icon escapes"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "DENO_COMPILE_FLAGS=--no-check \"$CLAUDE_PROJECT_DIR/scripts/deno-run-cached\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/icons.ts\" to-chars 2>/dev/null || true",
+            "statusMessage": "Restoring icon glyphs"
+          }
+        ]
+      }
+    ]
+  }
+}

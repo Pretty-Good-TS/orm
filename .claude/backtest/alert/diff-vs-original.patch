@@ -1,0 +1,110 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/alert/original.tsx	2026-05-15 23:45:54.557620923 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/alert/reimpl.tsx	2026-05-15 23:51:53.800794000 -0700
+@@ -1,66 +1,75 @@
+ import { ComponentProps, JSX } from "solid-js";
+ import c from "class-c";
++import { PropsFor } from "solid-u";
+ 
+-import Icon from "@repo/utils/Icon";
++import UObject from "@repo/utils/UObject";
+ 
+ import Card from "../containers/Card";
+ 
+ declare namespace Alert {
+   type Type = "error" | "warning" | "info" | "discount";
+-  type Props = Card.Props & {
+-    class?: string;
+-    type: Type;
+-    icon?: Icon;
+-    propsFor?: {
+-      icon?: ComponentProps<"div">;
+-    };
+-    variant?: "outlined" | "color-on-dugout";
+-    children: JSX.Element;
+-  };
++
++  type Props = UObject.Override<
++    Card.Props,
++    {
++      type: Type;
++      icon?: string;
++      children: JSX.Element;
++      propsFor?: PropsFor<{
++        icon?: ComponentProps<"div">;
++      }>;
++    }
++  >;
+ }
+ 
+ function Alert({
+-  class: className,
+   type,
+-  variant = "outlined",
+-  icon = Alert.iconByType[type],
+-  propsFor = {},
++  icon,
++  outline,
++  dugout,
++  class: className,
++  style,
+   children,
++  propsFor: _propsFor,
+   ...props
+ }: D<Alert.Props>) {
+-  const baseColor = () => (type === "info" ? "strong" : type);
++  const propsFor = PropsFor.createHandler(() => _propsFor);
++
++  const typeColor = () =>
++    type === "info" ? "var(--strong)" : `var(--${type})`;
++  const dugoutColor = () =>
++    type === "info" ? "var(--strong-dugout)" : `var(--${type}-dugout)`;
+ 
+   return (
+     <Card
+-      class={c`
+-        row
+-        ${
+-          variant === "color-on-dugout" &&
+-          `color:${baseColor()} bg:${baseColor()}-dugout`
+-        }
+-        ${className}
+-      `}
+-      outline={
+-        variant === "outlined" && (type === "info" ? true : `var(--${type})`)
+-      }
+       {...props}
++      outline={!dugout && (outline || outline == null) && typeColor()}
++      class={c`row ${className}`}
++      style={{
++        ...style,
++        ...(dugout && {
++          background: dugoutColor(),
++          color: typeColor(),
++        }),
++      }}
+     >
+       <div
+-        {...propsFor.icon}
+-        class={c`mr-1.5 color:${baseColor()} ${propsFor.icon?.class}`}
++        {...propsFor("icon")}
++        class={c`icon:small mr-1.5 ${propsFor("icon").class}`}
++        style={{ color: typeColor() }}
+       >
+-        {icon}
++        {icon ?? Alert.icons[type]}
+       </div>
+       <div class="expand">{children}</div>
+     </Card>
+   );
+ }
+ 
+-Alert.iconByType = {
++Alert.icons = {
+   error: "",
+   warning: "",
+   info: "",
+   discount: "",
+-} satisfies Record<Alert.Props["type"], Icon>;
++} satisfies Record<Alert.Type, string>;
+ 
+ export default Alert;

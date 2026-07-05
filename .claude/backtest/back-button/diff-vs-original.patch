@@ -1,0 +1,80 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/back-button/original.tsx	2026-05-16 00:14:07.355956000 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/back-button/reimpl.tsx	2026-05-16 00:21:15.535508000 -0700
+@@ -2,50 +2,60 @@
+ import c from "class-c";
+ import { eventHandler, PropsFor } from "solid-u";
+ 
++import UObject from "@repo/utils/UObject";
++
+ import ContainerButton from "../buttons/ContainerButton";
+ 
+ declare namespace BackButton {
+-  type Props = ContainerButton.Props & {
+-    class?: string;
+-  };
++  type Props = UObject.Override<
++    ContainerButton.Props,
++    {
++      class?: string;
++    }
++  >;
+ }
+ 
+-function BackButton(props: BackButton.Props) {
++function BackButton({ class: className, ...props }: D<BackButton.Props>) {
+   return (
+     <ContainerButton
+       {...props}
+-      class={c`fit-content icon:medium ${props.class}`}
++      class={c`icon:medium fit-content ${className}`}
+     >
+-      
++      {""}
+     </ContainerButton>
+   );
+ }
+ 
+ declare namespace BackButton.WithContent {
+-  type Props = ComponentProps<"div"> & {
+-    propsFor?: { button?: BackButton.Props };
+-    onBack(): void;
+-    children: JSX.Element;
+-  };
++  type Props = UObject.Override<
++    ComponentProps<"div">,
++    {
++      onBack: JSX.EventHandler<HTMLDivElement, MouseEvent>;
++      propsFor?: PropsFor<{
++        button?: BackButton.Props;
++      }>;
++      children: JSX.Element;
++    }
++  >;
+ }
+ 
+ BackButton.WithContent = ({
+-  class: className,
+   onBack,
+   propsFor: _propsFor,
++  class: className,
+   children,
+   ...props
+ }: D<BackButton.WithContent.Props>) => {
+   const propsFor = PropsFor.createHandler(() => _propsFor);
+ 
+   return (
+-    <div class={c`row-center ${className}`} {...props}>
++    <div {...props} class={c`row-center ${className}`}>
+       <BackButton
+-        {...propsFor?.("button")}
+-        class={c`mr-1 ${propsFor?.("button").class}`}
++        {...propsFor("button")}
++        class={c`mr-1 ${propsFor("button").class}`}
+         onClick={(e) => {
+-          onBack?.();
+-          eventHandler(propsFor?.("button").onClick)(e);
++          onBack(e);
++          eventHandler(propsFor("button").onClick)(e);
+         }}
+       />
+       <div>{children}</div>

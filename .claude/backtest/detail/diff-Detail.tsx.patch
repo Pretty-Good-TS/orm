@@ -1,0 +1,119 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/detail/original-Detail.tsx	2026-05-14 20:57:16.183498631 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/detail/reimpl-Detail.tsx	2026-05-15 08:42:11.983996597 -0700
+@@ -1,4 +1,4 @@
+-import { ComponentProps, createComputed, JSX } from "solid-js";
++import { ComponentProps, JSX } from "solid-js";
+ import c from "class-c";
+ import { PropsFor } from "solid-u";
+ 
+@@ -8,10 +8,10 @@
+ 
+ declare namespace Detail {
+   type Props = {
++    class?: string;
++    variant?: "row" | "stacked";
+     label: JSX.Element;
+     children: JSX.Element;
+-    variant?: "row" | "stacked";
+-    class?: string;
+     propsFor?: PropsFor<{
+       label?: ComponentProps<"header">;
+       children?: ComponentProps<"div">;
+@@ -21,32 +21,37 @@
+ 
+ function Detail(_props: D<Detail.Props>) {
+   const {
+-    label,
++    class: className,
+     variant,
++    label,
+     children,
+-    class: className,
+     propsFor: _propsFor,
+   } = Detail.PropsProvider.useMerge(_props) satisfies D;
+-  const propsFor = PropsFor.createHandler(() => _propsFor);
+ 
+-  createComputed(() => {
+-    if (!variant)
+-      throw new Error(
+-        "Detail must be provided a variant either as a prop or through Detail.PropsProvider"
+-      );
+-  });
++  if (!variant)
++    throw new Error(
++      "Detail: missing `variant` — pass `variant=\"row\"` or `\"stacked\"` directly, or wrap in a `<Detail.PropsProvider variant=...>`."
++    );
++
++  const propsFor = PropsFor.createHandler(() => _propsFor);
+ 
+   return (
+-    <div
+-      class={c`
+-        ${c(styles)`
+-          detail
+-          variant:${variant}
++    <div class={c(styles)`detail variant:${variant}`.c`${className}`}>
++      <header
++        {...propsFor("label")}
++        class={c(styles)`label`.c`
++          ${variant === "stacked" && "text:small"}
++          ${propsFor("label").class}
+         `}
+-        ${className}`}
+-    >
+-      <header {...propsFor("label")}>{label}</header>
+-      <div {...propsFor("children")}>{children}</div>
++      >
++        {label}
++      </header>
++      <div
++        {...propsFor("children")}
++        class={c(styles)`value`.c`${propsFor("children").class}`}
++      >
++        {children}
++      </div>
+     </div>
+   );
+ }
+@@ -54,33 +59,21 @@
+ Detail.PropsProvider = createPropsProvider<Detail.Props>("Detail");
+ 
+ declare namespace Detail.Layout {
+-  type Props = ComponentProps<"div"> & {
++  type Props = {
++    class?: string;
+     variant: "stacked-grid";
+     children: JSX.Element;
+   };
+ }
+ 
+ Detail.Layout = ({
+-  variant,
+   class: className,
++  variant,
+   children,
+-  ...props
+-}: D<Detail.Layout.Props>) => {
+-  return (
+-    <div
+-      class={c`
+-        ${styles[`detail-layout:${variant}`]}
+-        ${className}
+-      `}
+-      {...props}
+-    >
+-      <Detail.PropsProvider
+-        variant={({ "stacked-grid": "stacked" } as const)[variant]}
+-      >
+-        {children}
+-      </Detail.PropsProvider>
+-    </div>
+-  );
+-};
++}: D<Detail.Layout.Props>) => (
++  <div class={c(styles)`detail-layout layout:${variant}`.c`${className}`}>
++    <Detail.PropsProvider variant="stacked">{children}</Detail.PropsProvider>
++  </div>
++);
+ 
+ export default Detail;

@@ -1,0 +1,73 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/change-email/original.tsx	2026-05-15 23:59:23.991053000 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/change-email/reimpl.tsx	2026-05-16 00:00:31.169913000 -0700
+@@ -13,7 +13,7 @@
+ 
+ import { useOverlay } from "..";
+ 
+-export default function ChangeEmail() {
++function ChangeEmail() {
+   const overlay = useOverlay(ChangeEmail);
+ 
+   const [, setUser] = useUser();
+@@ -27,7 +27,7 @@
+         confirmEmail: zod.string({ required_error: t`Required` }),
+         password: zod.string({ required_error: t`Required` }),
+       })
+-      .refine((data) => data.email === data.confirmEmail, {
++      .refine((data) => data.confirmEmail === data.email, {
+         message: t`Emails do not match`,
+         path: ["confirmEmail"],
+       }),
+@@ -35,9 +35,11 @@
+ 
+   return (
+     <Form
+-      onSubmit={handleSubmit(async (_, { email, password }) => {
+-        await setUser.updateEmail({ email, password });
+-
++      onSubmit={handleSubmit(async (_e, data) => {
++        await setUser.updateEmail({
++          email: data.email,
++          password: data.password,
++        });
+         LoadableButton.afterSuccess(() => {
+           overlay.close();
+         });
+@@ -45,27 +47,28 @@
+     >
+       <ModalHeader title={t`Change Email`} />
+       <TextInput
+-        class="mb-1"
+         label={t`New Email`}
+         type="email"
+         autocomplete="email"
+         {...register("email")}
++        class="mb-1"
+       />
+       <TextInput
+-        class="mb-1"
+         label={t`Confirm Email`}
+         type="email"
+         autocomplete="email"
+         {...register("confirmEmail")}
++        class="mb-1"
+       />
+       <div class="text:heading-4++ mt-4 mb-2">
+         <Trans>Verify it's you</Trans>
+       </div>
+       <TextInput
+         label={t`Password`}
+-        class="mb-3"
++        type="password"
+         autocomplete="current-password"
+         {...register("password")}
++        class="mb-1"
+       />
+       <Form.Submit
+         as={Button}
+@@ -78,3 +81,5 @@
+     </Form>
+   );
+ }
++
++export default ChangeEmail;

@@ -1,0 +1,100 @@
+.button {
+  border: none;
+  font: inherit;
+  white-space: nowrap;
+  background: none;
+  cursor: pointer;
+  outline: none;
+  transition: 0.2s;
+
+  &:disabled {
+    opacity: 0.7;
+  }
+}
+
+.variant\:primary-hard,
+.variant\:primary-soft {
+  color: var(--strong-on-inverse);
+  background: var(--inverse);
+
+  &:disabled {
+    color: var(--on-primary);
+    background: var(--weak-on-dugout);
+  }
+
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      transform: scale(1.015);
+    }
+  }
+}
+
+.variant\:secondary {
+  color: var(--strong);
+  background: var(--container);
+  text-decoration: underline;
+
+  &.floating {
+    box-shadow: 1px 2px 4px 1px var(--outline);
+  }
+}
+
+.variant\:destructive {
+  color: var(--error);
+  background: var(--container);
+  text-decoration: underline;
+}
+
+.variant\:destructive-dugout {
+  color: var(--error);
+  background: var(--dugout);
+}
+
+.variant\:text {
+  color: var(--strong);
+  background: var(--container);
+}
+
+.variant\:text-primary {
+  color: var(--primary);
+  background: var(--container);
+}
+
+.variant\:outlined {
+  color: var(--strong);
+  box-shadow: inset 0 0 0 1px var(--strong);
+}
+
+.variant\:dugout {
+  color: var(--strong-on-dugout);
+  background: var(--dugout);
+}
+
+.size\:small {
+  display: inline-block;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 24px;
+}
+
+.size\:standard {
+  display: inline-block;
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 32px;
+}
+
+.size\:large {
+  width: 100%;
+  max-width: 400px;
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 32px;
+}
+
+.size\:full-width {
+  width: 100%;
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 32px;
+}

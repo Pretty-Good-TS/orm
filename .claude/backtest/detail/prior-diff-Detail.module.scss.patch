@@ -1,0 +1,57 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/detail/original-Detail.module.scss	2026-05-14 15:56:48.025829000 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/detail/reimpl-Detail.module.scss	2026-05-14 16:00:27.647205000 -0700
+@@ -1,27 +1,22 @@
+-@use "../global/typography/typography.scss";
+-
+ .detail {
+-  &.variant\: {
+-    &stacked {
+-      margin: 16px 0;
++  margin: 16px 0;
+ 
+-      > header {
+-        @each $property, $value in typography.$small {
+-          #{$property}: #{$value} !important;
+-        }
+-        margin-bottom: 4px;
+-        color: var(--moderate-weak);
+-      }
+-    }
++  &.variant\: {
+     &row {
+       display: flex;
+       align-items: center;
+-      margin: 16px 0;
+-      > header {
++
++      header {
+         flex: 1;
+         color: var(--moderate);
+       }
+     }
++    &stacked {
++      header {
++        margin-bottom: 4px;
++        color: var(--moderate-weak);
++      }
++    }
+   }
+ }
+ 
+@@ -31,12 +26,12 @@
+     flex-wrap: wrap;
+     gap: 16px;
+ 
+-    .detail {
+-      margin: 0;
+-    }
+-
+     > * {
+       flex: 1;
+     }
++
++    .detail {
++      margin: 0;
++    }
+   }
+ }

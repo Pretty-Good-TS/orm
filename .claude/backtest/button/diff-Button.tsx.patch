@@ -1,0 +1,70 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/button/original-Button.tsx	2026-05-14 14:25:01.598398000 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/button/reimpl-Button.tsx	2026-05-14 14:26:38.325354000 -0700
+@@ -1,31 +1,36 @@
+ import { ComponentProps, JSX } from "solid-js";
+ import c from "class-c";
+ 
++import UObject from "@repo/utils/UObject";
++
+ import styles from "./Button.module.scss";
+ 
+ declare namespace Button {
+-  interface Props extends ComponentProps<"button"> {
+-    class?: string;
+-    floating?: boolean;
+-    variant:
+-      | "primary-hard"
+-      | "primary-soft"
+-      | "secondary"
+-      | "destructive"
+-      | "text"
+-      | "text-primary"
+-      | "outlined"
+-      | "destructive-dugout"
+-      | "dugout";
+-    size: "small" | "large" | "standard" | "full-width";
+-    children: JSX.Element;
+-  }
++  type Props = UObject.Override<
++    ComponentProps<"button">,
++    {
++      class?: string;
++      variant:
++        | "primary-hard"
++        | "primary-soft"
++        | "secondary"
++        | "destructive"
++        | "destructive-dugout"
++        | "text"
++        | "text-primary"
++        | "outlined"
++        | "dugout";
++      size: "small" | "standard" | "large" | "full-width";
++      floating?: boolean;
++      children: JSX.Element;
++    }
++  >;
+ }
+ 
+ function Button({
+   variant,
+-  floating = false,
+   size,
++  floating = false,
+   class: className,
+   children,
+   ...props
+@@ -36,12 +41,9 @@
+       {...props}
+       class={c(styles)`
+         button
+-        ${{ floating }}
+         variant:${variant}
+         size:${size}
+-      `.c`
+-        ${size === "small" && "text:small"}
+-        text:+
++        ${{ floating }}
+         ${className}
+       `}
+     >

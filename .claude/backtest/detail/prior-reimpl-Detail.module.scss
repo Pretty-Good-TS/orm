@@ -1,0 +1,37 @@
+.detail {
+  margin: 16px 0;
+
+  &.variant\: {
+    &row {
+      display: flex;
+      align-items: center;
+
+      header {
+        flex: 1;
+        color: var(--moderate);
+      }
+    }
+    &stacked {
+      header {
+        margin-bottom: 4px;
+        color: var(--moderate-weak);
+      }
+    }
+  }
+}
+
+.detail-layout\: {
+  &stacked-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+
+    > * {
+      flex: 1;
+    }
+
+    .detail {
+      margin: 0;
+    }
+  }
+}

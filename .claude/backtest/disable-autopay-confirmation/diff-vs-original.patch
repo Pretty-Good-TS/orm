@@ -1,0 +1,41 @@
+--- /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/disable-autopay-confirmation/original.tsx	2026-05-14 15:22:11.007152000 -0700
++++ /Users/patrickw/Projects/Kikoff/js-monorepo/.claude/backtest/disable-autopay-confirmation/reimpl.tsx	2026-05-14 15:23:28.969723000 -0700
+@@ -8,13 +8,8 @@
+ 
+ import { useOverlay } from "..";
+ 
+-declare namespace DisableAutopayConfirmation {
+-  type Props = {};
+-}
+-
+-function DisableAutopayConfirmation({}: D<DisableAutopayConfirmation.Props>) {
++function DisableAutopayConfirmation(_props: D<{}>) {
+   const overlay = useOverlay(DisableAutopayConfirmation);
+-
+   const [creditLines, setCreditLines] = useCreditLines();
+ 
+   return (
+@@ -29,12 +24,10 @@
+           variant="destructive"
+           size="large"
+           onClick={async () => {
+-            await setCreditLines.updateAutopay(creditLines.activeCa()?.id!, {
++            await setCreditLines.updateAutopay(creditLines.activeCa()!.id, {
+               enabled: false,
+             });
+-            LoadableButton.afterSuccess(() => {
+-              overlay.close(true);
+-            });
++            LoadableButton.afterSuccess(() => { overlay.close(true); });
+           }}
+           text={{
+             pending: t`Disabling autopay...`,
+@@ -46,7 +39,7 @@
+         <Button
+           variant="secondary"
+           size="large"
+-          onClick={() => overlay.close()}
++          onClick={() => { overlay.close(); }}
+         >
+           <Trans>Keep autopay on</Trans>
+         </Button>
