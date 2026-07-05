@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import Matcher from "../../src/query/Matcher.js";
+
+const row = {
+  name: "Ada",
+  age: 36,
+  email: "ada@lovelace.dev",
+  deleted_at: null,
+  born_on: new Date("1815-12-10"),
+};
+
+describe("matcher defaults (Postgres-flavored)", () => {
+  const m = Matcher.create();
+
+  it("eq/neq use strict equality; comparisons with NULL are never true", () => {
+    expect(m.evaluate({ column: "age", op: "eq", value: 36 }, row)).toBe(true);
+    expect(m.evaluate({ column: "age", op: "eq", value: "36" }, row)).toBe(false);
+    expect(m.evaluate({ column: "age", op: "neq", value: 35 }, row)).toBe(true);
+    expect(m.evaluate({ column: "deleted_at", op: "eq", value: null }, row)).toBe(false);
+    expect(m.evaluate({ column: "deleted_at", op: "neq", value: 1 }, row)).toBe(false);
+  });
+
+  it("ordering operators, including Date instants", () => {
+    expect(m.evaluate({ column: "age", op: "gt", value: 35 }, row)).toBe(true);
+    expect(m.evaluate({ column: "age", op: "gte", value: 36 }, row)).toBe(true);
+    expect(m.evaluate({ column: "age", op: "lt", value: 36 }, row)).toBe(false);
+    expect(m.evaluate({ column: "age", op: "lte", value: 36 }, row)).toBe(true);
+    expect(
+      m.evaluate(
+        { column: "born_on", op: "lt", value: new Date("1900-01-01") },
+        row,
+      ),
+    ).toBe(true);
+    expect(
+      m.evaluate({ column: "deleted_at", op: "gt", value: 0 }, row),
+    ).toBe(false);
+  });
+
+  it("in, like (case-sensitive, % and _), isNull", () => {
+    expect(m.evaluate({ column: "age", op: "in", value: [1, 36] }, row)).toBe(true);
+    expect(m.evaluate({ column: "age", op: "in", value: [1, 2] }, row)).toBe(false);
+    expect(m.evaluate({ column: "email", op: "like", value: "%@lovelace.%" }, row)).toBe(true);
+    expect(m.evaluate({ column: "email", op: "like", value: "%@LOVELACE.%" }, row)).toBe(false);
+    expect(m.evaluate({ column: "name", op: "like", value: "A_a" }, row)).toBe(true);
+    expect(m.evaluate({ column: "name", op: "like", value: "A_" }, row)).toBe(false);
+    expect(m.evaluate({ column: "email", op: "like", value: "%.dev" }, row)).toBe(true);
+    expect(m.evaluate({ column: "deleted_at", op: "isNull", value: null }, row)).toBe(true);
+    expect(m.evaluate({ column: "name", op: "isNull", value: null }, row)).toBe(false);
+    // regex metacharacters in patterns are literal
+    expect(m.evaluate({ column: "email", op: "like", value: "ada@lovelace.dev" }, row)).toBe(true);
+    expect(m.evaluate({ column: "email", op: "like", value: "ada@lovelace?dev" }, row)).toBe(false);
+  });
+
+  it("or / and / not composition", () => {
+    expect(
+      m.evaluate(
+        {
+          or: [
+            { column: "age", op: "eq", value: 1 },
+            { not: { column: "name", op: "eq", value: "Bob" } },
+          ],
+        },
+        row,
+      ),
+    ).toBe(true);
+    expect(
+      m.evaluate(
+        {
+          and: [
+            { column: "age", op: "gt", value: 30 },
+            { column: "age", op: "lt", value: 35 },
+          ],
+        },
+        row,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("matcher resolution layers", () => {
+  it("adapter semantics override defaults; app config overrides adapters", () => {
+    const insensitiveLike: Matcher.Extension = {
+      ops: {
+        like: (a, b) =>
+          typeof a === "string" &&
+          typeof b === "string" &&
+          a.toLowerCase() === b.toLowerCase(),
+      },
+    };
+    const adapterLayer = Matcher.create(insensitiveLike);
+    expect(
+      adapterLayer.evaluate(
+        { column: "email", op: "like", value: "ADA@LOVELACE.DEV" },
+        row,
+      ),
+    ).toBe(true);
+
+    const appWins = Matcher.create(insensitiveLike, {
+      ops: { like: () => false },
+    });
+    expect(
+      appWins.evaluate(
+        { column: "email", op: "like", value: "ADA@LOVELACE.DEV" },
+        row,
+      ),
+    ).toBe(false);
+  });
+
+  it("custom operators can be registered", () => {
+    const m = Matcher.create({
+      ops: {
+        regex: (a, b) =>
+          typeof a === "string" && new RegExp(String(b)).test(a),
+      },
+    });
+    expect(
+      m.evaluate({ column: "email", op: "regex" as any, value: "^ada@" }, row),
+    ).toBe(true);
+  });
+
+  it("an unregistered operator throws a descriptive error naming the hook", () => {
+    const m = Matcher.create();
+    expect(() =>
+      m.evaluate({ column: "email", op: "regex" as any, value: ".*" }, row),
+    ).toThrow(
+      /No in-memory evaluator registered for operator "regex".*Orm\.configure\(\{ matcher: \{ ops: \{ regex: \.\.\. \} \} \}\)/s,
+    );
+  });
+
+  it("an unknown condition kind throws a descriptive error", () => {
+    const m = Matcher.create();
+    expect(() => m.evaluate({ raw: "id = 1" } as any, row)).toThrow(
+      /condition kind.*\["raw"\]/s,
+    );
+  });
+});

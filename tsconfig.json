@@ -14,5 +14,9 @@
     "skipLibCheck": true,
     "strict": true,
     "target": "ESNext"
-  }
+  },
+  // src/utils is a vendored playground library with unmet dependencies; it is
+  // not part of the ORM's compile surface.
+  "include": ["src", "tests", "vitest.config.ts"],
+  "exclude": ["src/utils"]
 }

@@ -28,11 +28,12 @@ on the server and in the browser.
 |---|---|
 | Model definition (columns, scopes, statics, methods) | ✅ working |
 | Associations with type-encoded inverses, rename-safe | ✅ working ([design record](docs/inverse-associations.md)) |
-| Query IR + adapter interface | 🚧 planned ([plan](docs/implementation-plan.md)) |
-| Kysely adapter | 🚧 planned |
-| Typed preloads (`includes` / `Preloaded`) | 🚧 planned (types prototyped) |
-| Query narrowing from `where` | 🚧 planned |
-| Scope registry + tagging | 🚧 planned |
+| Query IR + adapter interface | ✅ working ([plan](docs/implementation-plan.md)) |
+| Kysely adapter (PGlite-tested) | ✅ working |
+| Typed preloads (`includes` / `Preloaded`), scoped preloads | ✅ working |
+| Query narrowing from `where` | ✅ working |
+| Scope registry + tagging | ✅ working |
+| Association code splitting (babel transform) | ✅ working |
 | HTTP / live / wrapper adapters | 🔭 later |
 
 ## Defining models
@@ -151,7 +152,9 @@ preloaded: a scoped preload marks *that scope's subset* as loaded, never the
 bare association:
 
 ```ts
-// One spec constant, shared by the query and the serializer demand:
+// One spec constant, shared by the query and the serializer demand. The
+// `satisfies` is what links the literal's keys to the association
+// declarations for rename — always write it on shared spec constants.
 const withBookings = {
   customerProfiles: {
     bookings: Model.scoped(
@@ -159,7 +162,7 @@ const withBookings = {
       { bookable: {} },
     ),
   },
-};
+} satisfies Model.Includes<User>;
 
 const user = await User.includes(withBookings).first();
 
@@ -183,8 +186,9 @@ scopes are first-class (and renaming a scope updates every preload spec that
 references it).
 
 The other direction *does* work: a record loaded with a broader set (the full
-set, or a broader scope chain) satisfies a narrower demand — the remaining
-scope conditions are evaluated in memory against the loaded rows. The
+set, a wider `or`, or a subset of the demanded AND-chain) satisfies a narrower
+demand, provided the demanded branch's nested includes were loaded too — the
+remaining scope conditions are evaluated in memory against the loaded rows. The
 in-memory matcher is configurable — adapters ship their database's comparison
 semantics, and apps can register evaluators for custom condition kinds. If a
 scope uses something with no registered evaluator, serving it from a preload
@@ -219,7 +223,12 @@ that last case work: code that demands less accepts records that loaded more,
 and preload-agnostic code can still `await record.assoc` uniformly.
 
 Include-tree keys are the association identifiers themselves — renaming an
-association updates every `includes({...})` call and `Preloaded<...>` literal.
+association updates every `includes({...})` call and every shared spec
+constant (that's the `satisfies Model.Includes<...>` idiom above). Demands can
+also be hand-written as type literals (with the `Model.Scoped`/`Model.Or` type
+twins); those typecheck the same but sit outside the rename group — after a
+rename they fail loudly at the demand site rather than updating in place, one
+more reason the shared-spec idiom is the recommended one.
 
 ## Scopes are values, not method sugar
 
@@ -291,4 +300,11 @@ Records remember the adapter they were loaded through, so lazy loads and
   [docs/inverse-associations.md](docs/inverse-associations.md) before touching
   `src/model/`**, and run the rename regression checks, not just `tsc`.
 - Core modules must never import a model (runtime import-cycle TDZ).
-- Roadmap and phase details: [docs/implementation-plan.md](docs/implementation-plan.md).
+- `pnpm test` runs everything: runtime unit tests against a recording fake
+  adapter, matcher tests, type fixtures (positive and negative, via vitest's
+  typecheck mode), the rename-regression lab (real language-service
+  `findRenameLocations` over fixtures — the guardrail tsc can't provide),
+  kysely + PGlite integration (in-process Postgres), and babel-transform
+  fixtures. `pnpm typecheck` and `pnpm build` cover the rest.
+- Plan, phase details, and as-built implementation notes:
+  [docs/implementation-plan.md](docs/implementation-plan.md).

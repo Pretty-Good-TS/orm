@@ -4,12 +4,22 @@
   "type": "module",
   "exports": {
     ".": {
-      "import": "./dist/index.mjs",
-      "types": "./dist/index.d.mts"
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./adapters/kysely": {
+      "types": "./dist/adapters/kysely.d.mts",
+      "import": "./dist/adapters/kysely.mjs"
+    },
+    "./babel": {
+      "types": "./dist/babel.d.mts",
+      "import": "./dist/babel.mjs"
     }
   },
   "scripts": {
     "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "build": "tsdown",
     "prepublishOnly": "pnpm build"
   },
@@ -17,8 +27,25 @@
     "@effect/schema": "^0.75.5",
     "effect": "4.0.0-beta.59"
   },
+  "peerDependencies": {
+    "@babel/core": ">=7.0.0",
+    "kysely": ">=0.27.0"
+  },
+  "peerDependenciesMeta": {
+    "@babel/core": {
+      "optional": true
+    },
+    "kysely": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@babel/core": "^8.0.1",
+    "@electric-sql/pglite": "^0.5.4",
+    "@types/node": "^26.1.0",
+    "kysely": "^0.29.2",
     "tsdown": "^0.20.1",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
   }
 }

@@ -1,0 +1,109 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import Model from "../../src/Model.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { PaymentMethod, User, seed } from "../helpers/models.js";
+
+describe("smoke", () => {
+  let adapter: FakeAdapter;
+  beforeEach(() => {
+    adapter = new FakeAdapter(seed());
+  });
+
+  it("queries, decodes, and routes through the explicit adapter", async () => {
+    const user = await User.on(adapter).where({ email: "a@x.com" }).first();
+    expect(user).toBeDefined();
+    expect(user!.id).toBe(1);
+    expect(user!.role).toBe("admin");
+    const select = adapter.lastSelect();
+    expect(select.table).toBe("users");
+    expect(select.conditions).toEqual([
+      { column: "email", op: "eq", value: "a@x.com" },
+    ]);
+    expect(select.limit).toBe(1);
+  });
+
+  it("lazy-loads associations through the record's adapter", async () => {
+    const user = await User.on(adapter).find(1);
+    const methods = await user!.paymentMethods;
+    expect(methods.map((m) => m.id).sort()).toEqual([1, 2, 3]);
+    const profile = await user!.profile;
+    expect(profile?.bio).toBe("hi");
+    const owner = await methods[0]!.user;
+    expect(owner.email).toBe("a@x.com");
+  });
+
+  it("preloads a nested tree in one select and serves it synchronously", async () => {
+    adapter.calls = [];
+    const user = await User.on(adapter)
+      .includes({ paymentMethods: { charges: {} } })
+      .find(1);
+    expect(adapter.selects()).toHaveLength(1);
+    const methods = user!.paymentMethods;
+    expect(methods).toHaveLength(3);
+    const card = methods.find((m) => m.id === 1)!;
+    expect(card.charges.map((c) => c.amount)).toEqual([100, 50]);
+    // no further selects were issued by any of that
+    expect(adapter.selects()).toHaveLength(1);
+    // and the loaded handle still awaits
+    const awaited = await user!.paymentMethods;
+    expect(awaited.map((m) => m.id).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("serves scoped preloads by subset-match and keeps the bare set lazy", async () => {
+    adapter.calls = [];
+    const spec = {
+      paymentMethods: Model.scoped(
+        Model.or(PaymentMethod.scopes.cards, PaymentMethod.scopes.byKind("bank")),
+        { charges: {} },
+      ),
+    };
+    const user = await User.on(adapter).includes(spec).find(1);
+    expect(adapter.selects()).toHaveLength(1);
+    // union was fetched: cards(1,2) + bank(3)
+    const cards = user!.paymentMethods.cards();
+    expect(cards.map((m) => m.id).sort()).toEqual([1, 2]);
+    const banks = user!.paymentMethods.byKind("bank");
+    expect(banks.map((m) => m.id)).toEqual([3]);
+    // children came along
+    expect(cards.find((m) => m.id === 1)!.charges).toHaveLength(2);
+    // identity stability
+    expect(user!.paymentMethods.cards()).toBe(user!.paymentMethods.cards());
+    // served from memory — still one select
+    expect(adapter.selects()).toHaveLength(1);
+    // bare member stays lazy: awaiting queries the full set
+    const full = await user!.paymentMethods;
+    expect(full.map((m) => m.id).sort()).toEqual([1, 2, 3]);
+    expect(adapter.selects()).toHaveLength(2);
+  });
+
+  it("scope chains on unloaded associations re-query with scope conditions", async () => {
+    const user = await User.on(adapter).find(1);
+    adapter.calls = [];
+    const okCards = await user!.paymentMethods.cards().ok();
+    expect(okCards.map((m) => m.id)).toEqual([1]);
+    const select = adapter.lastSelect();
+    expect(select.conditions).toEqual([
+      { column: "user_id", op: "eq", value: 1 },
+      { column: "kind", op: "eq", value: "card" },
+      { column: "status", op: "eq", value: "ok" },
+    ]);
+  });
+
+  it("supports the default adapter, counts, updates, deletes", async () => {
+    const { Orm } = await import("../../src/index.js");
+    Orm.configure({ adapter });
+    try {
+      expect(await PaymentMethod.count()).toBe(4);
+      expect(await PaymentMethod.cards().count()).toBe(2);
+      expect(await PaymentMethod.where({ status: "expired" }).exists()).toBe(true);
+      expect(
+        await PaymentMethod.where({ kind: "bank" }).updateAll({ status: "ok" }),
+      ).toBe(2);
+      expect(await PaymentMethod.where({ status: "expired" }).count()).toBe(1);
+      expect(await PaymentMethod.where({ status: "expired" }).deleteAll()).toBe(1);
+      expect(await PaymentMethod.count()).toBe(3);
+    } finally {
+      Orm.configure({ adapter: undefined });
+    }
+  });
+});

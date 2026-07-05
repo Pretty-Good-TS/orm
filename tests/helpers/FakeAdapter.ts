@@ -1,0 +1,127 @@
+import type Adapter from "../../src/query/Adapter.js";
+import Matcher from "../../src/query/Matcher.js";
+import type Query from "../../src/query/Query.js";
+
+type Row = { [column: string]: unknown };
+
+/**
+ * A recording in-memory adapter: every call is logged (IR assertions), and
+ * queries run against plain seeded tables — conditions through the default
+ * Matcher, includes as batched lookups returning nested rows.
+ */
+export class FakeAdapter implements Adapter {
+  calls: { method: string; query: any }[] = [];
+  tables: { [table: string]: Row[] };
+  matcher?: Matcher.Extension;
+
+  constructor(
+    tables: { [table: string]: Row[] } = {},
+    options?: { matcher?: Matcher.Extension },
+  ) {
+    this.tables = tables;
+    if (options?.matcher) this.matcher = options.matcher;
+  }
+
+  private evaluator() {
+    return Matcher.create(this.matcher);
+  }
+
+  private rowsFor(query: Query.Select): Row[] {
+    const matcher = this.evaluator();
+    let rows = (this.tables[query.table] ?? []).filter((row) =>
+      matcher.evaluateAll(query.conditions, row),
+    );
+    for (const { column, direction } of [...query.order].reverse())
+      rows = [...rows].sort((a, b) => {
+        const l = a[column] as any;
+        const r = b[column] as any;
+        const cmp = l < r ? -1 : l > r ? 1 : 0;
+        return direction === "asc" ? cmp : -cmp;
+      });
+    if (query.offset !== undefined) rows = rows.slice(query.offset);
+    if (query.limit !== undefined) rows = rows.slice(0, query.limit);
+    return rows;
+  }
+
+  private attach(rows: Row[], nodes: readonly Query.IncludeNode[]): Row[] {
+    if (nodes.length === 0) return rows;
+    const matcher = this.evaluator();
+    return rows.map((row) => {
+      const out: Row = { ...row };
+      for (const node of nodes) {
+        const candidates = (this.tables[node.table] ?? []).filter((child) =>
+          matcher.evaluateAll(node.conditions, child),
+        );
+        if (node.kind === "belongsTo") {
+          const match =
+            candidates.find((child) => child["id"] === row[node.foreignKey]) ??
+            null;
+          out[node.key] = match ? this.attach([match], node.children)[0]! : null;
+        } else {
+          const matches = candidates.filter(
+            (child) => child[node.foreignKey] === row["id"],
+          );
+          out[node.key] =
+            node.kind === "hasMany"
+              ? this.attach(matches, node.children)
+              : matches[0]
+                ? this.attach([matches[0]], node.children)[0]!
+                : null;
+        }
+      }
+      return out;
+    });
+  }
+
+  async select(query: Query.Select) {
+    this.calls.push({ method: "select", query });
+    return this.attach(this.rowsFor(query), query.includes);
+  }
+
+  async count(query: Query.Select) {
+    this.calls.push({ method: "count", query });
+    return this.rowsFor({ ...query, limit: undefined, offset: undefined })
+      .length;
+  }
+
+  async update(query: Query.Update) {
+    this.calls.push({ method: "update", query });
+    const matcher = this.evaluator();
+    let affected = 0;
+    for (const row of this.tables[query.table] ?? [])
+      if (matcher.evaluateAll(query.conditions, row)) {
+        Object.assign(row, query.changes);
+        affected += 1;
+      }
+    return affected;
+  }
+
+  async delete(query: Query.Delete) {
+    this.calls.push({ method: "delete", query });
+    const matcher = this.evaluator();
+    const rows = this.tables[query.table] ?? [];
+    const keep = rows.filter(
+      (row) => !matcher.evaluateAll(query.conditions, row),
+    );
+    const affected = rows.length - keep.length;
+    this.tables[query.table] = keep;
+    return affected;
+  }
+
+  async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
+    this.calls.push({ method: "transaction", query: null });
+    return fn(this);
+  }
+
+  selects() {
+    return this.calls
+      .filter((call) => call.method === "select")
+      .map((call) => call.query as Query.Select);
+  }
+
+  lastSelect(): Query.Select {
+    const selects = this.selects();
+    if (selects.length === 0) throw new Error("no select was issued");
+    return selects[selects.length - 1]!;
+  }
+}

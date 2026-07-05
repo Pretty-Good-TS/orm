@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Orm from "../../src/Orm.js";
+import type Adapter from "../../src/query/Adapter.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { User, seed } from "../helpers/models.js";
+
+describe("execution routing", () => {
+  let defaultAdapter: FakeAdapter;
+  let explicit: FakeAdapter;
+
+  beforeEach(() => {
+    defaultAdapter = new FakeAdapter(seed());
+    explicit = new FakeAdapter(seed());
+  });
+
+  afterEach(() => {
+    Orm.configure({ adapter: undefined });
+    (User as any).adapter = undefined;
+  });
+
+  it("throws a descriptive error when nothing is configured", async () => {
+    await expect(User.first()).rejects.toThrow(/Orm\.configure\(\{ adapter \}\)/);
+  });
+
+  it("resolves explicit .on over the per-model override over the default", async () => {
+    const override = new FakeAdapter(seed());
+    Orm.configure({ adapter: defaultAdapter });
+
+    await User.first();
+    expect(defaultAdapter.selects()).toHaveLength(1);
+
+    (User as any).adapter = override;
+    await User.first();
+    expect(override.selects()).toHaveLength(1);
+    expect(defaultAdapter.selects()).toHaveLength(1);
+
+    await User.on(explicit).first();
+    expect(explicit.selects()).toHaveLength(1);
+    expect(override.selects()).toHaveLength(1);
+  });
+
+  it("records capture their executor: lazy loads stay on the loading adapter", async () => {
+    Orm.configure({ adapter: defaultAdapter });
+    const user = await User.on(explicit).find(1);
+    await user!.paymentMethods;
+    expect(explicit.selects()).toHaveLength(2);
+    expect(defaultAdapter.selects()).toHaveLength(0);
+  });
+
+  it("Orm.transaction routes and refuses lazy loads after completion", async () => {
+    Orm.configure({ adapter: defaultAdapter });
+    const leaked = await Orm.transaction(async (tx) => {
+      const user = await User.on(tx).find(1);
+      // inside the transaction lazy loads work and go to the tx
+      const methods = await user!.paymentMethods;
+      expect(methods.length).toBeGreaterThan(0);
+      return user!;
+    });
+    // the tx has completed — a lazy load through it must throw, descriptively
+    await expect(async () => {
+      await leaked.profile;
+    }).rejects.toThrow(/transaction has completed/);
+    // the refused load never reached the underlying adapter (the fake's
+    // transaction hands back itself, so in-tx selects appear on its log)
+    expect(defaultAdapter.selects()).toHaveLength(2);
+  });
+
+  it("Orm.transaction demands the capability", async () => {
+    const incapable: Adapter = {
+      select: async () => [],
+      count: async () => 0,
+      update: async () => 0,
+      delete: async () => 0,
+    };
+    Orm.configure({ adapter: incapable });
+    await expect(Orm.transaction(async () => {})).rejects.toThrow(
+      /does not support transactions/,
+    );
+  });
+});

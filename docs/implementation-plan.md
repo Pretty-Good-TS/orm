@@ -1,6 +1,7 @@
 # Implementation plan
 
-Status: ready to implement — 2026-07-04. Companion to
+Status: **implemented — 2026-07-04** (all phases; see "As built" at the end
+for the deviations discovered during implementation). Companion to
 `docs/inverse-associations.md`, which records the type-level constraints this
 plan must not violate.
 
@@ -677,11 +678,13 @@ still work; scope calls still chain).
   thunks rewritten to literal dynamic imports, the static import removed,
   non-association imports and other thunks untouched.
 
-## Open decisions (flagged, not blocking Phase 0)
+## Open decisions
 
-- **Row shape returned by adapters for includes** (nested vs flat+sidecar) —
-  decide in Phase 2 against real kysely/PGlite output; interface is otherwise
-  stable.
+- ~~Row shape returned by adapters for includes~~ — **decided: nested.**
+  Rows come back with loaded associations under the IncludeNode's `key` (an
+  array for hasMany, a row or null for singulars). Validated against real
+  kysely/PGlite output in Phase 2; the batched-load implementation nests
+  naturally and materialization consumes it recursively.
 
 ## Phase order and why
 
@@ -691,3 +694,63 @@ shapes but validated against one. 3 (typed preloads) after 1–2 because
 `includes()` needs a real execution path to be honest, and its type work is
 independent of adapter internals. 4 (scopes) is independent after 0 — can run
 parallel to 2/3. 5 is finishing work.
+
+## As built — deviations and additions discovered during implementation
+
+Everything above landed as specified. Where reality pushed back:
+
+- **Record-level loadedness is decided by a `serves` phantom, not the
+  scope-call surface.** Relating two record types compares the handles'
+  generic scope-call signatures with their args left *abstract*, so the
+  `Served` conditional inside their return types can never settle — loadedness
+  was invisible to demand checking. Each handle carries an optional
+  contravariant phantom `(demand: D) => void` with `D = unknown` for a
+  full-set load (serves every demand), `never` for unloaded (serves none),
+  and for a scoped load the branch's **serving space**: its DNF encoded as a
+  union of branch objects keyed by scope name. Plain assignability then
+  computes the full subset-match rule — union membership is "every demanded
+  or-branch finds a loaded or-branch", object width subtyping is "the loaded
+  and-set ⊆ the demanded set" — so record-level `Preloaded` demands accept
+  exactly what the runtime can serve (an `or(a, b)` load satisfies a
+  `scoped(a)` demand; a deeper `and` demand is served by a contained branch).
+  Args compare invariantly (`(x: A) => A`; non-literal args encode as `never`
+  — that branch serves no record-level demand, matching the access-site
+  rule), and a duplicated scope name in one and-set intersects to an
+  unsatisfiable entry. Branch **children** ride in a second, covariant
+  phantom (`RecordType<T, Children>`) — the contravariant parameter points
+  the wrong way for them — so a demand's nested tree must actually be loaded:
+  a full-set load without the demanded branch's children is rejected.
+  Mismatches on either phantom fail fast — see the next point.
+- **The typed scope-call chain depth is capped (at 4).** Chains accumulate a
+  growing tuple, making the handle type space infinitely deep. A comparison
+  that trips TypeScript's recursion limiter is *assumed true and cached*,
+  which silently broke the subset-vs-full-set rule for later, unrelated
+  checks (found via an order-dependent type-fixture failure). Finite types
+  make every comparison decidable; the runtime supports longer chains.
+- **hasOne surfaces are `| undefined` in every loadedness state.** A
+  loaded-and-absent hasOne is `undefined`, and over-preloaded records must
+  stay assignable to laxer demands, so the lazy handle types admit undefined
+  too (a lazy handle is never actually undefined at runtime — conservative).
+  belongsTo bare handles are never undefined.
+- **Shared spec constants need `satisfies Model.Includes<M>`** — that is what
+  links a free-floating literal's keys to the association declarations for
+  rename (verified by the rename lab). Hand-written type-literal demands
+  (`Model.Scoped`/`Model.Or`/`Model.And` type twins) typecheck identically
+  but are not part of the rename group in TS 6; a stale demand key violates
+  the `Includes` constraint, so the failure is loud, never silent.
+- **`Model.Scoped<E, C>` is the hand-written twin of `Model.scoped(e, c)`** —
+  a function value cannot also be a computed type key, so the planned
+  `{ [Model.scoped]: Expr }` spelling became a named alias.
+- **Includes-merge upgrade rule**: merging a plain (full-set) include over a
+  scoped one for the same key keeps the full set and folds the scoped entry's
+  children in (a full set serves every subset); scoped-over-scoped stays a
+  type error and a descriptive runtime error.
+- **Core no longer imports `src/utils/`** — the ORM defines its own `Class`
+  type (`src/model/Class.ts`); `src/utils` is a vendored playground library
+  excluded from the compile surface (tsconfig `include`/`exclude`).
+- **kysely-pglite was dropped** (incompatible with kysely 0.29); the test rig
+  uses a ~50-line local PGlite dialect (`tests/helpers/PGliteDialect.ts`) —
+  kysely ships every Postgres piece except the driver.
+- **`Orm` lives at `src/Orm.ts`** (configure / default adapter / guarded
+  `transaction`), exported alongside `Model` from the package root. `kysely`
+  and `@babel/core` are optional peer dependencies.
