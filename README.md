@@ -35,8 +35,9 @@ on the server and in the browser.
 | Scope registry + tagging | ✅ working |
 | Association code splitting (babel transform) | ✅ working |
 | Polymorphic associations (`belongsTo([...])` + `as`) | ✅ working |
+| Many-to-many / `through` associations (`{ through, source }`) | ✅ working |
 | HTTP / live / wrapper adapters | 🔭 later |
-| Writes, m-n/through, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
+| Writes, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
 
 ## Defining models
 
@@ -208,6 +209,72 @@ the in-memory matcher applies the same definition, so preload serving and
 SQL always agree. Two columns remain the default because they're what plain
 SQL handles best: native id types, indexable type-only filters, ordinary
 composite indexes.
+
+### Many-to-many: `through` associations
+
+A collection two hops away — owner → join table → target — is declared by
+naming the **join model** (m2m, and the general `has_many :through`):
+
+```ts
+class User extends Model.define(...).base() {
+  memberships = Model.hasMany(Membership);
+  organizations = Model.hasMany(Organization, { through: Membership });
+  primaryOrganization = Model.hasOne(Organization, { through: Membership });
+}
+
+class Membership extends Model.define("Membership", "memberships", {
+  id: Model.Number,
+  userId: Model.Number,
+  organizationId: Model.Number,
+  role: Model.Literal("owner", "member"),
+}).base() {
+  user = Model.belongsTo(User, { inverse: (u) => u.memberships });
+  organization = Model.belongsTo(Organization, { inverse: (o) => o.memberships });
+}
+```
+
+The join model is a **real model class** — there is no model-less
+`has_and_belongs_to_many` form (every IR node names a model so remote
+adapters can decode; a three-line join model is the price, and it's where
+the join table's own columns like `role` live when you need them).
+
+Both hops resolve from the join model's belongsTo declarations: the owner
+hop finds the unique belongsTo targeting the owner (else the
+`<owner>_id` convention), the target hop finds the unique belongsTo
+targeting the target. When either is ambiguous — a self-referential join
+table like `friendships` with two belongsTo to the same class — the
+declaration must say which, with `source` (a property selector, so it
+renames and autocompletes) and/or `foreignKey`:
+
+```ts
+class Person extends Model.define(...).base() {
+  friends = Model.hasMany(Person, {
+    through: Friendship,
+    source: (f) => f.friend,     // which belongsTo reaches the target
+    foreignKey: "person_id",     // which join column names the owner
+  });
+}
+```
+
+Through handles carry the target's full surface — scope calls
+(`user.organizations.pro()`), scoped preloads, nested children, subset
+serving — because the machinery is the target's, not the hop's. Preloads
+compile to **ordinary nested include nodes** (a hasMany over the join table
+with one belongsTo child), so every adapter batches them with what it
+already has; nothing new enters the IR. Two deliberate differences from
+ActiveRecord:
+
+- **Distinct by target id.** Lazy loads fetch `id IN (source fks)`, which
+  returns each target once, and preload extraction dedupes to agree —
+  duplicate join rows never duplicate targets (AR returns duplicates unless
+  you say `distinct`).
+- **No native `.query` anchor.** Two-hop routing is not a single-table row
+  filter, so there is nothing an anchor could pre-apply; the property
+  doesn't exist on through handles (and throws structurally for dynamic
+  access). Anchor on the join model instead.
+
+`hasOne { through }` is the singular form: the first target reached through
+the join rows, `| undefined` like any hasOne.
 
 ## Querying
 

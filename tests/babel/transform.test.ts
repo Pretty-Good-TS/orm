@@ -184,6 +184,37 @@ describe("association code-splitting transform", () => {
     expect(mixed).toContain("Local]");
   });
 
+  it("rewrites a through join model alongside the target", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import Organization from "./Organization.js";
+      import Membership from "./Membership.js";
+      class User extends Model.define("User", "users", {}).base() {
+        organizations = Model.hasMany(Organization, { through: Membership, source: (m) => m.organization });
+      }
+    `);
+    expect(out).toContain(
+      'Model.hasMany(() => import("./Organization.js").then(m => m.default), {',
+    );
+    expect(out).toContain(
+      'through: () => import("./Membership.js").then(m => m.default)',
+    );
+    expect(out).toContain("source: m => m.organization");
+    expect(out).not.toContain('import Organization from "./Organization.js"');
+    expect(out).not.toContain('import Membership from "./Membership.js"');
+    // local join models (no import) stay as-is; other option keys untouched
+    const local = await transform(`
+      import Model from "@repo/orm";
+      import Organization from "./Organization.js";
+      class User extends Model.define("User", "users", {}).base() {
+        organizations = Model.hasMany(Organization, { through: Membership, foreignKey: "user_id" });
+      }
+      class Membership {}
+    `);
+    expect(local).toContain("through: Membership");
+    expect(local).toContain('foreignKey: "user_id"');
+  });
+
   it("leaves hand-written thunks alone — they are not a supported form", async () => {
     const out = await transform(`
       import Model from "@repo/orm";

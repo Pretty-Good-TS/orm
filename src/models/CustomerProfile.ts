@@ -1,4 +1,5 @@
 import Model from "../Model.js";
+import Bookable from "./Bookable.js";
 import Booking from "./Booking.js";
 import Organization from "./Organization.js";
 import User from "./User.js";
@@ -17,6 +18,8 @@ export default class CustomerProfile extends Model.define(
     inverse: (o) => o.customerProfiles,
   });
   bookings = Model.hasMany(Booking);
+  // many-to-many: bookables reached through the bookings join model
+  bookables = Model.hasMany(Bookable, { through: Booking });
 
   static test() {
     return this;

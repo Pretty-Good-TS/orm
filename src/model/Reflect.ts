@@ -257,6 +257,100 @@ namespace Reflect_ {
     return `${snakeCase(of(ownerCls).name)}_id`;
   };
 
+  // -------------------------- through routing ----------------------------
+
+  /** The join model's belongsTo members bucketed by whether they provably
+   * point at `cls`: `resolved` do; `unverified` might (their code-split
+   * target hasn't settled). */
+  const belongsToTargeting = (joinCls: any, cls: any) => {
+    const resolved: [string, Association.Any][] = [];
+    const unverified: [string, Association.Any][] = [];
+    for (const [key, association] of of(joinCls).associations) {
+      if (association.kind !== "belongsTo") continue;
+      const pointsAt = Association.syncTarget(association);
+      if (pointsAt === cls) resolved.push([key, association]);
+      else if (pointsAt === undefined) unverified.push([key, association]);
+    }
+    return { resolved, unverified };
+  };
+
+  /** Owner → join hop of a through association: the FK column on the JOIN
+   * table pointing at the owner. The explicit option, else the unique
+   * belongsTo on the join model that provably targets the owner, else the
+   * owner-name convention. TWO provable candidates (a self-referential join
+   * table like friendships) are a hard error — silently picking one would
+   * route half the rows. */
+  export const throughForeignKey = (
+    ownerCls: any,
+    key: string,
+    association: Association.Through,
+    joinCls: any,
+  ): string => {
+    if (association.foreignKey) return association.foreignKey;
+    const { resolved, unverified } = belongsToTargeting(joinCls, ownerCls);
+    if (resolved.length > 1)
+      throw new Error(
+        `"${key}" on ${of(ownerCls).name}: ${of(joinCls).name} has ` +
+          `${resolved.map(([k]) => `"${k}"`).join(" and ")} both pointing at ` +
+          `${of(ownerCls).name} — pass { foreignKey } to say which column ` +
+          `names the owner.`,
+      );
+    if (resolved.length === 1)
+      return belongsToForeignKey(resolved[0]![0], resolved[0]![1]);
+    if (unverified.length === 1)
+      return belongsToForeignKey(unverified[0]![0], unverified[0]![1]);
+    return `${snakeCase(of(ownerCls).name)}_id`;
+  };
+
+  /** Join → target hop of a through association: the nesting key its rows
+   * ride under in preload trees, and the FK column on the join table. With
+   * a `source` selector, that member (a plain belongsTo whose target must be
+   * the association's target); else the unique belongsTo targeting the
+   * target class (two candidates make `source` mandatory); else the
+   * target-name convention. */
+  export const throughSource = (
+    ownerCls: any,
+    key: string,
+    association: Association.Through,
+    joinCls: any,
+    targetCls: any,
+  ): { key: string; foreignKey: string } => {
+    if (association.source !== undefined) {
+      const member = of(joinCls).associations.get(association.source);
+      if (member?.kind !== "belongsTo")
+        throw new Error(
+          `"${key}" on ${of(ownerCls).name}: source names ` +
+            `"${association.source}", which is not a plain belongsTo on ` +
+            `${of(joinCls).name}.`,
+        );
+      const pointsAt = Association.syncTarget(member);
+      if (pointsAt !== undefined && pointsAt !== targetCls)
+        throw new Error(
+          `"${key}" on ${of(ownerCls).name}: source "${association.source}" ` +
+            `targets ${of(pointsAt).name}, not ${of(targetCls).name}.`,
+        );
+      return {
+        key: association.source,
+        foreignKey: belongsToForeignKey(association.source, member),
+      };
+    }
+    const { resolved, unverified } = belongsToTargeting(joinCls, targetCls);
+    if (resolved.length > 1)
+      throw new Error(
+        `"${key}" on ${of(ownerCls).name}: ${of(joinCls).name} has ` +
+          `${resolved.map(([k]) => `"${k}"`).join(" and ")} both pointing at ` +
+          `${of(targetCls).name} — pass { source } to say which one this ` +
+          `association reaches through.`,
+      );
+    const match = resolved[0] ?? (unverified.length === 1 ? unverified[0] : undefined);
+    if (match)
+      return { key: match[0], foreignKey: belongsToForeignKey(match[0], match[1]) };
+    return {
+      key: snakeCase(of(targetCls).name),
+      foreignKey: `${snakeCase(of(targetCls).name)}_id`,
+    };
+  };
+
   // ------------------------- scope enumeration ---------------------------
 
   export type ScopeInfo = {

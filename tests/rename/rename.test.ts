@@ -12,7 +12,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => join(here, "fixtures", name);
-const FILES = ["Author.ts", "Book.ts", "usage.ts"].map(fixture);
+const FILES = ["Author.ts", "Book.ts", "Tag.ts", "Tagging.ts", "usage.ts"].map(
+  fixture,
+);
 
 let service: ts.LanguageService;
 
@@ -183,6 +185,28 @@ describe("rename propagation", () => {
       'alias("a").cols.fullName',
       "fullName",
     );
+  });
+
+  it("through declaration ↔ include literals; source member ↔ source selector", () => {
+    // the through member's name reaches include-spec literals like any branch
+    const tags = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "tags = Model.hasMany", "tags"),
+    );
+    expectSite(tags, fixture("usage.ts"), "{ tags: {} }", "tags");
+    // the source selector is a property access on the join model's member —
+    // renaming the belongsTo reaches it (a string `source: "tag"` never would)
+    const tag = renameTargets(
+      fixture("Tagging.ts"),
+      positionOf(fixture("Tagging.ts"), "tag = Model.belongsTo(Tag,", "tag"),
+    );
+    expectSite(tag, fixture("Book.ts"), "source: (t) => t.tag", "tag");
+    // and back from the selector to the declaration
+    const back = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "source: (t) => t.tag", "tag"),
+    );
+    expectSite(back, fixture("Tagging.ts"), "tag = Model.belongsTo(Tag,", "tag");
   });
 
   it("literal-union column renames through criteria in scope bodies and call sites", () => {

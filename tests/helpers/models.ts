@@ -18,6 +18,10 @@ export class User extends Model.define("User", "users", {
   profile = Model.hasOne(Profile);
   notes = Model.hasMany(Note, { as: (n) => n.subject });
   pinnedNote = Model.hasOne(Note, { as: (n) => n.subject });
+  memberships = Model.hasMany(Membership);
+  // source omitted: Membership has exactly one belongsTo targeting Organization
+  organizations = Model.hasMany(Organization, { through: Membership });
+  primaryOrganization = Model.hasOne(Organization, { through: Membership });
 
   static findByEmail(email: string) {
     return this.byEmail(email).first();
@@ -85,6 +89,37 @@ export class Note extends Model.define("Note", "notes", {
   subject = Model.belongsTo([User, PaymentMethod]);
 }
 
+export class Organization extends Model.define("Organization", "organizations", {
+  id: Model.Number,
+  name: Model.String,
+  plan: Model.Literal("free", "pro"),
+})
+  .scope({
+    pro: (q) => q.where({ plan: "pro" }),
+    byPlan: (q) => (plan: "free" | "pro") => q.where({ plan }),
+  })
+  .base() {
+  memberships = Model.hasMany(Membership);
+  // explicit source: the selector form, picked off the join model's members
+  members = Model.hasMany(User, { through: Membership, source: (m) => m.user });
+}
+
+export class Membership extends Model.define("Membership", "memberships", {
+  id: Model.Number,
+  userId: Model.Number,
+  organizationId: Model.Number,
+  role: Model.Literal("owner", "member"),
+})
+  .scope({
+    owners: (q) => q.where({ role: "owner" }),
+  })
+  .base() {
+  user = Model.belongsTo(User, { inverse: (u) => u.memberships });
+  organization = Model.belongsTo(Organization, {
+    inverse: (o) => o.memberships,
+  });
+}
+
 export const seed = (): { [table: string]: { [column: string]: unknown }[] } => ({
   users: [
     { id: 1, email: "a@x.com", role: "admin" },
@@ -101,6 +136,19 @@ export const seed = (): { [table: string]: { [column: string]: unknown }[] } => 
     { id: 1, payment_method_id: 1, amount: 100 },
     { id: 2, payment_method_id: 1, amount: 50 },
     { id: 3, payment_method_id: 3, amount: 25 },
+  ],
+  organizations: [
+    { id: 1, name: "Acme", plan: "pro" },
+    { id: 2, name: "Globex", plan: "free" },
+    { id: 3, name: "Initech", plan: "pro" },
+  ],
+  memberships: [
+    { id: 1, user_id: 1, organization_id: 1, role: "owner" },
+    { id: 2, user_id: 1, organization_id: 2, role: "member" },
+    // a second membership to the same organization: pins that through
+    // collections are DISTINCT by target id
+    { id: 3, user_id: 1, organization_id: 1, role: "member" },
+    { id: 4, user_id: 2, organization_id: 1, role: "member" },
   ],
   notes: [
     { id: 1, subject_type: "User", subject_id: 1, body: "self note" },

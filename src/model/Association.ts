@@ -7,7 +7,13 @@ import type Class from "./Class.js";
 // TS7022 circular-inference errors that killed every const-based encoding.
 // See docs/inverse-associations.md for the design record and invariants.
 namespace Association {
-  export type Kind = "hasMany" | "hasOne" | "belongsTo" | "polymorphicBelongsTo";
+  export type Kind =
+    | "hasMany"
+    | "hasOne"
+    | "belongsTo"
+    | "polymorphicBelongsTo"
+    | "hasManyThrough"
+    | "hasOneThrough";
 
   // Runtime marker distinguishing association descriptors from column values
   // during reflection/materialization; type-level it keeps a JSON column from
@@ -45,6 +51,19 @@ namespace Association {
     [P in keyof O]: O[P] extends { kind: "polymorphicBelongsTo" }
       ? InverseTag<P>
       : { notAPolymorphicBelongsTo: P };
+  };
+
+  // Selector projection picking the SOURCE member on a through association's
+  // join model — the belongsTo that reaches the declared target. Same
+  // bind-time key resolution as InverseNames; the selector lands on a
+  // belongsTo member (whose own type resolves in one hop), so resolution
+  // terminates without re-entering an in-flight inference. Kind AND target
+  // are both checked: on a join model with several belongsTo members, picking
+  // one that points elsewhere errors right at the definition.
+  export type SourceNames<J, T extends Class> = {
+    [P in keyof J]: J[P] extends { kind: "belongsTo"; target: () => T }
+      ? InverseTag<P>
+      : { invalidSource: P; expectedBelongsToTargeting: T };
   };
 
   export type Options = {
@@ -126,14 +145,64 @@ namespace Association {
     readonly delimiter: string | undefined;
   };
 
+  /** `Model.hasMany(Organization, { through: Membership })` — a collection
+   * reached in two hops: owner → join table → target (the many-to-many
+   * shape, and AR's more general `has_many :through`). The join model is a
+   * REAL model class over the join table — there is no model-less
+   * `has_and_belongs_to_many` form (the IR names a model on every node so
+   * remote adapters can decode; a three-line join model is the price).
+   * Through collections are DISTINCT by target id: lazy loads go
+   * `id IN (join fks)`, which returns each target once, and preloads must
+   * agree — duplicate join rows never duplicate targets. */
+  export type HasManyThrough<T extends Class, J extends Class> = {
+    readonly [brand]: true;
+    readonly kind: "hasManyThrough";
+    readonly target: () => T;
+    readonly through: () => J;
+    readonly source: string | undefined;
+    readonly foreignKey: string | undefined;
+  };
+  /** The singular form: the first target reached through the join table
+   * (`hasOne :through`). Which one is unspecified when several join rows
+   * match — the same no-order caveat as a plain hasOne. */
+  export type HasOneThrough<T extends Class, J extends Class> = {
+    readonly [brand]: true;
+    readonly kind: "hasOneThrough";
+    readonly target: () => T;
+    readonly through: () => J;
+    readonly source: string | undefined;
+    readonly foreignKey: string | undefined;
+  };
+
+  export type ThroughOptions<T extends Class, J extends Class> = {
+    /** The join model (a model class whose table holds the two foreign
+     * keys). Its belongsTo declarations are what the hops resolve through. */
+    readonly through: J;
+    /** Which belongsTo on the join model reaches the target. Default: the
+     * unique belongsTo targeting the target class; two candidates (a
+     * self-referential join like friendships) make this option mandatory. */
+    readonly source?: (
+      member: SourceNames<InstanceType<J>, T>,
+    ) => InverseTag<PropertyKey>;
+    /** Foreign-key column on the JOIN table pointing at the OWNER. Default:
+     * the unique belongsTo on the join model targeting the owner, else the
+     * snake_cased owner model name + `_id`. */
+    readonly foreignKey?: string;
+  };
+
   export type Any =
     | HasMany<Class>
     | HasOne<Class>
     | BelongsTo<Class>
-    | PolymorphicBelongsTo<Class[]>;
+    | PolymorphicBelongsTo<Class[]>
+    | HasManyThrough<Class, Class>
+    | HasOneThrough<Class, Class>;
 
   /** The associations that have exactly one target thunk. */
   export type Targeted = Exclude<Any, { kind: "polymorphicBelongsTo" }>;
+
+  /** The associations that route through a join model. */
+  export type Through = HasManyThrough<Class, Class> | HasOneThrough<Class, Class>;
 
   // Runtime: the selector is executed against a proxy that echoes the
   // accessed key, so the inverse's name is available as a value as well.
@@ -155,7 +224,29 @@ namespace Association {
       ? () => value
       : value;
 
-  export const hasMany = <T extends Class>(
+  const resolveSource = (options?: {
+    source?: (member: any) => any;
+  }): string | undefined =>
+    options?.source ? (options.source(keyEcho) as string) : undefined;
+
+  const through = (
+    kind: "hasManyThrough" | "hasOneThrough",
+    target: any,
+    options: { through: any; source?: (member: any) => any; foreignKey?: string },
+  ) => ({
+    [brand]: true,
+    kind,
+    target: normalizeTarget(target),
+    through: normalizeTarget(options.through),
+    source: resolveSource(options),
+    foreignKey: options.foreignKey,
+  });
+
+  export function hasMany<T extends Class, J extends Class>(
+    target: T,
+    options: ThroughOptions<T, J>,
+  ): HasManyThrough<T, J>;
+  export function hasMany<T extends Class>(
     target: T,
     options?: Options & {
       /** This collection rides through a polymorphic belongsTo on the target:
@@ -163,28 +254,48 @@ namespace Association {
        * model name and joins on `subject_id`. */
       as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
     },
-  ): HasMany<T> => ({
-    [brand]: true,
-    kind: "hasMany",
-    target: normalizeTarget(target) as () => T,
-    inverse: undefined as never,
-    foreignKey: options?.foreignKey,
-    as: resolveAs(options),
-  });
+  ): HasMany<T>;
+  export function hasMany(
+    target: Class,
+    options?: Options & { as?: (member: any) => any; through?: Class },
+  ): any {
+    if (options?.through !== undefined)
+      return through("hasManyThrough", target, options as any);
+    return {
+      [brand]: true,
+      kind: "hasMany",
+      target: normalizeTarget(target),
+      inverse: undefined as never,
+      foreignKey: options?.foreignKey,
+      as: resolveAs(options),
+    };
+  }
 
-  export const hasOne = <T extends Class>(
+  export function hasOne<T extends Class, J extends Class>(
+    target: T,
+    options: ThroughOptions<T, J>,
+  ): HasOneThrough<T, J>;
+  export function hasOne<T extends Class>(
     target: T,
     options?: Options & {
       as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
     },
-  ): HasOne<T> => ({
-    [brand]: true,
-    kind: "hasOne",
-    target: normalizeTarget(target) as () => T,
-    inverse: undefined as never,
-    foreignKey: options?.foreignKey,
-    as: resolveAs(options),
-  });
+  ): HasOne<T>;
+  export function hasOne(
+    target: Class,
+    options?: Options & { as?: (member: any) => any; through?: Class },
+  ): any {
+    if (options?.through !== undefined)
+      return through("hasOneThrough", target, options as any);
+    return {
+      [brand]: true,
+      kind: "hasOne",
+      target: normalizeTarget(target),
+      inverse: undefined as never,
+      foreignKey: options?.foreignKey,
+      as: resolveAs(options),
+    };
+  }
 
   export function belongsTo<T extends Class, Inv extends PropertyKey = never>(
     target: T,
@@ -283,6 +394,17 @@ namespace Association {
     }
     void resolveTarget(association);
     return undefined;
+  };
+
+  // The join-model thunk of a through association, memoized like targets.
+  const resolvedThrough = new WeakMap<Through, Promise<Class>>();
+  export const resolveThrough = (association: Through): Promise<Class> => {
+    let promise = resolvedThrough.get(association);
+    if (!promise) {
+      promise = resolveThunk(association.through);
+      resolvedThrough.set(association, promise);
+    }
+    return promise;
   };
 
   const polyResolved = new WeakMap<

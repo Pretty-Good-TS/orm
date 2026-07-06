@@ -30,6 +30,9 @@ export const serialize = (
 
 export const polymorphicInclude = () => Book.includes({ owner: {} }).all();
 
+// A through include: the key is the association member, same as any branch.
+export const throughInclude = () => Book.includes({ tags: {} }).all();
+
 // Column refs for hand-written native queries: property accesses against the
 // homomorphic cols projection, so they co-rename with the column definitions
 // (a raw "books.title" string never would).

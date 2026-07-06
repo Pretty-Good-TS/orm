@@ -1405,3 +1405,55 @@ NOTES FOR THE WRITES DESIGN (gap #1) — the only real residue lives there:
    through). If the need materializes, express it as a conditional rule
    on the ONE association (`dependent: (record) => ...`), never as twin
    associations.
+
+## Many-to-many: hasMany/hasOne `{ through }` (2026-07-06)
+
+`Model.hasMany(Organization, { through: Membership, source?, foreignKey? })`
+(and the `hasOne` twin) — gap #2 closed for the read side. Decisions and
+invariants:
+
+- **Explicit join model only.** No model-less `has_and_belongs_to_many`:
+  every IR node names a model (remote-adapter decode), and the join model
+  is where join-table columns (`role`) live. Descriptor kinds are DISTINCT
+  (`hasManyThrough`/`hasOneThrough`), so every `kind === "hasMany"` switch
+  in core stays honest — a through descriptor never masquerades as a plain
+  one. Type-level the descriptors still carry `target: () => T` directly
+  (Includes/Target extraction just work) plus `through: () => J`.
+- **Hop resolution** (`Reflect_.throughForeignKey` / `throughSource`):
+  explicit option > unique belongsTo on the join model provably targeting
+  the class > (sole unsettled code-split candidate) > name convention.
+  TWO provable candidates throw (self-join tables like friendships must
+  say `source:`/`foreignKey:` — silently picking one would route half the
+  rows). `source` is a key-echo property selector typed by
+  `Association.SourceNames<J, T>` — kind AND target checked per member,
+  same bind-time lazy-key regime as InverseNames; lands on a belongsTo
+  (one-hop type resolution), so no TS7022 re-entry. Rename propagation
+  through the selector is pinned in tests/rename (Tag/Tagging fixtures).
+- **IR: nothing new.** A through include compiles to ORDINARY nested nodes:
+  outer hasMany over the join table (key = association key, fk = owner
+  hop), single belongsTo child (key = source member, fk = source hop)
+  carrying the branch's scope/conditions/children. Adapters batch it with
+  existing machinery — KyselyAdapter and FakeAdapter were untouched. The
+  outer node is hasMany EVEN for hasOneThrough (a hasOne hop would attach
+  one arbitrary join row and could report null under a scoped include
+  while the lazy path finds a match); extraction to a singular happens in
+  storePreload via `ResolvedInclude.through.sourceKey`.
+- **Distinct by target id** (deliberate AR divergence): lazy = two round
+  trips, `fk = id` then `id IN (deduped source fks)` — IN returns each row
+  once, so preload extraction dedupes to agree (preload ≡ lazy ≡ matcher).
+  Duplicate join rows never duplicate targets; pinned in seed (membership
+  1 & 3 both → org 1).
+- **No native `.query` anchor** on through handles: two-hop routing is not
+  a single-table row filter. Type-level the handle machinery gained a `Q`
+  surface parameter (`HandleQuery<T>` default, `{}` for through — chained
+  sub-handles included); runtime access throws a structural error (before
+  the capability check — no adapter could serve it). Everything else on
+  the handle is the TARGET's surface: scope calls, scoped includes, subset
+  serving, children, record.include growth.
+- Empty join fan-out short-circuits the second round trip (after chain
+  validation). Babel transform rewrites `through:` option values into
+  dynamic-import thunks alongside targets (join models are often imported
+  only for that); `source`/`foreignKey`/other options untouched.
+- Inverse selectors cannot land on through members (kind check in
+  InverseNames rejects them — an inverse must name the member whose FK
+  routes rows, and a through member has no FK of its own).

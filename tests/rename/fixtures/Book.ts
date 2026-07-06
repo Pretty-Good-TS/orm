@@ -1,5 +1,7 @@
 import Model from "../../../src/Model.js";
 import Author from "./Author.js";
+import Tag from "./Tag.js";
+import Tagging from "./Tagging.js";
 
 export default class Book extends Model.define("Book", "books", {
   id: Model.Number,
@@ -13,4 +15,6 @@ export default class Book extends Model.define("Book", "books", {
   .base() {
   author = Model.belongsTo(Author, { inverse: (a) => a.books });
   owner = Model.belongsTo([Author]);
+  taggings = Model.hasMany(Tagging);
+  tags = Model.hasMany(Tag, { through: Tagging, source: (t) => t.tag });
 }

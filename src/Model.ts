@@ -39,6 +39,16 @@ namespace Model {
   /** `Model.belongsTo([() => Post, () => Photo])` — see Association. */
   export type PolymorphicBelongsTo<Ts extends readonly Class[]> =
     Association.PolymorphicBelongsTo<Ts>;
+  /** `Model.hasMany(Organization, { through: Membership })` — many-to-many
+   * (and AR's `has_many :through`); see Association. */
+  export type HasManyThrough<
+    T extends Class,
+    J extends Class,
+  > = Association.HasManyThrough<T, J>;
+  export type HasOneThrough<
+    T extends Class,
+    J extends Class,
+  > = Association.HasOneThrough<T, J>;
 
   // ------------------------------- columns -------------------------------
 

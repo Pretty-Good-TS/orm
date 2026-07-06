@@ -235,3 +235,22 @@ direct references cannot survive — module-scope reflection inside a circular
 import (the target binding is still in its TDZ) — gets an explanatory error
 from `Reflect_.of` instead of a typed escape hatch; the fix is to move the
 reflection out of module scope.
+
+## Addendum (2026-07-06) — `source` selectors on through associations
+
+Through associations (`Model.hasMany(Organization, { through: Membership,
+source: (m) => m.organization })`) added a third key-echo selector alongside
+`inverse` and `as`. It obeys the same termination discipline this record
+establishes: `Association.SourceNames<J, T>` is homomorphic over the JOIN
+model's instance keys (bind-time key resolution, per-member lazy value
+conditionals — rename linking intact, pinned in tests/rename), and the
+selector lands on a **belongsTo** member, whose descriptor type resolves in
+one hop (its own `inverse` selector, if any, terminates against a bare
+has-side initializer). The value conditional checks kind AND target
+(`J[P] extends { kind: "belongsTo"; target: () => T }`) — stricter than
+InverseNames' kind-only check, and verified not to re-enter in-flight
+inference in the mutual topology (owner ↔ join ↔ target all referencing each
+other; see tests/helpers/models.ts User/Membership/Organization).
+Conversely, InverseNames' kind check keeps rejecting through members as
+inverse picks — an inverse must name the member whose foreign key routes
+rows, and a through member has none of its own.

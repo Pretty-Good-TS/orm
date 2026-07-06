@@ -8,6 +8,7 @@ import Orm from "../../src/Orm.js";
 import {
   Charge,
   Note,
+  Organization,
   PaymentMethod,
   Profile,
   User,
@@ -24,6 +25,8 @@ const resetTables = async () => {
   await db.deleteFrom("charges").execute();
   await db.deleteFrom("payment_methods").execute();
   await db.deleteFrom("profiles").execute();
+  await db.deleteFrom("memberships").execute();
+  await db.deleteFrom("organizations").execute();
   await db.deleteFrom("users").execute();
   for (const [table, rows] of Object.entries(seed()))
     for (const row of rows) await db.insertInto(table).values(row).execute();
@@ -58,6 +61,17 @@ beforeAll(async () => {
     subject_type text,
     subject_id integer,
     body text not null
+  )`.execute(db);
+  await sql`create table organizations (
+    id integer primary key,
+    name text not null,
+    plan text not null
+  )`.execute(db);
+  await sql`create table memberships (
+    id integer primary key,
+    user_id integer not null references users(id),
+    organization_id integer not null references organizations(id),
+    role text not null
   )`.execute(db);
   adapter = new KyselyAdapter(db);
   await resetTables();
@@ -143,6 +157,43 @@ describe("kysely + PGlite integration", () => {
     expect(method.kind).toBe("card");
     const owner = await method.user;
     expect(owner.email).toBe("a@x.com");
+  });
+
+  it("through associations round-trip lazily and preloaded on real SQL", async () => {
+    // lazy: join rows, then `id IN (source fks)` — distinct despite the
+    // duplicate membership (user 1 → organization 1 twice in seed)
+    const user = await User.on(adapter).find(1);
+    const organizations = await user!.organizations;
+    expect(organizations.map((o) => o.id).sort()).toEqual([1, 2]);
+    expect(organizations[0]!.plan).toMatch(/^(free|pro)$/);
+    const primary = await user!.primaryOrganization;
+    expect([1, 2]).toContain(primary!.id);
+
+    // preloaded: the synthesized join-shaped nodes batch on SQL
+    const loaded = await User.on(adapter)
+      .includes({ organizations: { memberships: {} } })
+      .find(1);
+    expect(loaded!.organizations.map((o) => o.name).sort()).toEqual([
+      "Acme",
+      "Globex",
+    ]);
+    const acme = loaded!.organizations.find((o) => o.id === 1)!;
+    expect(acme.memberships.map((m) => m.id).sort()).toEqual([1, 3, 4]);
+
+    // scoped through include: filtered on the source hop, served exactly
+    const scoped = await User.on(adapter)
+      .includes({ organizations: Organization.scopes.pro })
+      .find(1);
+    expect(scoped!.organizations.pro().map((o) => o.id)).toEqual([1]);
+
+    // the reverse direction, explicit source selector
+    const acmeMembers = await Organization.on(adapter)
+      .includes({ members: {} })
+      .find(1);
+    expect(acmeMembers!.members.map((u) => u.email).sort()).toEqual([
+      "a@x.com",
+      "b@x.com",
+    ]);
   });
 
   it("count / updateAll / deleteAll", async () => {

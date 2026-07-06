@@ -499,6 +499,54 @@ export const resolveIncludes = async (
     const children = await resolveIncludes(target, childrenRaw);
     const dnf = expr === null ? null : Scope.dnfOf(expr);
     const scopeCondition = dnf === null ? undefined : dnfCondition(target, dnf);
+    const targetMeta = Reflect_.of(target);
+    if (
+      association.kind === "hasManyThrough" ||
+      association.kind === "hasOneThrough"
+    ) {
+      // The through hop encodes as ORDINARY nested nodes — a hasMany over the
+      // join table whose single belongsTo child is the source — so every
+      // adapter batches it with machinery it already has; the IR gains
+      // nothing new. Scope conditions and children ride the SOURCE node (they
+      // are target-space); the outer node is bare join routing. It is
+      // `hasMany` even for hasOneThrough: a hasOne hop would attach ONE
+      // arbitrary join row, and a scoped include could then read null while
+      // the lazy path (which scans all join rows) finds a match — extraction
+      // to a singular value happens in the preload store instead.
+      const join = await Association.resolveThrough(association);
+      const joinMeta = Reflect_.of(join);
+      const source = Reflect_.throughSource(model, key, association, join, target);
+      const sourceNode: Query.IncludeNode = {
+        key: source.key,
+        kind: "belongsTo",
+        model: targetMeta.name,
+        table: targetMeta.table,
+        foreignKey: source.foreignKey,
+        scope: expr === null ? null : Scope.toScopeExpr(expr),
+        conditions: scopeCondition === undefined ? [] : [scopeCondition],
+        children: Object.values(children).map((child: any) => child.node),
+      };
+      const node: Query.IncludeNode = {
+        key,
+        kind: "hasMany",
+        model: joinMeta.name,
+        table: joinMeta.table,
+        foreignKey: Reflect_.throughForeignKey(model, key, association, join),
+        scope: null,
+        conditions: [],
+        children: [sourceNode],
+      };
+      tree[key] = {
+        association,
+        target,
+        dnf,
+        children,
+        node,
+        raw,
+        through: { sourceKey: source.key },
+      };
+      continue;
+    }
     // An `as`-declared association rides through a polymorphic member on the
     // target. Under the two-column layout the type filter is an ordinary
     // condition; under a single-column layout the node carries `via` and
@@ -508,7 +556,6 @@ export const resolveIncludes = async (
       association.kind === "belongsTo"
         ? undefined
         : Reflect_.asRouting(model, association, target);
-    const targetMeta = Reflect_.of(target);
     const node: Query.IncludeNode = {
       key,
       kind: association.kind,

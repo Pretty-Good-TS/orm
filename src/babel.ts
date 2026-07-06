@@ -186,6 +186,24 @@ export default function ormAssociationCodeSplit(
         if (argument.isArrayExpression())
           for (const element of argument.get("elements")) rewriteTarget(element);
         else rewriteTarget(argument);
+
+        // `through: Membership` in a hasMany/hasOne options object is a class
+        // reference too — its own split point (the join model is often
+        // imported only for this). Other option values (inverse/as/source
+        // selectors, key strings) are never class references.
+        if (callee.property.name === "belongsTo") return;
+        const options = path.get("arguments")[1];
+        if (!options?.isObjectExpression()) return;
+        for (const property of options.get("properties")) {
+          if (!property.isObjectProperty() || property.node.computed) continue;
+          const keyNode = property.node.key;
+          const keyName = t.isIdentifier(keyNode)
+            ? keyNode.name
+            : t.isStringLiteral(keyNode)
+              ? keyNode.value
+              : undefined;
+          if (keyName === "through") rewriteTarget(property.get("value"));
+        }
       },
     },
   };

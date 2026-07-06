@@ -127,6 +127,13 @@ async function handleAnchors() {
   const note = (await Note.find(1))!;
   // @ts-expect-error — poly handles carry no native anchor
   void note.subject.query;
+
+  // through handles carry no anchor either — two-hop routing is not a
+  // single-table row filter, registered adapter or not
+  // @ts-expect-error — no native anchor on a through handle
+  void user.organizations.query;
+  // @ts-expect-error — nor on its chained sub-handles
+  void user.organizations.pro().query;
 }
 void handleAnchors;
 
