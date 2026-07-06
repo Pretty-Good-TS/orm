@@ -101,6 +101,13 @@ describe("rename propagation", () => {
       "{ books: { author: {} } }",
       "books",
     );
+    // a Model.Preload spec literal (the composable-spec pattern)
+    expectSite(
+      targets,
+      fixture("usage.ts"),
+      "Model.Preload.spec(Author, { books: {} }, spec)",
+      "books",
+    );
     // NOT asserted: the hand-written TYPE-literal demand (`Preloaded<...,
     // { books: {} }>` in serialize). Type-literal keys are not part of the
     // rename group in TS 6 — but a stale demand key violates the Includes
@@ -115,6 +122,23 @@ describe("rename propagation", () => {
       positionOf(fixture("Book.ts"), "(a) => a.books", "books"),
     );
     expectSite(targets, fixture("Author.ts"), "books = Model.hasMany", "books");
+  });
+
+  it("polymorphic member ↔ `as` selector ↔ include literals", () => {
+    const targets = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "owner = Model.belongsTo", "owner"),
+    );
+    // the has side's `as` selector
+    expectSite(targets, fixture("Author.ts"), "(b) => b.owner", "owner");
+    // the include spec literal
+    expectSite(targets, fixture("usage.ts"), "{ owner: {} }", "owner");
+    // and back from the selector
+    const back = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "(b) => b.owner", "owner"),
+    );
+    expectSite(back, fixture("Book.ts"), "owner = Model.belongsTo", "owner");
   });
 
   it("scope definition ↔ scope refs in preload specs ↔ scope calls", () => {
@@ -144,12 +168,21 @@ describe("rename propagation", () => {
     );
     expectSite(title, fixture("usage.ts"), '{ title: "t", genre:', "title");
     expectSite(title, fixture("Book.ts"), '{ title: "x" }', "title");
+    // Model.cols refs co-rename: they are property accesses, not strings
+    expectSite(title, fixture("usage.ts"), "Book.cols.title", "title");
 
     const fullName = renameTargets(
       fixture("Author.ts"),
       positionOf(fixture("Author.ts"), "fullName: Model.String", "fullName"),
     );
     expectSite(fullName, fixture("Author.ts"), "a.fullName.like", "fullName");
+    // ...including through an aliased occurrence (Model.alias(...).cols)
+    expectSite(
+      fullName,
+      fixture("usage.ts"),
+      'alias("a").cols.fullName',
+      "fullName",
+    );
   });
 
   it("literal-union column renames through criteria in scope bodies and call sites", () => {

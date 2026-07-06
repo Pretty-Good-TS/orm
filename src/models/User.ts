@@ -9,8 +9,8 @@ export default class User extends Model.define("User", "users", {
 })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Model.hasMany(() => CustomerProfile);
-  paymentMethods = Model.hasMany(() => PaymentMethod);
+  customerProfiles = Model.hasMany(CustomerProfile);
+  paymentMethods = Model.hasMany(PaymentMethod);
 
   static test() {
     return this;

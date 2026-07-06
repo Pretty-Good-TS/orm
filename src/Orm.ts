@@ -1,16 +1,53 @@
 import type Adapter from "./query/Adapter.js";
 import type Matcher from "./query/Matcher.js";
 
+/**
+ * The app-level type registry — the same declaration-merging pattern as
+ * redux's `DefaultRootState`. Register the concrete adapter type once and
+ * everything the library hands back (`Orm.adapter()`, the `tx` in
+ * `Orm.transaction`) carries it, no generics threading:
+ *
+ *     declare module "@repo/orm" {
+ *       interface Registry {
+ *         adapter: KyselyAdapter<Database>;
+ *       }
+ *     }
+ *
+ * Unregistered, everything falls back to the plain `Adapter` interface.
+ */
+export interface Registry {}
+
 // Library-level configuration and execution scoping. All scoping is explicit
 // argument passing — never AsyncLocalStorage (not isomorphic). Resolution
 // order for a query's adapter: explicit `.on(adapter)` > per-model override
 // (`User.adapter = ...`) > the default configured here.
 namespace Orm {
+  /** The registered default-adapter type ([[Registry]]), or `Adapter` when
+   * the app registered none. Registering a non-Adapter is a loud error type
+   * rather than a silent fallback. */
+  export type DefaultAdapter = Registry extends { adapter: infer A }
+    ? A extends Adapter
+      ? A
+      : {
+          "the registered adapter type does not implement Adapter": A;
+        }
+    : Adapter;
+
   export type Configuration = {
-    adapter?: Adapter;
+    /** The default adapter. Checked against the registered type ([[Registry]])
+     * so a configured adapter that doesn't live up to the registration —
+     * which code reading `Orm.adapter()` will assume — fails here, at the
+     * one place the promise is made. */
+    adapter?: DefaultAdapter;
     /** App-level matcher extension: custom ops / semantics for in-memory
      * condition evaluation. Wins over adapter-shipped semantics. */
     matcher?: Matcher.Extension;
+    /** Global defaults for polymorphic belongsTo storage. Per-member options
+     * win; the built-in defaults are `layout: "columns"` and `delimiter: ":"`. */
+    polymorphic?: {
+      readonly layout?: "columns" | "delimited" | "json";
+      readonly delimiter?: string;
+    };
   };
 
   export const config: Configuration = {};
@@ -19,7 +56,7 @@ namespace Orm {
     Object.assign(config, options);
   };
 
-  export const adapter = (): Adapter => {
+  export const adapter = (): DefaultAdapter => {
     if (!config.adapter)
       throw new Error(
         "No adapter configured. Call Orm.configure({ adapter }) once at " +
@@ -37,7 +74,7 @@ namespace Orm {
    * completes rather than silently escaping it.
    */
   export const transaction = async <T>(
-    fn: (tx: Adapter) => Promise<T>,
+    fn: (tx: DefaultAdapter) => Promise<T>,
   ): Promise<T> => {
     const base = adapter();
     if (!base.transaction)
@@ -58,7 +95,7 @@ namespace Orm {
     }
   };
 
-  const guard = (inner: Adapter): [Adapter, () => void] => {
+  const guard = (inner: Adapter): [DefaultAdapter, () => void] => {
     let done = false;
     const check = () => {
       if (done)
@@ -69,7 +106,13 @@ namespace Orm {
             "outside it.",
         );
     };
-    const tx: Adapter = {
+    // The guard PROTOTYPE-DELEGATES to the inner adapter: only the Adapter
+    // query surface is wrapped with the completion check; anything else the
+    // concrete adapter exposes (a typed `db`, composition helpers like the
+    // kysely adapter's `filter`) rides through untouched — which is what lets
+    // `tx` honestly carry the registered adapter type. Direct escape hatches
+    // (`tx.db.updateTable(...)`) bypass the completion check by construction.
+    const overrides: Adapter = {
       select: (query) => {
         check();
         return inner.select(query);
@@ -102,9 +145,9 @@ namespace Orm {
         check();
         return fn(tx);
       },
-      ...(inner.matcher ? { matcher: inner.matcher } : {}),
     };
-    return [tx, () => (done = true)];
+    const tx: Adapter = Object.assign(Object.create(inner), overrides);
+    return [tx as DefaultAdapter, () => (done = true)];
   };
 }
 

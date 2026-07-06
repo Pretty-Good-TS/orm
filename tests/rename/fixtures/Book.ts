@@ -11,5 +11,6 @@ export default class Book extends Model.define("Book", "books", {
     byGenre: (q) => (genre: "fiction" | "nonfiction") => q.where({ genre }),
   })
   .base() {
-  author = Model.belongsTo(() => Author, { inverse: (a) => a.books });
+  author = Model.belongsTo(Author, { inverse: (a) => a.books });
+  owner = Model.belongsTo([Author]);
 }

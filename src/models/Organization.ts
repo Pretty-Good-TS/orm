@@ -7,6 +7,6 @@ export default class Organization extends Model.define(
   "organizations",
   {}
 ).base() {
-  customerProfiles = Model.hasMany(() => CustomerProfile);
-  bookables = Model.hasMany(() => Bookable);
+  customerProfiles = Model.hasMany(CustomerProfile);
+  bookables = Model.hasMany(Bookable);
 }

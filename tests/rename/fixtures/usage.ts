@@ -17,7 +17,7 @@ export const loadAuthors = () => Author.includes(spec).all();
 export const plainInclude = () =>
   Author.includes({ books: { author: {} } }).all();
 
-export type AuthorWithBooks = Model.Preloaded<typeof Author, typeof spec>;
+export type AuthorWithBooks = Model.Preload.Resolved<typeof Author, typeof spec>;
 
 export const query = () =>
   Book.where({ title: "t", genre: "fiction" })
@@ -25,5 +25,19 @@ export const query = () =>
     .all();
 
 export const serialize = (
-  author: Model.Preloaded<typeof Author, { books: {} }>,
+  author: Model.Preload.Resolved<typeof Author, { books: {} }>,
+) => author;
+
+export const polymorphicInclude = () => Book.includes({ owner: {} }).all();
+
+// Column refs for hand-written native queries: property accesses against the
+// homomorphic cols projection, so they co-rename with the column definitions
+// (a raw "books.title" string never would).
+export const titleRef = Book.cols.title;
+export const aliasedNameRef = Author.alias("a").cols.fullName;
+
+// The composable-spec pattern: specs built and merged by Model.Preload.
+export const composedSpec = Model.Preload.spec(Author, { books: {} }, spec);
+export const serializeComposed = (
+  author: Model.Preload.Resolved<typeof composedSpec>,
 ) => author;

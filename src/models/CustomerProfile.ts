@@ -10,13 +10,13 @@ export default class CustomerProfile extends Model.define(
 )
   .scope({ scope1: (q) => q })
   .base() {
-  user = Model.belongsTo(() => User, {
+  user = Model.belongsTo(User, {
     inverse: (u) => u.customerProfiles,
   });
-  organization = Model.belongsTo(() => Organization, {
+  organization = Model.belongsTo(Organization, {
     inverse: (o) => o.customerProfiles,
   });
-  bookings = Model.hasMany(() => Booking);
+  bookings = Model.hasMany(Booking);
 
   static test() {
     return this;

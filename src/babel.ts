@@ -1,22 +1,23 @@
 import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core";
 
-// The association code-splitting transform. Authored associations are always
-// static — `bookings = Model.hasMany(() => Booking)` with a normal import;
-// this build-time plugin rewrites the thunk to a literal dynamic import (so
-// bundlers see the split point) and removes the now-runtime-unused static
-// import:
+// The association code-splitting transform. Authored associations reference
+// their target class directly — `bookings = Model.hasMany(Booking)` with a
+// normal import; this build-time plugin rewrites the target into a thunked
+// literal dynamic import (so bundlers see the split point) and removes the
+// now-runtime-unused static import:
 //
 //   // authored:
 //   import Booking from "./Booking.js";
-//   bookings = Model.hasMany(() => Booking);
+//   bookings = Model.hasMany(Booking);
 //
 //   // emitted:
 //   bookings = Model.hasMany(() => import("./Booking.js").then((m) => m.default));
 //
 // One authored form means the typed surface never changes; the runtime
-// (Association.resolveTarget) accepts what this emits. Imports that are still
-// referenced elsewhere (e.g. `Booking.scopes.upcoming` in a preload spec) are
-// kept — those sites are about to consume the class's data.
+// (Association.resolveTarget) accepts what this emits — and ONLY what this
+// emits: thunks are never hand-written. Imports that are still referenced
+// elsewhere (e.g. `Booking.scopes.upcoming` in a preload spec) are kept —
+// those sites are about to consume the class's data.
 //
 // The transform only fires when the RECEIVER of `.hasMany/.hasOne/.belongsTo`
 // is an import from this ORM (`options.modules`, default ["@repo/orm"]) —
@@ -102,54 +103,89 @@ export default function ormAssociationCodeSplit(
         if (receiverSource === undefined || !modules.has(receiverSource))
           return;
 
-        const thunk = path.node.arguments[0];
-        if (!t.isArrowFunctionExpression(thunk)) return;
-        if (thunk.params.length > 0) return;
-        const body = thunk.body;
+        // Where an imported class reference lives, if this expression is one:
+        // a bare identifier (default/named import) or `Models.Booking` off a
+        // namespace import. Local classes resolve to nothing and stay as-is.
+        const importedTargetOf = (
+          expression: t.Node | null | undefined,
+        ):
+          | { localName: string; source: string; imported: string }
+          | undefined => {
+          if (t.isIdentifier(expression)) {
+            const bindingPath = path.scope.getBinding(expression.name)?.path;
+            if (!bindingPath) return undefined;
+            if (bindingPath.isImportDefaultSpecifier())
+              return {
+                localName: expression.name,
+                source: importSourceOf(bindingPath)!,
+                imported: "default",
+              };
+            if (bindingPath.isImportSpecifier()) {
+              const importedNode = bindingPath.node.imported;
+              return {
+                localName: expression.name,
+                source: importSourceOf(bindingPath)!,
+                imported: t.isIdentifier(importedNode)
+                  ? importedNode.name
+                  : importedNode.value,
+              };
+            }
+            return undefined;
+          }
+          if (
+            t.isMemberExpression(expression) &&
+            t.isIdentifier(expression.object) &&
+            !expression.computed &&
+            t.isIdentifier(expression.property)
+          ) {
+            const bindingPath = path.scope.getBinding(
+              expression.object.name,
+            )?.path;
+            if (!bindingPath?.isImportNamespaceSpecifier()) return undefined;
+            return {
+              localName: expression.object.name,
+              source: importSourceOf(bindingPath)!,
+              imported: expression.property.name,
+            };
+          }
+          return undefined;
+        };
 
-        let localName: string | undefined;
-        let source: string | undefined;
-        let imported: string | undefined;
-        if (t.isIdentifier(body)) {
-          // () => Booking, where Booking is a default or named import
-          const bindingPath = path.scope.getBinding(body.name)?.path;
-          if (!bindingPath) return;
-          if (bindingPath.isImportDefaultSpecifier()) {
-            source = importSourceOf(bindingPath);
-            imported = "default";
-          } else if (bindingPath.isImportSpecifier()) {
-            source = importSourceOf(bindingPath);
-            const importedNode = bindingPath.node.imported;
-            imported = t.isIdentifier(importedNode)
-              ? importedNode.name
-              : importedNode.value;
-          } else return;
-          localName = body.name;
-        } else if (
-          // () => Models.Booking, where Models is a namespace import
-          t.isMemberExpression(body) &&
-          t.isIdentifier(body.object) &&
-          !body.computed &&
-          t.isIdentifier(body.property)
-        ) {
-          const bindingPath = path.scope.getBinding(body.object.name)?.path;
-          if (!bindingPath?.isImportNamespaceSpecifier()) return;
-          source = importSourceOf(bindingPath);
-          imported = body.property.name;
-          localName = body.object.name;
-        } else return;
+        // import("<source>").then((m) => m.<imported>)
+        const dynamicImportOf = (source: string, imported: string) =>
+          t.callExpression(
+            t.memberExpression(
+              t.callExpression(t.import(), [t.stringLiteral(source)]),
+              t.identifier("then"),
+            ),
+            [
+              t.arrowFunctionExpression(
+                [t.identifier("m")],
+                moduleMember(imported),
+              ),
+            ],
+          );
 
-        if (source === undefined || imported === undefined || !localName)
-          return;
-        // () => import("<source>").then((m) => m.<imported>)
-        thunk.body = t.callExpression(
-          t.memberExpression(
-            t.callExpression(t.import(), [t.stringLiteral(source)]),
-            t.identifier("then"),
-          ),
-          [t.arrowFunctionExpression([t.identifier("m")], moduleMember(imported))],
-        );
-        state.ormRewrote!.add(localName);
+        // A target is a direct class reference — the one authored form —
+        // replaced by a thunked dynamic import. A polymorphic belongsTo
+        // passes an ARRAY of targets; each element is its own split point.
+        const rewriteTarget = (target: NodePath<any>) => {
+          const found = importedTargetOf(target.node as t.Node | null | undefined);
+          if (!found) return;
+          target.replaceWith(
+            t.arrowFunctionExpression(
+              [],
+              dynamicImportOf(found.source, found.imported),
+            ),
+          );
+          state.ormRewrote!.add(found.localName);
+        };
+
+        const argument = path.get("arguments")[0];
+        if (!argument) return;
+        if (argument.isArrayExpression())
+          for (const element of argument.get("elements")) rewriteTarget(element);
+        else rewriteTarget(argument);
       },
     },
   };

@@ -119,13 +119,14 @@ type InverseNames<O, Kind extends AssocKind> = {
     ? InverseTag<P>
     : { invalidInverse: P; expectedKind: Kind };
 };
-belongsTo(() => User, { inverse: (u) => u.customerProfiles })
+belongsTo(User, { inverse: (u) => u.customerProfiles })
 ```
 
 Inverses are declarable on the **belongsTo side only** (the has-side helpers
 take no inverse). That makes kind-correct cycles impossible by construction:
 the selector always lands on a has-side member whose initializer is a bare
-thunk, so resolving the accessed member's type terminates in one hop. This
+target reference (no selector of its own), so resolving the accessed member's
+type terminates in one hop. This
 loses no expressiveness — the disambiguation case (two belongsTo pointing at
 the same model) is handled from the belongsTo side, which names its own
 inverse; a has-side reverse map is derivable at the type level. The only
@@ -142,13 +143,29 @@ the refactoring-friendly encoding (TypeORM docs: chosen "to make our
 refactoring easier"; MikroORM: `book => book.author` alongside `'author'`).
 
 The fluent chain survives in the **heritage clause** — columns and scopes have
-no cross-model references, so the eagerly-checked heritage expression is safe:
+no cross-model references, so the eagerly-checked heritage expression is safe.
+The placement is forced in both directions, not just this one:
+
+- **Scopes cannot move to the class body.** They surface as statics
+  (`User.admins()`, `User.scopes.admins`), and a class's statics come from the
+  base `.base()` builds — before the class exists; neither JS nor TS can grow
+  per-member statics out of a derived class's own fields. Their bodies are
+  also typed against the model's OWN relation, whose type includes the
+  scopes: the chain stratifies that fixpoint (each `.scope()` link sees the
+  columns plus previously-declared scopes, so later scopes may chain earlier
+  ones; `.base()` closes the loop), while a flat class body is one mutually
+  visible stratum — each scope's inferred type would depend on itself, the
+  same re-entrant inference documented above, aimed at the containing class.
+- **Associations cannot move to the chain.** Heritage expressions are eagerly
+  checked (`min9`, TS2506), so a sibling-model reference there forces the
+  sibling's type mid-definition and cycles; lazy member types are the one
+  place cross-model references resolve.
 
 ```ts
 class User extends Model.define("User", "users", { id: Model.Number, email: Model.String })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Model.hasMany(() => CustomerProfile); // inverse lives on the belongsTo side
+  customerProfiles = Model.hasMany(CustomerProfile); // inverse lives on the belongsTo side
   static test() { return this; }   // real static `this`
   test3() { return this; }         // real instance `this`
 }
@@ -202,3 +219,19 @@ methods replaces the `This<>`/`ThisType`/`ResolveModelThis` machinery.
 - Repro ladder: session scratchpad `min`–`min18` — each isolates one failing
   or passing mechanism; `min15` (registry) and `min18` (class hybrid) are the
   two fully-validated endpoints.
+
+## Addendum (2026-07-05) — direct target references
+
+The authored target is now the class itself: `Model.hasMany(Booking)`, not
+`Model.hasMany(() => Booking)`. Everything in this record still holds — the
+thunks it discusses deferred VALUE evaluation, and class field initializers
+already defer that to (lazy) instantiation, so the wrapper had become
+redundant on the authored surface. TS permits same-file forward references in
+field initializers, and mutual direct references introduce no new circular
+TYPE inference (both forms reference `typeof Booking` identically). The one
+remaining thunk is the babel transform's emitted build artifact
+(`() => import(...).then((m) => m.default)`) — never hand-written. The one topology
+direct references cannot survive — module-scope reflection inside a circular
+import (the target binding is still in its TDZ) — gets an explanatory error
+from `Reflect_.of` instead of a typed escape hatch; the fix is to move the
+reflection out of module scope.

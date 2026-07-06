@@ -9,14 +9,21 @@
     "module": "NodeNext",
     "moduleDetection": "force",
     "moduleResolution": "NodeNext",
+    // src/utils modules import each other as ".mts"; legal because nothing
+    // tsc-emits — typecheck runs --noEmit and the build is tsdown
+    // (rolldown/oxc), which resolves the literal paths itself.
+    "allowImportingTsExtensions": true,
     "noUncheckedIndexedAccess": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "strict": true,
     "target": "ESNext"
   },
-  // src/utils is a vendored playground library with unmet dependencies; it is
-  // not part of the ORM's compile surface.
+  // src/utils is a vendored playground library — not part of the compile
+  // surface by itself; the pieces core references type-only (utils/Case) are
+  // pulled in through imports. tests/registry/fixture augments the adapter
+  // Registry, which merges program-wide — it compiles as its own program
+  // (see tests/registry/registry.test.ts).
   "include": ["src", "tests", "vitest.config.ts"],
-  "exclude": ["src/utils"]
+  "exclude": ["src/utils", "tests/registry/fixture"]
 }

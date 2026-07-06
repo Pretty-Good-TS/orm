@@ -60,6 +60,18 @@ describe("where", () => {
       // @ts-expect-error — thenable protocol name
       then: (q) => q,
     });
+    void Model.define("Bad3", "bads", { id: Model.Number }).scope({
+      // @ts-expect-error — `query` is the native query surface
+      query: (q) => q,
+    });
+    void Model.define("Bad4", "bads", { id: Model.Number }).scope({
+      // @ts-expect-error — `filter` is the composed-predicate surface
+      filter: (q) => q,
+    });
+    void Model.define("Bad5", "bads", { id: Model.Number }).scope({
+      // @ts-expect-error — `cols` is the column-reference static
+      cols: (q) => q,
+    });
   });
 
   test("updateAll accepts partial column values only", () => {

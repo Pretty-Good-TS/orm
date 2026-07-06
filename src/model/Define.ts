@@ -1,6 +1,8 @@
 import type Adapter from "../query/Adapter.js";
+import Orm from "../Orm.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
+import type * as Naming from "./Naming.js";
 import type { Includes, Overlay, RecordType } from "./Record.js";
 import * as Relation_ from "./Relation.js";
 import type {
@@ -41,20 +43,49 @@ export type ModelStatics<
 > = {
   readonly modelName: Name;
   readonly table: Table;
+  /** Materialized records really are instances of their model class, so
+   * `record instanceof User` narrows a polymorphic union at the type level
+   * too. The predicate is the bare COLUMNS shape: instanceof narrowing cannot
+   * see the derived class (a generic `this` parameter is not instantiated
+   * here), and narrowing filters by the SUBTYPE relation, which method-ful
+   * record types fail — plain data properties pass it. A union constituent
+   * that passes is kept whole, associations and all; the else branch drops
+   * it. Runtime is the inherited prototype-chain check. */
+  [Symbol.hasInstance](value: unknown): value is Column.Props<Columns>;
   /** Per-model adapter override (after explicit `.on`, before the default). */
   adapter: Adapter | undefined;
+  /** The adapter's NATIVE query surface anchored at this model's table (for
+   * the kysely adapter: select/insert/update/delete builders) — the escape
+   * hatch for queries the IR doesn't speak. Typed through the registered
+   * adapter ([[Registry]]); resolves like queries do (per-model override,
+   * then the default). Resolution is AMBIENT: inside `Orm.transaction`, use
+   * `tx.query(User)` instead, or the statement escapes the transaction. */
+  readonly query: Adapter.QueryOf<Orm.DefaultAdapter, Table>;
+  /** Qualified column references in MODEL space (`User.cols.chargesCount`
+   * evaluates to `"users.charges_count"`, typed as that literal): the
+   * rename-safe, autocompleted way to reference columns in hand-written
+   * native queries — property accesses co-rename with the column
+   * definitions, raw strings don't. Pure; no adapter involved. */
+  readonly cols: Naming.ColumnRefs<Table, Column.Props<Columns>>;
+  /** One aliased occurrence of this model's table, for self-joins and
+   * aliased joins/CTEs: `User.alias("u")` gives `{ from: "users as u",
+   * name: "u", cols: { id: "u.id", ... } }` — pair with
+   * `relation.filterAs(alias)` for the predicate side. */
+  alias<A extends string>(alias: A): Naming.Alias<Table, A, Column.Props<Columns>>;
   readonly scopes: ScopeRefs<Column.Props<Columns>, Scopes>;
   /** Entry point binding the chain to an explicit adapter (a transaction, a
    * tenant): `User.on(tx).where(...)`. */
   on<This extends Class>(
     this: This,
     adapter: Adapter,
-  ): Relation<InstanceType<This>, Scopes>;
-  relation<This extends Class>(this: This): Relation<InstanceType<This>, Scopes>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  relation<This extends Class>(
+    this: This,
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   where<This extends Class>(
     this: This,
     build: WhereBuild<InstanceType<This>>,
-  ): Relation<InstanceType<This>, Scopes>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
     criteria: C & Criteria<InstanceType<This>>,
@@ -62,25 +93,26 @@ export type ModelStatics<
     InstanceType<This>,
     Scopes,
     {},
-    CriteriaNarrow<InstanceType<This>, C>
+    CriteriaNarrow<InstanceType<This>, C>,
+    Table
   >;
   includes<This extends Class, I extends Includes<InstanceType<This>>>(
     this: This,
     tree: I & Includes<InstanceType<This>>,
-  ): Relation<InstanceType<This>, Scopes, I>;
+  ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
   order<This extends Class>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => SomeColumnRef,
     direction?: "asc" | "desc",
-  ): Relation<InstanceType<This>, Scopes>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   limit<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   offset<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   find<This extends Class>(
     this: This,
     id: number | string,
@@ -125,7 +157,7 @@ export type ModelStatics<
   [K in keyof Scopes]: <This extends Class>(
     this: This,
     ...args: Scope.Params<Scopes[K]>
-  ) => Relation<InstanceType<This>, Scopes, {}, Scope.NarrowsOf<Scopes[K]>>;
+  ) => Relation<InstanceType<This>, Scopes, {}, Scope.NarrowsOf<Scopes[K]>, Table>;
 };
 
 export type ModelClass<
@@ -141,6 +173,11 @@ export type ModelClass<
 export type ReservedScopeName =
   | (typeof relationMethods)[number]
   | "on"
+  | "query"
+  | "filter"
+  | "filterAs"
+  | "cols"
+  | "alias"
   | "scopes"
   | "adapter"
   | "modelName"
@@ -159,7 +196,10 @@ export type Define<
   Scopes extends Scope.AnyScopes,
 > = {
   scope<
-    S extends Record<string, Scope.Def<Relation<Column.Props<Columns>, Scopes>>>,
+    S extends Record<
+      string,
+      Scope.Def<Relation<Column.Props<Columns>, Scopes, {}, {}, Table>>
+    >,
   >(
     scopes: S & NoReservedScopes,
   ): Define<Name, Table, Columns, Scopes & S>;
@@ -188,6 +228,11 @@ const relationMethods = [
 const reservedScopeNames = new Set<string>([
   ...relationMethods,
   "on",
+  "query",
+  "filter",
+  "filterAs",
+  "cols",
+  "alias",
   "scopes",
   "adapter",
   "modelName",
@@ -222,10 +267,23 @@ const defineChain = (
       columns,
       scopeDefs: scopes,
     } satisfies Reflect_.Definition;
+    const columnRefs = (qualifier: string) =>
+      Object.fromEntries(
+        Object.keys(columns).map((prop) => [
+          prop,
+          `${qualifier}.${Reflect_.snakeCase(prop)}`,
+        ]),
+      );
     const statics: any = {
       modelName: name,
       table,
       adapter: undefined,
+      cols: columnRefs(table),
+      alias: (alias: string) => ({
+        from: `${table} as ${alias}`,
+        name: alias,
+        cols: columnRefs(alias),
+      }),
       scopes: Object.fromEntries(
         Object.keys(scopes).map((scopeName) => [
           scopeName,
@@ -246,6 +304,20 @@ const defineChain = (
         return Relation_.create(this)[scopeName](...args);
       };
     Object.assign(Base, statics);
+    // A getter, resolved per access: the adapter can be (re)configured after
+    // the model is defined, and native builders are single-use values.
+    Object.defineProperty(Base, "query", {
+      get(this: any) {
+        const adapter: Adapter = this.adapter ?? Orm.adapter();
+        if (!adapter.query)
+          throw new Error(
+            `Model.query on ${name}: the resolved adapter exposes no native ` +
+              `query surface (no \`query\` capability). Reach it through a ` +
+              `database-backed adapter, or use the portable relation API.`,
+          );
+        return adapter.query(table);
+      },
+    });
     return Base;
   },
 });

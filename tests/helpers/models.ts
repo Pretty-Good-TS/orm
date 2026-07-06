@@ -14,8 +14,10 @@ export class User extends Model.define("User", "users", {
     byEmail: (q) => (email: string) => q.where({ email }),
   })
   .base() {
-  paymentMethods = Model.hasMany(() => PaymentMethod);
-  profile = Model.hasOne(() => Profile);
+  paymentMethods = Model.hasMany(PaymentMethod);
+  profile = Model.hasOne(Profile);
+  notes = Model.hasMany(Note, { as: (n) => n.subject });
+  pinnedNote = Model.hasOne(Note, { as: (n) => n.subject });
 
   static findByEmail(email: string) {
     return this.byEmail(email).first();
@@ -32,7 +34,7 @@ export class Profile extends Model.define("Profile", "profiles", {
     bioless: (q) => q.where({ bio: null }),
   })
   .base() {
-  user = Model.belongsTo(() => User, { inverse: (u) => u.profile });
+  user = Model.belongsTo(User, { inverse: (u) => u.profile });
 }
 
 export class PaymentMethod extends Model.define(
@@ -55,8 +57,9 @@ export class PaymentMethod extends Model.define(
     busy: (q) => q.where((pm) => pm.chargesCount.gt(5)),
   })
   .base() {
-  user = Model.belongsTo(() => User, { inverse: (u) => u.paymentMethods });
-  charges = Model.hasMany(() => Charge);
+  user = Model.belongsTo(User, { inverse: (u) => u.paymentMethods });
+  charges = Model.hasMany(Charge);
+  notes = Model.hasMany(Note, { as: (n) => n.subject });
 }
 
 export class Charge extends Model.define("Charge", "charges", {
@@ -64,9 +67,22 @@ export class Charge extends Model.define("Charge", "charges", {
   paymentMethodId: Model.Number,
   amount: Model.Number,
 }).base() {
-  paymentMethod = Model.belongsTo(() => PaymentMethod, {
+  paymentMethod = Model.belongsTo(PaymentMethod, {
     inverse: (pm) => pm.charges,
   });
+}
+
+export class Note extends Model.define("Note", "notes", {
+  id: Model.Number,
+  subjectType: Model.Nullable(Model.Literal("User", "PaymentMethod")),
+  subjectId: Model.Nullable(Model.Number),
+  body: Model.String,
+})
+  .scope({
+    short: (q) => q.where((n) => n.body.like("s%")),
+  })
+  .base() {
+  subject = Model.belongsTo([User, PaymentMethod]);
 }
 
 export const seed = (): { [table: string]: { [column: string]: unknown }[] } => ({
@@ -85,5 +101,12 @@ export const seed = (): { [table: string]: { [column: string]: unknown }[] } => 
     { id: 1, payment_method_id: 1, amount: 100 },
     { id: 2, payment_method_id: 1, amount: 50 },
     { id: 3, payment_method_id: 3, amount: 25 },
+  ],
+  notes: [
+    { id: 1, subject_type: "User", subject_id: 1, body: "self note" },
+    { id: 2, subject_type: "PaymentMethod", subject_id: 1, body: "short card note" },
+    { id: 3, subject_type: "User", subject_id: 1, body: "second" },
+    { id: 4, subject_type: "User", subject_id: 2, body: "b note" },
+    { id: 5, subject_type: null, subject_id: null, body: "orphan" },
   ],
 });

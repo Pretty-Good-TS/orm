@@ -144,7 +144,10 @@ namespace Scope {
     P extends readonly unknown[],
     N,
   > = (P extends readonly [] ? Call<Inst, Name, [], N> : unknown) &
-    (<const A extends P>(...args: A) => Call<Inst, Name, A, N>);
+    (<const A extends P>(...args: A) => Call<Inst, Name, A, N>) & {
+      /** The scope's name as data — for data-driven tooling. */
+      readonly scopeName: Name;
+    };
 
   export type Or<Es extends readonly AnyExpr[]> = {
     readonly [exprBrand]: { readonly kind: "or"; readonly exprs: Es };
@@ -384,6 +387,12 @@ namespace Scope {
 
   const argsEqual = (a: readonly unknown[], b: readonly unknown[]) =>
     stable(a) === stable(b);
+
+  /** Structural equality of two scope expressions (names + args, stable
+   * serialization) — merge dedupes identical branches with this, so diamond
+   * composition (the same spec folded in twice) stays a single branch. */
+  export const exprEqual = (a: unknown, b: unknown): boolean =>
+    stable(toScopeExpr(a)) === stable(toScopeExpr(b));
 
   export const entryEqual = (a: RuntimeEntry, b: RuntimeEntry): boolean =>
     a.name === b.name && argsEqual(a.args, b.args);

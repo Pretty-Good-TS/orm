@@ -30,11 +30,13 @@ on the server and in the browser.
 | Associations with type-encoded inverses, rename-safe | ✅ working ([design record](docs/inverse-associations.md)) |
 | Query IR + adapter interface | ✅ working ([plan](docs/implementation-plan.md)) |
 | Kysely adapter (PGlite-tested) | ✅ working |
-| Typed preloads (`includes` / `Preloaded`), scoped preloads | ✅ working |
+| Typed preloads (`includes` / `Preload.Resolved`), scoped + composable specs | ✅ working |
 | Query narrowing from `where` | ✅ working |
 | Scope registry + tagging | ✅ working |
 | Association code splitting (babel transform) | ✅ working |
+| Polymorphic associations (`belongsTo([...])` + `as`) | ✅ working |
 | HTTP / live / wrapper adapters | 🔭 later |
+| Writes, m-n/through, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
 
 ## Defining models
 
@@ -53,8 +55,8 @@ export default class User extends Model.define("User", "users", {
 })
   .scope({ verified: (q) => q.where({ verified: true }) })
   .base() {
-  customerProfiles = Model.hasMany(() => CustomerProfile);
-  paymentMethods = Model.hasMany(() => PaymentMethod);
+  customerProfiles = Model.hasMany(CustomerProfile);
+  paymentMethods = Model.hasMany(PaymentMethod);
 
   // real `this`, statics and instance methods both:
   static findByEmail(email: string) {
@@ -62,6 +64,50 @@ export default class User extends Model.define("User", "users", {
   }
 }
 ```
+
+### Why the definition has two halves
+
+A model splits into the **chain** (`Model.define(...).scope(...).base()`) and
+the **class body**, and the line between them is principled, not stylistic:
+
+> Anything that describes *this model's own query surface* goes in the chain.
+> Anything that *points at another model* goes in the body.
+
+**Scopes live in the chain because they become statics.** `User.admins()` and
+`User.scopes.admins` exist on the class itself. In JavaScript, the statics of
+`class User extends base() {}` come from `base()`, which runs *before* the
+class exists — a class can't grow new statics out of its own fields, and
+TypeScript equally has no way to type "a static method for every field that
+looks like a scope". So `.base()` needs the scope definitions in hand, and the
+chain is what hands them over.
+
+There's a subtler reason too. A scope's body receives the model's own
+relation — `(q) => q.where(...)` — and the relation's type *includes the
+scopes*. The chain resolves that chicken-and-egg step by step: each
+`.scope({...})` is typed against the columns plus the scopes defined *before*
+it (so later scopes can chain earlier ones), and `.base()` closes the loop
+with the final set. A flat class body has no "before" — every member sees
+every member — so each scope's type would depend on itself, which inference
+can't resolve without hand-written annotations.
+
+**Associations live in the body because they point at other models.** The
+expression after `extends` is evaluated and type-checked eagerly, so it must
+be self-contained — a reference to another model there would force that
+model's type mid-definition and go circular. Class fields are the mirror
+image: their *names* are known immediately, but their types and values
+resolve lazily — which is exactly what lets
+`paymentMethods = Model.hasMany(PaymentMethod)` reference another class
+(mutually, or before its declaration) with zero annotations. And associations
+only ever surface on record *instances* (`user.paymentMethods`), never as
+statics, so they lose nothing by living on the instance side.
+
+| | describes | shows up on | so it lives in |
+|---|---|---|---|
+| columns & scopes | this model itself | class statics + relations | the chain — must exist before the class does |
+| associations & methods | other models / instances | records | the body — lazy, cycle-proof references |
+
+The full design record — including everything that breaks if you move either
+one — is in [docs/inverse-associations.md](docs/inverse-associations.md).
 
 Inverses are declared on the **belongsTo side**, as property selectors — not
 strings — so they rename with the association and autocomplete as you type:
@@ -72,8 +118,8 @@ export default class CustomerProfile extends Model.define(
   "customer_profiles",
   {}
 ).base() {
-  user = Model.belongsTo(() => User, { inverse: (u) => u.customerProfiles });
-  bookings = Model.hasMany(() => Booking);
+  user = Model.belongsTo(User, { inverse: (u) => u.customerProfiles });
+  bookings = Model.hasMany(Booking);
 }
 ```
 
@@ -83,13 +129,85 @@ across model files just work — no annotations, no registry file, no
 `ReturnType` tricks. Why classes, and why belongsTo-only: see
 [docs/inverse-associations.md](docs/inverse-associations.md).
 
+Association targets are **the class itself** — no thunk wrapper. Field
+initializers only run at (lazy) instantiation, so direct references are safe
+in every mutual and forward-declaration topology. (The one thing direct
+references can't survive is *module-scope* reflection inside a circular
+import; if you hit that, the error explains itself — move the call out of
+module scope.)
+
 Code splitting is **automatic**: you always write static imports, and a
-build-time babel transform rewrites association targets into dynamic imports
+build-time babel transform rewrites association targets into thunked dynamic
+imports (`Model.hasMany(() => import("./Booking.js").then((m) => m.default))`)
 — importing a model doesn't pull its whole association graph into the chunk.
 Types, inverses, and preloads are unaffected; the target class loads when a
-query actually needs it. The transform only touches calls on the ORM's own
-`Model` import (configurable via the plugin's `{ modules }` option), so
-same-named methods on other libraries are never rewritten.
+query actually needs it. That emitted thunk is a build artifact, not an
+authored form — the runtime accepts exactly what the transform emits, and
+the typed surface is the direct class; thunks are never hand-written.
+The transform only touches calls on the ORM's own `Model` import
+(configurable via the plugin's `{ modules }` option), so same-named methods
+on other libraries are never rewritten.
+
+### Polymorphic associations
+
+A polymorphic belongsTo enumerates its targets — the type level needs the
+union, and each target stays an independent code-split point. By default the
+member's row names its target's **model class** in `<member>_type` and its id
+in `<member>_id`:
+
+```ts
+export default class Note extends Model.define("Note", "notes", {
+  id: Model.Number,
+  subjectType: Model.Nullable(Model.Literal("User", "PaymentMethod")),
+  subjectId: Model.Nullable(Model.Number),
+}).base() {
+  subject = Model.belongsTo([User, PaymentMethod]);
+}
+```
+
+The has side points at the polymorphic member with `as` — a property
+selector, like inverses, so it renames and autocompletes:
+
+```ts
+class User extends Model.define(...).base() {
+  notes = Model.hasMany(Note, { as: (n) => n.subject });
+}
+```
+
+An `as`-declared association is single-target, so scopes, scoped preloads,
+children, and serving all behave normally — the type filter
+(`subject_type = 'User'`) rides along as an ordinary condition. The
+polymorphic member itself types as the **union** of its targets' record types
+and preloads with `{ subject: {} }` — whole-branch only: scopes and children
+are per-model, and the branch's row comes from whichever table the type
+column names. Narrow a loaded value with `Model.is(note.subject, User)`;
+plain `instanceof` offers the model's columns on the true branch but cannot
+shrink the else branch (record types are structural transforms, not
+class-derived).
+
+**Storage layouts.** The (type, id) reference can be stored three ways,
+chosen per member or globally
+(`Orm.configure({ polymorphic: { layout, delimiter } })`; per-member wins):
+
+```ts
+Model.belongsTo([...], { layout: "columns", typeColumn?, foreignKey? })
+// subject_type = 'User', subject_id = 1        — the default
+Model.belongsTo([...], { layout: "delimited", column?, delimiter? })
+// subject_ref = 'User:1'                        — one opaque text column
+Model.belongsTo([...], { layout: "json", column? })
+// subject_ref = '{"type": "User", "id": 1}'     — one jsonb column
+```
+
+Single-column layouts default the column to `<member>_ref` and are atomic —
+no half-null pairs. Delimited refs split on the FIRST delimiter (ids may
+contain it) and carry ids as text; the ORM restores each id to its target's
+native type before comparing, so a numeric-id and a string-id target can
+share one branch. JSON refs keep the id's JSON type and compare
+**semantically** — key order never matters — matching Postgres jsonb `=`;
+the in-memory matcher applies the same definition, so preload serving and
+SQL always agree. Two columns remain the default because they're what plain
+SQL handles best: native id types, indexable type-only filters, ordinary
+composite indexes.
 
 ## Querying
 
@@ -154,17 +272,18 @@ preloaded: a scoped preload marks *that scope's subset* as loaded, never the
 bare association:
 
 ```ts
-// One spec constant, shared by the query and the serializer demand. The
-// `satisfies` is what links the literal's keys to the association
-// declarations for rename — always write it on shared spec constants.
-const withBookings = {
+// One spec constant, shared by the query and the serializer demand. Build it
+// with `Model.Preload.spec`: that validates the tree, links its keys to the
+// association declarations for rename, and brands it with the model so the
+// demand type derives from the spec alone.
+const withBookings = Model.Preload.spec(User, {
   customerProfiles: {
     bookings: Model.scoped(
       Model.or(Booking.scopes.upcoming, Booking.scopes.overdue),
       { bookable: {} },
     ),
   },
-} satisfies Model.Includes<User>;
+});
 
 const user = await User.includes(withBookings).first();
 
@@ -173,9 +292,7 @@ profile.bookings.upcoming(); // ✓ loaded — the union was fetched once
 profile.bookings.overdue();  // ✓ loaded — filtered from the same union
 await profile.bookings;      // still lazy — the full set was never loaded
 
-function serializeUser(
-  user: Model.Preloaded<typeof User, typeof withBookings>,
-) { ... }
+function serializeUser(user: Model.Preload.Resolved<typeof withBookings>) { ... }
 ```
 
 ActiveRecord reaches this only through a separately defined scoped
@@ -199,18 +316,18 @@ against loaded rows (NULLs excluded both ways). If a scope uses something
 with no registered evaluator, serving it from a preload fails with a
 descriptive runtime error rather than wrong data. Scope args must be literals
 for loadedness typing to engage: a dynamic (union-typed) arg types as lazy at
-access sites, and a `Preloaded` demand containing one is rejected outright.
+access sites, and a `Preload.Resolved` containing one is rejected outright.
 
 Preloads carry **no ordering guarantee** — ordering doesn't change which rows
 a subset contains, and a loaded array can always be sorted in memory, so a
 scope's `order` clause applies to normal queries but not to preloads.
 
-The payoff is at function boundaries. `Model.Preloaded<M, Tree>` names "a
+The payoff is at function boundaries. `Model.Preload.Resolved<M, Tree>` names "a
 record with these associations loaded":
 
 ```ts
 function serializeUser(
-  user: Model.Preloaded<typeof User, { customerProfiles: { bookings: {} } }>
+  user: Model.Preload.Resolved<typeof User, { customerProfiles: { bookings: {} } }>
 ) { ... }
 
 serializeUser(await User.first());
@@ -229,13 +346,60 @@ Preloaded members are typed `Loaded & Promise<Loaded>`, which is what makes
 that last case work: code that demands less accepts records that loaded more,
 and preload-agnostic code can still `await record.assoc` uniformly.
 
+### Composing preload demands
+
+The recommended pattern: **every function that consumes records exports its
+preload spec next to it**, and callers compose specs by reference — a caller
+never needs to know what its callees demand, only *that* they demand:
+
+```ts
+// card.ts — owns its demand
+export const cardSpec = Model.Preload.spec(User, { profile: {} });
+export const card = (user: Model.Preload.Resolved<typeof cardSpec>) => ({
+  bio: user.profile?.bio ?? null,
+});
+
+// page.ts — composes the callee's spec without knowing its contents
+import { card, cardSpec } from "./card.js";
+
+export const pageSpec = Model.Preload.spec(
+  User,
+  { paymentMethods: { charges: {} } },
+  cardSpec,
+);
+export const page = (user: Model.Preload.Resolved<typeof pageSpec>) => ({
+  card: card(user), // ✓ pageSpec ⊇ cardSpec — no extra plumbing
+  totals: user.paymentMethods.map((m) => m.charges.length),
+});
+
+// route.ts — one query loads everything the whole tree demands
+const user = (await User.includes(pageSpec).first())!;
+page(user);
+```
+
+Given several specs, `Model.Preload.spec` **deep-merges** them — merging is
+additive everywhere: overlapping branches merge their children (the query
+still fetches each branch once), a plain entry absorbs a scoped one (the
+full set serves every subset), and two *scoped* entries for the same
+association **OR together** — the union loads once and serves both
+components, exactly as if you had written `Model.or` yourself. Identical
+branches dedupe, so diamond composition (two callees sharing a sub-spec) is
+free. Merging is monotone, so a composed spec always satisfies every
+component spec's demand. When a callee's spec changes, its callers' queries
+pick the change up through composition; nothing else needs editing. The same
+merge runs everywhere include trees combine: chained `.includes(...)` calls
+and after-the-fact `record.include(...)` OR scoped branches the same way.
+
 Include-tree keys are the association identifiers themselves — renaming an
-association updates every `includes({...})` call and every shared spec
-constant (that's the `satisfies Model.Includes<...>` idiom above). Demands can
-also be hand-written as type literals (with the `Model.Scoped`/`Model.Or` type
-twins); those typecheck the same but sit outside the rename group — after a
-rename they fail loudly at the demand site rather than updating in place, one
-more reason the shared-spec idiom is the recommended one.
+association updates every `includes({...})` call and every `Preload.spec`
+constant. (`satisfies Model.Includes<User>` on a bare literal still works and
+rename-links the same way; `Preload.spec` supersedes it because it also
+brands the spec with its model.) Demands can also be hand-written as type
+literals (with the `Model.Scoped`/`Model.Or` type twins) via the two-argument
+form `Model.Preload.Resolved<typeof User, { ... }>`; those typecheck the same but
+sit outside the rename group — after a rename they fail loudly at the demand
+site rather than updating in place, one more reason the shared-spec idiom is
+the recommended one.
 
 ## Scopes are values, not method sugar
 
@@ -301,6 +465,192 @@ Records remember the adapter they were loaded through, so lazy loads and
 `transaction` joins the current one (the Rails default): the callback runs
 against the same scoped adapter, and completion is tied to the outermost
 transaction.
+
+### Registering the adapter type
+
+The `Adapter` interface is deliberately IR-shaped — but your app knows its
+concrete adapter. Register that type once by declaration merging (the same
+pattern as redux's `DefaultRootState`), and everything the library hands back
+carries it, with no generics threading:
+
+```ts
+// once, in the app (e.g. next to Orm.configure)
+declare module "@repo/orm" {
+  interface Registry {
+    adapter: KyselyAdapter<Database>; // your kysely-codegen schema
+  }
+}
+```
+
+Now `Orm.adapter()` returns `KyselyAdapter<Database>` — its `db` is your fully
+typed `Kysely<Database>` — and the `tx` inside `Orm.transaction` does too (the
+transaction guard wraps only the query surface and prototype-delegates the
+rest, so the concrete type is honest, not aspirational). `Orm.configure`
+checks the promise where it is made: configuring an adapter that doesn't match
+the registration is a type error. Unregistered, everything falls back to plain
+`Adapter`.
+
+### Why forward the real builder
+
+Most ORMs grow a query language of their own, and it always ends the same
+way: the dialect covers most of SQL, the rest — window functions, CTEs,
+`on conflict`, lateral joins — arrives years later or never, and the escape
+hatch is a raw SQL string the types can't see. You adopted the ORM for its
+models, and it quietly committed you to its opinion of every query you'll
+ever write.
+
+We'd rather not compete. Excellent typed query builders already exist, and
+kysely in particular covers roughly all of SQL — reimplementing it behind a
+narrower API would be strictly worse. This library is deliberately not a
+query language; it exists for the layer builders don't do: model definitions
+that infer and rename, associations, scopes as values, preloads where N+1 is
+a type error. Where that layer ends, the ORM hands you the actual builder —
+typed through the registry, anchored at your tables, and composable with
+your scopes — rather than a wrapper that would forever trail it. Committing
+to this ORM commits you to its models, not to its idea of SQL.
+
+### Composing scopes into kysely queries
+
+The ORM covers the common paths; kysely covers the rest. A relation's
+`.filter` bridges them: it compiles the accumulated WHERE — scope calls,
+`where` clauses — into an expression for a hand-written query, and
+`Model.cols` supplies the column references, so the whole composition stays
+in model space:
+
+```ts
+const { db } = Orm.adapter();
+
+const rows = await db
+  .selectFrom(User.table)
+  .innerJoin(PaymentMethod.table, PaymentMethod.cols.userId, User.cols.id)
+  .where(User.admins().filter)
+  .where(PaymentMethod.byKind("card").filter)
+  .select([User.cols.email, PaymentMethod.cols.status])
+  .execute();
+```
+
+Zero raw strings: `PaymentMethod.cols.userId` evaluates to
+`"payment_methods.user_id"` (typed as that literal, so kysely checks it like
+any column string), but it is a *property access* — it autocompletes in model
+space and co-renames with the column definition, where a hand-written
+`"payment_methods.user_id"` would silently go stale. The scope's meaning
+stays defined in one place — the model — and the SQL around it is
+unconstrained. Filter columns come out qualified (`users.role`), so joins
+never turn ambiguous, and the expression is typed against the registered
+`Database`: composing a `User` filter into a query that doesn't have `users`
+in scope is a type error (relations carry their table name as a type-level
+literal). A filter is rows-only by design — includes, order, and limit on
+the relation don't travel through it. (`adapter.filter(relation)` is the
+same predicate when you're holding an adapter rather than a relation —
+inside `Orm.transaction`, both forms work identically, since filters are
+pure and execute nothing.)
+
+When a query binds the table under another name — aliased joins, self-joins,
+CTEs — the alias becomes the parameter: `Model.alias` produces the aliased
+occurrence and `.filterAs` the matching predicate:
+
+```ts
+const card = PaymentMethod.alias("card");
+const bank = PaymentMethod.alias("bank");
+const combos = await db
+  .selectFrom(card.from) // "payment_methods as card"
+  .innerJoin(bank.from, bank.cols.userId, card.cols.userId)
+  .where(PaymentMethod.byKind("card").filterAs("card"))
+  .where(PaymentMethod.byKind("bank").filterAs("bank"))
+  .select([card.cols.id, bank.cols.id])
+  .execute();
+```
+
+A wrong alias — or the same alias bound to a *different* table — is a type
+error. (Known boundary: a same-table alias whose projection is narrower than
+the model row, e.g. a CTE selecting a subset of columns, is accepted by TS —
+method bivariance on the builder callback; a filter condition touching an
+unselected column then fails at SQL time, loudly.)
+
+The model ↔ schema seam is verified at every filter site: each model column
+must exist on the DB table (through a type-level twin of the snake_case
+mapping) with a compatible type (compared via kysely's `Selectable`, so
+codegen wrappers like `Generated<...>` compare by their read type) — if the
+model and your schema drift apart, the filter refuses to compile instead of
+failing in SQL. The `.query` anchors don't carry this check (they hand you a
+DB-space builder that kysely checks itself); the filter surfaces do, because
+their conditions travel from model space.
+
+### `Model.query`: the native surface, anchored at the model
+
+For statements the portable API doesn't speak, every model exposes the
+adapter's own builder API pre-anchored at its table. There is no
+statement-neutral builder in SQL — the statement kind picks the entry point —
+so the anchor forks by verb (an `UPDATE` is still a query; only the noun
+`User.query` stays neutral):
+
+```ts
+await User.query.update.set({ role: "member" }).where("users.id", "=", 1).execute();
+await User.query.insert.values({ ... }).execute();
+await User.query.delete.where(...).execute();
+
+const stats = await User.query.select
+  .where(Orm.adapter().filter(User.admins()))  // ORM scope, native SQL around it
+  .select((eb) => eb.fn.countAll().as("n"))
+  .executeTakeFirst();
+```
+
+The shape is the adapter's, typed through the [Registry](#registering-the-adapter-type)
+(unregistered, `Model.query` is an explanatory error type; an adapter without
+a native surface — an HTTP adapter, say — refuses at runtime). Each access
+mints a fresh single-use builder. Resolution follows queries: per-model
+override, then the default — which means it is **ambient**: inside
+`Orm.transaction`, anchor off the transaction instead, or the statement
+escapes it:
+
+```ts
+await Orm.transaction(async (tx) => {
+  await tx.query(User).update.set({ ... }).where(...).execute();
+});
+```
+
+`.query` also lives on **relations**, with the relation's WHERE pre-applied —
+the way to drop to the native builder off a composed scope:
+
+```ts
+await User.admins().query.update.set({ role: "member" }).execute();
+
+const emails = await PaymentMethod.byKind("card").ok().query.select
+  .innerJoin("users", "users.id", "payment_methods.user_id")
+  .select("users.email")
+  .execute();
+```
+
+The scoped anchor has no `insert` (a row filter cannot scope one — use
+`Model.query.insert`), and only the WHERE travels: includes, order, and limit
+stay behind, exactly like `filter`. Columns come pre-qualified, so native
+joins compose cleanly. And because it resolves the **relation's** adapter,
+`User.on(tx).admins().query` stays inside the transaction — no ambient
+footgun on this form.
+
+**Association handles** carry the anchor too — the association's routing
+(foreign key, or the polymorphic type filter of an `as`-declared side) plus
+any chained scope calls, pre-applied:
+
+```ts
+const user = await User.find(1);
+
+await user.paymentMethods.cards().query.update   // this user's cards only
+  .set({ status: "expired" })
+  .execute();
+
+await note.author.query.select /* … */           // belongsTo: users.id = note.author_id
+```
+
+Handles anchor through the **record's own executor**, so a record loaded
+inside a transaction anchors on that transaction automatically. A loaded
+handle exposes the identical anchor (always fresh database builders — the
+surface never flips with preload state). Polymorphic `belongsTo` members
+have no single table to anchor and expose no `query`; narrow with `Model.is`
+and anchor off the concrete record's associations instead. On a loaded
+singular handle, `.query` shadows a target column literally named `query` —
+the same regime as `then`/`catch`/`finally`; the column stays reachable on
+the awaited record.
 
 ## Development notes
 

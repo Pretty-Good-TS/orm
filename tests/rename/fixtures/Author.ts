@@ -9,5 +9,6 @@ export default class Author extends Model.define("Author", "authors", {
     prolific: (q) => q.where((a) => a.fullName.like("%")),
   })
   .base() {
-  books = Model.hasMany(() => Book);
+  books = Model.hasMany(Book);
+  ownedBooks = Model.hasMany(Book, { as: (b) => b.owner });
 }

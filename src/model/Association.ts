@@ -7,7 +7,7 @@ import type Class from "./Class.js";
 // TS7022 circular-inference errors that killed every const-based encoding.
 // See docs/inverse-associations.md for the design record and invariants.
 namespace Association {
-  export type Kind = "hasMany" | "hasOne" | "belongsTo";
+  export type Kind = "hasMany" | "hasOne" | "belongsTo" | "polymorphicBelongsTo";
 
   // Runtime marker distinguishing association descriptors from column values
   // during reflection/materialization; type-level it keeps a JSON column from
@@ -36,15 +36,56 @@ namespace Association {
       : { invalidInverse: P; expectedKind: K };
   };
 
+  // Selector projection picking a POLYMORPHIC belongsTo member on the target
+  // — the has-side `as` option (`{ as: (n) => n.subject }`). Same bind-time
+  // key resolution as InverseNames; the selector lands on a member whose
+  // initializer is a bare targets array (polymorphic belongsTo takes no
+  // selector options), so resolution terminates in one hop.
+  export type PolymorphicNames<O> = {
+    [P in keyof O]: O[P] extends { kind: "polymorphicBelongsTo" }
+      ? InverseTag<P>
+      : { notAPolymorphicBelongsTo: P };
+  };
+
   export type Options = {
     /**
      * Foreign-key column override (database column name). Defaults:
      * belongsTo — snake_cased `<memberName>Id` on the own table;
      * hasMany/hasOne — the inverse belongsTo's foreign key when declared,
-     * otherwise the snake_cased owner model name + `_id` on the target table.
+     * otherwise the snake_cased owner model name + `_id` on the target table;
+     * with `as` — the polymorphic member's id column on the target table.
      */
     readonly foreignKey?: string;
   };
+
+  /** Storage layout for the (type, id) reference — see Query.PolymorphicRef.
+   * Omitting `layout` inherits the global default
+   * (`Orm.configure({ polymorphic: { layout } })`, built-in "columns");
+   * column overrides require naming the layout they belong to. */
+  export type PolymorphicOptions =
+    | { readonly layout?: undefined }
+    | {
+        readonly layout: "columns";
+        /** Type-discriminator column; default `<member>_type`. Values are
+         * always target model names. */
+        readonly typeColumn?: string;
+        /** Id column; default `<member>_id`. */
+        readonly foreignKey?: string;
+      }
+    | {
+        readonly layout: "delimited";
+        /** The single ref column; default `<member>_ref`. */
+        readonly column?: string;
+        /** Separator between type and id (split on its FIRST occurrence);
+         * default ":" (globally configurable). */
+        readonly delimiter?: string;
+      }
+    | {
+        readonly layout: "json";
+        /** The single ref column (`{"type": ..., "id": ...}`); default
+         * `<member>_ref`. */
+        readonly column?: string;
+      };
 
   export type HasMany<T extends Class, Inv extends PropertyKey = never> = {
     readonly [brand]: true;
@@ -52,6 +93,7 @@ namespace Association {
     readonly target: () => T;
     readonly inverse: Inv;
     readonly foreignKey: string | undefined;
+    readonly as: string | undefined;
   };
   export type HasOne<T extends Class, Inv extends PropertyKey = never> = {
     readonly [brand]: true;
@@ -59,6 +101,7 @@ namespace Association {
     readonly target: () => T;
     readonly inverse: Inv;
     readonly foreignKey: string | undefined;
+    readonly as: string | undefined;
   };
   export type BelongsTo<T extends Class, Inv extends PropertyKey = never> = {
     readonly [brand]: true;
@@ -67,51 +110,122 @@ namespace Association {
     readonly inverse: Inv;
     readonly foreignKey: string | undefined;
   };
+  /** `Model.belongsTo([() => Post, () => Photo])` — the member's row names
+   * its class and id, in one of three storage layouts (PolymorphicOptions).
+   * Targets are enumerated thunks (the type needs the union; the babel
+   * transform splits each), never an open set. No inverse option: the has
+   * side points here with `as`, so nothing ever needs to resolve backwards. */
+  export type PolymorphicBelongsTo<Ts extends readonly Class[]> = {
+    readonly [brand]: true;
+    readonly kind: "polymorphicBelongsTo";
+    readonly targets: { readonly [K in keyof Ts]: () => Ts[K] };
+    readonly layout: "columns" | "delimited" | "json" | undefined;
+    readonly foreignKey: string | undefined;
+    readonly typeColumn: string | undefined;
+    readonly column: string | undefined;
+    readonly delimiter: string | undefined;
+  };
 
-  export type Any = HasMany<Class> | HasOne<Class> | BelongsTo<Class>;
+  export type Any =
+    | HasMany<Class>
+    | HasOne<Class>
+    | BelongsTo<Class>
+    | PolymorphicBelongsTo<Class[]>;
+
+  /** The associations that have exactly one target thunk. */
+  export type Targeted = Exclude<Any, { kind: "polymorphicBelongsTo" }>;
 
   // Runtime: the selector is executed against a proxy that echoes the
   // accessed key, so the inverse's name is available as a value as well.
   const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
   const resolveInverse = (options?: { inverse?: (other: any) => any }) =>
     (options?.inverse ? options.inverse(keyEcho) : undefined) as never;
+  const resolveAs = (options?: { as?: (member: any) => any }): string | undefined =>
+    options?.as ? (options.as(keyEcho) as string) : undefined;
+
+  // The TYPED surface takes the class itself — field initializers only run
+  // at (lazy) instantiation, so direct references are safe in every mutual /
+  // forward-declaration topology. Descriptors normalize to a thunk because
+  // the RUNTIME also accepts one deferred form: the babel transform's
+  // emission, `() => import("./X.js").then((m) => m.default)`. Thunks are
+  // never hand-written. Classes are distinguished from the emitted arrows by
+  // `prototype` — every class has one, arrow functions never do.
+  const normalizeTarget = (value: any): (() => Class) =>
+    typeof value === "function" && value.prototype !== undefined
+      ? () => value
+      : value;
 
   export const hasMany = <T extends Class>(
-    target: () => T,
-    options?: Options,
+    target: T,
+    options?: Options & {
+      /** This collection rides through a polymorphic belongsTo on the target:
+       * `{ as: (n) => n.subject }` filters by `subject_type` = the owner's
+       * model name and joins on `subject_id`. */
+      as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
+    },
   ): HasMany<T> => ({
     [brand]: true,
     kind: "hasMany",
-    target,
+    target: normalizeTarget(target) as () => T,
     inverse: undefined as never,
     foreignKey: options?.foreignKey,
+    as: resolveAs(options),
   });
 
   export const hasOne = <T extends Class>(
-    target: () => T,
-    options?: Options,
+    target: T,
+    options?: Options & {
+      as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
+    },
   ): HasOne<T> => ({
     [brand]: true,
     kind: "hasOne",
-    target,
+    target: normalizeTarget(target) as () => T,
     inverse: undefined as never,
     foreignKey: options?.foreignKey,
+    as: resolveAs(options),
   });
 
-  export const belongsTo = <T extends Class, Inv extends PropertyKey = never>(
-    target: () => T,
+  export function belongsTo<T extends Class, Inv extends PropertyKey = never>(
+    target: T,
     options?: Options & {
       inverse?: (
         other: InverseNames<InstanceType<T>, "hasMany" | "hasOne">,
       ) => InverseTag<Inv>;
     },
-  ): BelongsTo<T, Inv> => ({
-    [brand]: true,
-    kind: "belongsTo",
-    target,
-    inverse: resolveInverse(options),
-    foreignKey: options?.foreignKey,
-  });
+  ): BelongsTo<T, Inv>;
+  export function belongsTo<const Ts extends readonly Class[]>(
+    targets: Ts,
+    options?: PolymorphicOptions,
+  ): PolymorphicBelongsTo<[...Ts]>;
+  export function belongsTo(
+    target: Class | readonly Class[],
+    options?: Options & { inverse?: (other: any) => any } & {
+      layout?: "columns" | "delimited" | "json";
+      typeColumn?: string;
+      column?: string;
+      delimiter?: string;
+    },
+  ): any {
+    if (Array.isArray(target))
+      return {
+        [brand]: true,
+        kind: "polymorphicBelongsTo",
+        targets: target.map(normalizeTarget),
+        layout: options?.layout,
+        foreignKey: options?.foreignKey,
+        typeColumn: options?.typeColumn,
+        column: options?.column,
+        delimiter: options?.delimiter,
+      };
+    return {
+      [brand]: true,
+      kind: "belongsTo",
+      target: normalizeTarget(target),
+      inverse: resolveInverse(options),
+      foreignKey: options?.foreignKey,
+    };
+  }
 
   export const is = (value: unknown): value is Any =>
     typeof value === "object" && value !== null && brand in value;
@@ -123,23 +237,32 @@ namespace Association {
     ? InstanceType<T>
     : never;
 
-  // The authored thunk type is always the synchronous `() => T`; the babel
-  // code-splitting transform rewrites it to
-  // `() => import("./X.js").then((m) => m.default)` at build time, so the
-  // runtime must accept `T | Promise<T> | Promise<{ default: T }>`. Memoized
-  // per descriptor so a dynamic import happens once.
+  /** Union of a polymorphic belongsTo member's target instances. */
+  export type PolyTarget<V> = V extends {
+    readonly [brand]: true;
+    readonly targets: readonly (() => infer T extends Class)[];
+  }
+    ? InstanceType<T>
+    : never;
+
+  // Descriptors always hold a thunk (normalizeTarget). Authored code passes
+  // the class; the babel code-splitting transform rewrites that to
+  // `() => import("./X.js").then((m) => m.default)` at build time, so a
+  // thunk resolves to `T | Promise<T>` — the transform's emission is the
+  // ONLY deferred form (thunks are never hand-written). Memoized per
+  // descriptor so a dynamic import happens once.
+  const resolveThunk = (thunk: () => Class): Promise<Class> =>
+    Promise.resolve(thunk() as unknown as Class);
+
   const resolved = new WeakMap<Any, Promise<Class>>();
   const settled = new WeakMap<Any, Class>();
-  export const resolveTarget = (association: Any): Promise<Class> => {
+  export const resolveTarget = (association: Targeted): Promise<Class> => {
     let promise = resolved.get(association);
     if (!promise) {
-      promise = Promise.resolve(association.target() as unknown).then(
-        (value: any) => {
-          const cls = typeof value === "function" ? value : value.default;
-          settled.set(association, cls);
-          return cls;
-        },
-      );
+      promise = resolveThunk(association.target).then((cls) => {
+        settled.set(association, cls);
+        return cls;
+      });
       resolved.set(association, promise);
     }
     return promise;
@@ -150,7 +273,7 @@ namespace Association {
    * thunk is static, or its dynamic import has settled. Kicks off resolution
    * when it isn't, so a later call can succeed.
    */
-  export const syncTarget = (association: Any): Class | undefined => {
+  export const syncTarget = (association: Targeted): Class | undefined => {
     const known = settled.get(association);
     if (known) return known;
     const value = association.target() as unknown;
@@ -160,6 +283,21 @@ namespace Association {
     }
     void resolveTarget(association);
     return undefined;
+  };
+
+  const polyResolved = new WeakMap<
+    PolymorphicBelongsTo<Class[]>,
+    Promise<readonly Class[]>
+  >();
+  export const resolvePolymorphicTargets = (
+    association: PolymorphicBelongsTo<Class[]>,
+  ): Promise<readonly Class[]> => {
+    let promise = polyResolved.get(association);
+    if (!promise) {
+      promise = Promise.all(association.targets.map(resolveThunk));
+      polyResolved.set(association, promise);
+    }
+    return promise;
   };
 }
 

@@ -10,4 +10,10 @@ export default defineConfig({
   dts: true,
   outDir: "dist",
   inlineOnly: false,
+  // TODO(dts plugin): Reflect's type-only utils/Case import makes the dts
+  // bundler inline the utils type graph — including UString/UObject's
+  // `declare global` blocks (String.split / Object.* overrides), which leak
+  // into consumers' programs, plus ~27kB of unused declarations. Accepted
+  // for now; strip `declare global` blocks (and tree-shake the dead utils
+  // types) from emitted .d.mts here with a build plugin.
 });

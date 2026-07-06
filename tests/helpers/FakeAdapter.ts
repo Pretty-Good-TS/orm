@@ -1,5 +1,6 @@
 import type Adapter from "../../src/query/Adapter.js";
 import Matcher from "../../src/query/Matcher.js";
+import Polymorphic from "../../src/query/Polymorphic.js";
 import type Query from "../../src/query/Query.js";
 
 type Row = { [column: string]: unknown };
@@ -10,7 +11,13 @@ type Row = { [column: string]: unknown };
  * Matcher, includes as batched lookups returning nested rows.
  */
 export class FakeAdapter implements Adapter {
-  calls: { method: string; query: any }[] = [];
+  calls: (
+    | { method: "select"; query: Query.Select }
+    | { method: "count"; query: Query.Select }
+    | { method: "update"; query: Query.Update }
+    | { method: "delete"; query: Query.Delete }
+    | { method: "transaction"; query: null }
+  )[] = [];
   tables: { [table: string]: Row[] };
   matcher?: Matcher.Extension;
 
@@ -33,6 +40,8 @@ export class FakeAdapter implements Adapter {
     );
     for (const { column, direction } of [...query.order].reverse())
       rows = [...rows].sort((a, b) => {
+        // ORDER BY over untyped row values: JS's polymorphic `<` coercion is
+        // the deliberate stand-in for SQL comparison on the seeded fixtures.
         const l = a[column] as any;
         const r = b[column] as any;
         const cmp = l < r ? -1 : l > r ? 1 : 0;
@@ -49,6 +58,23 @@ export class FakeAdapter implements Adapter {
     return rows.map((row) => {
       const out: Row = { ...row };
       for (const node of nodes) {
+        if (node.kind === "polymorphicBelongsTo") {
+          const parsed = Polymorphic.read(node.ref, row);
+          const branch =
+            parsed && node.targets.find((target) => target.type === parsed.type);
+          const id = branch
+            ? node.ref.layout === "delimited"
+              ? Polymorphic.convertId(branch.idKind, parsed!.id)
+              : parsed!.id
+            : undefined;
+          const match = branch
+            ? (this.tables[branch.table] ?? []).find(
+                (child) => String(child["id"]) === String(id),
+              )
+            : undefined;
+          out[node.key] = match ? { ...match } : null;
+          continue;
+        }
         const candidates = (this.tables[node.table] ?? []).filter((child) =>
           matcher.evaluateAll(node.conditions, child),
         );
@@ -58,8 +84,18 @@ export class FakeAdapter implements Adapter {
             null;
           out[node.key] = match ? this.attach([match], node.children)[0]! : null;
         } else {
-          const matches = candidates.filter(
-            (child) => child[node.foreignKey] === row["id"],
+          // `via`: join values are whole refs computed from owner type + id
+          // (single-column polymorphic layouts); plain ids otherwise.
+          const via = node.via;
+          const wanted =
+            via && row["id"] != null
+              ? Polymorphic.key(Polymorphic.refValue(via.ref, via.type, row["id"]))
+              : undefined;
+          const matches = candidates.filter((child) =>
+            via
+              ? wanted !== undefined &&
+                Polymorphic.key(child[node.foreignKey]) === wanted
+              : child[node.foreignKey] === row["id"],
           );
           out[node.key] =
             node.kind === "hasMany"
@@ -116,7 +152,7 @@ export class FakeAdapter implements Adapter {
   selects() {
     return this.calls
       .filter((call) => call.method === "select")
-      .map((call) => call.query as Query.Select);
+      .map((call) => call.query);
   }
 
   lastSelect(): Query.Select {

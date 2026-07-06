@@ -7,10 +7,10 @@ export default class Booking extends Model.define(
   "bookings",
   {}
 ).base() {
-  bookable = Model.belongsTo(() => Bookable, {
+  bookable = Model.belongsTo(Bookable, {
     inverse: (b) => b.bookings,
   });
-  customerProfile = Model.belongsTo(() => CustomerProfile, {
+  customerProfile = Model.belongsTo(CustomerProfile, {
     inverse: (cp) => cp.bookings,
   });
 }

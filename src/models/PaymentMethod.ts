@@ -6,7 +6,7 @@ export default class PaymentMethod extends Model.define(
   "payment_methods",
   {}
 ).base() {
-  user = Model.belongsTo(() => User, {
+  user = Model.belongsTo(User, {
     inverse: (u) => u.paymentMethods,
   });
 }

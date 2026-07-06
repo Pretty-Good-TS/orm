@@ -38,7 +38,7 @@ describe("typed preloads", () => {
   });
 
   test("serializer demands: exact, over-, and under-preloaded", async () => {
-    type Demand = Model.Preloaded<
+    type Demand = Model.Preload.Resolved<
       typeof User,
       { paymentMethods: { charges: {} } }
     >;
@@ -91,20 +91,20 @@ describe("typed preloads", () => {
     class Shelf extends Model.define("Shelf", "shelves", {
       id: Model.Number,
     }).base() {
-      items = Model.hasMany(() => Item);
-      label = Model.hasOne(() => Label);
+      items = Model.hasMany(Item);
+      label = Model.hasOne(Label);
     }
     class Item extends Model.define("Item", "items", {
       id: Model.Number,
     }).base() {
-      shelf = Model.belongsTo(() => Shelf, { inverse: (s) => s.items });
-      label = Model.hasOne(() => Label);
+      shelf = Model.belongsTo(Shelf, { inverse: (s) => s.items });
+      label = Model.hasOne(Label);
     }
     class Label extends Model.define("Label", "labels", {
       id: Model.Number,
     }).base() {}
 
-    type Deep = Model.Preloaded<typeof Shelf, { items: { label: {} } }>;
+    type Deep = Model.Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
     const wantsDeep = (shelf: Deep): void => void shelf;
 
     wantsDeep((await Shelf.includes({ items: { label: {} } }).first())!);
@@ -128,12 +128,12 @@ describe("typed preloads", () => {
     class Bookable extends Model.define("Bookable", "bookables", {
       id: Model.Number,
     }).base() {
-      bookings = Model.hasMany(() => Booking);
+      bookings = Model.hasMany(Booking);
     }
     class Booking extends Model.define("Booking", "bookings", {
       id: Model.Number,
     }).base() {
-      bookable = Model.belongsTo(() => Bookable, {
+      bookable = Model.belongsTo(Bookable, {
         inverse: (b) => b.bookings,
       });
     }

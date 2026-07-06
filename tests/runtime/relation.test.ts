@@ -69,19 +69,19 @@ describe("relation IR building", () => {
     class Author extends Model.define("Author", "fk_authors", {
       id: Model.Number,
     }).base() {
-      notes = Model.hasMany(() => Note);
+      notes = Model.hasMany(Note);
     }
     class Post extends Model.define("Post", "fk_posts", {
       id: Model.Number,
     }).base() {
-      notes = Model.hasMany(() => Note);
+      notes = Model.hasMany(Note);
     }
     class Note extends Model.define("Note", "fk_notes", {
       id: Model.Number,
     }).base() {
       // author first, so a name-only match would wrongly serve Post too
-      author = Model.belongsTo(() => Author, { inverse: (a) => a.notes });
-      post = Model.belongsTo(() => Post, { inverse: (p) => p.notes });
+      author = Model.belongsTo(Author, { inverse: (a) => a.notes });
+      post = Model.belongsTo(Post, { inverse: (p) => p.notes });
     }
     const local = new FakeAdapter({
       fk_authors: [{ id: 1 }],
@@ -93,9 +93,11 @@ describe("relation IR building", () => {
     });
     const post = await Post.on(local).includes({ notes: {} }).find(9);
     expect(post!.notes.map((n) => n.id)).toEqual([1]);
-    expect(local.lastSelect().includes[0]!.foreignKey).toBe("post_id");
+    const node = local.lastSelect().includes[0]!;
+    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect(node.foreignKey).toBe("post_id");
     const author = await Author.on(local).find(1);
-    expect((await author!.notes).map((n: any) => n.id)).toEqual([1, 2]);
+    expect((await author!.notes).map((n) => n.id)).toEqual([1, 2]);
   });
 
   it("snake_cases property names into IR column names", async () => {
@@ -257,5 +259,25 @@ describe("relation IR building", () => {
     } finally {
       Orm.configure({ adapter: undefined });
     }
+  });
+
+  it("a TDZ hit during reflection gets the circular-import guidance", () => {
+    // Simulates reflecting on a model whose association target binding is
+    // still in its temporal dead zone (module-scope reflection inside a
+    // circular import) — the raw ReferenceError gains an explanation.
+    class Broken extends Model.define("Broken", "brokens", {
+      id: Model.Number,
+    }).base() {
+      other = Model.hasMany(
+        (() => {
+          throw new ReferenceError(
+            "Cannot access 'Other' before initialization",
+          );
+        })(),
+      );
+    }
+    expect(() => Model.scopes(Broken)).toThrow(
+      /circular import — move that call out of module scope/,
+    );
   });
 });

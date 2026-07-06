@@ -106,4 +106,16 @@ describe("smoke", () => {
       Orm.configure({ adapter: undefined });
     }
   });
+
+  it("snakeCase agrees with its type-level twin on the pinned cases", async () => {
+    // The same inputs are asserted at the type level in
+    // tests/types/kysely-compose.test-d.ts — change one, change both.
+    const { default: Reflect_ } = await import("../../src/model/Reflect.js");
+    expect(Reflect_.snakeCase("chargesCount")).toBe("charges_count");
+    expect(Reflect_.snakeCase("userId")).toBe("user_id");
+    expect(Reflect_.snakeCase("id")).toBe("id");
+    expect(Reflect_.snakeCase("HTTPServer")).toBe("http_server");
+    expect(Reflect_.snakeCase("ABC1")).toBe("abc1");
+    expect(Reflect_.snakeCase("a1B")).toBe("a1_b");
+  });
 });

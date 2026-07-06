@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import Matcher from "../../src/query/Matcher.js";
+import type Query from "../../src/query/Query.js";
 
 const row = {
   name: "Ada",
@@ -25,6 +26,29 @@ describe("matcher defaults (Postgres-flavored)", () => {
     // comparisons touching a NULL column value are UNKNOWN → not selected
     expect(m.evaluate({ column: "deleted_at", op: "neq", value: 1 }, row)).toBe(false);
     expect(m.evaluate({ column: "deleted_at", op: "eq", value: 1 }, row)).toBe(false);
+  });
+
+  it("eq/neq on JSON values compare semantically, matching jsonb `=`", () => {
+    const jsonRow = { ref: { type: "User", id: 1 }, tags: [1, 2], name: "x" };
+    // key order never matters (jsonb canonicalizes)
+    expect(
+      m.evaluate({ column: "ref", op: "eq", value: { id: 1, type: "User" } }, jsonRow),
+    ).toBe(true);
+    expect(
+      m.evaluate({ column: "ref", op: "eq", value: { type: "User", id: 2 } }, jsonRow),
+    ).toBe(false);
+    expect(
+      m.evaluate({ column: "ref", op: "neq", value: { id: 2, type: "User" } }, jsonRow),
+    ).toBe(true);
+    // arrays compare element-wise, in order
+    expect(m.evaluate({ column: "tags", op: "eq", value: [1, 2] }, jsonRow)).toBe(true);
+    expect(m.evaluate({ column: "tags", op: "eq", value: [2, 1] }, jsonRow)).toBe(false);
+    // a json value never equals a non-json value
+    expect(m.evaluate({ column: "name", op: "eq", value: { type: "x" } }, jsonRow)).toBe(false);
+    // extra/missing keys are inequality
+    expect(
+      m.evaluate({ column: "ref", op: "eq", value: { type: "User" } }, jsonRow),
+    ).toBe(false);
   });
 
   it("three-valued logic: NOT over NULL comparisons matches SQL", () => {
@@ -166,14 +190,14 @@ describe("matcher resolution layers", () => {
       },
     });
     expect(
-      m.evaluate({ column: "email", op: "regex" as any, value: "^ada@" }, row),
+      m.evaluate({ column: "email", op: "regex" as unknown as Query.Op, value: "^ada@" }, row),
     ).toBe(true);
   });
 
   it("an unregistered operator throws a descriptive error naming the hook", () => {
     const m = Matcher.create();
     expect(() =>
-      m.evaluate({ column: "email", op: "regex" as any, value: ".*" }, row),
+      m.evaluate({ column: "email", op: "regex" as unknown as Query.Op, value: ".*" }, row),
     ).toThrow(
       /No in-memory evaluator registered for operator "regex".*Orm\.configure\(\{ matcher: \{ ops: \{ regex: \.\.\. \} \} \}\)/s,
     );
@@ -181,7 +205,7 @@ describe("matcher resolution layers", () => {
 
   it("an unknown condition kind throws a descriptive error", () => {
     const m = Matcher.create();
-    expect(() => m.evaluate({ raw: "id = 1" } as any, row)).toThrow(
+    expect(() => m.evaluate({ raw: "id = 1" } as unknown as Query.Condition, row)).toThrow(
       /condition kind.*\["raw"\]/s,
     );
   });

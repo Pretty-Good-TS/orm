@@ -1,13 +1,17 @@
 import { Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
+import Polymorphic from "../query/Polymorphic.js";
+import type Query from "../query/Query.js";
+import Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Column from "./Column.js";
 import Scope from "./Scope.js";
 
 // Runtime model metadata. `define(...).base()` stashes its definition under a
 // symbol static; associations only exist on instances, so the model is
-// instantiated once, lazily, and the result cached — safe because member
-// initializers only capture thunks.
+// instantiated once, lazily, and the result cached — by first-query time
+// every statically-imported association target has settled, so direct class
+// references in member initializers are safe.
 namespace Reflect_ {
   export const defMeta = Symbol("orm.model.definition");
 
@@ -50,7 +54,24 @@ namespace Reflect_ {
         `${cls?.name ?? String(cls)} is not a model class (it has no Model.define(...) metadata).`,
       );
     const associations = new Map<string, Association.Any>();
-    const instance = new cls();
+    let instance: any;
+    try {
+      instance = new cls();
+    } catch (error) {
+      // Field initializers reference association targets directly; the one
+      // way that dereference can be too early is reflecting at MODULE SCOPE
+      // inside a circular import (the target's binding is still in its TDZ).
+      if (error instanceof ReferenceError)
+        throw new Error(
+          `Reflecting on model ${definition.name} failed while running its ` +
+            `field initializers: ${error.message}. This usually means ` +
+            `module-scope reflection (a top-level query, Model.scopes(...), ` +
+            `a registry) inside a circular import — move that call out of ` +
+            `module scope, or break the import cycle.`,
+          { cause: error },
+        );
+      throw error;
+    }
     for (const [key, value] of Object.entries(instance))
       if (Association.is(value)) associations.set(key, value);
     const columnNames = new Map(
@@ -89,7 +110,126 @@ namespace Reflect_ {
     association: Association.Any,
   ): string => association.foreignKey ?? `${snakeCase(key)}_id`;
 
-  /** Foreign-key column on the target table for a hasMany/hasOne: the inverse
+  // ----------------------- polymorphic routing ---------------------------
+
+  /** Resolves a polymorphic member's storage layout: per-member options win,
+   * then the global default (`Orm.configure({ polymorphic })`), then the
+   * two-column convention. Read at query time, so configure-once-at-startup
+   * behaves and tests can swap layouts. */
+  export const polymorphicRef = (
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+  ): Query.PolymorphicRef => {
+    const global = Orm.config.polymorphic;
+    const layout = association.layout ?? global?.layout ?? "columns";
+    if (layout === "columns")
+      return {
+        layout,
+        typeColumn: association.typeColumn ?? `${snakeCase(key)}_type`,
+        idColumn: association.foreignKey ?? `${snakeCase(key)}_id`,
+      };
+    const column = association.column ?? `${snakeCase(key)}_ref`;
+    return layout === "delimited"
+      ? {
+          layout,
+          column,
+          delimiter: association.delimiter ?? global?.delimiter ?? ":",
+        }
+      : { layout, column };
+  };
+
+  /** The target's id column type — what a delimited ref's text id must be
+   * restored to. Probed through the id column's schema. */
+  const idKinds = new WeakMap<object, "number" | "string">();
+  export const idKind = (cls: any): "number" | "string" => {
+    const cached = idKinds.get(cls);
+    if (cached) return cached;
+    const schema = of(cls).columns["id"];
+    let kind: "number" | "string" = "number";
+    if (schema)
+      try {
+        Schema.decodeUnknownSync(schema as any)(0);
+      } catch {
+        kind = "string";
+      }
+    idKinds.set(cls, kind);
+    return kind;
+  };
+
+  /** The polymorphic belongsTo member an `as`-declared hasMany/hasOne rides
+   * through, on the (already resolved) target class. */
+  const asMember = (
+    ownerCls: any,
+    association: Association.HasMany<any> | Association.HasOne<any>,
+    targetCls: any,
+  ): [string, Association.PolymorphicBelongsTo<any>] => {
+    const asName = association.as!;
+    const member = of(targetCls).associations.get(asName);
+    if (member?.kind !== "polymorphicBelongsTo")
+      throw new Error(
+        `"as" on ${of(ownerCls).name} names "${asName}", which is not a ` +
+          `polymorphic belongsTo on ${of(targetCls).name}.`,
+      );
+    return [asName, member];
+  };
+
+  /** Everything an `as`-declared hasMany/hasOne needs to locate its rows,
+   * resolved against the polymorphic member's storage layout. Undefined
+   * without `as`. */
+  export type AsRouting = {
+    /** Join column for include batching: the id column (columns layout) or
+     * the single ref column. */
+    readonly foreignKey: string;
+    /** Conditions locating ONE owner's rows (lazy loads). */
+    readonly ownerConditions: (ownerId: unknown) => Query.Condition[];
+    /** Type filter riding include-node conditions (columns layout only). */
+    readonly typeCondition: Query.Condition | undefined;
+    /** Batch descriptor for include nodes (single-column layouts only). */
+    readonly via: Extract<Query.IncludeNode, { children: any }>["via"];
+  };
+
+  export const asRouting = (
+    ownerCls: any,
+    association: Association.HasMany<any> | Association.HasOne<any>,
+    targetCls: any,
+  ): AsRouting | undefined => {
+    if (association.as === undefined) return undefined;
+    const [asName, member] = asMember(ownerCls, association, targetCls);
+    const ref = polymorphicRef(asName, member);
+    const ownerType = of(ownerCls).name;
+    if (ref.layout === "columns") {
+      const foreignKey = association.foreignKey ?? ref.idColumn;
+      const typeCondition: Query.Condition = {
+        column: ref.typeColumn,
+        op: "eq",
+        value: ownerType,
+      };
+      return {
+        foreignKey,
+        ownerConditions: (ownerId) => [
+          { column: foreignKey, op: "eq", value: ownerId },
+          typeCondition,
+        ],
+        typeCondition,
+        via: undefined,
+      };
+    }
+    return {
+      foreignKey: ref.column,
+      ownerConditions: (ownerId) => [
+        {
+          column: ref.column,
+          op: "eq",
+          value: Polymorphic.refValue(ref, ownerType, ownerId),
+        },
+      ],
+      typeCondition: undefined,
+      via: { ref, type: ownerType },
+    };
+  };
+
+  /** Foreign-key column on the target table for a PLAIN hasMany/hasOne (an
+   * `as`-declared one routes through `asRouting` instead): the inverse
    * belongsTo's foreign key when declared, else the owner-name convention.
    * An inverse only counts if its belongsTo actually points back at the OWNER
    * class — inverse member names alone are ambiguous (two models can both
@@ -99,7 +239,7 @@ namespace Reflect_ {
   export const hasForeignKey = (
     ownerCls: any,
     key: string,
-    association: Association.Any,
+    association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
   ): string => {
     if (association.foreignKey) return association.foreignKey;

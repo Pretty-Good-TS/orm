@@ -5,11 +5,12 @@ import Association from "./Association.js";
 import {
   materialize,
   type Includes,
-  type NoRescope,
+  type MergeIncludes,
   type Overlay,
   type RecordType,
   type ResolvedTree,
 } from "./Record.js";
+import type { ColumnsMatch } from "./Naming.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
 
@@ -107,35 +108,106 @@ export type WhereRefs<Inst> = {
 
 export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
 
-// One scoped entry per association per chain — NoRescope lives in Record.ts
-// (shared with record.include).
+// Include-tree merging (chained includes, record.include, Preload.spec) is
+// ADDITIVE — see MergeIncludes in Record.ts and mergeIncludes below.
+
+/** The scoped native anchor a relation's `.query` hands out: the adapter's
+ * `relation` entry from its `queryTypes` map. Error types (unregistered,
+ * unknown table) pass through from `QueryEntry`. The relation's pre-applied
+ * conditions cross the model ↔ schema seam UNCHECKED here — they carry the
+ * same trust as executing the relation itself (`.all()`); the seam check
+ * (`ColumnsMatch`) guards the filter surfaces (`adapter.filter`,
+ * `relation.filter`/`.filterAs`). */
+export type RelationQuery<A, T extends string> = Adapter.QueryEntry<
+  A,
+  T
+> extends {
+  readonly relation: infer Q;
+}
+  ? Q
+  : Adapter.QueryEntry<A, T>;
+
+/** `relation.filter` / `relation.filterAs`: the adapter's composed-predicate
+ * types from its `queryTypes` map (`filter` / `filterAs` entries). Error
+ * types (unregistered, unknown table) pass through from `QueryEntry`. Unlike
+ * `.query`, the model ↔ schema column seam IS checked here — a filter
+ * carries model-space conditions into hand-written native queries, so the
+ * adapter publishes the table's read row type on the entry (`row`) and the
+ * model's columns are compared against it in snake space, mirroring the
+ * check `adapter.filter` applies at its argument. */
+export type RelationFilter<A, T extends string, Inst> = Adapter.QueryEntry<
+  A,
+  T
+> extends {
+  readonly filter: infer F;
+}
+  ? ColumnsChecked<A, T, Inst, F>
+  : Adapter.QueryEntry<A, T>;
+
+export type RelationFilterAs<A, T extends string, Inst> = Adapter.QueryEntry<
+  A,
+  T
+> extends {
+  readonly filterAs: infer F;
+}
+  ? ColumnsChecked<A, T, Inst, F>
+  : Adapter.QueryEntry<A, T>;
+
+type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
+  A,
+  T
+> extends {
+  readonly row: infer Row;
+}
+  ? unknown extends ColumnsMatch<ColumnValues<Inst>, Row>
+    ? F
+    : ColumnsMatch<ColumnValues<Inst>, Row>
+  : F;
 
 // =========================== the Relation ================================
 
 type Result<Inst, I, N> = Overlay<RecordType<Inst, I>, N>;
 
-interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N> {
-  where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N>;
+interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
+  where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N, T>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst>,
-  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>>;
+  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
   /** Explicit, subtype-checked narrowing escape hatch (the expression builder
    * never narrows automatically). */
   narrow<N2 extends Partial<ColumnValues<Inst>>>(): Relation<
     Inst,
     Scopes,
     I,
-    N & N2
+    N & N2,
+    T
   >;
   includes<I2 extends Includes<Inst>>(
-    tree: I2 & Includes<Inst> & NoRescope<I>,
-  ): Relation<Inst, Scopes, I & I2, N>;
+    tree: I2 & Includes<Inst>,
+  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
   order(
     pick: (refs: WhereRefs<Inst>) => SomeColumnRef,
     direction?: "asc" | "desc",
-  ): Relation<Inst, Scopes, I, N>;
-  limit(count: number): Relation<Inst, Scopes, I, N>;
-  offset(count: number): Relation<Inst, Scopes, I, N>;
+  ): Relation<Inst, Scopes, I, N, T>;
+  limit(count: number): Relation<Inst, Scopes, I, N, T>;
+  offset(count: number): Relation<Inst, Scopes, I, N, T>;
+  /** The adapter's native surface with this relation's WHERE pre-applied —
+   * `User.admins().query.update.set(...)`. Statement kinds a row filter
+   * cannot scope (insert) are absent; includes/order/limit stay behind (add
+   * them on the native builder). Resolves the relation's adapter, so
+   * `User.on(tx).admins().query` stays inside the transaction. */
+  readonly query: RelationQuery<Orm.DefaultAdapter, T>;
+  /** This relation's WHERE compiled into a predicate for a hand-written
+   * native query — `db.selectFrom("users").where(User.admins().filter)`.
+   * Columns come out qualified with the model's table so joins stay
+   * unambiguous. Pure (nothing executes, so ambient adapter resolution has
+   * no transaction hazard) and seam-checked (see `RelationFilter`). */
+  readonly filter: RelationFilter<Orm.DefaultAdapter, T, Inst>;
+  /** The aliased form of `.filter`, for queries that bind the table under
+   * another name (self-joins, aliased joins, CTEs):
+   * `db.selectFrom("users as u").where(User.admins().filterAs("u"))`
+   * qualifies the conditions with `u` instead of the table. */
+  readonly filterAs: RelationFilterAs<Orm.DefaultAdapter, T, Inst>;
   find(id: number | string): Promise<Result<Inst, I, N> | undefined>;
   find(...ids: readonly (number | string)[]): Promise<Result<Inst, I, N>[]>;
   findBy<const C extends Criteria<Inst>>(
@@ -158,17 +230,36 @@ export type Relation<
   Scopes extends Scope.AnyScopes,
   I = {},
   N = {},
-> = { readonly [relTypes]?: { inst: Inst; i: I; n: N } } & {
+  T extends string = string,
+> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
   [K in keyof Scopes]: (
     ...args: Scope.Params<Scopes[K]>
-  ) => Relation<Inst, Scopes, I, N & Scope.NarrowsOf<Scopes[K]>>;
-} & RelationBase<Inst, Scopes, I, N>;
+  ) => Relation<Inst, Scopes, I, N & Scope.NarrowsOf<Scopes[K]>, T>;
+} & RelationBase<Inst, Scopes, I, N, T>;
+
+/** The relation's table name as a type-level literal (from the phantom) —
+ * what lets an adapter type a composed filter against its own schema.
+ * `string` when the relation was built in a generic context; `never` when the
+ * value is not a relation at all. */
+export type TableOf<R> = R extends { readonly [relTypes]?: infer P }
+  ? P extends { table: infer T extends string }
+    ? T
+    : never
+  : never;
+
+/** The relation's instance type (from the phantom) — lets an adapter check
+ * the model's columns against its own schema at a composition site. */
+export type InstOf<R> = R extends { readonly [relTypes]?: infer P }
+  ? P extends { inst: infer Inst }
+    ? Inst
+    : never
+  : never;
 
 // ============================== runtime ==================================
 
 const relState = Symbol("orm.relation.state");
 
-type State = {
+export type State = {
   readonly model: any;
   readonly adapter: Adapter | undefined;
   readonly conditions: readonly Query.Condition[];
@@ -178,6 +269,12 @@ type State = {
   /** The raw, unresolved include spec (values may hold scope expressions). */
   readonly includes: { readonly [key: string]: unknown };
 };
+
+/** Package-internal reader for adapters composing with a relation's built-up
+ * IR (e.g. the kysely adapter's `filter`). Not part of the public entry —
+ * the IR itself is the public contract, not this accessor. */
+export const stateOf = (relation: unknown): State | undefined =>
+  (relation as any)?.[relState];
 
 const columnSym = Symbol("orm.columnRef");
 
@@ -248,6 +345,9 @@ const scopedChildren = (value: any): object => {
   return children;
 };
 
+const exprOf = (value: any): any =>
+  Scope.isExpr(value) ? value : value[Scope.scopedKey];
+
 export const mergeIncludes = (base: any, extra: any): any => {
   const merged: any = { ...base };
   for (const key of Object.keys(extra ?? {})) {
@@ -259,11 +359,26 @@ export const mergeIncludes = (base: any, extra: any): any => {
     }
     const previousScoped = isScopedValue(previous);
     const nextScoped = isScopedValue(next);
-    if (previousScoped && nextScoped)
-      throw new Error(
-        `Association "${key}" already has a scoped include in this chain; ` +
-          `compose the union in one entry with Model.or(...) instead.`,
+    if (previousScoped && nextScoped) {
+      // Scoped + scoped: OR the branches — the union loads once and serves
+      // both components (the same set semantics as an authored Model.or).
+      // Identical expressions dedupe, so diamond composition (one spec
+      // folded in along two paths) stays a single branch.
+      const previousExpr = exprOf(previous);
+      const nextExpr = exprOf(next);
+      const expr = Scope.exprEqual(previousExpr, nextExpr)
+        ? previousExpr
+        : { [Scope.exprBrand]: { kind: "or", exprs: [previousExpr, nextExpr] } };
+      const children = mergeIncludes(
+        scopedChildren(previous),
+        scopedChildren(next),
       );
+      merged[key] =
+        Object.keys(children).length === 0
+          ? expr
+          : { [Scope.scopedKey]: expr, ...children };
+      continue;
+    }
     if (previousScoped || nextScoped) {
       // Full-set + scoped: the full set serves every subset, so keep the
       // plain (broader) entry and fold the scoped entry's children in.
@@ -338,6 +453,42 @@ export const resolveIncludes = async (
       throw new Error(
         `Unknown association "${key}" on model ${meta.name} in includes(...).`,
       );
+    if (association.kind === "polymorphicBelongsTo") {
+      // Whole-branch loads only: a scope belongs to exactly one model, and a
+      // child key would have to exist on every target — both rejected at the
+      // type level; this is the same rule for dynamic (untyped) specs.
+      if (isScopedValue(raw) || Object.keys((raw ?? {}) as object).length > 0)
+        throw new Error(
+          `Polymorphic association "${key}" on model ${meta.name} can only ` +
+            `be included whole ({ ${key}: {} }): scopes and children are ` +
+            `per-model, and this branch spans ${meta.name}'s declared targets.`,
+        );
+      const targets = await Association.resolvePolymorphicTargets(association);
+      const targetsByType = new Map(
+        targets.map((cls) => [Reflect_.of(cls).name, cls]),
+      );
+      const node: Query.IncludeNode = {
+        key,
+        kind: "polymorphicBelongsTo",
+        ref: Reflect_.polymorphicRef(key, association),
+        targets: targets.map((cls) => ({
+          type: Reflect_.of(cls).name,
+          model: Reflect_.of(cls).name,
+          table: Reflect_.of(cls).table,
+          idKind: Reflect_.idKind(cls),
+        })),
+      };
+      tree[key] = {
+        association,
+        target: undefined,
+        targetsByType,
+        dnf: null,
+        children: {},
+        node,
+        raw,
+      };
+      continue;
+    }
     const target = await Association.resolveTarget(association);
     const expr = Scope.isExpr(raw)
       ? raw
@@ -348,6 +499,15 @@ export const resolveIncludes = async (
     const children = await resolveIncludes(target, childrenRaw);
     const dnf = expr === null ? null : Scope.dnfOf(expr);
     const scopeCondition = dnf === null ? undefined : dnfCondition(target, dnf);
+    // An `as`-declared association rides through a polymorphic member on the
+    // target. Under the two-column layout the type filter is an ordinary
+    // condition; under a single-column layout the node carries `via` and
+    // adapters batch by computed refs. Scopes, children, and serving behave
+    // like any single-target branch either way.
+    const routing =
+      association.kind === "belongsTo"
+        ? undefined
+        : Reflect_.asRouting(model, association, target);
     const targetMeta = Reflect_.of(target);
     const node: Query.IncludeNode = {
       key,
@@ -357,10 +517,15 @@ export const resolveIncludes = async (
       foreignKey:
         association.kind === "belongsTo"
           ? Reflect_.belongsToForeignKey(key, association)
-          : Reflect_.hasForeignKey(model, key, association, target),
+          : routing?.foreignKey ??
+            Reflect_.hasForeignKey(model, key, association, target),
       scope: expr === null ? null : Scope.toScopeExpr(expr),
-      conditions: scopeCondition === undefined ? [] : [scopeCondition],
+      conditions: [
+        ...(scopeCondition === undefined ? [] : [scopeCondition]),
+        ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+      ],
       children: Object.values(children).map((child: any) => child.node),
+      ...(routing?.via === undefined ? {} : { via: routing.via }),
     };
     tree[key] = { association, target, dnf, children, node, raw };
   }
@@ -419,6 +584,19 @@ export const create = (model: any, seed?: Partial<State>): any => {
     ...seed,
   };
   const chain = (delta: Partial<State>) => create(model, { ...state, ...delta });
+  // `filter`/`filterAs` are pure (they compile conditions; nothing executes),
+  // but compiling is adapter-specific — demand the capability like `query`.
+  const composeAdapter = (): Adapter => {
+    const adapter = resolveAdapter(state);
+    if (!adapter.filter)
+      throw new Error(
+        `relation.filter on model ${Reflect_.of(model).name}: the resolved ` +
+          `adapter exposes no composed-filter surface (no \`filter\` ` +
+          `capability). Compose through a database-backed adapter, or use ` +
+          `the portable relation API.`,
+      );
+    return adapter;
+  };
   // `first`/`last` need a deterministic row when no order was given; primary
   // key order is the ActiveRecord convention.
   const defaultedOrder = (): readonly Query.OrderEntry[] =>
@@ -426,6 +604,21 @@ export const create = (model: any, seed?: Partial<State>): any => {
 
   const relation: any = {
     [relState]: state,
+    get query() {
+      const adapter = resolveAdapter(state);
+      if (!adapter.query)
+        throw new Error(
+          `relation.query on model ${Reflect_.of(model).name}: the resolved ` +
+            `adapter exposes no native query surface (no \`query\` ` +
+            `capability). Reach it through a database-backed adapter, or ` +
+            `use the portable relation API.`,
+        );
+      return adapter.query(Reflect_.of(model).table, state.conditions);
+    },
+    get filter() {
+      return composeAdapter().filter!(relation);
+    },
+    filterAs: (alias: string) => composeAdapter().filter!(relation, alias),
     where: (argument: unknown) =>
       chain({ conditions: [...state.conditions, ...whereConditions(argument)] }),
     narrow: () => relation,

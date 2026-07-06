@@ -6,5 +6,5 @@ export default class Bookable extends Model.define(
   "bookables",
   {}
 ).base() {
-  bookings = Model.hasMany(() => Booking);
+  bookings = Model.hasMany(Booking);
 }

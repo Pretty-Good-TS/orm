@@ -1,0 +1,207 @@
+import type { Kysely } from "kysely";
+import { describe, expectTypeOf, test } from "vitest";
+import { KyselyAdapter, type TableQuery } from "../../src/adapters/kysely.js";
+import Model from "../../src/Model.js";
+import type { TableOf } from "../../src/model/Relation.js";
+import type Case from "../../src/utils/Case.mts";
+import { PaymentMethod, User } from "../helpers/models.js";
+
+// Composing ORM relations into hand-written kysely queries. The adapter's
+// `DB` schema types the produced filter against the relation's table, so a
+// filter only plugs into queries that actually have that table in scope.
+
+interface TestDB {
+  users: { id: number; email: string; role: string };
+  payment_methods: {
+    id: number;
+    user_id: number;
+    kind: string;
+    status: string;
+    charges_count: number;
+  };
+}
+
+declare const db: Kysely<TestDB>;
+declare const anyDb: Kysely<any>;
+declare const adapter: KyselyAdapter<TestDB>;
+declare const untyped: KyselyAdapter;
+
+describe("kysely composition types", () => {
+  test("relations carry their table name as a type-level literal", () => {
+    expectTypeOf<TableOf<ReturnType<typeof User.admins>>>().toEqualTypeOf<"users">();
+    expectTypeOf<
+      TableOf<ReturnType<typeof PaymentMethod.byKind>>
+    >().toEqualTypeOf<"payment_methods">();
+    // Chaining keeps the literal.
+    const chained = User.admins().where({ id: 1 }).limit(3);
+    expectTypeOf<TableOf<typeof chained>>().toEqualTypeOf<"users">();
+  });
+
+  test("a filter plugs into a query on the relation's table", () => {
+    void db.selectFrom("users").where(adapter.filter(User.admins()));
+    void db
+      .selectFrom("users")
+      .where(adapter.filter(User.admins().where({ email: "a@x.com" })));
+  });
+
+  test("a filter plugs into a join that has the table in scope", () => {
+    void db
+      .selectFrom("users")
+      .innerJoin("payment_methods", "payment_methods.user_id", "users.id")
+      .where(adapter.filter(User.admins()))
+      .where(adapter.filter(PaymentMethod.byKind("card")));
+  });
+
+  test("a filter is rejected where its table is not in scope", () => {
+    // @ts-expect-error — the query has no users table in scope
+    void db.selectFrom("payment_methods").where(adapter.filter(User.admins()));
+  });
+
+  test("an aliased filter targets the name the query binds the table under", () => {
+    void db.selectFrom("users as u").where(adapter.filter(User.admins(), "u"));
+    void db
+      .selectFrom("payment_methods")
+      .innerJoin("users as u", "u.id", "payment_methods.user_id")
+      .where(adapter.filter(User.admins(), "u"));
+    // self-join: two occurrences of one table, one predicate per alias
+    void db
+      .selectFrom("users as author")
+      .innerJoin("users as reviewer", "reviewer.id", "author.id")
+      .where(adapter.filter(User.admins(), "reviewer"));
+    // ...and it plugs into join-on callbacks and CTEs carrying the full row
+    void db
+      .selectFrom("payment_methods")
+      .innerJoin("users as u", (join) =>
+        join
+          .onRef("u.id", "=", "payment_methods.user_id")
+          .on(adapter.filter(User.admins(), "u")),
+      );
+    // @ts-expect-error — no "x" alias in this query's scope
+    void db.selectFrom("users as u").where(adapter.filter(User.admins(), "x"));
+    // prettier-ignore
+    // @ts-expect-error — "u" is payment_methods here, not users
+    void db.selectFrom("payment_methods as u").where(adapter.filter(User.admins(), "u"));
+    // @ts-expect-error — the table-qualified filter does not fit under an alias
+    void db.selectFrom("users as u").where(adapter.filter(User.admins()));
+  });
+
+  test("Model.cols / Model.alias are qualified snake literals in model space", () => {
+    expectTypeOf(User.cols.id).toEqualTypeOf<"users.id">();
+    expectTypeOf(
+      PaymentMethod.cols.chargesCount,
+    ).toEqualTypeOf<"payment_methods.charges_count">();
+    const u = User.alias("u");
+    expectTypeOf(u.from).toEqualTypeOf<"users as u">();
+    expectTypeOf(u.name).toEqualTypeOf<"u">();
+    expectTypeOf(u.cols.email).toEqualTypeOf<"u.email">();
+    // property accesses compose into typed queries end to end — no raw strings
+    void db
+      .selectFrom(User.table)
+      .innerJoin(PaymentMethod.table, PaymentMethod.cols.userId, User.cols.id)
+      .orderBy(PaymentMethod.cols.chargesCount, "desc")
+      .select(User.cols.email);
+    void db.selectFrom(u.from).where(u.cols.id, ">", 5).selectAll();
+    const w = User.alias("w");
+    // @ts-expect-error — another alias's cols are not in scope
+    void db.selectFrom(u.from).where(w.cols.id, ">", 5);
+  });
+
+  test("a relation whose table is absent from DB is rejected at the call", () => {
+    interface UsersOnly {
+      users: { id: number; email: string; role: string };
+    }
+    const narrow = null as unknown as KyselyAdapter<UsersOnly>;
+    // @ts-expect-error — payment_methods is not in this adapter's DB schema
+    void narrow.filter(PaymentMethod.byKind("card"));
+  });
+
+  test("the model ↔ schema column seam is verified at the composition site", () => {
+    // A model that drifted: extra column the DB table doesn't have.
+    class Drifted extends Model.define("Drifted", "users", {
+      id: Model.Number,
+      nickName: Model.String, // no nick_name column in TestDB.users
+    }).base() {}
+    // @ts-expect-error — nick_name is missing from the DB schema's table
+    void adapter.filter(Drifted.relation());
+
+    // A model whose column type disagrees with the schema's.
+    class Mistyped extends Model.define("Mistyped", "users", {
+      id: Model.Number,
+      email: Model.Number, // TestDB.users.email is a string
+    }).base() {}
+    // @ts-expect-error — email: model number vs db string
+    void adapter.filter(Mistyped.relation());
+
+    // Camel-case properties compare through the snake_case twin (userId →
+    // user_id, chargesCount → charges_count) — the positive case is every
+    // other PaymentMethod filter in this file.
+    void adapter.filter(PaymentMethod.busy());
+  });
+
+  test("Case's type-level snake-casing mirrors the runtime snakeCase", () => {
+    type SnakeCase<S extends string> = Case.FromCamel<S> extends infer Words
+      extends string[]
+      ? Case.ToSnake<Words>
+      : never;
+    expectTypeOf<SnakeCase<"chargesCount">>().toEqualTypeOf<"charges_count">();
+    expectTypeOf<SnakeCase<"userId">>().toEqualTypeOf<"user_id">();
+    expectTypeOf<SnakeCase<"id">>().toEqualTypeOf<"id">();
+    // acronym boundary (regex pass 2): _ between two uppers before a lower
+    expectTypeOf<SnakeCase<"HTTPServer">>().toEqualTypeOf<"http_server">();
+    // ...but not before a digit
+    expectTypeOf<SnakeCase<"ABC1">>().toEqualTypeOf<"abc1">();
+    // digit → upper is a boundary (pass 1: [a-z0-9])
+    expectTypeOf<SnakeCase<"a1B">>().toEqualTypeOf<"a1_b">();
+  });
+
+  test("non-relations are rejected", () => {
+    // @ts-expect-error — not a relation
+    void adapter.filter({ some: "object" });
+    // @ts-expect-error — a model class is not a relation; call a scope or .relation()
+    void adapter.filter(User);
+  });
+
+  test("an untyped adapter composes loosely", () => {
+    void anyDb.selectFrom("anything").where(untyped.filter(User.admins()));
+  });
+
+  test("adapter.query anchors native builders by table name or model class", () => {
+    expectTypeOf(adapter.query("users")).toEqualTypeOf<
+      TableQuery<TestDB, "users">
+    >();
+    expectTypeOf(adapter.query(User)).toEqualTypeOf<
+      TableQuery<TestDB, "users">
+    >();
+    void adapter.query(User).select.selectAll().where("users.role", "=", "x");
+    void adapter.query(User).update.set({ role: "member" });
+    void adapter
+      .query(PaymentMethod)
+      .insert.values({ id: 9, user_id: 1, kind: "card", status: "ok", charges_count: 0 });
+    void adapter.query(User).delete.where("users.id", "=", 3);
+    // @ts-expect-error — wrong table's column on the anchored builder
+    void adapter.query(User).select.selectAll().where("payment_methods.kind", "=", "x");
+    // @ts-expect-error — unknown column in set
+    void adapter.query(User).update.set({ missing: 1 });
+    // @ts-expect-error — not a table of this DB
+    void adapter.query("missing_table");
+  });
+
+  test("Model.query without a Registry registration is the explanatory error type", () => {
+    // The full typed surface is asserted in tests/registry/fixture (this
+    // program deliberately registers nothing).
+    // @ts-expect-error — no native surface typed until the app registers one
+    void User.query.select;
+    // @ts-expect-error — relation.query is gated the same way
+    void User.admins().query.select;
+    // @ts-expect-error — relation.filter too: the error type is no predicate
+    void db.selectFrom("users").where(User.admins().filter);
+    // @ts-expect-error — ...and filterAs is not callable until registered
+    void User.admins().filterAs("u");
+  });
+
+  test("handle .query is gated by the registration too", async () => {
+    const user = (await User.first())!;
+    // @ts-expect-error — no native surface typed until the app registers one
+    void user.paymentMethods.query.select;
+  });
+});

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import Model from "../../src/Model.js";
+import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import {
   Charge,
@@ -36,6 +37,7 @@ describe("preloads", () => {
       .all();
     const node = adapter.lastSelect().includes[0]!;
     expect(node.key).toBe("paymentMethods");
+    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong node kind");
     expect(node.kind).toBe("hasMany");
     expect(node.table).toBe("payment_methods");
     expect(node.foreignKey).toBe("user_id");
@@ -55,8 +57,10 @@ describe("preloads", () => {
       },
     ]);
     expect(node.children).toHaveLength(1);
-    expect(node.children[0]!.key).toBe("charges");
-    expect(node.children[0]!.foreignKey).toBe("payment_method_id");
+    const child = node.children[0]!;
+    if (child.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect(child.key).toBe("charges");
+    expect(child.foreignKey).toBe("payment_method_id");
   });
 
   it("and-composed scoped preloads serve either call order (set semantics)", async () => {
@@ -69,12 +73,12 @@ describe("preloads", () => {
       })
       .find(1);
     adapter.calls = [];
-    expect(user!.paymentMethods.cards().ok().map((m: any) => m.id)).toEqual([1]);
-    expect(user!.paymentMethods.ok().cards().map((m: any) => m.id)).toEqual([1]);
+    expect(user!.paymentMethods.cards().ok().map((m) => m.id)).toEqual([1]);
+    expect(user!.paymentMethods.ok().cards().map((m) => m.id)).toEqual([1]);
     expect(adapter.calls).toHaveLength(0);
     // a bare prefix of the and-set is a LARGER set than was loaded — re-query
     const allCards = await user!.paymentMethods.cards();
-    expect(allCards.map((m: any) => m.id).sort()).toEqual([1, 2]);
+    expect(allCards.map((m) => m.id).sort()).toEqual([1, 2]);
     expect(adapter.calls).toHaveLength(1);
   });
 
@@ -90,10 +94,10 @@ describe("preloads", () => {
     adapter.calls = [];
     // deeper AND-chain than any or-branch: subset-match + in-memory filter
     const okCards = user!.paymentMethods.cards().ok();
-    expect(okCards.map((m: any) => m.id)).toEqual([1]);
+    expect(okCards.map((m) => m.id)).toEqual([1]);
     // expression-builder scope conditions evaluate in memory too
     const busy = user!.paymentMethods.cards().busy();
-    expect(busy.map((m: any) => m.id)).toEqual([1]);
+    expect(busy.map((m) => m.id)).toEqual([1]);
     expect(adapter.calls).toHaveLength(0);
   });
 
@@ -143,18 +147,13 @@ describe("preloads", () => {
     class Author extends Model.define("Author", "authors", {
       id: Model.Number,
     }).base() {
-      // what the code-splitting transform emits — types never see this shape
-      books = Model.hasMany(
-        () => Promise.resolve({ default: Book }) as any,
-      );
+      books = Model.hasMany(codeSplit(Book));
     }
     class Book extends Model.define("Book", "books", {
       id: Model.Number,
       authorId: Model.Number,
     }).base() {
-      author = Model.belongsTo(() => Promise.resolve(Author) as any, {
-        inverse: (a: any) => a.books,
-      });
+      author = Model.belongsTo(codeSplit(Author), { inverse: (a) => a.books });
     }
     const local = new FakeAdapter({
       authors: [{ id: 1 }],
@@ -168,30 +167,106 @@ describe("preloads", () => {
     const lazyAuthor = await viaInclude!.books[0]!.author;
     expect(lazyAuthor.id).toBe(1);
     const bare = await Author.on(local).find(1);
-    expect((await bare!.books).map((b: any) => b.id)).toEqual([1, 2]);
+    expect((await bare!.books).map((b) => b.id)).toEqual([1, 2]);
+  });
+
+  it("Model.Preload.spec composes specs by deep merge, loading in one round trip", async () => {
+    const a = Model.Preload.spec(User, { paymentMethods: { charges: {} } });
+    const b = Model.Preload.spec(User, {
+      paymentMethods: { user: {} },
+      profile: {},
+    });
+    const both = Model.Preload.spec(User, a, b);
+    const user = await User.on(adapter).includes(both).find(1);
+    expect(adapter.selects()).toHaveLength(1);
+    adapter.calls = [];
+    // one branch, both children loaded
+    expect(user!.paymentMethods[0]!.charges.map((c) => c.amount)).toEqual([
+      100, 50,
+    ]);
+    expect(user!.paymentMethods[0]!.user.email).toBe("a@x.com");
+    expect(user!.profile!.bio).toBe("hi");
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  it("Model.Preload.spec folds scoped and plain entries", () => {
+    const scoped = Model.Preload.spec(User, {
+      paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
+    });
+    // plain wins (it is the broader set); the scoped entry's children fold in
+    const widened = Model.Preload.spec(User, scoped, { paymentMethods: {} });
+    expect(widened).toEqual({ paymentMethods: { charges: {} } });
+  });
+
+  it("scoped entries for one association OR together and serve both components", async () => {
+    const cards = Model.Preload.spec(User, {
+      paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
+    });
+    const ok = Model.Preload.spec(User, {
+      paymentMethods: PaymentMethod.scopes.ok,
+    });
+    const both = Model.Preload.spec(User, cards, ok);
+    const user = await User.on(adapter).includes(both).find(1);
+    expect(adapter.selects()).toHaveLength(1);
+    // the include node fetched the UNION with a serialized or-expression
+    const node = adapter.lastSelect().includes[0]!;
+    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect(node.scope).toEqual({
+      or: [
+        { name: "cards", args: [] },
+        { name: "ok", args: [] },
+      ],
+    });
+    adapter.calls = [];
+    // both components served synchronously; children rode along
+    expect(user!.paymentMethods.cards().map((m) => m.id).sort()).toEqual([1, 2]);
+    expect(user!.paymentMethods.ok().map((m) => m.id).sort()).toEqual([1, 3]);
+    expect(user!.paymentMethods.cards()[0]!.charges).toHaveLength(2);
+    expect(adapter.calls).toHaveLength(0);
+    // the bare member is the LARGER set — lazy
+    const all = await user!.paymentMethods;
+    expect(adapter.calls).toHaveLength(1);
+    expect(all).toHaveLength(3);
+  });
+
+  it("diamond composition dedupes identical branches", () => {
+    const cards = Model.Preload.spec(User, {
+      paymentMethods: PaymentMethod.scopes.cards,
+    });
+    const merged = Model.Preload.spec(
+      User,
+      Model.Preload.spec(User, { profile: {} }, cards),
+      cards,
+    );
+    // still a single "cards" branch, not or(cards, cards)
+    expect(merged.paymentMethods).toBe(cards.paymentMethods);
   });
 
   it("record.include merges monotonically — loadedness never downgrades", async () => {
     const user = await User.on(adapter).includes({ paymentMethods: {} }).find(1);
     expect(user!.paymentMethods).toHaveLength(3);
     // a later scoped include must not replace the full-set branch
-    await user!.include({
+    const enriched = await user!.include({
       paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
-    } as any);
+    });
     adapter.calls = [];
-    const all = await user!.paymentMethods;
+    const all = await enriched.paymentMethods;
     expect(all).toHaveLength(3); // still the full set, served
-    expect((user!.paymentMethods as any).cards().map((m: any) => m.id).sort()).toEqual([1, 2]);
+    expect(enriched.paymentMethods.cards().map((m) => m.id).sort()).toEqual([1, 2]);
     // and the scoped entry's children were folded in
-    expect((user!.paymentMethods as any).cards()[0].charges).toHaveLength(2);
+    expect(enriched.paymentMethods.cards()[0]!.charges).toHaveLength(2);
     expect(adapter.calls).toHaveLength(0);
-    // scoped-over-scoped stays an error, mirroring the relation-level rule
+    // scoped-over-scoped widens to the union, mirroring the relation rule
     const scoped = await User.on(adapter)
       .includes({ paymentMethods: PaymentMethod.scopes.cards })
       .find(1);
-    await expect(
-      scoped!.include({ paymentMethods: PaymentMethod.scopes.ok } as any),
-    ).rejects.toThrow(/compose the union in one entry with Model\.or/);
+    const widened = await scoped!.include({
+      paymentMethods: PaymentMethod.scopes.ok,
+    });
+    adapter.calls = [];
+    expect(widened.paymentMethods.cards().map((m) => m.id).sort()).toEqual([1, 2]);
+    expect(widened.paymentMethods.ok().map((m) => m.id).sort()).toEqual([1, 3]);
+    expect(adapter.calls).toHaveLength(0);
   });
 
   it("scope args distinguish null from undefined (no false exact-serving)", async () => {
@@ -207,7 +282,7 @@ describe("preloads", () => {
     class Crate extends Model.define("Crate", "crates", {
       id: Model.Number,
     }).base() {
-      boxes = Model.hasMany(() => Box, { foreignKey: "crate_id" });
+      boxes = Model.hasMany(Box, { foreignKey: "crate_id" });
     }
     const local = new FakeAdapter({
       crates: [{ id: 1 }],
@@ -217,15 +292,17 @@ describe("preloads", () => {
       ],
     });
     const crate = await Crate.on(local)
-      .includes({ boxes: (Box.scopes as any).flag(null) })
+      .includes({ boxes: Box.scopes.flag(null) })
       .find(1);
     local.calls = [];
-    // different args (undefined ≠ null): not exact-served — re-queries
-    const other = await (crate!.boxes as any).flag(undefined);
-    expect(other.map((b: any) => b.id)).toEqual([2]);
+    // different args (undefined ≠ null): not exact-served — re-queries. The
+    // cast smuggles undefined past the `boolean | null` param on purpose:
+    // JSON.stringify-based equality would have conflated the two.
+    const other = await crate!.boxes.flag(undefined as unknown as null);
+    expect(other.map((b) => b.id)).toEqual([2]);
     expect(local.calls).toHaveLength(1);
     // exact args serve from the store
-    expect((crate!.boxes as any).flag(null).map((b: any) => b.id)).toEqual([1]);
+    expect(crate!.boxes.flag(null).map((b) => b.id)).toEqual([1]);
     expect(local.calls).toHaveLength(1);
   });
 
@@ -235,14 +312,16 @@ describe("preloads", () => {
       kind: Model.Literal("a", "b"),
     })
       .scope({
-        // deliberately collides with Array.prototype.filter
-        filter: (q) => (kind: "a" | "b") => q.where({ kind }),
+        // deliberately collides with Array.prototype.slice (`filter` would
+        // have been the classic example, but it is reserved now — it names
+        // the composed-predicate surface on relations)
+        slice: (q) => (kind: "a" | "b") => q.where({ kind }),
       })
       .base() {}
     class Bag extends Model.define("Bag", "shadow_bags", {
       id: Model.Number,
     }).base() {
-      items = Model.hasMany(() => Item, { foreignKey: "bag_id" });
+      items = Model.hasMany(Item, { foreignKey: "bag_id" });
     }
     const local = new FakeAdapter({
       shadow_bags: [{ id: 1 }],
@@ -253,45 +332,52 @@ describe("preloads", () => {
     });
     const loaded = await Bag.on(local).includes({ items: {} }).find(1);
     // the scope wins while loaded, same as it does while lazy
-    expect((loaded!.items as any).filter("a").map((i: any) => i.id)).toEqual([1]);
+    expect(loaded!.items.slice("a").map((i) => i.id)).toEqual([1]);
     const lazy = await Bag.on(local).find(1);
-    expect((await (lazy!.items as any).filter("a")).map((i: any) => i.id)).toEqual([1]);
+    expect((await lazy!.items.slice("a")).map((i) => i.id)).toEqual([1]);
     // the array itself stays fully usable for everything un-shadowed
     expect(loaded!.items.map((i) => i.id).sort()).toEqual([1, 2]);
   });
 
   it("handles behave under object-protocol probes", async () => {
     const user = await User.on(adapter).find(1);
-    const handle: any = user!.paymentMethods; // unloaded lazy handle
+    const handle = user!.paymentMethods; // unloaded lazy handle
     // coercion and inspection go through Object.prototype, not bogus chains
     expect(String(handle)).toBe("[object Object]");
     expect(handle.hasOwnProperty("nope")).toBe(false);
     expect(handle.valueOf()).toBe(handle);
-    // and unknown props are not silently chainable scope calls
-    expect(handle.notAScope).toBeUndefined();
+    // and unknown props are not silently chainable scope calls (untyped
+    // access — the type surface never offered this property)
+    expect((handle as unknown as Record<string, unknown>).notAScope).toBeUndefined();
   });
 
-  it("rejects unknown include keys and same-key scoped re-includes", async () => {
+  it("rejects unknown include keys; same-key scoped re-includes OR together", async () => {
     await expect(
-      User.on(adapter).includes({ nope: {} } as any).all(),
-    ).rejects.toThrow(/Unknown association "nope"/);
-    expect(() =>
       User.on(adapter)
-        .includes({ paymentMethods: PaymentMethod.scopes.cards })
-        .includes({ paymentMethods: PaymentMethod.scopes.ok } as any),
-    ).toThrow(/compose the union in one entry with Model\.or/);
+        // an unknown key smuggled past the Includes constraint on purpose
+        .includes({ nope: {} } as unknown as Model.Includes<User>)
+        .all(),
+    ).rejects.toThrow(/Unknown association "nope"/);
+    const user = await User.on(adapter)
+      .includes({ paymentMethods: PaymentMethod.scopes.cards })
+      .includes({ paymentMethods: PaymentMethod.scopes.ok })
+      .find(1);
+    adapter.calls = [];
+    expect(user!.paymentMethods.cards().map((m) => m.id).sort()).toEqual([1, 2]);
+    expect(user!.paymentMethods.ok().map((m) => m.id).sort()).toEqual([1, 3]);
+    expect(adapter.calls).toHaveLength(0);
   });
 
   it("merging a full-set include over a scoped one upgrades to the full set", async () => {
     const user = await User.on(adapter)
       .includes({ paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }) })
-      .includes({ paymentMethods: {} } as any)
+      .includes({ paymentMethods: {} })
       .find(1);
     adapter.calls = [];
     // full set loaded — bare access serves, and the scoped children survived
     const all = await user!.paymentMethods;
     expect(all).toHaveLength(3);
-    expect((user!.paymentMethods as any).cards()[0].charges).toHaveLength(2);
+    expect(user!.paymentMethods.cards()[0]!.charges).toHaveLength(2);
     expect(adapter.calls).toHaveLength(0);
   });
 
@@ -300,11 +386,11 @@ describe("preloads", () => {
       .includes({ paymentMethods: PaymentMethod.scopes.byKind("card") })
       .find(1);
     adapter.calls = [];
-    expect(user!.paymentMethods.byKind("card").map((m: any) => m.id).sort()).toEqual([1, 2]);
+    expect(user!.paymentMethods.byKind("card").map((m) => m.id).sort()).toEqual([1, 2]);
     expect(adapter.calls).toHaveLength(0);
     // different args: not served
     const banks = await user!.paymentMethods.byKind("bank");
-    expect(banks.map((m: any) => m.id)).toEqual([3]);
+    expect(banks.map((m) => m.id)).toEqual([3]);
     expect(adapter.calls).toHaveLength(1);
   });
 

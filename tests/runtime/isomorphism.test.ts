@@ -17,9 +17,13 @@ const sourceFor = (file: string) =>
 const importSpecifiers = (source: string): string[] => {
   const out: string[] = [];
   for (const match of source.matchAll(
-    /(?:^|\n)\s*(?:import|export)[^"'\n]*?from\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|\n)\s*import\s+["']([^"']+)["']/g,
-  ))
-    out.push((match[1] ?? match[2] ?? match[3])!);
+    /(?:^|\n)\s*(?:import|export)\s+([^"'\n]*?)from\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|\n)\s*import\s+["']([^"']+)["']/g,
+  )) {
+    // `import type` / `export type` are erased before runtime — they are not
+    // part of the graph this test guards (e.g. Reflect's Case type import).
+    if (match[2] !== undefined && /^type\s/.test(match[1]!.trim())) continue;
+    out.push((match[2] ?? match[3] ?? match[4])!);
+  }
   return out;
 };
 

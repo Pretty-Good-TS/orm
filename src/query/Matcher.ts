@@ -45,6 +45,41 @@ namespace Matcher {
   const comparable = (value: unknown): unknown =>
     value instanceof Date ? value.getTime() : value;
 
+  // JSON values (plain objects/arrays — polymorphic refs under the json
+  // layout, json columns generally) equality-compare SEMANTICALLY, matching
+  // jsonb `=`: key order is irrelevant, numbers by value. A json value never
+  // equals a non-json value.
+  const isJsonComposite = (value: unknown): boolean =>
+    typeof value === "object" && value !== null && !(value instanceof Date);
+
+  const jsonEqual = (a: unknown, b: unknown): boolean => {
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+        return false;
+      return a.every((element, i) => jsonEqual(element, b[i]));
+    }
+    if (isJsonComposite(a) || isJsonComposite(b)) {
+      if (!isJsonComposite(a) || !isJsonComposite(b)) return false;
+      const keysA = Object.keys(a as object);
+      const keysB = Object.keys(b as object);
+      if (keysA.length !== keysB.length) return false;
+      return keysA.every(
+        (key) =>
+          Object.hasOwn(b as object, key) &&
+          jsonEqual(
+            (a as { [k: string]: unknown })[key],
+            (b as { [k: string]: unknown })[key],
+          ),
+      );
+    }
+    return a === b;
+  };
+
+  const equal = (a: unknown, b: unknown): boolean =>
+    isJsonComposite(a) || isJsonComposite(b)
+      ? jsonEqual(a, b)
+      : comparable(a) === comparable(b);
+
   const compare = (a: unknown, b: unknown): number | undefined => {
     const ca = comparable(a);
     const cb = comparable(b);
@@ -67,13 +102,13 @@ namespace Matcher {
         ? isNullish(a) // eq null ≡ IS NULL (see module comment)
         : isNullish(a)
           ? undefined
-          : comparable(a) === comparable(b),
+          : equal(a, b),
     neq: (a, b) =>
       isNullish(b)
         ? !isNullish(a) // neq null ≡ IS NOT NULL
         : isNullish(a)
           ? undefined
-          : comparable(a) !== comparable(b),
+          : !equal(a, b),
     gt: (a, b) => {
       const order = compare(a, b);
       return order === undefined ? undefined : order > 0;
@@ -101,7 +136,7 @@ namespace Matcher {
           sawNull = true;
           continue;
         }
-        if (comparable(a) === comparable(candidate)) return true;
+        if (equal(a, candidate)) return true;
       }
       return sawNull ? undefined : false;
     },

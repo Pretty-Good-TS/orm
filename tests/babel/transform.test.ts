@@ -6,12 +6,12 @@ const transform = async (code: string) =>
   (await transformAsync(code, { plugins: [plugin], configFile: false }))!.code!;
 
 describe("association code-splitting transform", () => {
-  it("rewrites a default-import association thunk and removes the import", async () => {
+  it("rewrites a default-import association target and removes the import", async () => {
     const out = await transform(`
       import Model from "@repo/orm";
       import Booking from "./Booking.js";
       export default class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
     `);
     expect(out).toContain(
@@ -25,7 +25,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import { Booking } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m.Booking)');
@@ -37,7 +37,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", {}).base() {
-        user = Model.belongsTo(() => User, { inverse: (u) => u.profile });
+        user = Model.belongsTo(User, { inverse: (u) => u.profile });
       }
     `);
     expect(out).toContain(
@@ -52,7 +52,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import Booking from "./Booking.js";
       class CustomerProfile extends Model.define("CustomerProfile", "cps", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
       export const spec = { bookings: Booking.scopes.upcoming };
     `);
@@ -66,7 +66,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import { Booking, helper } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
       helper();
     `);
@@ -89,10 +89,10 @@ describe("association code-splitting transform", () => {
       import Model from "some-other-orm";
       import Booking from "./Booking.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
     `);
-    expect(foreign).toContain("Model.hasMany(() => Booking)");
+    expect(foreign).toContain("Model.hasMany(Booking)");
     expect(foreign).toContain('import Booking from "./Booking.js"');
   });
 
@@ -102,7 +102,7 @@ describe("association code-splitting transform", () => {
       import Model from "../../src/Model.js";
       import Booking from "./Booking.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Model.hasMany(() => Booking);
+        bookings = Model.hasMany(Booking);
       }
     `,
       {
@@ -118,7 +118,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import * as Models from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Model.hasMany(() => Models.Booking);
+        bookings = Model.hasMany(Models.Booking);
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m.Booking)');
@@ -130,7 +130,7 @@ describe("association code-splitting transform", () => {
       import Model from "@repo/orm";
       import { "weird name" as B } from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Model.hasMany(() => B);
+        bookings = Model.hasMany(B);
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m["weird name"])');
@@ -143,7 +143,7 @@ describe("association code-splitting transform", () => {
       const lazy = () => Something;
       class Something {}
       class Widget extends Model.define("Widget", "widgets", {}).base() {
-        parts = Model.hasMany(() => Part);
+        parts = Model.hasMany(Part);
       }
       class Part {}
       const other = someLib.hasMany(() => 42);
@@ -151,9 +151,48 @@ describe("association code-splitting transform", () => {
     `;
     const out = await transform(source);
     // local class targets (no import) are untouched
-    expect(out).toContain("Model.hasMany(() => Part)");
+    expect(out).toContain("Model.hasMany(Part)");
     expect(out).toContain("const lazy = () => Something");
     expect(out).toContain("someLib.hasMany(() => 42)");
     expect(out).toContain("Model.hasMany(x => x)");
+  });
+
+  it("rewrites every target of a polymorphic array independently", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import Post from "./Post.js";
+      import { Photo } from "./models.js";
+      class Comment extends Model.define("Comment", "comments", {}).base() {
+        commentable = Model.belongsTo([Post, Photo], { layout: "columns", typeColumn: "kind" });
+      }
+    `);
+    expect(out).toContain('import("./Post.js").then(m => m.default)');
+    expect(out).toContain('import("./models.js").then(m => m.Photo)');
+    expect(out).toContain('typeColumn: "kind"');
+    expect(out).not.toContain('import Post from "./Post.js"');
+    expect(out).not.toContain("import { Photo }");
+    // mixed arrays: local classes in the array stay untouched
+    const mixed = await transform(`
+      import Model from "@repo/orm";
+      import Post from "./Post.js";
+      class Local {}
+      class Comment extends Model.define("Comment", "comments", {}).base() {
+        commentable = Model.belongsTo([Post, Local]);
+      }
+    `);
+    expect(mixed).toContain('import("./Post.js").then(m => m.default)');
+    expect(mixed).toContain("Local]");
+  });
+
+  it("leaves hand-written thunks alone — they are not a supported form", async () => {
+    const out = await transform(`
+      import Model from "@repo/orm";
+      import Booking from "./Booking.js";
+      class X extends Model.define("X", "xs", {}).base() {
+        bookings = Model.hasMany(() => Booking);
+      }
+    `);
+    expect(out).toContain("Model.hasMany(() => Booking)");
+    expect(out).toContain('import Booking from "./Booking.js"');
   });
 });

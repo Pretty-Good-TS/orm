@@ -1,5 +1,6 @@
 import type Adapter from "../query/Adapter.js";
 import Matcher from "../query/Matcher.js";
+import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
@@ -9,11 +10,28 @@ import Scope from "./Scope.js";
 // Function-level runtime cycle with Relation.ts (it materializes records; our
 // lazy handles compile scope chains through it). Safe: neither module touches
 // the other's bindings at module-evaluation time.
-import { mergeIncludes, resolveIncludes, scopeChainConditions } from "./Relation.js";
+import {
+  mergeIncludes,
+  resolveIncludes,
+  scopeChainConditions,
+  type RelationQuery,
+} from "./Relation.js";
 
 // ============================== types ====================================
 
 type ScopesOf<T> = T extends { readonly scopes: infer R } ? R : {};
+type TableOfClass<T> = T extends { readonly table: infer Tb extends string }
+  ? Tb
+  : string;
+
+/** Every non-polymorphic handle carries the native anchor: the adapter's
+ * scoped surface with the association's routing (and the chain's scopes)
+ * pre-applied, through the record's own executor. A chain-TERMINATING
+ * member — it adds no depth to the chain type space (ChainAtCap unaffected)
+ * and is identical on both loadedness branches (the surface never flips). */
+type HandleQuery<T> = {
+  readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
+};
 
 /** Preloaded plural values: usable synchronously AND awaitable. The
  * intersection makes a more-preloaded record a subtype of a less-preloaded
@@ -88,6 +106,7 @@ type ManySubHandle<
   Children,
   NAcc,
 > = ManyScopeCalls<T, B, Chain, Children, NAcc> &
+  HandleQuery<T> &
   (ChainServed<B, Chain> extends true
     ? LoadedMany<Overlay<RecordType<InstanceType<T>, Children>, NAcc>>
     : Promise<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
@@ -125,11 +144,13 @@ type OneSubHandle<
   ?
       | (Overlay<RecordType<InstanceType<T>, Children>, NAcc> &
           Promise<Overlay<RecordType<InstanceType<T>, Children>, NAcc> | undefined> &
-          OneScopeCalls<T, B, Chain, Children, NAcc>)
+          OneScopeCalls<T, B, Chain, Children, NAcc> &
+          HandleQuery<T>)
       | undefined
   :
       | (Promise<Overlay<RecordType<InstanceType<T>>, NAcc> | undefined> &
-          OneScopeCalls<T, B, Chain, Children, NAcc>)
+          OneScopeCalls<T, B, Chain, Children, NAcc> &
+          HandleQuery<T>)
       | undefined;
 
 // Loadedness at the record level is decided by this phantom, not by the
@@ -192,20 +213,24 @@ type ChildrenPhantom<T extends Class, Children> = {
 export type HasManyHandle<T extends Class, IV> = [IV] extends [never]
   ? Promise<RecordType<InstanceType<T>>[]> &
       ManyScopeCalls<T, "none", [], {}, {}> &
+      HandleQuery<T> &
       ServesPhantom<never> &
       ChildrenPhantom<T, {}>
   : IV extends { readonly [Scope.exprBrand]: any }
     ? Promise<RecordType<InstanceType<T>>[]> &
         ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+        HandleQuery<T> &
         ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? Promise<RecordType<InstanceType<T>>[]> &
           ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+          HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<E>>> &
           ChildrenPhantom<T, ChildrenOf<IV>>
       : LoadedMany<RecordType<InstanceType<T>, IV>> &
           ManyScopeCalls<T, "all", [], IV, {}> &
+          HandleQuery<T> &
           ServesPhantom<unknown> &
           ChildrenPhantom<T, IV>;
 
@@ -231,6 +256,7 @@ export type SingularHandle<
       Kind,
       Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
         OneScopeCalls<T, "none", [], {}, {}> &
+        HandleQuery<T> &
         ServesPhantom<never> &
         ChildrenPhantom<T, {}>
     >
@@ -239,6 +265,7 @@ export type SingularHandle<
         Kind,
         Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
           OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+          HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}>
       >
@@ -247,6 +274,7 @@ export type SingularHandle<
           Kind,
           Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
             OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+            HandleQuery<T> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>>
         >
@@ -255,14 +283,35 @@ export type SingularHandle<
             | (RecordType<InstanceType<T>, IV> &
                 Promise<RecordType<InstanceType<T>, IV> | undefined> &
                 OneScopeCalls<T, "all", [], IV, {}> &
+                HandleQuery<T> &
                 ServesPhantom<unknown> &
                 ChildrenPhantom<T, IV>)
             | undefined
         : RecordType<InstanceType<T>, IV> &
             Promise<RecordType<InstanceType<T>, IV>> &
             OneScopeCalls<T, "all", [], IV, {}> &
+            HandleQuery<T> &
             ServesPhantom<unknown> &
             ChildrenPhantom<T, IV>;
+
+// A polymorphic belongsTo member: the union of the declared targets' record
+// types. No scope-call surface — a scope belongs to exactly one model, and
+// the branch's row comes from whichever table the type column names. Narrow
+// a loaded value with `instanceof`. Loadedness rides the same serves-phantom
+// as every other handle; demands are whole-branch only ({}), so no children
+// phantom is needed.
+type PolyRecord<T extends Class> = T extends Class
+  ? RecordType<InstanceType<T>>
+  : never;
+// The loaded handle distributes into a TOP-LEVEL union (not a union wrapped
+// in an intersection) so instanceof narrowing can drop constituents — the
+// else branch of `if (x instanceof Post)` must actually shrink.
+type PolyLoaded<T extends Class, All> = T extends Class
+  ? RecordType<InstanceType<T>> & Promise<All> & ServesPhantom<unknown>
+  : never;
+export type PolymorphicHandle<T extends Class, IV> = [IV] extends [never]
+  ? Promise<PolyRecord<T>> & ServesPhantom<never>
+  : PolyLoaded<T, PolyRecord<T>>;
 
 // The record shape a query resolves to: columns and methods pass through,
 // association members become lazy handles; only what `I` includes is typed as
@@ -291,24 +340,43 @@ export type RecordType<Inst, I = {}> = {
             K extends keyof I ? NonNullable<I[K]> : never,
             "belongsTo"
           >
-        : Inst[K];
+        : Inst[K] extends {
+              readonly [Association.brand]: true;
+              readonly kind: "polymorphicBelongsTo";
+              readonly targets: readonly (() => infer T extends Class)[];
+            }
+          ? PolymorphicHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
+          : Inst[K];
 } & {
   // `I2 & Includes<Inst>` (not bare `I2`) carries the concrete contextual
-  // type into the object literal so association keys rename. NoRescope keeps
-  // the include tree monotone: re-scoping an already-scoped branch is a type
-  // error here just as on the relation.
+  // type into the object literal so association keys rename. The result type
+  // is the computed MERGE — monotone: scoped branches OR together, so
+  // loadedness only ever grows.
   include<I2 extends Includes<Inst>>(
-    includes: I2 & Includes<Inst> & NoRescope<I>,
-  ): Promise<RecordType<Inst, I & I2>>;
+    includes: I2 & Includes<Inst>,
+  ): Promise<RecordType<Inst, MergeIncludes<I, I2>>>;
 };
 
 // Filtering-only `as` remap: association keys survive unchanged, everything
 // else is dropped. Filtering remaps keep rename/navigation; key-RENAMING
 // remaps would sever it.
 export type Includes<Inst> = {
-  [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
+  [K in keyof Inst as [
+    Association.Target<Inst[K]> | Association.PolyTarget<Inst[K]>,
+  ] extends [never]
     ? never
-    : K]?: IncludeValue<Association.Target<Inst[K]>>;
+    : K]?: Inst[K] extends { readonly kind: "polymorphicBelongsTo" }
+    ? PolymorphicIncludeValue
+    : IncludeValue<Association.Target<Inst[K]>>;
+};
+
+/** A polymorphic branch loads whole or not at all: no scope expressions (a
+ * scope belongs to one model) and no children (a child key would have to
+ * exist on every target). Only `{}` is assignable. */
+export type PolymorphicIncludeValue = {
+  readonly [Scope.exprBrand]?: never;
+  readonly [Scope.scopedKey]?: never;
+  readonly [key: string]: never;
 };
 
 /** A branch: a plain child tree, a bare scope expression, or
@@ -317,20 +385,65 @@ export type IncludeValue<TI> =
   | Scope.ExprFor<TI>
   | ({ readonly [Scope.scopedKey]?: Scope.ExprFor<TI> } & Includes<TI>);
 
-// One scoped entry per association per chain: a second scoped include of the
-// same key is a type error, not a silent merge — compose the union in one
-// entry with Model.or(...) instead. (Used by both relation.includes and
-// record.include.)
-export type NoRescope<I> = {
-  [K in keyof I]?: I[K] extends
-    | { readonly [Scope.scopedKey]: any }
-    | { readonly [Scope.exprBrand]: any }
-    ? {
-        readonly [Scope.scopedKey]?: never;
-        readonly [Scope.exprBrand]?: never;
-      }
-    : unknown;
+// Type-level twin of the runtime merge (Relation.mergeIncludes) — merging is
+// ADDITIVE everywhere: children of overlapping branches merge, a plain entry
+// absorbs a scoped one (the full set serves every subset), and two SCOPED
+// entries OR together — the union loads once and serves both components, the
+// same set semantics as an authored Model.or. Identical branch expressions
+// dedupe (diamond composition folds the same spec in twice). Deliberately
+// NON-homomorphic: this is a derived type for merge RESULTS, never an
+// authored literal position, so rename linking is not load-bearing here.
+type Scopedish =
+  | { readonly [Scope.exprBrand]: any }
+  | { readonly [Scope.scopedKey]: any };
+type ExprOfValue<V> = V extends { readonly [Scope.scopedKey]: infer E } ? E : V;
+type ChildrenOfValue<V> = V extends { readonly [Scope.scopedKey]: any }
+  ? ChildrenOf<V>
+  : V extends { readonly [Scope.exprBrand]: any }
+    ? {}
+    : V;
+
+type OrOf<EA, EB> = {
+  readonly [Scope.exprBrand]: { readonly kind: "or"; readonly exprs: [EA, EB] };
 };
+type MergeExprs<EA, EB> = [EA] extends [EB]
+  ? [EB] extends [EA]
+    ? EA // identical branches dedupe
+    : OrOf<EA, EB>
+  : OrOf<EA, EB>;
+
+type MergeScopedPair<
+  A,
+  B,
+  E = MergeExprs<ExprOfValue<A>, ExprOfValue<B>>,
+  C = MergeIncludes<ChildrenOfValue<A>, ChildrenOfValue<B>>,
+> = [keyof C] extends [never] ? E : { readonly [Scope.scopedKey]: E } & C;
+
+type MergeValue<A, B> = A extends Scopedish
+  ? B extends Scopedish
+    ? MergeScopedPair<A, B>
+    : MergeIncludes<ChildrenOfValue<A>, B> // plain B absorbs scoped A
+  : B extends Scopedish
+    ? MergeIncludes<A, ChildrenOfValue<B>> // plain A absorbs scoped B
+    : MergeIncludes<A, B>;
+
+export type MergeIncludes<A, B> = {
+  [K in Exclude<keyof A | keyof B, typeof specKey>]: K extends keyof A
+    ? K extends keyof B
+      ? MergeValue<NonNullable<A[K]>, NonNullable<B[K]>>
+      : A[K]
+    : K extends keyof B
+      ? B[K]
+      : never;
+};
+
+// Specs built by `Model.preload` carry their model as a phantom, so the
+// demand side can be derived from the spec alone (`Preloaded<typeof spec>`).
+// The key is optional and value-less at runtime — every consumer of a spec
+// (merge, RecordType lookups, includes) ignores it structurally; only
+// SpecArgsLiteral has to skip it explicitly (it maps every key).
+export const specKey = Symbol("orm.preload.model");
+export type PreloadSpec<M, I> = I & { readonly [specKey]?: M };
 
 // Every scope arg in a spec is a literal. This is the demand-side gate for
 // `Model.Preloaded`: the serves-phantom encodes non-literal SOURCE branches
@@ -350,7 +463,9 @@ type IncludeValueArgsLiteral<V> = V extends {
 export type SpecArgsLiteral<I> = [keyof I] extends [never]
   ? true
   : {
-        [K in keyof I]-?: IncludeValueArgsLiteral<NonNullable<I[K]>>;
+        [K in keyof I]-?: K extends typeof specKey
+          ? true
+          : IncludeValueArgsLiteral<NonNullable<I[K]>>;
       }[keyof I] extends true
     ? true
     : false;
@@ -361,7 +476,10 @@ export const $state = Symbol("orm.record.state");
 
 export type ResolvedInclude = {
   readonly association: Association.Any;
+  /** Single target class; undefined for a polymorphic branch. */
   readonly target: any;
+  /** Polymorphic branch only: type-column value → target class. */
+  readonly targetsByType?: ReadonlyMap<string, any>;
   readonly dnf: Scope.RuntimeDNF | null;
   readonly children: ResolvedTree;
   readonly node: Query.IncludeNode;
@@ -433,6 +551,27 @@ export const materialize = (
   return record;
 };
 
+// A polymorphic row's class comes from the PARENT row's stored reference.
+const polymorphicTargetOf = (
+  entry: ResolvedInclude,
+  parentRow: Adapter.Row,
+  parentName: string,
+): any => {
+  const node = entry.node as Extract<
+    Query.IncludeNode,
+    { kind: "polymorphicBelongsTo" }
+  >;
+  const parsed = Polymorphic.read(node.ref, parentRow);
+  const target = parsed && entry.targetsByType!.get(parsed.type);
+  if (!target)
+    throw new Error(
+      `Unknown polymorphic type ${JSON.stringify(parsed?.type ?? null)} on ` +
+        `${parentName} for "${node.key}" — declared targets are ` +
+        `[${[...entry.targetsByType!.keys()].join(", ")}].`,
+    );
+  return target;
+};
+
 const storePreload = (
   record: any,
   key: string,
@@ -447,7 +586,14 @@ const storePreload = (
           materialize(entry.target, r as Adapter.Row, state.adapter, entry.children),
         )
       : raw !== null && raw !== undefined
-        ? materialize(entry.target, raw as Adapter.Row, state.adapter, entry.children)
+        ? materialize(
+            entry.association.kind === "polymorphicBelongsTo"
+              ? polymorphicTargetOf(entry, row, Reflect_.of(state.cls).name)
+              : entry.target,
+            raw as Adapter.Row,
+            state.adapter,
+            entry.children,
+          )
         : null;
   state.preloads.set(key, {
     dnf: entry.dnf ?? "all",
@@ -523,6 +669,88 @@ const resolveServed = (
       };
 };
 
+/** The target-side conditions a handle denotes — foreign key / `as` routing
+ * plus the chained scope calls — shared by lazy loads and the native `.query`
+ * anchor. The target class must already be resolved. A belongsTo whose
+ * foreign key is null denotes NO rows: the anchor cannot short-circuit the
+ * way a lazy load does, so it gets an always-false condition (`in []`). */
+const handleConditions = (
+  record: any,
+  key: string,
+  association: Association.Targeted,
+  target: any,
+  chain: readonly Scope.RuntimeEntry[],
+  action: string,
+): Query.Condition[] => {
+  const state = stateOf(record);
+  const conditions: Query.Condition[] = [];
+  if (association.kind === "belongsTo") {
+    const foreignValue =
+      state.row[Reflect_.belongsToForeignKey(key, association)];
+    conditions.push(
+      foreignValue === null || foreignValue === undefined
+        ? { column: "id", op: "in", value: [] }
+        : { column: "id", op: "eq", value: foreignValue },
+    );
+  } else {
+    const id = record.id;
+    if (id === undefined)
+      throw new Error(
+        `Cannot ${action} "${key}" on ${Reflect_.of(state.cls).name}: the ` +
+          `record has no "id" column value.`,
+      );
+    const routing = Reflect_.asRouting(state.cls, association, target);
+    if (routing) conditions.push(...routing.ownerConditions(id));
+    else
+      conditions.push({
+        column: Reflect_.hasForeignKey(state.cls, key, association, target),
+        op: "eq",
+        value: id,
+      });
+  }
+  conditions.push(...scopeChainConditions(target, chain));
+  return conditions;
+};
+
+/** The native anchor for a handle: the association's routing conditions plus
+ * the chain, pre-applied through the record's OWN executor — a record loaded
+ * inside a transaction anchors on the transaction. Polymorphic belongsTo has
+ * no single table to anchor and never reaches here. */
+const handleQuery = (
+  record: any,
+  key: string,
+  association: Association.Any,
+  chain: readonly Scope.RuntimeEntry[],
+): unknown => {
+  const state = stateOf(record);
+  const owner = Reflect_.of(state.cls).name;
+  if (!state.adapter.query)
+    throw new Error(
+      `"${key}".query on ${owner}: the record's adapter exposes no native ` +
+        `query surface (no \`query\` capability). Reach it through a ` +
+        `database-backed adapter, or use the portable relation API.`,
+    );
+  // Callers guard the kind at the proxy layer (poly members fall through to
+  // the record); the cast records that guarantee.
+  const targeted = association as Association.Targeted;
+  const target = Association.syncTarget(targeted);
+  if (!target)
+    throw new Error(
+      `"${key}".query on ${owner}: the association's code-split target has ` +
+        `not resolved yet — await the association (or any query touching ` +
+        `it) once, then anchor.`,
+    );
+  const conditions = handleConditions(
+    record,
+    key,
+    targeted,
+    target,
+    chain,
+    "anchor",
+  );
+  return state.adapter.query(Reflect_.of(target).table, conditions);
+};
+
 /** Scope-call chaining for handle property access. Scope-name lookup uses
  * own-property checks (never prototype-ful `in`/index access, which would
  * turn `hasOwnProperty`/`valueOf` into bogus chains). When the target class
@@ -538,6 +766,8 @@ const chainProp = (
   prop: string | symbol,
 ): unknown => {
   if (typeof prop !== "string") return undefined;
+  // No scope calls on a polymorphic handle: a scope belongs to one model.
+  if (association.kind === "polymorphicBelongsTo") return undefined;
   const chained = (...args: unknown[]) =>
     handleFor(record, key, [...chain, { name: prop, args }]);
   const target = Association.syncTarget(association);
@@ -570,6 +800,11 @@ const manyHandle = (
       get(target, prop, receiver) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        // A loaded handle's `.query` is still the DATABASE anchor (fresh
+        // native builders), never the in-memory set — the surface and its
+        // meaning must not flip with preload state.
+        if (prop === "query")
+          return handleQuery(record, key, association, chain);
         // Scope calls win over same-named Array members — the surface must
         // not flip with preload state (a scope named `filter` chains whether
         // or not the set is loaded; the array method stays reachable via
@@ -589,6 +824,8 @@ const manyHandle = (
       get(target, prop) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        if (prop === "query")
+          return handleQuery(record, key, association, chain);
         const chained = chainProp(record, key, association, chain, prop);
         if (chained) return chained;
         // Fall through to Object.prototype so String(handle),
@@ -616,6 +853,13 @@ const oneHandle = (
       get(t, prop, receiver) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        // The native anchor — before the record's own properties, so the
+        // surface doesn't flip with preload state (a target column literally
+        // named `query` stays reachable on the awaited record, the same
+        // regime as then/catch/finally). Polymorphic members have no single
+        // table to anchor; the name falls through to the record.
+        if (prop === "query" && association.kind !== "polymorphicBelongsTo")
+          return handleQuery(record, key, association, chain);
         // Same precedence rule as plural handles: scope calls first, so the
         // surface doesn't flip with preload state.
         const chained = chainProp(record, key, association, chain, prop);
@@ -633,6 +877,8 @@ const oneHandle = (
       get(target, prop) {
         if (prop === "then" || prop === "catch" || prop === "finally")
           return methods[prop];
+        if (prop === "query" && association.kind !== "polymorphicBelongsTo")
+          return handleQuery(record, key, association, chain);
         const chained = chainProp(record, key, association, chain, prop);
         if (chained) return chained;
         return Reflect.get(target, prop);
@@ -652,30 +898,42 @@ const lazyLoad = (
   const pending = state.lazy.get(memoKey);
   if (pending) return pending;
   const promise = (async () => {
-    const target = await Association.resolveTarget(association);
-    const targetMeta = Reflect_.of(target);
+    let target: any;
     const conditions: Query.Condition[] = [];
-    if (association.kind === "belongsTo") {
-      const foreignKey = Reflect_.belongsToForeignKey(key, association);
-      const foreignValue = state.row[foreignKey];
-      if (foreignValue === null || foreignValue === undefined) return undefined;
-      conditions.push({ column: "id", op: "eq", value: foreignValue });
-    } else {
-      const id = record.id;
-      if (id === undefined)
+    if (association.kind === "polymorphicBelongsTo") {
+      const ref = Reflect_.polymorphicRef(key, association);
+      const parsed = Polymorphic.read(ref, state.row);
+      if (parsed === null) return undefined;
+      const targets = await Association.resolvePolymorphicTargets(association);
+      target = targets.find((cls) => Reflect_.of(cls).name === parsed.type);
+      if (!target)
         throw new Error(
-          `Cannot lazy-load "${key}" on ${Reflect_.of(state.cls).name}: the ` +
-            `record has no "id" column value.`,
+          `Unknown polymorphic type ${JSON.stringify(parsed.type)} for ` +
+            `"${key}" on ${Reflect_.of(state.cls).name} — declared targets ` +
+            `are [${targets.map((cls) => Reflect_.of(cls).name).join(", ")}].`,
         );
-      const foreignKey = Reflect_.hasForeignKey(
-        state.cls,
-        key,
-        association,
-        target,
+      // Delimited refs carry the id as text; restore its native type so the
+      // condition compares identically in SQL and the in-memory matcher.
+      const id =
+        ref.layout === "delimited"
+          ? Polymorphic.convertId(Reflect_.idKind(target), parsed.id)
+          : parsed.id;
+      conditions.push({ column: "id", op: "eq", value: id });
+    } else {
+      target = await Association.resolveTarget(association);
+      if (association.kind === "belongsTo") {
+        const foreignKey = Reflect_.belongsToForeignKey(key, association);
+        const foreignValue = state.row[foreignKey];
+        if (foreignValue === null || foreignValue === undefined)
+          return undefined;
+      }
+      conditions.push(
+        ...handleConditions(record, key, association, target, chain, "lazy-load"),
       );
-      conditions.push({ column: foreignKey, op: "eq", value: id });
     }
-    conditions.push(...scopeChainConditions(target, chain));
+    const targetMeta = Reflect_.of(target);
+    if (association.kind === "polymorphicBelongsTo")
+      conditions.push(...scopeChainConditions(target, chain));
     const rows = await state.adapter.select({
       type: "select",
       model: targetMeta.name,

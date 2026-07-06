@@ -75,7 +75,7 @@ describe("scoped preloads (subset semantics)", () => {
     class Holder extends Model.define("Holder", "holders", {
       id: Model.Number,
     }).base() {
-      flags = Model.hasMany(() => Flagged);
+      flags = Model.hasMany(Flagged);
     }
     const dynamic: boolean = Math.random() > 0.5;
     const holder = (await Holder.includes({
@@ -99,21 +99,27 @@ describe("scoped preloads (subset semantics)", () => {
     const literalSpec = {
       paymentMethods: PaymentMethod.scopes.byKind("card"),
     };
-    const subset = null! as Model.Preloaded<typeof User, typeof literalSpec>;
+    const subset = null! as Model.Preload.Resolved<typeof User, typeof literalSpec>;
     void subset.paymentMethods;
     // a dynamic-arg demand guarantees nothing — rejected wholesale
-    const bogus = null! as Model.Preloaded<typeof User, typeof dynamicSpec>;
+    const bogus = null! as Model.Preload.Resolved<typeof User, typeof dynamicSpec>;
     // @ts-expect-error — the demand resolves to an explanatory error type
     void bogus.paymentMethods;
   });
 
-  test("record.include cannot re-scope an already-scoped branch", async () => {
+  test("record.include on an already-scoped branch ORs the scopes together", async () => {
     const user = (await User.includes({
       paymentMethods: PaymentMethod.scopes.cards,
     }).first())!;
-    // @ts-expect-error — second scoped include of the same key
-    void user.include({ paymentMethods: PaymentMethod.scopes.ok });
-    // widening to the full set is allowed
+    const widened = await user.include({
+      paymentMethods: PaymentMethod.scopes.ok,
+    });
+    // both components served after the merge; the bare member stays lazy
+    void widened.paymentMethods.cards()[0];
+    void widened.paymentMethods.ok()[0];
+    // @ts-expect-error — the full set was never loaded
+    void widened.paymentMethods[0];
+    // widening to the full set is allowed too
     void user.include({ paymentMethods: {} });
   });
 
@@ -152,10 +158,10 @@ describe("scoped preloads (subset semantics)", () => {
     }).first())!;
     const bare = (await User.relation().first())!;
 
-    const wantsSubset = (user: Model.Preloaded<typeof User, typeof withMethods>) =>
+    const wantsSubset = (user: Model.Preload.Resolved<typeof User, typeof withMethods>) =>
       user;
     const wantsFull = (
-      user: Model.Preloaded<typeof User, { paymentMethods: {} }>,
+      user: Model.Preload.Resolved<typeof User, { paymentMethods: {} }>,
     ) => user;
 
     wantsSubset(subset); // exact
@@ -196,11 +202,11 @@ describe("scoped preloads (subset semantics)", () => {
       ),
     }).first())!;
 
-    type ComponentDemand = Model.Preloaded<
+    type ComponentDemand = Model.Preload.Resolved<
       typeof User,
       { paymentMethods: typeof PaymentMethod.scopes.cards }
     >;
-    type OrDemand = Model.Preloaded<
+    type OrDemand = Model.Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.Or<
@@ -208,7 +214,7 @@ describe("scoped preloads (subset semantics)", () => {
         >;
       }
     >;
-    type AndDemand = Model.Preloaded<
+    type AndDemand = Model.Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.And<
@@ -249,7 +255,7 @@ describe("scoped preloads (subset semantics)", () => {
   });
 
   test("hand-written demands use the type twins", async () => {
-    type Demand = Model.Preloaded<
+    type Demand = Model.Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.Scoped<
@@ -284,12 +290,18 @@ describe("scoped preloads (subset semantics)", () => {
     void demand3;
   });
 
-  test("one scoped entry per association per chain", () => {
-    void User.includes({ paymentMethods: PaymentMethod.scopes.cards }).includes(
-      // @ts-expect-error — second scoped include of the same key
-      { paymentMethods: PaymentMethod.scopes.ok },
-    );
-    // a different association is fine
+  test("chained scoped includes of one association OR together", async () => {
+    const user = (await User.includes({
+      paymentMethods: PaymentMethod.scopes.cards,
+    })
+      .includes({ paymentMethods: PaymentMethod.scopes.ok })
+      .first())!;
+    // the chain loaded the union — both components served
+    void user.paymentMethods.cards()[0];
+    void user.paymentMethods.ok()[0];
+    // @ts-expect-error — the full set was never loaded
+    void user.paymentMethods[0];
+    // a different association still merges side by side
     void User.includes({ paymentMethods: PaymentMethod.scopes.cards }).includes(
       { profile: {} },
     );
