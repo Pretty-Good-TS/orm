@@ -110,6 +110,8 @@ describe("rename propagation", () => {
       "Model.Preload.spec(Author, { books: {} }, spec)",
       "books",
     );
+    // an existence filter in the expression builder (WhereRefs projection)
+    expectSite(targets, fixture("usage.ts"), "a.books.some", "books");
     // NOT asserted: the hand-written TYPE-literal demand (`Preloaded<...,
     // { books: {} }>` in serialize). Type-literal keys are not part of the
     // rename group in TS 6 — but a stale demand key violates the Includes

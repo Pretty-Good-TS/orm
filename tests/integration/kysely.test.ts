@@ -196,6 +196,50 @@ describe("kysely + PGlite integration", () => {
     ]);
   });
 
+  it("existence filters compile to semi-join subqueries on real SQL", async () => {
+    // hasMany, with a builder filter
+    const busyOwners = await User.on(adapter)
+      .where((u) => u.paymentMethods.some((pm) => pm.chargesCount.gt(9)))
+      .all();
+    expect(busyOwners.map((u) => u.id)).toEqual([1]);
+    // none(filter): user 2 has no card
+    const cardless = await User.on(adapter)
+      .where((u) => u.paymentMethods.none(PaymentMethod.scopes.cards))
+      .all();
+    expect(cardless.map((u) => u.id)).toEqual([2]);
+    // through: one nested subquery per hop, on one SQL statement
+    const proMembers = await User.on(adapter)
+      .where((u) => u.organizations.some(Organization.scopes.pro))
+      .all();
+    expect(proMembers.map((u) => u.id).sort()).toEqual([1, 2]);
+    // `as`-declared: the type condition rides inside the subquery
+    const shortNoted = await User.on(adapter)
+      .where((u) => u.notes.some(Note.scopes.short))
+      .all();
+    expect(shortNoted.map((u) => u.id)).toEqual([1]);
+    // and count/exists ride the same conditions
+    expect(
+      await User.on(adapter)
+        .where((u) => u.organizations.some(Organization.scopes.pro))
+        .count(),
+    ).toBe(2);
+
+    // composes into hand-written queries: the subquery travels through
+    // relation.filter like any condition (`as any` because this program
+    // deliberately registers no adapter type — the registry fixture owns
+    // the typed assertions)
+    Orm.configure({ adapter });
+    const filtered = User.where((u) =>
+      u.paymentMethods.some((pm) => pm.chargesCount.gt(9)),
+    ) as any;
+    const rows = await adapter.db
+      .selectFrom("users")
+      .selectAll()
+      .where(filtered.filter)
+      .execute();
+    expect(rows.map((r: any) => r.id)).toEqual([1]);
+  });
+
   it("count / updateAll / deleteAll", async () => {
     expect(await PaymentMethod.on(adapter).count()).toBe(4);
     expect(

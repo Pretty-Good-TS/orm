@@ -1,4 +1,5 @@
 import type Adapter from "../query/Adapter.js";
+import Lower from "../query/Lower.js";
 import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
@@ -98,12 +99,32 @@ export type ColumnRef<V> = {
  * every ColumnRef — do not use ColumnRef<any>, whose conditionals collapse). */
 export type SomeColumnRef = { eq(value: never): WhereExpr };
 
+/** Association members in the expression builder: existence filters.
+ * `some(...)` — at least one associated row exists, optionally matching a
+ * target-side filter (a scope expression, `PaymentMethod.scopes.ok`, or a
+ * nested builder, `(pm) => pm.status.eq("ok")`); `none(...)` — no such row
+ * (for belongsTo, a NULL foreign key counts as none). Compiles to an
+ * uncorrelated semi-join (`id IN (subquery)`, see Query.Subquery); through
+ * associations nest one subquery per hop. Adapters without the
+ * `subqueryConditions` capability get the subquery lowered client-side —
+ * see Lower. */
+export type ExistsRef<TI> = {
+  some(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
+  none(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
+};
+
 /** The expression-builder callback parameter: a homomorphic column-ref
- * projection (property accesses, never strings — they rename). */
+ * projection (property accesses, never strings — they rename), plus
+ * existence filters for the single-target association members (polymorphic
+ * members span several tables and are excluded — filter per target model). */
 export type WhereRefs<Inst> = {
   [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: ColumnRef<
     Inst[K]
   >;
+} & {
+  [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
+    ? never
+    : K]: ExistsRef<Association.Target<Inst[K]>>;
 };
 
 export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
@@ -278,12 +299,151 @@ export const stateOf = (relation: unknown): State | undefined =>
 
 const columnSym = Symbol("orm.columnRef");
 
-const whereRefs = (): any =>
+// -------------------------- existence filters ----------------------------
+
+/** The target-side filter of some/none, as subquery conditions: a scope
+ * expression evaluates through the target's scope definitions (same
+ * machinery as scoped preloads — or/and trees welcome), a function is a
+ * nested expression builder over the target. */
+const existsFilterConditions = (
+  target: any,
+  filter: unknown,
+): Query.Condition[] => {
+  if (filter === undefined) return [];
+  if (Scope.isExpr(filter)) {
+    const condition = dnfCondition(target, Scope.dnfOf(filter));
+    return condition === undefined ? [] : [condition];
+  }
+  if (typeof filter === "function")
+    return [(filter as (refs: any) => Query.Condition)(whereRefs(target))];
+  throw new Error(
+    `some/none take a scope expression (Model.scopes.x) or a builder ` +
+      `callback, got ${JSON.stringify(filter)}.`,
+  );
+};
+
+/** Runtime of ExistsRef: builds the uncorrelated semi-join condition from
+ * the association's routing — the same foreign-key resolution handles use.
+ * Synchronous by design (conditions are plain data): code-split targets must
+ * have settled, like the native-anchor path. */
+const existsRef = (model: any, key: string, association: Association.Any) => {
+  const some = (filter?: unknown): Query.Condition => {
+    const ownerName = Reflect_.of(model).name;
+    if (association.kind === "polymorphicBelongsTo")
+      throw new Error(
+        `"${key}".some on ${ownerName}: a polymorphic member spans several ` +
+          `tables — existence filters need a single target.`,
+      );
+    const target = Association.syncTarget(association);
+    if (!target)
+      throw new Error(
+        `"${key}".some on ${ownerName}: the association's code-split target ` +
+          `has not resolved yet — await any query touching it once, then ` +
+          `filter.`,
+      );
+    const targetMeta = Reflect_.of(target);
+    const inner = existsFilterConditions(target, filter);
+    if (association.kind === "belongsTo")
+      return {
+        column: Reflect_.belongsToForeignKey(key, association),
+        op: "in",
+        subquery: {
+          model: targetMeta.name,
+          table: targetMeta.table,
+          select: "id",
+          conditions: inner,
+        },
+      };
+    if (
+      association.kind === "hasManyThrough" ||
+      association.kind === "hasOneThrough"
+    ) {
+      const join = Association.syncThrough(association);
+      if (!join)
+        throw new Error(
+          `"${key}".some on ${ownerName}: the code-split join model has not ` +
+            `resolved yet — await any query touching the association once, ` +
+            `then filter.`,
+        );
+      const joinMeta = Reflect_.of(join);
+      const source = Reflect_.throughSource(model, key, association, join, target);
+      // One subquery per hop; the nested one keeps target-row existence
+      // honest (a dangling source fk matches nothing, like the loads).
+      return {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: joinMeta.name,
+          table: joinMeta.table,
+          select: Reflect_.throughForeignKey(model, key, association, join),
+          conditions: [
+            {
+              column: source.foreignKey,
+              op: "in",
+              subquery: {
+                model: targetMeta.name,
+                table: targetMeta.table,
+                select: "id",
+                conditions: inner,
+              },
+            },
+          ],
+        },
+      };
+    }
+    const routing = Reflect_.asRouting(model, association, target);
+    if (routing?.via)
+      throw new Error(
+        `"${key}".some on ${ownerName}: this association rides a ` +
+          `single-column polymorphic layout ("${routing.via.ref.layout}"), ` +
+          `whose ref values are computed — not expressible as a semi-join ` +
+          `over a raw column.`,
+      );
+    return {
+      column: "id",
+      op: "in",
+      subquery: {
+        model: targetMeta.name,
+        table: targetMeta.table,
+        select:
+          routing?.foreignKey ??
+          Reflect_.hasForeignKey(model, key, association, target),
+        conditions: [
+          ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+          ...inner,
+        ],
+      },
+    };
+  };
+  const none = (filter?: unknown): Query.Condition => {
+    const condition = some(filter);
+    // belongsTo: plain NOT would 3VL-drop NULL-fk rows (`NULL IN (...)` is
+    // UNKNOWN in SQL and the matcher alike), but "no associated row"
+    // plainly includes them — the IS NULL arm says so explicitly.
+    return association.kind === "belongsTo"
+      ? {
+          or: [
+            {
+              column: Reflect_.belongsToForeignKey(key, association),
+              op: "isNull",
+              value: null,
+            },
+            { not: condition },
+          ],
+        }
+      : { not: condition };
+  };
+  return { some, none };
+};
+
+const whereRefs = (model: any): any =>
   new Proxy(
     {},
     {
       get(_target, prop) {
         if (typeof prop !== "string") return undefined;
+        const association = Reflect_.of(model).associations.get(prop);
+        if (association) return existsRef(model, prop, association);
         const column = Reflect_.snakeCase(prop);
         const op =
           (op: Query.Op) =>
@@ -329,9 +489,9 @@ const criteriaConditions = (criteria: {
       return { column, op: "eq", value };
     });
 
-const whereConditions = (argument: unknown): Query.Condition[] =>
+const whereConditions = (model: any, argument: unknown): Query.Condition[] =>
   typeof argument === "function"
-    ? [argument(whereRefs())]
+    ? [argument(whereRefs(model))]
     : criteriaConditions(argument as { [prop: string]: unknown });
 
 const isScopedValue = (value: unknown): boolean =>
@@ -609,7 +769,7 @@ const runAll = async (
 ): Promise<any[]> => {
   const adapter = resolveAdapter(state);
   const tree = await resolveIncludes(state.model, state.includes);
-  const rows = await adapter.select(buildSelect(state, tree, overrides));
+  const rows = await Lower.select(adapter, buildSelect(state, tree, overrides));
   return rows.map((row) => materialize(state.model, row, adapter, tree));
 };
 
@@ -667,7 +827,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
     },
     filterAs: (alias: string) => composeAdapter().filter!(relation, alias),
     where: (argument: unknown) =>
-      chain({ conditions: [...state.conditions, ...whereConditions(argument)] }),
+      chain({
+        conditions: [...state.conditions, ...whereConditions(model, argument)],
+      }),
     narrow: () => relation,
     includes: (tree: unknown) =>
       chain({ includes: mergeIncludes(state.includes, tree) }),
@@ -675,7 +837,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
       chain({
         order: [
           ...state.order,
-          { column: pick(whereRefs())[columnSym], direction },
+          { column: pick(whereRefs(model))[columnSym], direction },
         ],
       }),
     limit: (count: number) => chain({ limit: count }),
@@ -718,15 +880,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
         : runAll(state, { order: invert(defaultedOrder()), limit: count }),
     all: () => runAll(state),
     count: () =>
-      resolveAdapter(state).count(buildSelect(state, {}, { order: [] })),
+      Lower.count(resolveAdapter(state), buildSelect(state, {}, { order: [] })),
     exists: async () =>
       (
-        await resolveAdapter(state).select(
+        await Lower.select(
+          resolveAdapter(state),
           buildSelect(state, {}, { order: [], limit: 1 }),
         )
       ).length > 0,
     updateAll: (changes: { [prop: string]: unknown }) =>
-      resolveAdapter(state).update({
+      Lower.update(resolveAdapter(state), {
         type: "update",
         model: Reflect_.of(model).name,
         table: Reflect_.of(model).table,
@@ -739,7 +902,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
         ),
       }),
     deleteAll: () =>
-      resolveAdapter(state).delete({
+      Lower.delete_(resolveAdapter(state), {
         type: "delete",
         model: Reflect_.of(model).name,
         table: Reflect_.of(model).table,

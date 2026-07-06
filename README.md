@@ -36,6 +36,7 @@ on the server and in the browser.
 | Association code splitting (babel transform) | ✅ working |
 | Polymorphic associations (`belongsTo([...])` + `as`) | ✅ working |
 | Many-to-many / `through` associations (`{ through, source }`) | ✅ working |
+| Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
 | HTTP / live / wrapper adapters | 🔭 later |
 | Writes, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
 
@@ -264,10 +265,12 @@ with one belongsTo child), so every adapter batches them with what it
 already has; nothing new enters the IR. Two deliberate differences from
 ActiveRecord:
 
-- **Distinct by target id.** Lazy loads fetch `id IN (source fks)`, which
-  returns each target once, and preload extraction dedupes to agree —
-  duplicate join rows never duplicate targets (AR returns duplicates unless
-  you say `distinct`).
+- **Distinct by target id.** Lazy loads fetch `id IN (join-table subquery)`
+  — one semi-join statement on capable adapters, split into two round trips
+  by the client-side lowering otherwise (see the existence-filters section)
+  — which returns each target once either way, and preload extraction
+  dedupes to agree: duplicate join rows never duplicate targets (AR returns
+  duplicates unless you say `distinct`).
 - **No native `.query` anchor.** Two-hop routing is not a single-table row
   filter, so there is nothing an anchor could pre-apply; the property
   doesn't exist on through handles (and throws structurally for dynamic
@@ -310,6 +313,56 @@ escape hatch), and **scopes are opaque by default** — a scope's internal
 implies, or with an explicit shape (`narrows: { status: "open" }`) checked
 against the body at the definition site — so a body edit that stops implying
 the contract is an error at the scope, not a surprise at the call sites.
+
+### Filtering by associations: `some` / `none`
+
+Association members appear in the expression builder too, carrying
+**existence filters** — "users WHERE there EXISTS a matching payment
+method":
+
+```ts
+User.where((u) => u.paymentMethods.some());                      // any at all
+User.where((u) => u.paymentMethods.some(PaymentMethod.scopes.ok)); // scope refs
+User.where((u) => u.paymentMethods.none((pm) => pm.chargesCount.gt(5)));
+User.where((u) => u.organizations.some(Organization.scopes.pro)); // through: nested hops
+```
+
+The filter argument is target-space: a scope expression (including
+`Model.or`/`and` compositions — the same currency as scoped preloads) or a
+nested builder over the target's columns and associations (nesting
+recurses). Everything renames: the association is a property access on the
+refs projection, the scope is a scope ref.
+
+For `none`, a belongsTo with a NULL foreign key counts as *none* — "no
+associated row" plainly includes the unreferenced ones, so the compiled
+condition carries an explicit `IS NULL` arm rather than inheriting SQL's
+`NOT IN` three-valued surprise. Two shapes are excluded: polymorphic
+members (they span several tables — filter per target model) and
+`as`-declared associations under a *single-column* polymorphic layout
+(their ref values are computed, not a raw column; both refusals are
+explanatory errors).
+
+In the IR these compile to an **uncorrelated semi-join subquery** —
+`id IN (SELECT user_id FROM payment_methods WHERE …)`, one nested subquery
+per hop for through associations — which stays plain JSON and composes
+everywhere conditions travel: scopes, `relation.filter` into hand-written
+kysely queries, `count`, `updateAll`/`deleteAll`. Adapters that declare the
+`subqueryConditions` capability (the kysely adapter does) execute it as one
+statement; for any other adapter **the ORM never sends subquery IR** — it
+lowers each subquery client-side, running the inner select as its own round
+trip and splicing the values in as a literal `in` list. Same rows either
+way; the capability only picks the plan. One typing caveat: *scope bodies*
+are typed over columns only (the definition chain runs before the class
+body exists — the same constraint that keeps associations in the body), so
+an existence filter inside a scope definition types its refs parameter
+explicitly; query-site builders are fully typed.
+
+Subqueries are uncorrelated *by design* — the inner builder sees the
+target's columns, never the outer row's. Comparing child columns against
+parent columns (`pm.kind.eq(u.preferredKind)`) would need correlated
+subqueries, which break the lowering guarantee; the design, sizing, and
+build trigger for that are recorded in
+[docs/correlated-subqueries.md](docs/correlated-subqueries.md).
 
 Nothing executes inside the library. The relation accumulates a plain-data
 query description; terminal methods (`first`, `all`, `count`, …) pass it to

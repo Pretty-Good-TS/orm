@@ -1,4 +1,5 @@
 import type Adapter from "../query/Adapter.js";
+import Lower from "../query/Lower.js";
 import Matcher from "../query/Matcher.js";
 import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
@@ -720,6 +721,10 @@ const resolveServed = (
     return { served: false };
   const conditions = scopeChainConditions(branch.target, chain);
   const matcher = matcherFor(state.adapter);
+  // Degrade, never throw, when a derived subset needs an evaluator this
+  // matcher lacks (subquery conditions without table access): fall back to a
+  // lazy query — sound, and property access must not crash.
+  if (!matcher.supports(conditions)) return { served: false };
   const targetMeta = Reflect_.of(branch.target);
   const matches = (target: any) =>
     matcher.evaluateAll(conditions, targetMeta.rowOf(target));
@@ -998,13 +1003,14 @@ const lazyLoad = (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
     ) {
-      // Two hops, two round trips: the join rows for this owner, then the
-      // targets by `id IN (source fks)` — which also makes the collection
-      // DISTINCT by target id (duplicate join rows collapse; the preload
-      // extraction dedupes to agree).
+      // One statement — `id IN (join-table subquery)`: adapters with the
+      // subqueryConditions capability run the semi-join inline (one round
+      // trip); for the rest Lower.select splits it into the join-rows +
+      // `id IN (literal fks)` plan. Identical rows either way, and DISTINCT
+      // by target id by construction (preload extraction dedupes to agree).
       target = await Association.resolveTarget(association);
       const join = await Association.resolveThrough(association);
-      // Validates the chain's scopes before any round trip (or short-circuit).
+      // Validates the chain's scopes before any round trip.
       const chainConditions = scopeChainConditions(target, chain);
       const id = record.id;
       if (id === undefined)
@@ -1013,31 +1019,31 @@ const lazyLoad = (
             `record has no "id" column value.`,
         );
       const joinMeta = Reflect_.of(join);
-      const joinRows = await state.adapter.select({
-        type: "select",
-        model: joinMeta.name,
-        table: joinMeta.table,
-        conditions: [
-          {
-            column: Reflect_.throughForeignKey(state.cls, key, association, join),
-            op: "eq",
-            value: id,
-          },
-        ],
-        order: [],
-        includes: [],
-      });
       const source = Reflect_.throughSource(state.cls, key, association, join, target);
-      const fks = [
-        ...new Set(
-          joinRows
-            .map((row) => row[source.foreignKey])
-            .filter((value) => value !== null && value !== undefined),
-        ),
-      ];
-      if (fks.length === 0)
-        return association.kind === "hasManyThrough" ? [] : undefined;
-      conditions.push({ column: "id", op: "in", value: fks }, ...chainConditions);
+      conditions.push(
+        {
+          column: "id",
+          op: "in",
+          subquery: {
+            model: joinMeta.name,
+            table: joinMeta.table,
+            select: source.foreignKey,
+            conditions: [
+              {
+                column: Reflect_.throughForeignKey(
+                  state.cls,
+                  key,
+                  association,
+                  join,
+                ),
+                op: "eq",
+                value: id,
+              },
+            ],
+          },
+        },
+        ...chainConditions,
+      );
     } else {
       target = await Association.resolveTarget(association);
       if (association.kind === "belongsTo") {
@@ -1055,7 +1061,7 @@ const lazyLoad = (
       conditions.push(...scopeChainConditions(target, chain));
     const plural =
       association.kind === "hasMany" || association.kind === "hasManyThrough";
-    const rows = await state.adapter.select({
+    const rows = await Lower.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
@@ -1090,7 +1096,7 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
   const loaded: { [key: string]: unknown } = {};
   for (const [key, branch] of state.preloads) loaded[key] = branch.raw;
   const tree = await resolveIncludes(state.cls, mergeIncludes(loaded, includes));
-  const rows = await state.adapter.select({
+  const rows = await Lower.select(state.adapter, {
     type: "select",
     model: meta.name,
     table: meta.table,

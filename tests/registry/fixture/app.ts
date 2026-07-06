@@ -160,6 +160,14 @@ void db
 // @ts-expect-error — the users table is not in this query's scope
 void db.selectFrom("payment_methods").where(User.admins().filter);
 
+// Existence filters (semi-join subqueries) are ordinary conditions — they
+// ride relation.filter into hand-written queries fully typed.
+void db
+  .selectFrom("users")
+  .where(
+    User.where((u) => u.paymentMethods.some(PaymentMethod.scopes.ok)).filter,
+  );
+
 // Model.cols / Model.alias: model-space column refs that co-rename with the
 // column definitions — zero raw strings in a composed query.
 type _cols = Expect<Equal<typeof User.cols.id, "users.id">>;

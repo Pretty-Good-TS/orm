@@ -398,13 +398,30 @@ namespace Association {
 
   // The join-model thunk of a through association, memoized like targets.
   const resolvedThrough = new WeakMap<Through, Promise<Class>>();
+  const settledThrough = new WeakMap<Through, Class>();
   export const resolveThrough = (association: Through): Promise<Class> => {
     let promise = resolvedThrough.get(association);
     if (!promise) {
-      promise = resolveThunk(association.through);
+      promise = resolveThunk(association.through).then((cls) => {
+        settledThrough.set(association, cls);
+        return cls;
+      });
       resolvedThrough.set(association, promise);
     }
     return promise;
+  };
+
+  /** The join model if synchronously available — `syncTarget`'s twin. */
+  export const syncThrough = (association: Through): Class | undefined => {
+    const known = settledThrough.get(association);
+    if (known) return known;
+    const value = association.through() as unknown;
+    if (typeof value === "function") {
+      settledThrough.set(association, value as Class);
+      return value as Class;
+    }
+    void resolveThrough(association);
+    return undefined;
   };
 
   const polyResolved = new WeakMap<

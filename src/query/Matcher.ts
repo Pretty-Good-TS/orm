@@ -25,6 +25,15 @@ namespace Matcher {
 
   export type Extension = {
     readonly ops?: { readonly [op: string]: OpEvaluator };
+    /**
+     * Evaluates a subquery to its projected values (rows of `table` matching
+     * `conditions`, column `select`); the matcher applies IN semantics after
+     * excluding null projections (the IR contract). Adapters holding their
+     * data in memory (FakeAdapter, live stores) can provide this; without
+     * it, subquery conditions are unsupported — `supports` returns false
+     * and evaluation throws.
+     */
+    readonly subquery?: (subquery: Query.Subquery) => readonly unknown[];
   };
 
   export type Instance = {
@@ -36,6 +45,11 @@ namespace Matcher {
       conditions: readonly Query.Condition[],
       row: { readonly [column: string]: unknown },
     ): boolean;
+    /** Whether every condition can be evaluated by this instance — the
+     * degrade-gracefully probe: preload serving falls back to a lazy query
+     * (never throws mid-property-access) when a derived subset would need an
+     * evaluator this matcher doesn't have. */
+    supports(conditions: readonly Query.Condition[]): boolean;
   };
 
   const isNullish = (value: unknown) => value === null || value === undefined;
@@ -155,8 +169,11 @@ namespace Matcher {
     ...extensions: readonly (Extension | undefined)[]
   ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
-    for (const extension of extensions)
+    let subqueryValues: Extension["subquery"];
+    for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
+      if (extension?.subquery) subqueryValues = extension.subquery;
+    }
 
     // Three-valued evaluation: undefined = SQL UNKNOWN.
     const evaluate3 = (
@@ -185,6 +202,23 @@ namespace Matcher {
         const v = evaluate3(condition.not, row);
         return v === undefined ? undefined : !v;
       }
+      // Before the scalar branch: a subquery condition also carries `column`
+      // and `op: "in"`, and the plain `in` evaluator would silently read its
+      // missing `value` as "empty list" — mis-selecting instead of failing.
+      if ("subquery" in condition) {
+        if (!subqueryValues)
+          throw new Error(
+            `No in-memory evaluator for subquery conditions. They need table ` +
+              `access — register one via the adapter's \`matcher\` extension ` +
+              `({ subquery: (sub) => values }) or Orm.configure({ matcher }).`,
+          );
+        // Null projections are excluded by the IR contract; then it is the
+        // ordinary IN evaluation (respecting an overridden `in`, 3VL intact).
+        const values = subqueryValues(condition.subquery).filter(
+          (value) => !isNullish(value),
+        );
+        return ops["in"]!(row[condition.column], values);
+      }
       if ("column" in condition) {
         const evaluator = ops[condition.op];
         if (!evaluator)
@@ -202,10 +236,24 @@ namespace Matcher {
       );
     };
 
+    const supportsOne = (condition: Query.Condition): boolean => {
+      if ("or" in condition) return condition.or.every(supportsOne);
+      if ("and" in condition) return condition.and.every(supportsOne);
+      if ("not" in condition) return supportsOne(condition.not);
+      if ("subquery" in condition)
+        return (
+          subqueryValues !== undefined &&
+          condition.subquery.conditions.every(supportsOne)
+        );
+      if ("column" in condition) return ops[condition.op] !== undefined;
+      return false; // unknown kinds: evaluation would throw
+    };
+
     return {
       evaluate: (condition, row) => evaluate3(condition, row) === true,
       evaluateAll: (conditions, row) =>
         conditions.every((condition) => evaluate3(condition, row) === true),
+      supports: (conditions) => conditions.every(supportsOne),
     };
   };
 }

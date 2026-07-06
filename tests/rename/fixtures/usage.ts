@@ -33,6 +33,11 @@ export const polymorphicInclude = () => Book.includes({ owner: {} }).all();
 // A through include: the key is the association member, same as any branch.
 export const throughInclude = () => Book.includes({ tags: {} }).all();
 
+// Existence filters reference associations as property accesses in the
+// expression builder — they co-rename with the member declaration.
+export const authorsWithRecentBooks = () =>
+  Author.where((a) => a.books.some(Book.scopes.recent)).all();
+
 // Column refs for hand-written native queries: property accesses against the
 // homomorphic cols projection, so they co-rename with the column definitions
 // (a raw "books.title" string never would).

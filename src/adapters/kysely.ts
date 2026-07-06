@@ -124,6 +124,9 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 export class KyselyAdapter<DB = any> implements Adapter {
   constructor(readonly db: Kysely<DB>) {}
 
+  /** Semi-join subqueries compile inline — core may send subquery IR. */
+  readonly capabilities = { subqueryConditions: true } as const;
+
   /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
    * `RelationFilter(As)` project — this is what types `Model.query`,
    * `relation.query`, and `relation.filter` once the adapter is registered.
@@ -238,6 +241,16 @@ export class KyselyAdapter<DB = any> implements Adapter {
     if ("and" in condition)
       return eb.and(condition.and.map((c) => this.compile(eb, c)));
     if ("not" in condition) return eb.not(this.compile(eb, condition.not));
+    if ("subquery" in condition) {
+      const { table, select, conditions } = condition.subquery;
+      // `select IS NOT NULL` is the Query.Subquery contract (NOT IN over a
+      // NULL-carrying list selects nothing — the plans must not diverge).
+      const inner = this.withConditions(
+        this.raw.selectFrom(table).select(select),
+        conditions,
+      ).where(select, "is not", null);
+      return eb(condition.column, "in", inner);
+    }
     const { column, op, value } = condition;
     switch (op) {
       case "eq":

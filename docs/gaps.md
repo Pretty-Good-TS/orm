@@ -150,6 +150,10 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   adapter-side extensions (the matcher already supports registering
   evaluators for custom kinds), but no adapter exposes a way in yet — and
   a documented story here is what makes "the IR is closed" livable.
+  *Update 2026-07-06: that story is now designed —
+  [native-escape-hatch.md](native-escape-hatch.md) (named custom kinds,
+  raw SQL fragments, forwarded native predicates, and the opacity
+  semantics that keep both invariants restatable).*
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
   paginator gems. Composes from `where`+`order`+`limit` today, by hand.
 - **Ordering by association columns**, `NULLS FIRST/LAST`.

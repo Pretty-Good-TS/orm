@@ -1457,3 +1457,63 @@ invariants:
 - Inverse selectors cannot land on through members (kind check in
   InverseNames rejects them — an inverse must name the member whose FK
   routes rows, and a through member has no FK of its own).
+
+## Semi-join subqueries: existence filters + capability-gated plans (2026-07-06)
+
+Gap #4's "filtering by associations" plus the through single-trip, one
+mechanism. Decisions and invariants:
+
+- **IR**: one new Condition variant `{ column, op: "in", subquery }` with
+  `Query.Subquery = { model, table, select, conditions }` — plain JSON,
+  recursive (through filters nest one subquery per hop). UNCORRELATED by
+  design: no outer-table references exist in the IR, so `filterAs`
+  alias-qualification never rewrites it and client-side lowering is always
+  possible. The projection EXCLUDES NULLs in all three executors (kysely
+  adds `select IS NOT NULL`, matcher and lowering filter): a null fk is "no
+  reference", and raw `NOT IN (… NULL …)` would select nothing — a
+  plan-dependent divergence otherwise.
+- **Capability + lowering (Lower.ts)**: `adapter.capabilities?.
+  subqueryConditions` means "you may receive subquery IR". Without it the
+  ORM NEVER sends one — `Lower.select/count/update/delete_` (the new
+  plan-selection seam every core execution passes through) rewrites each
+  subquery innermost-first into a literal deduped `in` list via its own
+  round trip, and short-circuits a top-level empty `in` (no join rows → no
+  target query). Same rows on both plans, pinned by tests. KyselyAdapter
+  and FakeAdapter declare it; FakeAdapter takes `{ capabilities }` to
+  exercise the lowered plan.
+- **Through lazy loads** now emit the subquery form unconditionally (the
+  bespoke two-query code is gone); capable adapters do one round trip,
+  lowering reproduces the old plan exactly.
+- **Matcher**: subquery branch checked BEFORE the scalar branch (a subquery
+  also has column+op — the plain `in` evaluator would silently read the
+  missing `value` as empty). Evaluation needs table access: new Extension
+  slot `subquery?: (sub) => values` (FakeAdapter registers one closing over
+  its tables, on `adapter.matcher` so record-side serving gets it);
+  without it evaluation throws. New `Instance.supports(conditions)` probe;
+  `resolveServed` DEGRADES to not-served (lazy re-query) instead of
+  throwing when a derived subset needs an evaluator the matcher lacks —
+  exact-match serving never needs the matcher and is unaffected.
+- **Surface**: WhereRefs = column half & association half (both homomorphic
+  — rename pinned via `a.books.some` in tests/rename). `ExistsRef.some/
+  none(filter?)` where filter is a target-space scope expression (or/and
+  trees reuse dnfCondition) or a nested builder (recurses). whereRefs now
+  takes the MODEL (associations resolve via reflection). Routing reuses
+  handle resolution: belongsTo → `fk IN (select id …)`; hasMany/hasOne →
+  `id IN (select fk …)` with `as` typeCondition inline; through → nested
+  per hop (inner subquery keeps target-row existence honest for dangling
+  fks). REFUSALS (explanatory, synchronous at `.where`): polymorphic
+  members (span tables), `as` under single-column layouts (computed refs),
+  unresolved code-split targets.
+- **none() null semantics**: belongsTo none carries an explicit
+  `fk IS NULL OR NOT (…)` — plain NOT would 3VL-drop null-fk rows, but "no
+  associated row" plainly includes them. has-side/through none is a plain
+  NOT over the id projection.
+- **Known constraint**: scope BODIES are typed over columns only (the
+  definition chain precedes the class body — the standing TS7022 line), so
+  an existence filter inside a scope types its refs param explicitly
+  (`(s: any) =>` or a named type); query-site builders are fully typed.
+  Runtime reflection makes it work regardless.
+- **Correlated subqueries**: deliberately NOT built. Design, sizing, and
+  the no-client-side-fallback stance recorded in
+  docs/correlated-subqueries.md — read that before extending the subquery
+  machinery (trigger: parent-column refs in some/none builders).

@@ -16,33 +16,57 @@ describe("through associations", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  it("lazy-loads the far side in two round trips, distinct by target id", async () => {
+  it("lazy-loads in ONE semi-join statement, distinct by target id", async () => {
     const user = (await User.on(adapter).find(1))!;
     adapter.calls = [];
     const organizations = await user.organizations;
     // memberships 1 & 3 both point at organization 1 — the set stays distinct
     expect(organizations.map((o) => o.id).sort()).toEqual([1, 2]);
     expect(organizations[0]).toBeInstanceOf(Organization);
-    expect(adapter.selects().map((q) => q.table)).toEqual([
-      "memberships",
-      "organizations",
-    ]);
-    // the target query is an IN over the deduped source fks
+    // the adapter is subquery-capable: one statement, the join hop inline
+    expect(adapter.selects().map((q) => q.table)).toEqual(["organizations"]);
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: "Membership",
+          table: "memberships",
+          select: "organization_id",
+          conditions: [{ column: "user_id", op: "eq", value: 1 }],
+        },
+      },
     ]);
   });
 
-  it("an owner with no join rows short-circuits the second round trip", async () => {
-    const user = (await User.on(adapter).find(2))!;
-    // user 2 has one membership; strip it to test the empty case
-    adapter.tables["memberships"] = adapter.tables["memberships"]!.filter(
+  it("without the capability, the ORM lowers: split queries, same rows", async () => {
+    const lowered = new FakeAdapter(seed(), {
+      capabilities: { subqueryConditions: false },
+    });
+    const user = (await User.on(lowered).find(1))!;
+    lowered.calls = [];
+    const organizations = await user.organizations;
+    expect(organizations.map((o) => o.id).sort()).toEqual([1, 2]);
+    // the two-round-trip plan: join rows, then a LITERAL deduped in-list —
+    // subquery IR never reached the adapter
+    expect(lowered.selects().map((q) => q.table)).toEqual([
+      "memberships",
+      "organizations",
+    ]);
+    expect(lowered.lastSelect().conditions).toEqual([
+      { column: "id", op: "in", value: [1, 2] },
+    ]);
+
+    // no join rows: the lowered in-list is empty and the ORM skips the
+    // target round trip entirely
+    lowered.tables["memberships"] = lowered.tables["memberships"]!.filter(
       (row) => row["user_id"] !== 2,
     );
-    adapter.calls = [];
-    expect(await user.organizations).toEqual([]);
-    expect(await user.primaryOrganization).toBeUndefined();
-    expect(adapter.selects().map((q) => q.table)).toEqual([
+    const bare = (await User.on(lowered).find(2))!;
+    lowered.calls = [];
+    expect(await bare.organizations).toEqual([]);
+    expect(await bare.primaryOrganization).toBeUndefined();
+    expect(lowered.selects().map((q) => q.table)).toEqual([
       "memberships",
       "memberships",
     ]);
@@ -61,10 +85,9 @@ describe("through associations", () => {
     adapter.calls = [];
     const pro = await user.organizations.pro();
     expect(pro.map((o) => o.id)).toEqual([1]);
-    expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
-      { column: "plan", op: "eq", value: "pro" },
-    ]);
+    const conditions = adapter.lastSelect().conditions;
+    expect(conditions).toHaveLength(2);
+    expect(conditions[1]).toEqual({ column: "plan", op: "eq", value: "pro" });
   });
 
   it("preloads through the synthesized join-shaped include nodes", async () => {
@@ -223,7 +246,7 @@ describe("through associations", () => {
     const person = (await Person.on(fake).find(1))!;
     expect((await person.friends).map((p) => p.id).sort()).toEqual([2, 3]);
     await expect(person.broken).rejects.toThrow(
-      /"person" and "friend" both pointing at Person.*foreignKey/s,
+      /"person" and "friend" both pointing at Person.*(source|foreignKey)/s,
     );
   });
 

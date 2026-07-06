@@ -1,0 +1,318 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import Model from "../../src/Model.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import {
+  Note,
+  Organization,
+  PaymentMethod,
+  User,
+  seed,
+} from "../helpers/models.js";
+
+// Association existence filters: `refs.<association>.some/none` compile to
+// uncorrelated semi-join subqueries (Query.Subquery). Capable adapters run
+// them inline; for the rest, Lower splits each subquery into its own round
+// trip and splices a literal in-list — same rows, different plan.
+
+describe("existence filters", () => {
+  let adapter: FakeAdapter;
+  beforeEach(() => {
+    adapter = new FakeAdapter(seed());
+  });
+
+  it("hasMany .some(): bare, scope-expression, and builder filters", async () => {
+    // bare: any payment method at all — both seeded users have some
+    expect(
+      (await User.on(adapter).where((u) => u.paymentMethods.some()).all()).map(
+        (u) => u.id,
+      ),
+    ).toEqual([1, 2]);
+    // scope expression: reuses the target's scope definitions
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.paymentMethods.some(PaymentMethod.scopes.busy))
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([1, 2]);
+    // builder: a nested expression over the target
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) =>
+            u.paymentMethods.some((pm) => pm.chargesCount.gt(9)),
+          )
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([1]);
+    // the IR: one semi-join condition, fk projected on the target table
+    expect(adapter.lastSelect().conditions).toEqual([
+      {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: "PaymentMethod",
+          table: "payment_methods",
+          select: "user_id",
+          conditions: [{ column: "charges_count", op: "gt", value: 9 }],
+        },
+      },
+    ]);
+  });
+
+  it("hasMany .none() and scope-expression combinators", async () => {
+    // nobody without payment methods in seed
+    expect(
+      await User.on(adapter).where((u) => u.paymentMethods.none()).all(),
+    ).toEqual([]);
+    // or-combined target scopes travel as one subquery condition
+    const both = await User.on(adapter)
+      .where((u) =>
+        u.paymentMethods.some(
+          Model.or(PaymentMethod.scopes.cards, PaymentMethod.scopes.byKind("bank")),
+        ),
+      )
+      .all();
+    expect(both.map((u) => u.id)).toEqual([1, 2]);
+    // none(filter): user 2 has no card at all
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.paymentMethods.none(PaymentMethod.scopes.cards))
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([2]);
+  });
+
+  it("belongsTo .some/.none — and a NULL foreign key counts as none", async () => {
+    class Owner extends Model.define("Owner", "owners", {
+      id: Model.Number,
+      vip: Model.Boolean,
+    }).base() {
+      docs = Model.hasMany(Doc);
+    }
+    class Doc extends Model.define("Doc", "docs", {
+      id: Model.Number,
+      ownerId: Model.Nullable(Model.Number),
+    }).base() {
+      owner = Model.belongsTo(Owner, { inverse: (o) => o.docs });
+    }
+    const fake = new FakeAdapter({
+      owners: [
+        { id: 1, vip: true },
+        { id: 2, vip: false },
+      ],
+      docs: [
+        { id: 1, owner_id: 1 },
+        { id: 2, owner_id: 2 },
+        { id: 3, owner_id: null }, // orphan
+        { id: 4, owner_id: 9 }, // dangling reference
+      ],
+    });
+    expect(
+      (
+        await Doc.on(fake)
+          .where((d) => d.owner.some((o) => o.vip.eq(true)))
+          .all()
+      ).map((d) => d.id),
+    ).toEqual([1]);
+    // none(): no matching owner row — includes the NULL fk AND the dangling fk
+    expect(
+      (await Doc.on(fake).where((d) => d.owner.none()).all()).map((d) => d.id),
+    ).toEqual([3, 4]);
+    expect(
+      (
+        await Doc.on(fake)
+          .where((d) => d.owner.none((o) => o.vip.eq(true)))
+          .all()
+      ).map((d) => d.id),
+    ).toEqual([2, 3, 4]);
+  });
+
+  it("through .some nests one subquery per hop", async () => {
+    const proUsers = await User.on(adapter)
+      .where((u) => u.organizations.some(Organization.scopes.pro))
+      .all();
+    expect(proUsers.map((u) => u.id)).toEqual([1, 2]);
+    expect(adapter.lastSelect().conditions).toEqual([
+      {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: "Membership",
+          table: "memberships",
+          select: "user_id",
+          conditions: [
+            {
+              column: "organization_id",
+              op: "in",
+              subquery: {
+                model: "Organization",
+                table: "organizations",
+                select: "id",
+                conditions: [{ column: "plan", op: "eq", value: "pro" }],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    // and the reverse direction, with a builder
+    expect(
+      (
+        await Organization.on(adapter)
+          .where((o) => o.members.some((u) => u.role.eq("admin")))
+          .all()
+      ).map((o) => o.id),
+    ).toEqual([1, 2]);
+  });
+
+  it("`as`-declared associations filter with the type condition inline", async () => {
+    // user 1's notes "self note" and "second" match short (body like 's%');
+    // user 2's "b note" does not — and the PaymentMethod-subject short note
+    // must not leak in through the shared table
+    const noted = await User.on(adapter)
+      .where((u) => u.notes.some(Note.scopes.short))
+      .all();
+    expect(noted.map((u) => u.id)).toEqual([1]);
+    const anyNote = await User.on(adapter)
+      .where((u) => u.notes.some())
+      .all();
+    expect(anyNote.map((u) => u.id)).toEqual([1, 2]);
+    expect(adapter.lastSelect().conditions).toEqual([
+      {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: "Note",
+          table: "notes",
+          select: "subject_id",
+          conditions: [{ column: "subject_type", op: "eq", value: "User" }],
+        },
+      },
+    ]);
+  });
+
+  it("single-column polymorphic layouts refuse (computed refs, no raw column)", async () => {
+    class Photo extends Model.define("Photo", "photos", {
+      id: Model.Number,
+    }).base() {
+      stamps = Model.hasMany(Stamp, { as: (s) => s.subject });
+    }
+    class Stamp extends Model.define("Stamp", "stamps", {
+      id: Model.Number,
+      subjectRef: Model.Nullable(Model.String),
+    }).base() {
+      subject = Model.belongsTo([Photo], { layout: "delimited" });
+    }
+    void Stamp;
+    const fake = new FakeAdapter({ photos: [{ id: 1 }], stamps: [] });
+    // conditions are plain data, so the refusal is synchronous — at .where
+    expect(() =>
+      Photo.on(fake).where((p) => p.stamps.some()),
+    ).toThrow(/single-column polymorphic layout.*delimited/s);
+  });
+
+  it("polymorphic members have no existence filter", () => {
+    expect(() =>
+      Note.on(adapter).where((n) => (n as any).subject.some()),
+    ).toThrow(/polymorphic member spans several tables/);
+  });
+
+  it("count / exists / updateAll / deleteAll carry subquery conditions", async () => {
+    const carded = User.on(adapter).where((u) =>
+      u.paymentMethods.some(PaymentMethod.scopes.cards),
+    );
+    expect(await carded.count()).toBe(1);
+    expect(await carded.exists()).toBe(true);
+    expect(await carded.updateAll({ role: "member" })).toBe(1);
+    expect(adapter.tables["users"]![0]!["role"]).toBe("member");
+    expect(await carded.deleteAll()).toBe(1);
+    expect(adapter.tables["users"]!.map((u) => u["id"])).toEqual([2]);
+  });
+
+  it("lowering: an incapable adapter gets literal in-lists, same rows", async () => {
+    const lowered = new FakeAdapter(seed(), {
+      capabilities: { subqueryConditions: false },
+    });
+    const viaSubquery = await User.on(adapter)
+      .where((u) => u.organizations.some(Organization.scopes.pro))
+      .all();
+    lowered.calls = [];
+    const viaLowering = await User.on(lowered)
+      .where((u) => u.organizations.some(Organization.scopes.pro))
+      .all();
+    expect(viaLowering.map((u) => u.id)).toEqual(viaSubquery.map((u) => u.id));
+    // innermost-first: organizations, then memberships, then users — and the
+    // adapter only ever saw literal values
+    expect(lowered.selects().map((q) => q.table)).toEqual([
+      "organizations",
+      "memberships",
+      "users",
+    ]);
+    expect(lowered.lastSelect().conditions).toEqual([
+      { column: "id", op: "in", value: [1, 2] },
+    ]);
+    for (const call of lowered.selects())
+      expect(JSON.stringify(call.conditions)).not.toContain("subquery");
+  });
+
+  it("scopes may use existence filters; serving degrades without an evaluator", async () => {
+    class Mall extends Model.define("Mall", "malls", {
+      id: Model.Number,
+    }).base() {
+      shops = Model.hasMany(Shop);
+    }
+    class Shop extends Model.define("Shop", "shops", {
+      id: Model.Number,
+      mallId: Model.Number,
+    })
+      .scope({
+        // scope bodies are typed over COLUMNS only (the definition chain
+        // runs before the class body exists — the same constraint that puts
+        // associations in the body), so an existence filter inside a scope
+        // names its refs explicitly; query-site builders are fully typed.
+        stocked: (q) => q.where((s: any) => s.items.some()),
+      })
+      .base() {
+      mall = Model.belongsTo(Mall, { inverse: (m) => m.shops });
+      items = Model.hasMany(Item);
+    }
+    class Item extends Model.define("Item", "items", {
+      id: Model.Number,
+      shopId: Model.Number,
+    }).base() {
+      shop = Model.belongsTo(Shop, { inverse: (s) => s.items });
+    }
+    void Item;
+    const tables = () => ({
+      malls: [{ id: 1 }],
+      shops: [
+        { id: 1, mall_id: 1 },
+        { id: 2, mall_id: 1 },
+      ],
+      items: [{ id: 1, shop_id: 1 }],
+    });
+
+    // FakeAdapter's matcher evaluates subqueries in memory: the derived
+    // subset (`stocked` off the full loaded set) serves with zero calls
+    const served = new FakeAdapter(tables());
+    const mall = (await Mall.on(served).includes({ shops: {} }).find(1))!;
+    served.calls = [];
+    expect(mall.shops.stocked().map((s) => s.id)).toEqual([1]);
+    expect(served.calls).toHaveLength(0);
+
+    // strip the evaluator (and the capability, so execution lowers — the
+    // KyselyAdapter situation: executes subqueries fine but its record-side
+    // matcher can't): the same access silently falls back to a lazy query
+    // (degrade, not a crash mid-property-access) and still answers right
+    const blind = new FakeAdapter(tables(), {
+      matcher: { subquery: undefined },
+      capabilities: { subqueryConditions: false },
+    });
+    const blindMall = (await Mall.on(blind).includes({ shops: {} }).find(1))!;
+    blind.calls = [];
+    expect((await blindMall.shops.stocked()).map((s) => s.id)).toEqual([1]);
+    expect(blind.calls.length).toBeGreaterThan(0);
+  });
+});

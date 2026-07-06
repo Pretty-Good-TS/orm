@@ -14,8 +14,36 @@ namespace Query {
     | "like"
     | "isNull";
 
+  /**
+   * A single-column, UNCORRELATED subquery — the semi-join operand that
+   * association filters (`some`/`none`) and through loads compile to:
+   * `users.id IN (SELECT user_id FROM payment_methods WHERE ...)`.
+   *
+   * Uncorrelated on purpose: nothing inside references the outer table, so
+   * alias-qualification (`filterAs`) never has to rewrite it, and an adapter
+   * without the `subqueryConditions` capability never sees one — the ORM
+   * lowers it client-side (executes the inner select, splices the projected
+   * values as a literal `in` list).
+   *
+   * The projection excludes NULLs, in all three executors (SQL adapters add
+   * `select IS NOT NULL`, the matcher and the lowering filter): a null
+   * foreign key means "no reference", never a joinable value, and raw SQL
+   * `NOT IN (… NULL …)` would otherwise select nothing — the classic
+   * footgun, and a plan-dependent divergence.
+   */
+  export type Subquery = {
+    /** Model whose table is selected (decode/validation across HTTP). */
+    readonly model: string;
+    readonly table: string;
+    /** The one projected column; its non-null values feed the outer `in`. */
+    readonly select: string;
+    /** Ordinary conditions — nesting another subquery works (through hops). */
+    readonly conditions: readonly Condition[];
+  };
+
   export type Condition =
     | { readonly column: string; readonly op: Op; readonly value: unknown }
+    | { readonly column: string; readonly op: "in"; readonly subquery: Subquery }
     | { readonly or: readonly Condition[] }
     | { readonly and: readonly Condition[] }
     | { readonly not: Condition };

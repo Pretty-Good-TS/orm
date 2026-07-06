@@ -33,6 +33,17 @@ interface Adapter {
    */
   matcher?: Matcher.Extension;
   /**
+   * Capability flags. `subqueryConditions`: this adapter accepts conditions
+   * carrying a `subquery` operand (Query.Subquery — the semi-join form) —
+   * SQL adapters compile them inline; a forwarding adapter (HTTP) that
+   * POSTs IR to a capable server declares it too. WITHOUT the flag the ORM
+   * never sends subquery IR to this adapter: each subquery is lowered
+   * client-side — the inner select runs as its own round trip and the
+   * projected values are spliced in as a literal `in` list — so queries run
+   * everywhere; the flag only picks the plan.
+   */
+  capabilities?: { readonly subqueryConditions?: boolean };
+  /**
    * Native composition (optional capability): the adapter's own query-builder
    * surface anchored at one table — what `Model.query` and `relation.query`
    * surface. With `conditions` (a relation's accumulated WHERE), the anchor

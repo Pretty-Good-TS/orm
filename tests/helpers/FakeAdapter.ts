@@ -19,18 +19,40 @@ export class FakeAdapter implements Adapter {
     | { method: "transaction"; query: null }
   )[] = [];
   tables: { [table: string]: Row[] };
-  matcher?: Matcher.Extension;
+  matcher: Matcher.Extension;
+  /** Capable by default (mirrors a real database adapter); construct with
+   * `{ capabilities: { subqueryConditions: false } }` to exercise the
+   * client-side lowering plan instead. */
+  capabilities: { readonly subqueryConditions: boolean };
 
   constructor(
     tables: { [table: string]: Row[] } = {},
-    options?: { matcher?: Matcher.Extension },
+    options?: {
+      matcher?: Matcher.Extension;
+      capabilities?: { subqueryConditions?: boolean };
+    },
   ) {
     this.tables = tables;
-    if (options?.matcher) this.matcher = options.matcher;
+    // The subquery evaluator closes over the tables; on `matcher` (not just
+    // the private evaluator) so record-side preload serving gets it too.
+    this.matcher = {
+      subquery: (subquery: Query.Subquery) => this.subqueryValues(subquery),
+      ...options?.matcher,
+    };
+    this.capabilities = {
+      subqueryConditions: options?.capabilities?.subqueryConditions ?? true,
+    };
   }
 
   private evaluator() {
     return Matcher.create(this.matcher);
+  }
+
+  private subqueryValues(subquery: Query.Subquery): unknown[] {
+    const matcher = this.evaluator();
+    return (this.tables[subquery.table] ?? [])
+      .filter((row) => matcher.evaluateAll(subquery.conditions, row))
+      .map((row) => row[subquery.select]);
   }
 
   private rowsFor(query: Query.Select): Row[] {
