@@ -35,8 +35,9 @@ on the server and in the browser.
 | Scope registry + tagging | ✅ working |
 | Association code splitting (babel transform) | ✅ working |
 | Polymorphic associations (`belongsTo([...])` + `as`) | ✅ working |
-| Many-to-many / `through` associations (`{ through, source }`) | ✅ working |
+| Many-to-many / `through` associations (explicit `Association.via` paths, multi-hop) | ✅ working |
 | Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
+| Correlated filters (child-vs-parent column comparisons, SQL `EXISTS`) | ✅ working |
 | HTTP / live / wrapper adapters | 🔭 later |
 | Writes, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
 
@@ -46,19 +47,19 @@ A model is a class whose heritage clause carries the definition chain and whose
 members declare associations:
 
 ```ts
-import Model from "@repo/orm";
+import { Model, Association, Column } from "@repo/orm";
 import CustomerProfile from "./CustomerProfile.js";
 import PaymentMethod from "./PaymentMethod.js";
 
 export default class User extends Model.define("User", "users", {
-  id: Model.Number,
-  email: Model.String,
-  passwordDigest: Model.String,
+  id: Column.Number,
+  email: Column.String,
+  passwordDigest: Column.String,
 })
   .scope({ verified: (q) => q.where({ verified: true }) })
   .base() {
-  customerProfiles = Model.hasMany(CustomerProfile);
-  paymentMethods = Model.hasMany(PaymentMethod);
+  customerProfiles = Association.hasMany(CustomerProfile);
+  paymentMethods = Association.hasMany(PaymentMethod);
 
   // real `this`, statics and instance methods both:
   static findByEmail(email: string) {
@@ -98,7 +99,7 @@ be self-contained — a reference to another model there would force that
 model's type mid-definition and go circular. Class fields are the mirror
 image: their *names* are known immediately, but their types and values
 resolve lazily — which is exactly what lets
-`paymentMethods = Model.hasMany(PaymentMethod)` reference another class
+`paymentMethods = Association.hasMany(PaymentMethod)` reference another class
 (mutually, or before its declaration) with zero annotations. And associations
 only ever surface on record *instances* (`user.paymentMethods`), never as
 statics, so they lose nothing by living on the instance side.
@@ -120,8 +121,8 @@ export default class CustomerProfile extends Model.define(
   "customer_profiles",
   {}
 ).base() {
-  user = Model.belongsTo(User, { inverse: (u) => u.customerProfiles });
-  bookings = Model.hasMany(Booking);
+  user = Association.belongsTo(User, { inverse: (u) => u.customerProfiles });
+  bookings = Association.hasMany(Booking);
 }
 ```
 
@@ -140,15 +141,69 @@ module scope.)
 
 Code splitting is **automatic**: you always write static imports, and a
 build-time babel transform rewrites association targets into thunked dynamic
-imports (`Model.hasMany(() => import("./Booking.js").then((m) => m.default))`)
+imports (`Association.hasMany(() => import("./Booking.js").then((m) => m.default))`)
 — importing a model doesn't pull its whole association graph into the chunk.
 Types, inverses, and preloads are unaffected; the target class loads when a
 query actually needs it. That emitted thunk is a build artifact, not an
 authored form — the runtime accepts exactly what the transform emits, and
 the typed surface is the direct class; thunks are never hand-written.
-The transform only touches calls on the ORM's own `Model` import
-(configurable via the plugin's `{ modules }` option), so same-named methods
-on other libraries are never rewritten.
+The transform only touches calls whose receiver is one of the ORM's own
+imports — the `Association` binding — (configurable via the plugin's
+`{ modules }` option), so same-named methods on other libraries are never
+rewritten.
+
+### Columns: schemas plus metadata
+
+A column **is** an [effect Schema](https://effect.website) — the record's
+property type is the schema's decoded `Type`, and the database column name is
+the snake_cased property name. `Column` provides the common constructors
+(`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Date`,
+`Column.Literal(...)`, `Column.Nullable(...)`), but any effect schema works;
+hydration decodes rows through it.
+
+Beyond the value schema, columns carry declarative **metadata** through
+pipe-able combinators. They stack, and they are identity at the type level —
+an annotated column types exactly like the bare schema:
+
+```ts
+class SomeModel extends Model.define("SomeModel", "some_models", {
+  id: Column.Number.pipe(Column.primaryKey, Column.generated),
+  kind: Column.Literal("a", "b").pipe(Column.defaultTo("a")),
+  externalRef: Column.String.pipe(Column.dbType("uuid")),
+  deletedAt: Column.Nullable(Column.Date),
+}).base() {}
+```
+
+- `Column.primaryKey` — marks the identity column. **Gated**: the runtime
+  currently fixes identity to the `id` property (the query IR's
+  include/anchor contract keys rows by the `id` column), so marking any
+  other property — or two — fails loudly at the definition instead of being
+  silently ignored. Honoring arbitrary primary keys is future work behind
+  this gate.
+- `Column.generated` — a database-generated column (serial ids, computed
+  columns). Carried for tooling; nothing consumes it yet (it will shape
+  insert payload types when writes land).
+- `Column.defaultTo(value)` — the database-side default, as data.
+- `Column.dbType("uuid")` — the physical column type where the schema alone
+  is ambiguous. Free-form: it is DDL tooling's vocabulary, not the ORM's.
+
+Metadata rides the schema's own annotations, so a column never stops being a
+plain Schema. Apply combinators **outermost** — after `Nullable(...)` —
+because annotations are read from the top schema node.
+
+Everything declared is introspectable, mirroring `Model.scopes(...)`:
+
+```ts
+Model.columns(SomeModel);
+// [{ name: "id", column: "id", meta: { primaryKey: true, generated: true } },
+//  { name: "kind", column: "kind", meta: { default: "a" } }, ...]
+```
+
+Note the import shape: everything is a named export —
+`import { Model, Association, Column } from "@repo/orm"`. `Model` carries
+behavior (defining, querying, combinators); the definition vocabularies
+`Column` and `Association` are their own namespaces, not forwarded through
+it.
 
 ### Polymorphic associations
 
@@ -159,11 +214,11 @@ in `<member>_id`:
 
 ```ts
 export default class Note extends Model.define("Note", "notes", {
-  id: Model.Number,
-  subjectType: Model.Nullable(Model.Literal("User", "PaymentMethod")),
-  subjectId: Model.Nullable(Model.Number),
+  id: Column.Number,
+  subjectType: Column.Nullable(Column.Literal("User", "PaymentMethod")),
+  subjectId: Column.Nullable(Column.Number),
 }).base() {
-  subject = Model.belongsTo([User, PaymentMethod]);
+  subject = Association.belongsTo([User, PaymentMethod]);
 }
 ```
 
@@ -172,7 +227,7 @@ selector, like inverses, so it renames and autocompletes:
 
 ```ts
 class User extends Model.define(...).base() {
-  notes = Model.hasMany(Note, { as: (n) => n.subject });
+  notes = Association.hasMany(Note, { as: (n) => n.subject });
 }
 ```
 
@@ -192,11 +247,11 @@ chosen per member or globally
 (`Orm.configure({ polymorphic: { layout, delimiter } })`; per-member wins):
 
 ```ts
-Model.belongsTo([...], { layout: "columns", typeColumn?, foreignKey? })
+Association.belongsTo([...], { layout: "columns", typeColumn?, foreignKey? })
 // subject_type = 'User', subject_id = 1        — the default
-Model.belongsTo([...], { layout: "delimited", column?, delimiter? })
+Association.belongsTo([...], { layout: "delimited", column?, delimiter? })
 // subject_ref = 'User:1'                        — one opaque text column
-Model.belongsTo([...], { layout: "json", column? })
+Association.belongsTo([...], { layout: "json", column? })
 // subject_ref = '{"type": "User", "id": 1}'     — one jsonb column
 ```
 
@@ -213,71 +268,127 @@ composite indexes.
 
 ### Many-to-many: `through` associations
 
-A collection two hops away — owner → join table → target — is declared by
-naming the **join model** (m2m, and the general `has_many :through`):
+A collection reached across other tables is declared as an **explicit
+path** — one `Association.via` hop per join table, naming the hop's model and its
+two *doors* (belongsTo members), in walking order:
 
 ```ts
 class User extends Model.define(...).base() {
-  memberships = Model.hasMany(Membership);
-  organizations = Model.hasMany(Organization, { through: Membership });
-  primaryOrganization = Model.hasOne(Organization, { through: Membership });
+  memberships = Association.hasMany(Membership);
+  organizations = Association.hasMany(Organization, {
+    through: Association.via(Membership, (m) => [m.user, m.organization]),
+  });
+  primaryOrganization = Association.hasOne(Organization, {
+    through: Association.via(Membership, (m) => [m.user, m.organization]),
+  });
 }
 
 class Membership extends Model.define("Membership", "memberships", {
-  id: Model.Number,
-  userId: Model.Number,
-  organizationId: Model.Number,
-  role: Model.Literal("owner", "member"),
+  id: Column.Number,
+  userId: Column.Number,
+  organizationId: Column.Number,
+  role: Column.Literal("owner", "member"),
 }).base() {
-  user = Model.belongsTo(User, { inverse: (u) => u.memberships });
-  organization = Model.belongsTo(Organization, { inverse: (o) => o.memberships });
+  user = Association.belongsTo(User, { inverse: (u) => u.memberships });
+  organization = Association.belongsTo(Organization, { inverse: (o) => o.memberships });
 }
 ```
 
-The join model is a **real model class** — there is no model-less
-`has_and_belongs_to_many` form (every IR node names a model so remote
-adapters can decode; a three-line join model is the price, and it's where
-the join table's own columns like `role` live when you need them).
+The first door faces the owner, the second faces the target — the tuple
+reads as walking through the join table. Doors are property selectors, so
+they autocomplete and co-rename with the belongsTo declarations; foreign
+keys derive from the picked members (their own `foreignKey` overrides
+apply), so the declaration holds zero raw column strings.
 
-Both hops resolve from the join model's belongsTo declarations: the owner
-hop finds the unique belongsTo targeting the owner (else the
-`<owner>_id` convention), the target hop finds the unique belongsTo
-targeting the target. When either is ambiguous — a self-referential join
-table like `friendships` with two belongsTo to the same class — the
-declaration must say which, with `source` (a property selector, so it
-renames and autocompletes) and/or `foreignKey`:
+**Why the path is always explicit** (no `through: Membership` shorthand
+that infers the doors, no ActiveRecord-style `source` defaulting): an
+inferred hop means "use the belongsTo on Membership that targets
+Organization" — a claim about the *shape of another file*, and one that
+only holds until that file changes for its own reasons. The failure is
+action at a distance: `User.organizations` works today; months later
+Membership gains a second reference for its own needs —
+
+```ts
+class Membership extends ... {
+  organization = Association.belongsTo(Organization, ...);
+  billingOrganization = Association.belongsTo(Organization);  // new, unrelated
+}
+```
+
+— and with no edit anywhere near it, `User.organizations` either stops
+working (an "ambiguous hop" error surfacing at query time, far from the
+edit that caused it) or, under a name-convention fallback, quietly starts
+routing through the wrong column. "This model has exactly one field of
+that type" is not an assumption another model may soundly build on.
+Spelling both doors keeps an association's meaning **local to its own
+declaration**: the only edits that can change what `organizations` loads
+are edits to that line — or renaming a door member, which the language
+service co-renames (and the compiler rejects loudly if missed). It also
+means a self-referential join table (`friendships`, two belongsTo to the
+same class) needs no special disambiguation form; it's just the same
+declaration:
 
 ```ts
 class Person extends Model.define(...).base() {
-  friends = Model.hasMany(Person, {
-    through: Friendship,
-    source: (f) => f.friend,     // which belongsTo reaches the target
-    foreignKey: "person_id",     // which join column names the owner
+  friends = Association.hasMany(Person, {
+    through: Association.via(Friendship, (f) => [f.person, f.friend]),
   });
 }
 ```
 
+The checker verifies each door is a belongsTo and that the path reaches
+the target; the one thing it cannot catch is swapping the two doors of a
+self-join hop (both target the same class — only the walking order carries
+the intent).
+
+**Multi-hop paths** chain vias through a shared class — consecutive hops'
+facing doors must target the same model (checked at the declaration), whose
+table the semi-join steps across without ever querying it:
+
+```ts
+class User extends Model.define(...).base() {
+  features = Association.hasMany(Feature, {
+    through: [
+      Association.via(Membership, (m) => [m.user, m.organization]),
+      Association.via(OrganizationFeature, (of) => [of.organization, of.feature]),
+    ],
+  });
+}
+```
+
+Hops are plain values — build a path once and reuse it across declarations.
+
+The hop models are **real model classes** — there is no model-less
+`has_and_belongs_to_many` form (every IR node names a model so remote
+adapters can decode; a three-line join model is the price, and it's where
+the join table's own columns like `role` live when you need them).
+
 Through handles carry the target's full surface — scope calls
 (`user.organizations.pro()`), scoped preloads, nested children, subset
-serving — because the machinery is the target's, not the hop's. Preloads
-compile to **ordinary nested include nodes** (a hasMany over the join table
-with one belongsTo child), so every adapter batches them with what it
-already has; nothing new enters the IR. Two deliberate differences from
-ActiveRecord:
+serving — because the machinery is the target's, not the path's. Preloads
+compile to **ordinary nested include nodes** (a hasMany per hop table plus
+a belongsTo through each shared class), so every adapter batches them with
+what it already has; nothing new enters the IR. Two deliberate differences
+from ActiveRecord:
 
-- **Distinct by target id.** Lazy loads fetch `id IN (join-table subquery)`
-  — one semi-join statement on capable adapters, split into two round trips
-  by the client-side lowering otherwise (see the existence-filters section)
-  — which returns each target once either way, and preload extraction
-  dedupes to agree: duplicate join rows never duplicate targets (AR returns
-  duplicates unless you say `distinct`).
-- **No native `.query` anchor.** Two-hop routing is not a single-table row
-  filter, so there is nothing an anchor could pre-apply; the property
-  doesn't exist on through handles (and throws structurally for dynamic
-  access). Anchor on the join model instead.
+- **Distinct by target id.** Loads fetch `id IN (nested hop subqueries)` —
+  one semi-join statement on capable adapters, split innermost-first into
+  one round trip per hop by the client-side lowering otherwise (see the
+  existence-filters section) — which returns each target once either way,
+  and preload extraction dedupes to agree: duplicate join rows never
+  duplicate targets (AR returns duplicates unless you say `distinct`).
+- **The native `.query` anchor demands inline subqueries.** Through handles
+  anchor like every other handle — `user.organizations.query.update` is a
+  native builder on the *target's* table with the semi-join pre-applied as
+  an `id IN (…)` condition. A native builder executes later, in the app's
+  hands, so the client-side lowering can't split the subquery into round
+  trips for it — the record's adapter must declare the
+  `subqueryConditions` capability (the kysely adapter does) or the access
+  throws. The anchor's *type* speaks only the target's table; the hop
+  tables ride inside the condition.
 
 `hasOne { through }` is the singular form: the first target reached through
-the join rows, `| undefined` like any hasOne.
+the path, `| undefined` like any hasOne.
 
 ## Querying
 
@@ -357,11 +468,32 @@ body exists — the same constraint that keeps associations in the body), so
 an existence filter inside a scope definition types its refs parameter
 explicitly; query-site builders are fully typed.
 
-Subqueries are uncorrelated *by design* — the inner builder sees the
-target's columns, never the outer row's. Comparing child columns against
-parent columns (`pm.kind.eq(u.preferredKind)`) would need correlated
-subqueries, which break the lowering guarantee; the design, sizing, and
-build trigger for that are recorded in
+**Correlated filters** work too: the inner builder may close over the
+*enclosing* builder's refs, and comparison operators accept a column ref of
+the same value type —
+
+```ts
+// payment methods with a charge exceeding their own charges_count
+PaymentMethod.where((pm) => pm.charges.some((c) => c.amount.gt(pm.chargesCount)));
+// through associations: the outer ref skips the join level
+Student.where((s) => s.courses.some((c) => c.level.lte(s.grade)));
+```
+
+These compile to SQL `EXISTS` with column-vs-column predicates (`filterAs`
+follows outer references to the alias), and — unlike the uncorrelated form
+— **cannot be split client-side**: their truth varies per outer row. So the
+`correlatedSubqueries` capability *gates* rather than picks a plan: an
+adapter that doesn't declare it (kysely does) makes core refuse the query
+up front, before any round trip, with an error naming the capability —
+uncorrelated queries on the same adapter are unaffected. Comparisons
+touching NULL are SQL UNKNOWN everywhere — `.eq(null)` in a builder
+normalizes to the IR's dedicated `isNull` op at build time, and executors
+apply no eq-null rewrite of their own. Bounds, all
+refused with explanatory errors at `.where`: correlation reaches exactly
+one level out; two columns of the *same* builder can't be compared (no IR
+form yet); and a self-referential chain (the outer table appearing again
+inside the subquery) is rejected because the IR carries no aliases to
+disambiguate — use the native anchor there. Design record:
 [docs/correlated-subqueries.md](docs/correlated-subqueries.md).
 
 Nothing executes inside the library. The relation accumulates a plain-data
@@ -547,6 +679,43 @@ Every model also exposes its scopes as referenceable values —
 a typed handle on a scope (`scopes` is a reserved static name). Tagging
 changes nothing at the type level — `User.byEmail("a@b.c")` infers its
 arguments from the scope definition either way.
+
+### Scopes composing scopes: the block rule
+
+A scope body can call other scopes on `q` — with one rule that is easy to
+trip over, so it's worth stating precisely: **`q` carries the scopes of
+*earlier* `.scope({...})` blocks, not the block being defined.** To build a
+scope on top of another, put it in a later block:
+
+```ts
+class Order extends Model.define("Order", "orders", { ... })
+  .scope({
+    paid: Model.scope((q) => q.where({ state: "paid" }), { narrows: true }),
+  })
+  .scope({
+    // typed: q has the previous block's scopes; narrowing flows through
+    paidRecent: (q) => q.paid().where((o) => o.createdAt.gte(cutoff)),
+  })
+  .base() {}
+```
+
+Calling a *same-block* sibling is a type error — and it isn't an arbitrary
+limitation to work around: TypeScript infers the block's type from the same
+object literal the reference lives in, and every body is context-sensitive
+(its `q` parameter is contextually typed), so no self-referential encoding
+survives with precise types (`ThisType` resolves siblings to their loose
+constraint — probed, recorded in the plan doc). At **runtime** the reference
+would actually resolve — every relation gets all of the model's scopes,
+whatever block declared them — which makes this the sharpest edge of the
+define chain: a same-block call behind an `as any` runs fine and silently
+forfeits typing and narrowing. Chain a block instead; the block order *is*
+the dependency order, stated where the checker can verify it.
+
+Composed scopes stay honest everywhere else: narrowing accumulates through
+the chained call (`paidRecent` implies `paid`'s `narrows`), and for preload
+serving each scope remains its own atomic identity — no subset relationship
+is assumed between `paidRecent` and `paid` (correctly: the broader set was
+never loaded).
 
 ## Adapters
 
@@ -772,6 +941,57 @@ singular handle, `.query` shadows a target column literally named `query` —
 the same regime as `then`/`catch`/`finally`; the column stays reachable on
 the awaited record.
 
+### `Model.native`: forwarded native predicates
+
+`.query` replaces the whole statement; sometimes only one **condition** needs
+the escape hatch, inside an otherwise portable query. `Model.native` forwards
+a predicate written against the registered adapter's own builder — the mirror
+image of `relation.filter`, which exports model predicates *into* native
+queries:
+
+```ts
+class Post extends Model.define("Post", "posts", { ... })
+  .scope({
+    byFts: (q) => (needle: string) =>
+      q.where(Model.native("posts", (_eb, sql) =>
+        sql<SqlBool>`search_vector @@ plainto_tsquery(${needle})`)),
+    controversial: (q) =>
+      q.where(Model.native("posts", (eb) =>
+        eb("downvotes", ">", eb.ref("upvotes")))),
+  })
+  .base() { ... }
+
+await Post.byFts("orm").limit(10).all();          // rides a portable query
+await User.where((u) => Model.or(u.role.eq("admin"), someNative));
+```
+
+The callback's type comes from the adapter's `queryTypes` entry for the named
+table — the kysely adapter hands it an expression builder plus its `sql`
+template tag (interpolations become bound parameters). **Raw SQL is the
+adapter's concept, not the IR's**: it enters through the adapter that can
+host it, so it exists exactly when your database speaks SQL, and an app on a
+different adapter never sees a dialect it can't run. The table is named
+explicitly (a scope body cannot reference its own model class — the
+definition chain precedes it) and checked twice: against the relation's table
+at `where` by the types, and again at runtime where combinators have erased
+the type-level link. Like `.query`, the callback lives in DB space
+(snake_case), on the unchecked side of the model ↔ schema seam.
+
+What a native predicate costs — it is **opaque** and **non-portable**, and
+nothing pretends otherwise:
+
+- Adapters that can't execute it refuse the whole query up front (the
+  `nativeConditions` capability gates; FakeAdapter and any HTTP-style adapter
+  don't declare it), before any round trip.
+- The in-memory matcher reports it unsupported: preload serving of *derived*
+  subsets quietly degrades to a lazy database query (never a crash, never an
+  in-memory approximation), while **exact-match** scoped preloads still serve
+  — they serve by scope identity, not by evaluation.
+
+Anything used more than once should graduate to a named custom condition kind
+(portable, matcher-extensible) — that rung of the ladder is designed but not
+built; see [docs/native-escape-hatch.md](docs/native-escape-hatch.md).
+
 ## Development notes
 
 - The type-level plumbing obeys strict invariants (homomorphic mapped types,
@@ -780,6 +1000,17 @@ the awaited record.
   [docs/inverse-associations.md](docs/inverse-associations.md) before touching
   `src/model/`**, and run the rename regression checks, not just `tsc`.
 - Core modules must never import a model (runtime import-cycle TDZ).
+- The test program registers the **kysely adapter as the reference
+  implementation** (`tests/helpers/registry.ts` augments the Registry with
+  `KyselyAdapter<TestDatabase>` program-wide), so type tests assert the real
+  typed surface everywhere. Keep `TestDatabase` in sync with
+  `tests/helpers/models.ts`. Runtime tests still *execute* against the
+  recording FakeAdapter — `.on(adapter)` takes any adapter, and ambient
+  configuration goes through `configureAdapter(...)`, the one deliberate
+  opt-out of the configure-registry check. The negative spaces compile as
+  their own tsc programs (`tests/registry/unregistered` — pre-registration
+  error types; `tests/registry/fixture` — a narrow schema for absent-table
+  gating and seam rejections).
 - `pnpm test` runs everything: runtime unit tests against a recording fake
   adapter, matcher tests, type fixtures (positive and negative, via vitest's
   typecheck mode), the rename-regression lab (real language-service

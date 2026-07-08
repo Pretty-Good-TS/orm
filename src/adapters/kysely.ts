@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type {
   DeleteQueryBuilder,
   DeleteResult,
@@ -8,6 +9,7 @@ import type {
   Kysely,
   Selectable,
   SelectQueryBuilder,
+  Sql,
   SqlBool,
   UpdateQueryBuilder,
   UpdateResult,
@@ -33,17 +35,69 @@ const isJsonObject = (value: unknown): value is object =>
   !Array.isArray(value) &&
   !(value instanceof Date);
 
+/** IR ops with a direct kysely binary operator — the shared spine of the
+ * value and outer-ref arms of `compile`. `in` and `isNull` stay
+ * special-cased there (empty-list guard, IS NULL); the satisfies keeps the
+ * map exhaustive, so a new Query.Op fails here instead of at a runtime
+ * default. */
+const OPERATORS = {
+  eq: "=",
+  neq: "!=",
+  gt: ">",
+  gte: ">=",
+  lt: "<",
+  lte: "<=",
+  like: "like",
+} as const satisfies Record<Exclude<Query.Op, "in" | "isNull">, string>;
+
 // Composed filters (`filter`) run inside queries the app writes, where other
 // tables may be joined in — qualify every column with the model's table so
-// shared column names (`id`, `created_at`) never turn ambiguous.
+// shared column names (`id`, `created_at`) never turn ambiguous. Native
+// predicates pass through untouched: their columns live inside a function
+// (DB space, the unchecked seam) — the callback qualifies its own columns
+// when it composes into joins.
 const qualify = (table: string, condition: Query.Condition): Query.Condition =>
   "or" in condition
     ? { or: condition.or.map((c) => qualify(table, c)) }
     : "and" in condition
-      ? { and: condition.and.map((c) => qualify(table, c)) }
-      : "not" in condition
-        ? { not: qualify(table, condition.not) }
-        : { ...condition, column: `${table}.${condition.column}` };
+    ? { and: condition.and.map((c) => qualify(table, c)) }
+    : "not" in condition
+    ? { not: qualify(table, condition.not) }
+    : "exists" in condition
+    ? condition // inner columns live in the SUBQUERY's scope
+    : "native" in condition
+    ? condition
+    : { ...condition, column: `${table}.${condition.column}` };
+
+// An aliased composition (`filterAs`) binds the model's table under another
+// name, so outer references INSIDE exists subqueries that point at the
+// model's table must follow it to the alias. Only those: references to
+// intermediate tables (a through hop's join table) keep their own names,
+// and uncorrelated subqueries contain no reference to the model's table by
+// construction (the builder emits `exists` whenever one exists).
+const aliasOuterRefs = (
+  from: string,
+  to: string,
+  condition: Query.Condition
+): Query.Condition =>
+  "or" in condition
+    ? { or: condition.or.map((c) => aliasOuterRefs(from, to, c)) }
+    : "and" in condition
+    ? { and: condition.and.map((c) => aliasOuterRefs(from, to, c)) }
+    : "not" in condition
+    ? { not: aliasOuterRefs(from, to, condition.not) }
+    : "exists" in condition
+    ? {
+        exists: {
+          ...condition.exists,
+          conditions: condition.exists.conditions.map((c) =>
+            aliasOuterRefs(from, to, c)
+          ),
+        },
+      }
+    : "outerColumn" in condition && condition.outerTable === from
+    ? { ...condition, outerTable: to }
+    : condition;
 
 /** Table names an adapter's `DB` schema declares. */
 type Tables<DB> = keyof DB & string;
@@ -73,7 +127,7 @@ export type TableQuery<DB, T extends Tables<DB>> = ScopedTableQuery<DB, T> & {
  * (joins add tables; an `ExpressionBuilder` over more tables is assignable
  * to a parameter typed with fewer). */
 export type TableFilter<DB, T extends keyof DB> = (
-  eb: ExpressionBuilder<DB, T>,
+  eb: ExpressionBuilder<DB, T>
 ) => Expression<SqlBool>;
 
 /** The alias-qualified form: the query binds the table under `A`
@@ -82,13 +136,28 @@ export type TableFilter<DB, T extends keyof DB> = (
  * same-table alias whose projection is NARROWER than the model row (a CTE
  * selecting a subset) is accepted by TS (method bivariance on the builder
  * callback); a filter condition touching an unselected column then fails at
- * SQL time, loudly. */
-export type AliasedFilter<
-  DB,
-  T extends keyof DB,
-  A extends string,
-> = (
-  eb: ExpressionBuilder<DB & Record<A, Selectable<DB[T & keyof DB]>>, A>,
+ * SQL time, loudly. A second boundary of the same kind: a NATIVE predicate
+ * in the relation cannot be re-qualified (its columns live inside a
+ * function) — under an alias, its unqualified columns still resolve, but
+ * table-qualified ones fail at SQL time, loudly. */
+export type AliasedFilter<DB, T extends keyof DB, A extends string> = (
+  eb: ExpressionBuilder<DB & Record<A, Selectable<DB[T & keyof DB]>>, A>
+) => Expression<SqlBool>;
+
+/** The forwarded-predicate callback `Model.native(table, ...)` takes with
+ * this adapter registered: kysely's expression builder over the one table,
+ * plus the `sql` template tag — the adapter's raw-SQL surface
+ * (`` sql<SqlBool>`search_vector @@ plainto_tsquery(${needle})` ``,
+ * interpolations become bound parameters). Raw SQL is deliberately NOT a
+ * core IR kind; it enters through the adapter that can host it, so it
+ * exists exactly where a SQL database does. The callback runs in DB space
+ * (snake_case columns) on the UNCHECKED side of the model ↔ schema seam,
+ * like `.query` anchors. Inside composed filters the enclosing query may
+ * bind more tables: unqualified columns resolve against the innermost
+ * scope — qualify explicitly when composing into joins. */
+export type NativePredicate<DB, T extends keyof DB> = (
+  eb: ExpressionBuilder<DB, T>,
+  sql: Sql
 ) => Expression<SqlBool>;
 
 // The model ↔ schema seam (Naming.ColumnsMatch), verified at the composition
@@ -104,12 +173,12 @@ export type AliasedFilter<
 type FilterArg<DB, R> = [TableOf<R>] extends [never]
   ? { "filter takes a relation (e.g. User.admins()), got": R }
   : string extends TableOf<R>
-    ? unknown
-    : TableOf<R> extends Tables<DB>
-      ? ColumnsMatch<ColumnValues<InstOf<R>>, Selectable<DB[TableOf<R> & keyof DB]>>
-      : {
-          "the relation's table is not in this adapter's DB schema": TableOf<R>;
-        };
+  ? unknown
+  : TableOf<R> extends Tables<DB>
+  ? ColumnsMatch<ColumnValues<InstOf<R>>, Selectable<DB[TableOf<R> & keyof DB]>>
+  : {
+      "the relation's table is not in this adapter's DB schema": TableOf<R>;
+    };
 
 // The first real adapter: translates the IR onto a `Kysely<DB>` instance.
 // Includes are batched loads — one query per include level, `where fk in
@@ -124,8 +193,15 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 export class KyselyAdapter<DB = any> implements Adapter {
   constructor(readonly db: Kysely<DB>) {}
 
-  /** Semi-join subqueries compile inline — core may send subquery IR. */
-  readonly capabilities = { subqueryConditions: true } as const;
+  /** Subqueries compile inline (uncorrelated IN and correlated EXISTS) —
+   * core may send both forms of subquery IR — and forwarded native
+   * predicates are this adapter's own callbacks (compile calls them with an
+   * expression builder and the `sql` tag). */
+  readonly capabilities = {
+    subqueryConditions: true,
+    correlatedSubqueries: true,
+    nativeConditions: true,
+  } as const;
 
   /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
    * `RelationFilter(As)` project — this is what types `Model.query`,
@@ -141,6 +217,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
       row: Selectable<DB[T]>;
       filter: TableFilter<DB, T>;
       filterAs: <A extends string>(alias: A) => AliasedFilter<DB, T, A>;
+      native: NativePredicate<DB, T>;
     };
   };
 
@@ -160,11 +237,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
    */
   query<T extends Tables<DB>>(table: T): TableQuery<DB, T>;
   query<M extends { readonly table: string }>(
-    model: M,
+    model: M
   ): TableQuery<DB, M["table"] & Tables<DB>>;
   query(
     target: string | { readonly table: string },
-    conditions?: readonly Query.Condition[],
+    conditions?: readonly Query.Condition[]
   ): any {
     const table = typeof target === "string" ? target : target.table;
     const db = this.raw;
@@ -212,29 +289,32 @@ export class KyselyAdapter<DB = any> implements Adapter {
    *       .where(adapter.filter(User.admins(), "reviewer"))
    */
   filter<R>(
-    relation: R & FilterArg<DB, R>,
+    relation: R & FilterArg<DB, R>
   ): TableFilter<DB, TableOf<R> & Tables<DB>>;
   filter<R, A extends string>(
     relation: R & FilterArg<DB, R>,
-    alias: A,
+    alias: A
   ): AliasedFilter<DB, TableOf<R> & Tables<DB>, A>;
   filter(relation: unknown, alias?: string): any {
     const state = stateOf(relation);
     if (!state)
       throw new Error(
-        "KyselyAdapter.filter takes a relation (e.g. User.admins()).",
+        "KyselyAdapter.filter takes a relation (e.g. User.admins())."
       );
     const table = Reflect_.of(state.model).table;
-    const conditions = state.conditions.map((c) =>
-      qualify(alias ?? table, c),
-    );
+    const conditions = state.conditions.map((c) => {
+      const qualified = qualify(alias ?? table, c);
+      return alias === undefined
+        ? qualified
+        : aliasOuterRefs(table, alias, qualified);
+    });
     return (eb: ExpressionBuilder<any, any>) =>
       eb.and(conditions.map((c) => this.compile(eb, c)));
   }
 
   private compile(
     eb: ExpressionBuilder<any, any>,
-    condition: Query.Condition,
+    condition: Query.Condition
   ): Expression<SqlBool> {
     if ("or" in condition)
       return eb.or(condition.or.map((c) => this.compile(eb, c)));
@@ -247,48 +327,69 @@ export class KyselyAdapter<DB = any> implements Adapter {
       // NULL-carrying list selects nothing — the plans must not diverge).
       const inner = this.withConditions(
         this.raw.selectFrom(table).select(select),
-        conditions,
+        conditions
       ).where(select, "is not", null);
       return eb(condition.column, "in", inner);
     }
-    const { column, op, value } = condition;
-    switch (op) {
-      case "eq":
-        return value === null
-          ? eb(column, "is", null)
-          : eb(column, "=", isJsonObject(value) ? JSON.stringify(value) : value);
-      case "neq":
-        return value === null
-          ? eb(column, "is not", null)
-          : eb(column, "!=", isJsonObject(value) ? JSON.stringify(value) : value);
-      case "gt":
-        return eb(column, ">", value);
-      case "gte":
-        return eb(column, ">=", value);
-      case "lt":
-        return eb(column, "<", value);
-      case "lte":
-        return eb(column, "<=", value);
-      case "in":
-        return (value as readonly unknown[]).length === 0
-          ? eb.lit(false)
-          : eb(column, "in", value as readonly unknown[]);
-      case "like":
-        return eb(column, "like", value);
-      case "isNull":
-        return eb(column, "is", null);
-      default:
-        throw new Error(`KyselyAdapter: unsupported operator "${String(op)}".`);
+    if ("exists" in condition)
+      return eb.exists(
+        this.withConditions(
+          this.raw.selectFrom(condition.exists.table).selectAll(),
+          condition.exists.conditions
+        )
+      );
+    if ("native" in condition)
+      // A forwarded predicate authored against THIS adapter's surface
+      // (Model.native, typed via the Registry): call it where a hand-written
+      // callback would run, with the raw-SQL tag alongside.
+      return (condition.native as NativePredicate<any, any>)(eb, sql);
+    if ("outerColumn" in condition) {
+      // Column-vs-column against an enclosing scope; the outer side must be
+      // qualified explicitly (unqualified names resolve to the innermost
+      // FROM). NULL data compares to UNKNOWN natively — nothing to add.
+      // (`in`/`isNull` can't take a column reference — the lookup miss is
+      // the rejection; decoded-over-HTTP IR makes the guard reachable.)
+      const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
+      if (!operator)
+        throw new Error(
+          `KyselyAdapter: operator "${String(condition.op)}" is not ` +
+            `supported with a column reference.`
+        );
+      return eb(
+        condition.column,
+        operator,
+        eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
+      );
     }
+    const { column, op, value } = condition;
+    // `isNull` is the IR's only IS NULL form (builders normalize `.eq(null)`
+    // to it at build time); an eq/neq that somehow arrives with a null value
+    // gets SQL's own semantics (`= NULL` → UNKNOWN), no courtesy rewrite.
+    // `in []` compiles to FALSE; the rest is one operator lookup (plain
+    // objects mean JSON equality — isJsonObject already excludes Date and
+    // arrays).
+    if (op === "isNull") return eb(column, "is", null);
+    if (op === "in")
+      return (value as readonly unknown[]).length === 0
+        ? eb.lit(false)
+        : eb(column, "in", value as readonly unknown[]);
+    const operator = OPERATORS[op];
+    if (!operator)
+      throw new Error(`KyselyAdapter: unsupported operator "${String(op)}".`);
+    return eb(
+      column,
+      operator,
+      isJsonObject(value) ? JSON.stringify(value) : value
+    );
   }
 
   private withConditions<QB extends { where: any }>(
     qb: QB,
-    conditions: readonly Query.Condition[],
+    conditions: readonly Query.Condition[]
   ): QB {
     if (conditions.length === 0) return qb;
     return qb.where((eb: ExpressionBuilder<any, any>) =>
-      eb.and(conditions.map((c) => this.compile(eb, c))),
+      eb.and(conditions.map((c) => this.compile(eb, c)))
     );
   }
 
@@ -305,7 +406,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
 
   private async attachIncludes(
     rows: Record<string, unknown>[],
-    nodes: readonly Query.IncludeNode[],
+    nodes: readonly Query.IncludeNode[]
   ): Promise<Record<string, unknown>[]> {
     if (rows.length === 0 || nodes.length === 0) return rows;
     for (const node of nodes) {
@@ -333,7 +434,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
             .where("id", "in", keys)
             .execute();
           const byId = new Map(
-            children.map((child) => [String(child["id"]), child]),
+            children.map((child) => [String(child["id"]), child])
           );
           for (const { row, ref } of mine)
             row[node.key] = byId.get(String(idOf(ref!))) ?? null;
@@ -345,7 +446,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
           ...new Set(
             rows
               .map((row) => row[node.foreignKey])
-              .filter((value) => value !== null && value !== undefined),
+              .filter((value) => value !== null && value !== undefined)
           ),
         ];
         const children =
@@ -354,11 +455,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
             : await this.attachIncludes(
                 await this.withConditions(
                   this.raw.selectFrom(node.table).selectAll(),
-                  node.conditions,
+                  node.conditions
                 )
                   .where("id", "in", keys)
                   .execute(),
-                node.children,
+                node.children
               );
         const byId = new Map(children.map((child) => [child["id"], child]));
         for (const row of rows)
@@ -377,7 +478,9 @@ export class KyselyAdapter<DB = any> implements Adapter {
             : id;
         };
         const childKey = (child: Record<string, unknown>): unknown =>
-          via ? Polymorphic.key(child[node.foreignKey]) : child[node.foreignKey];
+          via
+            ? Polymorphic.key(child[node.foreignKey])
+            : child[node.foreignKey];
         const inValues = [
           ...new Set(
             rows
@@ -387,7 +490,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
                 if (!via) return id;
                 const ref = Polymorphic.refValue(via.ref, via.type, id);
                 return via.ref.layout === "json" ? JSON.stringify(ref) : ref;
-              }),
+              })
           ),
         ];
         const children =
@@ -396,11 +499,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
             : await this.attachIncludes(
                 await this.withConditions(
                   this.raw.selectFrom(node.table).selectAll(),
-                  node.conditions,
+                  node.conditions
                 )
                   .where(node.foreignKey, "in", inValues)
                   .execute(),
-                node.children,
+                node.children
               );
         const grouped = new Map<unknown, Record<string, unknown>[]>();
         for (const child of children) {
@@ -411,7 +514,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
         }
         for (const row of rows) {
           const mine = grouped.get(parentKey(row)) ?? [];
-          row[node.key] = node.kind === "hasMany" ? mine : (mine[0] ?? null);
+          row[node.key] = node.kind === "hasMany" ? mine : mine[0] ?? null;
         }
       }
     }
@@ -457,11 +560,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
   }
 
   async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
-    // Nested transactions JOIN the current one (kysely's Transaction cannot
-    // open another); matches Orm.transaction's join semantics.
     if (this.db.isTransaction) return fn(this);
-    return this.db
-      .transaction()
-      .execute((trx) => fn(new KyselyAdapter(trx)));
+    return this.db.transaction().execute((trx) => fn(new KyselyAdapter(trx)));
   }
 }

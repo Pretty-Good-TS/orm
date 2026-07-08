@@ -1,5 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { Charge, PaymentMethod, Profile, User } from "../helpers/models.js";
 
 describe("typed preloads", () => {
@@ -89,19 +91,19 @@ describe("typed preloads", () => {
 
   test("demands work on models with no scopes at all", async () => {
     class Shelf extends Model.define("Shelf", "shelves", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      items = Model.hasMany(Item);
-      label = Model.hasOne(Label);
+      items = Association.hasMany(Item);
+      label = Association.hasOne(Label);
     }
     class Item extends Model.define("Item", "items", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      shelf = Model.belongsTo(Shelf, { inverse: (s) => s.items });
-      label = Model.hasOne(Label);
+      shelf = Association.belongsTo(Shelf, { inverse: (s) => s.items });
+      label = Association.hasOne(Label);
     }
     class Label extends Model.define("Label", "labels", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {}
 
     type Deep = Model.Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
@@ -126,14 +128,14 @@ describe("typed preloads", () => {
 
   test("cyclic include trees typecheck at depth", async () => {
     class Bookable extends Model.define("Bookable", "bookables", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      bookings = Model.hasMany(Booking);
+      bookings = Association.hasMany(Booking);
     }
     class Booking extends Model.define("Booking", "bookings", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      bookable = Model.belongsTo(Bookable, {
+      bookable = Association.belongsTo(Bookable, {
         inverse: (b) => b.bookings,
       });
     }

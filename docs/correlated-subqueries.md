@@ -1,98 +1,143 @@
-# Correlated subqueries: design note & sizing (pre-decision record)
+# Correlated subqueries: design record
 
-Date: 2026-07-06. Status: **not building yet** — this records the design,
-cost map, and the stance to take when demand arrives, so it doesn't get
-re-derived (or re-litigated from scratch) later.
+Dates: sized 2026-07-06 (pre-decision), **implemented 2026-07-06** in the
+minimal form below. One piece remains deliberately unbuilt and is recorded
+at the end (client-side compatibility fallback) — do not delete that
+section; it is the design to reach for if incapable adapters materialize.
 
-## Context: what exists today
+## What shipped
 
-`Query.Subquery` (shipped 2026-07-06) is deliberately **uncorrelated**: a
-single-column `IN` operand with no outer-table references. That one property
-buys three invariants:
-
-1. **Universal executability** — any adapter can run any query: the
-   `subqueryConditions` capability only picks between inline SQL and the
-   client-side lowering (`Lower.ts` splices literal id-lists via extra round
-   trips). Both plans select identical rows.
-2. **Alias safety** — `filterAs`/`qualify` never rewrite inside a subquery,
-   because nothing inside references the outer scope.
-3. **Context-free matching** — the matcher extension evaluates a subquery
-   once (`(sub) => values`), no outer row needed.
-
-Correlated subqueries break all three. That is the whole cost story.
-
-## When they're actually needed
-
-The trigger is precise: **the inner predicate references the outer ROW
-beyond the association's join key.** Concretely:
+Correlated existence filters: a `some`/`none` builder may reference the
+ENCLOSING builder's columns, one level out:
 
 ```ts
-// 1. child-column vs parent-column — the real trigger, no rewrite exists
-User.where((u) => u.paymentMethods.some((pm) => pm.kind.eq(u.preferredKind)));
-User.where((u) => u.paymentMethods.some((pm) => pm.createdAt.gt(u.lastLoginAt)));
-// 2. per-parent aggregate vs parent column
-//    (SELECT count(*) …) > u.quota
-// 3. greatest-per-group: "pm whose NEWEST charge failed"
+// child column vs parent column — the case with no uncorrelated rewrite
+PaymentMethod.where((pm) => pm.charges.some((c) => c.amount.gt(pm.chargesCount)));
+// belongsTo direction, through associations (refs skip the join level):
+Doc.where((d) => d.owner.some((o) => o.minAmount.lt(d.amount)));
+Student.where((s) => s.courses.some((c) => c.level.lte(s.grade)));
 ```
 
-## What does NOT need them (route these elsewhere)
+### IR
 
-- **`every(X)`** ≡ `none(not X)` — expressible today, uncorrelated.
-- **Aggregates vs CONSTANTS** ("more than 3 payment methods") — uncorrelated
-  `id IN (SELECT fk FROM c GROUP BY fk HAVING count(*) > 3)`; needs only
-  `groupBy`/`having` on the existing `Subquery` when aggregation (gaps §4)
+Two additive condition kinds beside the uncorrelated `subquery`:
+
+- `{ exists: { model, table, conditions } }` — SQL `EXISTS`, truth per
+  outer row, no projection.
+- `{ column, op, outerColumn, outerTable }` — column-vs-column against an
+  enclosing scope, valid only inside an `exists`. `outerTable` is carried
+  PER CONDITION (not per node): nested exists levels may reference
+  different enclosing scopes (a through filter's owner ref skips the join
+  level), compile stays context-free, and alias rewriting is a targeted
+  walk. Comparisons touching NULL **data** are SQL UNKNOWN in every
+  executor. *(As written 2026-07-06, an eq-null condition VALUE meant
+  IS NULL by executor convention, guarded in the matcher; removed
+  2026-07-07 — `isNull` is the IR's only IS NULL form, builders normalize
+  `.eq(null)` to it, and NULL on either side of eq/neq is uniformly
+  UNKNOWN. See implementation-plan.md, "isNull is the IR's only IS NULL
+  form".)*
+
+### Emission (Relation.existsRef)
+
+`some`/`none` build the inner conditions first and fork on
+`hasOuterRefs(inner, ownerTable)`:
+
+- **No outer refs → `subquery` (IN) form, exactly as before.** The
+  lowering guarantee is preserved wherever correlation isn't used;
+  correlation is paid for only where it appears. A correlated exists
+  nested under an uncorrelated `some` rides INSIDE the subquery (its
+  refs point at the subquery's own scope) and survives lowering intact.
+- **Outer refs → `exists` form**, join predicate as an outer-ref condition
+  (`fk = outer.id`, or `id = outer.fk` for belongsTo; through emits one
+  exists per hop). belongsTo `none` keeps its `IS NULL` arm — harmless
+  under exists (NOT EXISTS is already orphan-inclusive) and load-bearing
+  under IN.
+
+### Scope discipline (whereRefs tokens)
+
+Every builder invocation mints a scope token; refs carry it. Operators
+accept refs (`eq(value: V | RefOf<V>)` — `RefOf` allows nullability drift,
+and a phantom function-typed PROPERTY on `ColumnRef` makes it invariant in
+`V`, since methods alone are bivariant and `ColumnRef<string>` would
+otherwise sneak into `ColumnRef<"card" | "bank">`). Classification:
+
+- same token → **refuse** ("same builder" — column-vs-column within one
+  scope has no IR form yet; add `{ column, op, otherColumn }` if wanted);
+- parent token → correlated outer ref (`outerTable` = parent's table);
+- anything else → **refuse** (correlation reaches exactly ONE level).
+
+**Self-shadow refusal**: the IR carries no aliases, so an outer ref to a
+table that appears again inside the subquery chain would resolve to the
+inner occurrence in SQL (innermost scope wins) — silently wrong. The
+builder refuses (self-referential associations + correlation → use the
+native anchor, where kysely aliases fix it).
+
+### Execution
+
+- **Kysely**: `eb.exists(selectFrom(table) … )`; outer refs compile as
+  `eb(column, op, eb.ref("outerTable.outerColumn"))`. `filterAs(alias)`
+  rewrites `outerTable === modelTable` refs to the alias, recursively
+  through exists nodes (`aliasOuterRefs`) — uncorrelated subqueries never
+  contain refs to the model's table (the builder emits exists whenever one
+  exists), so they're skipped, which also keeps self-referential
+  uncorrelated chains correct.
+- **Matcher**: evaluation carries a SCOPE STACK (frames of {table, row});
+  subquery/exists push a frame per candidate row; outer refs resolve
+  innermost-first by table name. The old `Extension.subquery` values hook
+  became `Extension.tables: (name) => rows` — the matcher owns ALL
+  semantics (IN over non-null projections, EXISTS truth, outer-ref 3VL);
+  the hook only supplies rows. `evaluate/evaluateAll` gained an optional
+  root-table argument (all internal callers pass it). `supports()` covers
+  the new kinds → preload-serving degrade keeps working unchanged.
+- **Lower**: exists nodes pass through UNLOWERED (their truth varies per
+  outer row — no literal to splice), but the walkers descend into them so
+  a nested uncorrelated subquery still lowers for non-`subqueryConditions`
+  adapters.
+- **`correlatedSubqueries` capability — a GATE, not a plan-picker.** No
+  fallback is possible (see below), so the flag exists purely to
+  communicate the limitation clearly: core (Lower's `assertCapabilities`,
+  on every execution path, statement conditions AND include-node
+  conditions) refuses a query carrying an `exists` up front — before any
+  round trip — with an error naming the capability, instead of failing
+  somewhere inside the adapter. This is the first gating capability
+  (contrast `subqueryConditions`, which only selects a plan). Kysely and
+  FakeAdapter declare it; an HTTP forwarder would too. Uncorrelated
+  queries are unaffected — the gate is per-query.
+
+### Bounds (all refused loudly, at `.where` build time)
+
+- one level of correlation (immediate parent builder only);
+- no same-scope column comparisons;
+- no self-shadowing chains;
+- everything the uncorrelated filters already refuse (polymorphic members,
+  `as` under single-column layouts, unsettled code-split targets).
+
+## What does NOT need correlation (route elsewhere)
+
+- **`every(X)`** ≡ `none(not X)` — uncorrelated.
+- **Aggregates vs CONSTANTS** ("more than 3 payment methods") —
+  uncorrelated `groupBy`/`having` on `Subquery` when aggregation (gaps §4)
   lands. Mind the **count bug** (Kim 1982) if ever rewriting to joins:
   zero-child parents vanish from inner-join forms.
-- **Hot-path correlated facts** — denormalize (counter caches / maintained
-  columns: `chargesCount` exists for exactly this; rides the writes work,
-  gaps §1). Turns the correlated query into a plain column filter on every
-  backend.
-- Engines with joins but no correlated subqueries — the ADAPTER can
-  decorrelate mechanically (EXISTS → JOIN+DISTINCT semi-join; NOT EXISTS →
-  LEFT JOIN … IS NULL anti-join; aggregates → grouped derived table). Not
-  the library's problem.
+- **Aggregates vs parent columns** ("count > u.quota") — still unbuilt;
+  needs correlated aggregates, a further extension of `exists` (or scalar
+  subqueries). Not sized here.
+- **Hot paths** — denormalize (counter caches, gaps §1).
 
-## Design sketch (if/when built)
+## Compatibility layer: NOT built (kept for later)
 
-- **IR**: new condition kind `{ exists: { model, table, join, conditions } }`
-  where inner conditions may be `{ column, op, outerColumn }` (plain JSON —
-  a distinct key, like `subquery`, never a special-shaped value). Cap outer
-  references at ONE level (the immediate parent scope); error beyond.
-  Additive: sits alongside `subquery`, never replaces it.
-- **Capability**: `correlatedSubqueries`, separate flag. This is why
-  `subqueryConditions` was named narrowly: capabilities freeze their
-  contract at adapter-compile time; a broad `subquery: true` would silently
-  over-claim for adapters built before the correlated form existed.
-- **Builder**: operators accept refs (`eq(value: V | ColumnRef<V>)`), and
-  every `whereRefs` proxy gains a **scope identity token** so `pm.kind.eq(
-  u.kind)` (outer ref → `outerColumn`) and `pm.kind.eq(pm.status)`
-  (same scope → column-vs-column) compile differently, and third-scope refs
-  error. Outer refs arrive by closure — no signature changes. Bonus that
-  falls out nearly free: same-scope column-vs-column comparisons, an
-  independently useful operator-breadth gap.
-- **Kysely**: `eb.exists(...)` with the join predicate qualified by the
-  OUTER table — and `qualify`/`filterAs` must learn to descend into exists
-  subqueries rewriting ONLY `outerColumn` references to the bound alias
-  (the exact rewriting the uncorrelated shape was chosen to avoid). The
-  alias soundness suite gains a correlated section.
-- **Matcher**: evaluation context becomes a row STACK; extension contract
-  becomes `exists: (sub, outerRow) => boolean | undefined` (breaking change
-  to `Extension`). 3VL extends naturally — EXISTS has cleaner null
-  semantics than IN (no NOT-IN footgun), which also means new parity pins.
-- **Includes/serving**: an exists inside an include node's conditions
-  correlates the CHILD to ITS children — self-contained in the batched
-  child query, fine on capable adapters. Serving degrade via
-  `matcher.supports` already exists and extends.
-
-## The fallback decision: DON'T build one
+If an adapter that cannot execute `exists` ever matters (a KV/document
+backend — note an HTTP adapter is NOT this; it forwards), the client-side
+plan is **hydrate-and-filter**, and it was sized before being cut:
 
 Uncorrelated lowering works because a subquery reduces to a LITERAL, valid
 in any condition position, statement otherwise unchanged. Correlated truth
-varies per outer row, so the only client-side plan is hydrate-and-filter:
-strip every top-level conjunct containing an exists (removal must only
-WIDEN — under `not`/`or` the whole branch goes; pushdown can degrade to a
-scan), run the weakened statement, batch-fetch children by FK, matcher-
-evaluate the stripped conjuncts per row. Sound for `all()`, but:
+varies per outer row, so the only client-side plan is: strip every
+top-level conjunct containing an exists (removal must only WIDEN — under
+`not`/`or` the whole branch goes; pushdown can degrade to a scan), run the
+weakened statement, batch-fetch children by FK, matcher-evaluate the
+stripped conjuncts per row (the matcher's scope stack + tables hook can
+already do the evaluation half). Sound for `all()`, but:
 
 - `limit`/`offset` break (post-filter after LIMIT is wrong → iterative
   over-fetch or refusal);
@@ -100,25 +145,11 @@ evaluate the stripped conjuncts per row. Sound for `all()`, but:
 - `updateAll`/`deleteAll` become two-phase select-then-write — a RACE
   WINDOW that doesn't exist today.
 
-Stance: **`correlatedSubqueries` is a hard requirement** — incapable
-adapters error loudly, the first capability that gates rather than picks a
-plan. Kysely supports it natively; an HTTP adapter supports it by
-forwarding; genuinely limited backends use the denormalization rung. This
-cuts the build to ~1.5–2× the exists feature (from ~3×+ with fallback) and
-keeps `count`/pagination/write semantics asterisk-free.
-
-## Sizing summary (units: the shipped exists feature = 1×)
-
-| Piece | Cost | Notes |
-|---|---|---|
-| IR + scope-identity builder + ref-accepting operators | ~0.5× | one new concept (scope tokens) |
-| Kysely compile + qualify/filterAs descent | ~0.5× | fiddliest correctness work |
-| Matcher row-stack + extension change | ~0.3× | breaking Extension change |
-| Client-side fallback | ~1.5× + permanent caveats | **cut it** |
-| Tests/docs/parity pins | ~0.4× | alias, 3VL, rename, fixture |
-
-## Trigger
-
-Build when users genuinely need parent-column comparisons in `some`/`none`
-builders (case 1) and denormalization doesn't fit. Do not build for
-`every`, counts, or "completeness" — those have uncorrelated homes above.
+Sizing at the time: ~1.5× the (uncorrelated) exists feature, PLUS those
+permanent semantic caveats. The `correlatedSubqueries` capability now
+exists as a hard GATE (core throws up front when it's absent); if this
+layer is ever built, the fallback would replace the throw as the
+absence behavior (possibly behind a config knob), with the
+pagination/count/write semantics documented loudly. Until then: the gate
+communicates the limitation, and the denormalization rung covers
+genuinely limited backends.

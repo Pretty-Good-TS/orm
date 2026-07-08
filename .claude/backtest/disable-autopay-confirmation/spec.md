@@ -13,7 +13,7 @@ The overlay takes no props. It is opened by the caller via the app's overlay con
 - `true` — the user confirmed and the disable action completed successfully.
 - `false` — the user dismissed the overlay (clicked the "back out" button, clicked the backdrop, or pressed escape), or never confirmed.
 
-`false` is the *default* result — if the overlay is dismissed for any reason without the confirm action completing, the resolution must be `false`. The overlay system supports declaring a default result on the component itself for this purpose; use it.
+`false` is the _default_ result — if the overlay is dismissed for any reason without the confirm action completing, the resolution must be `false`. The overlay system supports declaring a default result on the component itself for this purpose; use it.
 
 ## UI
 
@@ -44,7 +44,7 @@ When the user clicks the confirm button:
 1. Call the action `setCreditLines.updateAutopay(activeCreditAccountId, { enabled: false })`, where:
    - `setCreditLines` comes from `useCreditLines()` (the feature-store setter).
    - `activeCreditAccountId` is `creditLines.activeCa()?.id` (the ID of the user's active credit account; assume it exists when this overlay is open — using `!` to assert non-null is acceptable here).
-2. After the action resolves, schedule a close-with-`true` for after the success animation has played (the loadable-button system has a helper for this — it should run *after* the success state is visible to the user, not immediately on resolve).
+2. After the action resolves, schedule a close-with-`true` for after the success animation has played (the loadable-button system has a helper for this — it should run _after_ the success state is visible to the user, not immediately on resolve).
 
 ### Cancel path
 

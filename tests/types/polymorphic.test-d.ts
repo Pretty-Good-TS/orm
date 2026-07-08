@@ -1,5 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { Note, PaymentMethod, User } from "../helpers/models.js";
 
 type UserRecord = Model.RecordType<User>;
@@ -73,18 +75,18 @@ describe("polymorphic associations", () => {
 
   test("`as` must select a polymorphic belongsTo member", () => {
     class Plain extends Model.define("Plain", "plains", {
-      id: Model.Number,
-      ownerId: Model.Number,
+      id: Column.Number,
+      ownerId: Column.Number,
     }).base() {
-      owner = Model.belongsTo(User);
+      owner = Association.belongsTo(User);
     }
     class Owner extends Model.define("Owner", "owners", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
       // @ts-expect-error — `owner` is a regular belongsTo, not polymorphic
-      plains = Model.hasMany(Plain, { as: (p) => p.owner });
+      plains = Association.hasMany(Plain, { as: (p) => p.owner });
       // @ts-expect-error — a column is not an association at all
-      plains2 = Model.hasMany(Plain, { as: (p) => p.ownerId });
+      plains2 = Association.hasMany(Plain, { as: (p) => p.ownerId });
     }
     void Owner;
   });
@@ -105,15 +107,15 @@ describe("polymorphic associations", () => {
 
   test("layout options belong to the layout they name", () => {
     const targets = [User, PaymentMethod] as const;
-    void Model.belongsTo(targets);
-    void Model.belongsTo(targets, { layout: "columns", typeColumn: "t" });
-    void Model.belongsTo(targets, { layout: "delimited", delimiter: "/" });
-    void Model.belongsTo(targets, { layout: "json", column: "ref" });
+    void Association.belongsTo(targets);
+    void Association.belongsTo(targets, { layout: "columns", typeColumn: "t" });
+    void Association.belongsTo(targets, { layout: "delimited", delimiter: "/" });
+    void Association.belongsTo(targets, { layout: "json", column: "ref" });
     // @ts-expect-error — delimiter is a delimited-layout option
-    void Model.belongsTo(targets, { layout: "json", delimiter: "/" });
+    void Association.belongsTo(targets, { layout: "json", delimiter: "/" });
     // @ts-expect-error — typeColumn is a columns-layout option
-    void Model.belongsTo(targets, { layout: "delimited", typeColumn: "t" });
+    void Association.belongsTo(targets, { layout: "delimited", typeColumn: "t" });
     // @ts-expect-error — column overrides require naming their layout
-    void Model.belongsTo(targets, { column: "ref" });
+    void Association.belongsTo(targets, { column: "ref" });
   });
 });

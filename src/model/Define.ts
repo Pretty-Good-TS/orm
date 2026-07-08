@@ -1,7 +1,7 @@
 import type Adapter from "../query/Adapter.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
-import type Column from "./Column.js";
+import Column from "./Column.js";
 import type * as Naming from "./Naming.js";
 import type { Includes, Overlay, RecordType } from "./Record.js";
 import * as Relation_ from "./Relation.js";
@@ -9,6 +9,7 @@ import type {
   ColumnValues,
   Criteria,
   CriteriaNarrow,
+  NativeWhereExpr,
   Relation,
   SomeColumnRef,
   WhereBuild,
@@ -81,6 +82,10 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   relation<This extends Class>(
     this: This,
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  where<This extends Class>(
+    this: This,
+    expr: NativeWhereExpr<Table>,
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   where<This extends Class>(
     this: This,
@@ -195,6 +200,23 @@ export type Define<
   Columns,
   Scopes extends Scope.AnyScopes,
 > = {
+  /**
+   * Adds scopes. Bodies receive `q` typed with the scopes of EARLIER
+   * `.scope` blocks (`Scopes`, not `Scopes & S`) — a scope building on
+   * another goes in a later block, so the block order states the
+   * dependency order where the checker can verify it:
+   *
+   *     .scope({ paid: (q) => q.where({ state: "paid" }) })
+   *     .scope({ paidRecent: (q) => q.paid().where(...) })
+   *
+   * A SAME-block sibling call is a type error by necessity, not choice:
+   * every body is context-sensitive (unannotated `q`), so `S` cannot
+   * appear in its own members' contextual types with precise results —
+   * `ThisType<S>` resolves siblings to the loose constraint (probed;
+   * see the plan doc). Runtime would resolve it (relations attach ALL
+   * scopes), which is exactly why an `as any` here is a trap: it runs,
+   * and silently forfeits typing and narrows.
+   */
   scope<
     S extends Record<
       string,
@@ -330,4 +352,27 @@ export const define = <
   name: Name,
   table: Table,
   columns: Columns,
-): Define<Name, Table, Columns, {}> => defineChain(name, table, columns, {});
+): Define<Name, Table, Columns, {}> => {
+  // The primary-key GATE (the metadata is carried either way — this keeps a
+  // declaration the runtime would silently ignore from existing). The
+  // runtime currently fixes identity to the `id` property: the query IR's
+  // include/anchor contract keys parents and children by the `id` column.
+  // Honoring arbitrary (or composite) primary keys is future work; until
+  // then, `Column.primaryKey` anywhere else fails at the definition.
+  const primaryKeys = Object.keys(columns).filter(
+    (prop) => Column.meta(columns[prop]!).primaryKey,
+  );
+  if (primaryKeys.length > 1)
+    throw new Error(
+      `Model ${name} marks a composite primary key ` +
+        `[${primaryKeys.join(", ")}]; composite keys are not supported.`,
+    );
+  if (primaryKeys.length === 1 && primaryKeys[0] !== "id")
+    throw new Error(
+      `Model ${name} marks "${primaryKeys[0]}" as the primary key, but the ` +
+        `runtime currently fixes identity to the "id" column (the query ` +
+        `IR's include/anchor contract assumes it). Name the property "id", ` +
+        `or drop the Column.primaryKey annotation.`,
+    );
+  return defineChain(name, table, columns, {});
+};

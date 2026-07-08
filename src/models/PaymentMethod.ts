@@ -1,4 +1,5 @@
 import Model from "../Model.js";
+import Association from "../model/Association.js";
 import User from "./User.js";
 
 export default class PaymentMethod extends Model.define(
@@ -6,7 +7,7 @@ export default class PaymentMethod extends Model.define(
   "payment_methods",
   {}
 ).base() {
-  user = Model.belongsTo(User, {
+  user = Association.belongsTo(User, {
     inverse: (u) => u.paymentMethods,
   });
 }

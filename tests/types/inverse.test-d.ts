@@ -1,52 +1,54 @@
 import { describe, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 
 // Inverse selectors: property accesses on the has side, belongsTo-only,
 // wrong-kind picks error at the definition. See docs/inverse-associations.md.
 describe("inverse declarations", () => {
   test("valid inverses: mutual and chained references across models", () => {
-    class A extends Model.define("A", "as", { id: Model.Number }).base() {
-      bs = Model.hasMany(B);
-      c = Model.hasOne(C);
+    class A extends Model.define("A", "as", { id: Column.Number }).base() {
+      bs = Association.hasMany(B);
+      c = Association.hasOne(C);
     }
-    class B extends Model.define("B", "bs", { id: Model.Number }).base() {
-      a = Model.belongsTo(A, { inverse: (a) => a.bs });
+    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
+      a = Association.belongsTo(A, { inverse: (a) => a.bs });
     }
-    class C extends Model.define("C", "cs", { id: Model.Number }).base() {
-      a = Model.belongsTo(A, { inverse: (a) => a.c });
+    class C extends Model.define("C", "cs", { id: Column.Number }).base() {
+      a = Association.belongsTo(A, { inverse: (a) => a.c });
     }
     void [A, B, C];
   });
 
   test("selecting a column or wrong-kind member errors at the definition", () => {
     class A extends Model.define("A", "as", {
-      id: Model.Number,
-      email: Model.String,
+      id: Column.Number,
+      email: Column.String,
     }).base() {
-      bs = Model.hasMany(B);
-      parent = Model.belongsTo(A);
+      bs = Association.hasMany(B);
+      parent = Association.belongsTo(A);
     }
-    class B extends Model.define("B", "bs", { id: Model.Number }).base() {
+    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
       // @ts-expect-error — email is a column, not a has-side association
-      bad1 = Model.belongsTo(A, { inverse: (a) => a.email });
+      bad1 = Association.belongsTo(A, { inverse: (a) => a.email });
       // @ts-expect-error — a belongsTo member is not a valid inverse
-      bad2 = Model.belongsTo(A, { inverse: (a) => a.parent });
+      bad2 = Association.belongsTo(A, { inverse: (a) => a.parent });
       // @ts-expect-error — methods are not associations
-      bad3 = Model.belongsTo(A, { inverse: (a) => a.toString });
+      bad3 = Association.belongsTo(A, { inverse: (a) => a.toString });
     }
     void [A, B];
   });
 
   test("targets are the class itself — thunks are the runtime-only form", () => {
-    class A extends Model.define("A", "as", { id: Model.Number }).base() {}
-    class B extends Model.define("B", "bs", { id: Model.Number }).base() {
+    class A extends Model.define("A", "as", { id: Column.Number }).base() {}
+    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
       // @ts-expect-error — pass the class, not a thunk (the babel transform
       // emits thunks; authored code doesn't write them)
-      bad1 = Model.hasMany(() => A);
+      bad1 = Association.hasMany(() => A);
       // @ts-expect-error — same for belongsTo
-      bad2 = Model.belongsTo(() => A);
+      bad2 = Association.belongsTo(() => A);
       // @ts-expect-error — and for polymorphic target arrays
-      bad3 = Model.belongsTo([() => A]);
+      bad3 = Association.belongsTo([() => A]);
     }
     void [A, B];
   });

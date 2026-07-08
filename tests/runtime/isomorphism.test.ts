@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, test } from "vitest";
 
 // The Phase 5 exit criterion, automated: the CORE entry point must be
 // isomorphic — no Node-only imports, no kysely, no babel — anywhere in its
@@ -17,7 +17,7 @@ const sourceFor = (file: string) =>
 const importSpecifiers = (source: string): string[] => {
   const out: string[] = [];
   for (const match of source.matchAll(
-    /(?:^|\n)\s*(?:import|export)\s+([^"'\n]*?)from\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|\n)\s*import\s+["']([^"']+)["']/g,
+    /(?:^|\n)\s*(?:import|export)\s+([^"'\n]*?)from\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|\n)\s*import\s+["']([^"']+)["']/g
   )) {
     // `import type` / `export type` are erased before runtime — they are not
     // part of the graph this test guards (e.g. Reflect's Case type import).
@@ -33,7 +33,7 @@ const resolveLocal = (from: string, specifier: string): string => {
 };
 
 describe("core isomorphism", () => {
-  it("the core import graph has no Node-only, kysely, or babel imports", () => {
+  test("the core import graph has no Node-only, kysely, or babel imports", () => {
     const banned = new Set([
       ...builtinModules,
       ...builtinModules.map((name) => `node:${name}`),
@@ -46,16 +46,19 @@ describe("core isomorphism", () => {
       if (seen.has(file)) continue;
       seen.add(file);
       for (const specifier of importSpecifiers(sourceFor(file))) {
-        if (specifier.startsWith(".")) queue.push(resolveLocal(file, specifier));
+        if (specifier.startsWith("."))
+          queue.push(resolveLocal(file, specifier));
         else externals.set(specifier, file);
       }
     }
     // sanity: the graph was actually walked
     expect(seen.size).toBeGreaterThan(10);
     for (const [specifier, importer] of externals) {
-      expect(banned.has(specifier), `${importer} imports ${specifier}`).toBe(false);
+      expect(banned.has(specifier), `${importer} imports ${specifier}`).toBe(
+        false
+      );
       expect(specifier, `${importer} imports ${specifier}`).not.toMatch(
-        /^(kysely|@babel\/)/,
+        /^(kysely|@babel\/)/
       );
     }
     // the only intended external dependency of the core:

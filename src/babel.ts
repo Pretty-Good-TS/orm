@@ -1,17 +1,17 @@
 import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core";
 
 // The association code-splitting transform. Authored associations reference
-// their target class directly — `bookings = Model.hasMany(Booking)` with a
+// their target class directly — `bookings = Association.hasMany(Booking)` with a
 // normal import; this build-time plugin rewrites the target into a thunked
 // literal dynamic import (so bundlers see the split point) and removes the
 // now-runtime-unused static import:
 //
 //   // authored:
 //   import Booking from "./Booking.js";
-//   bookings = Model.hasMany(Booking);
+//   bookings = Association.hasMany(Booking);
 //
 //   // emitted:
-//   bookings = Model.hasMany(() => import("./Booking.js").then((m) => m.default));
+//   bookings = Association.hasMany(() => import("./Booking.js").then((m) => m.default));
 //
 // One authored form means the typed surface never changes; the runtime
 // (Association.resolveTarget) accepts what this emits — and ONLY what this
@@ -23,7 +23,9 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // is an import from this ORM (`options.modules`, default ["@repo/orm"]) —
 // same-named methods on other libraries' objects are never touched.
 
-const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo"]);
+// `via` is the through-path hop constructor — its first argument is a join
+// model class reference, a split point exactly like an association target.
+const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo", "via"]);
 const DEFAULT_MODULES = ["@repo/orm"];
 
 export type Options = {
@@ -186,24 +188,6 @@ export default function ormAssociationCodeSplit(
         if (argument.isArrayExpression())
           for (const element of argument.get("elements")) rewriteTarget(element);
         else rewriteTarget(argument);
-
-        // `through: Membership` in a hasMany/hasOne options object is a class
-        // reference too — its own split point (the join model is often
-        // imported only for this). Other option values (inverse/as/source
-        // selectors, key strings) are never class references.
-        if (callee.property.name === "belongsTo") return;
-        const options = path.get("arguments")[1];
-        if (!options?.isObjectExpression()) return;
-        for (const property of options.get("properties")) {
-          if (!property.isObjectProperty() || property.node.computed) continue;
-          const keyNode = property.node.key;
-          const keyName = t.isIdentifier(keyNode)
-            ? keyNode.name
-            : t.isStringLiteral(keyNode)
-              ? keyNode.value
-              : undefined;
-          if (keyName === "through") rewriteTarget(property.get("value"));
-        }
       },
     },
   };

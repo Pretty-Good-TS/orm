@@ -162,10 +162,10 @@ The placement is forced in both directions, not just this one:
   place cross-model references resolve.
 
 ```ts
-class User extends Model.define("User", "users", { id: Model.Number, email: Model.String })
+class User extends Model.define("User", "users", { id: Column.Number, email: Column.String })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Model.hasMany(CustomerProfile); // inverse lives on the belongsTo side
+  customerProfiles = Association.hasMany(CustomerProfile); // inverse lives on the belongsTo side
   static test() { return this; }   // real static `this`
   test3() { return this; }         // real instance `this`
 }
@@ -222,8 +222,8 @@ methods replaces the `This<>`/`ThisType`/`ResolveModelThis` machinery.
 
 ## Addendum (2026-07-05) — direct target references
 
-The authored target is now the class itself: `Model.hasMany(Booking)`, not
-`Model.hasMany(() => Booking)`. Everything in this record still holds — the
+The authored target is now the class itself: `Association.hasMany(Booking)`, not
+`Association.hasMany(() => Booking)`. Everything in this record still holds — the
 thunks it discusses deferred VALUE evaluation, and class field initializers
 already defer that to (lazy) instantiation, so the wrapper had become
 redundant on the authored surface. TS permits same-file forward references in
@@ -236,21 +236,27 @@ import (the target binding is still in its TDZ) — gets an explanatory error
 from `Reflect_.of` instead of a typed escape hatch; the fix is to move the
 reflection out of module scope.
 
-## Addendum (2026-07-06) — `source` selectors on through associations
+## Addendum (2026-07-06) — door selectors on through paths
 
-Through associations (`Model.hasMany(Organization, { through: Membership,
-source: (m) => m.organization })`) added a third key-echo selector alongside
-`inverse` and `as`. It obeys the same termination discipline this record
-establishes: `Association.SourceNames<J, T>` is homomorphic over the JOIN
-model's instance keys (bind-time key resolution, per-member lazy value
-conditionals — rename linking intact, pinned in tests/rename), and the
-selector lands on a **belongsTo** member, whose descriptor type resolves in
-one hop (its own `inverse` selector, if any, terminates against a bare
-has-side initializer). The value conditional checks kind AND target
-(`J[P] extends { kind: "belongsTo"; target: () => T }`) — stricter than
-InverseNames' kind-only check, and verified not to re-enter in-flight
-inference in the mutual topology (owner ↔ join ↔ target all referencing each
-other; see tests/helpers/models.ts User/Membership/Organization).
-Conversely, InverseNames' kind check keeps rejecting through members as
-inverse picks — an inverse must name the member whose foreign key routes
-rows, and a through member has none of its own.
+Through associations declare an explicit path of hops, each hop naming its
+two "doors" with a key-echo selector alongside `inverse` and `as`:
+`Association.via(Membership, (m) => [m.user, m.organization])` (an earlier
+same-day design inferred hops from the join model's belongsTo declarations
+via a single `source` selector; inference was removed in favor of
+always-explicit doors — a second belongsTo to the same class can then never
+silently reroute an association). The selector obeys the same termination
+discipline this record establishes: `Association.DoorNames<J>` is
+homomorphic over the HOP model's instance keys (bind-time key resolution,
+per-member lazy value conditionals — rename linking intact, pinned in
+tests/rename for both doors), and each picked member is a **belongsTo**,
+whose descriptor type resolves in one hop (its own `inverse` selector, if
+any, terminates against a bare has-side initializer). The value conditional
+checks kind and extracts the door's target class into a `Door<C>` phantom;
+target-correctness moves OUT of the selector into `Association.ValidPath`
+at the `hasMany`/`hasOne` call (chain adjacency + last-exit-reaches-target,
+a recursive tuple fold), verified not to re-enter in-flight inference in
+the mutual topology (owner ↔ hop ↔ target all referencing each other; see
+tests/helpers/models.ts User/Membership/Organization/Feature). Conversely,
+InverseNames' kind check keeps rejecting through members as inverse picks —
+an inverse must name the member whose foreign key routes rows, and a
+through member has none of its own.

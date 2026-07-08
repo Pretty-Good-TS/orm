@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, test } from "vitest";
 import Matcher from "../../src/query/Matcher.js";
 import type Query from "../../src/query/Query.js";
 
@@ -13,54 +13,81 @@ const row = {
 describe("matcher defaults (Postgres-flavored)", () => {
   const m = Matcher.create();
 
-  it("eq/neq use strict equality; a null CONDITION value means IS (NOT) NULL", () => {
+  test("eq/neq use strict equality; NULL on either side is UNKNOWN", () => {
     expect(m.evaluate({ column: "age", op: "eq", value: 36 }, row)).toBe(true);
-    expect(m.evaluate({ column: "age", op: "eq", value: "36" }, row)).toBe(false);
+    expect(m.evaluate({ column: "age", op: "eq", value: "36" }, row)).toBe(
+      false
+    );
     expect(m.evaluate({ column: "age", op: "neq", value: 35 }, row)).toBe(true);
-    // eq null ≡ IS NULL / neq null ≡ IS NOT NULL — the builder normalizes
-    // .eq(null) this way and SQL adapters compile it this way.
-    expect(m.evaluate({ column: "deleted_at", op: "eq", value: null }, row)).toBe(true);
-    expect(m.evaluate({ column: "name", op: "eq", value: null }, row)).toBe(false);
-    expect(m.evaluate({ column: "deleted_at", op: "neq", value: null }, row)).toBe(false);
-    expect(m.evaluate({ column: "name", op: "neq", value: null }, row)).toBe(true);
+    // A null CONDITION value is SQL `= NULL` — UNKNOWN, never IS NULL. The
+    // `isNull` op is the IR's only IS NULL form; builders normalize
+    // .eq(null) to it before any IR reaches an executor.
+    expect(
+      m.evaluate({ column: "deleted_at", op: "eq", value: null }, row)
+    ).toBe(false);
+    expect(m.evaluate({ column: "name", op: "eq", value: null }, row)).toBe(
+      false
+    );
+    expect(
+      m.evaluate({ column: "deleted_at", op: "neq", value: null }, row)
+    ).toBe(false);
+    expect(m.evaluate({ column: "name", op: "neq", value: null }, row)).toBe(
+      false
+    );
     // comparisons touching a NULL column value are UNKNOWN → not selected
-    expect(m.evaluate({ column: "deleted_at", op: "neq", value: 1 }, row)).toBe(false);
-    expect(m.evaluate({ column: "deleted_at", op: "eq", value: 1 }, row)).toBe(false);
+    expect(m.evaluate({ column: "deleted_at", op: "neq", value: 1 }, row)).toBe(
+      false
+    );
+    expect(m.evaluate({ column: "deleted_at", op: "eq", value: 1 }, row)).toBe(
+      false
+    );
   });
 
-  it("eq/neq on JSON values compare semantically, matching jsonb `=`", () => {
+  test("eq/neq on JSON values compare semantically, matching jsonb `=`", () => {
     const jsonRow = { ref: { type: "User", id: 1 }, tags: [1, 2], name: "x" };
     // key order never matters (jsonb canonicalizes)
     expect(
-      m.evaluate({ column: "ref", op: "eq", value: { id: 1, type: "User" } }, jsonRow),
+      m.evaluate(
+        { column: "ref", op: "eq", value: { id: 1, type: "User" } },
+        jsonRow
+      )
     ).toBe(true);
     expect(
-      m.evaluate({ column: "ref", op: "eq", value: { type: "User", id: 2 } }, jsonRow),
+      m.evaluate(
+        { column: "ref", op: "eq", value: { type: "User", id: 2 } },
+        jsonRow
+      )
     ).toBe(false);
     expect(
-      m.evaluate({ column: "ref", op: "neq", value: { id: 2, type: "User" } }, jsonRow),
+      m.evaluate(
+        { column: "ref", op: "neq", value: { id: 2, type: "User" } },
+        jsonRow
+      )
     ).toBe(true);
     // arrays compare element-wise, in order
-    expect(m.evaluate({ column: "tags", op: "eq", value: [1, 2] }, jsonRow)).toBe(true);
-    expect(m.evaluate({ column: "tags", op: "eq", value: [2, 1] }, jsonRow)).toBe(false);
+    expect(
+      m.evaluate({ column: "tags", op: "eq", value: [1, 2] }, jsonRow)
+    ).toBe(true);
+    expect(
+      m.evaluate({ column: "tags", op: "eq", value: [2, 1] }, jsonRow)
+    ).toBe(false);
     // a json value never equals a non-json value
-    expect(m.evaluate({ column: "name", op: "eq", value: { type: "x" } }, jsonRow)).toBe(false);
+    expect(
+      m.evaluate({ column: "name", op: "eq", value: { type: "x" } }, jsonRow)
+    ).toBe(false);
     // extra/missing keys are inequality
     expect(
-      m.evaluate({ column: "ref", op: "eq", value: { type: "User" } }, jsonRow),
+      m.evaluate({ column: "ref", op: "eq", value: { type: "User" } }, jsonRow)
     ).toBe(false);
   });
 
-  it("three-valued logic: NOT over NULL comparisons matches SQL", () => {
+  test("three-valued logic: NOT over NULL comparisons matches SQL", () => {
     // SQL: NOT (deleted_at = 'x') is UNKNOWN for a NULL column → excluded.
     expect(
-      m.evaluate(
-        { not: { column: "deleted_at", op: "eq", value: "x" } },
-        row,
-      ),
+      m.evaluate({ not: { column: "deleted_at", op: "eq", value: "x" } }, row)
     ).toBe(false);
     expect(
-      m.evaluate({ not: { column: "name", op: "eq", value: "x" } }, row),
+      m.evaluate({ not: { column: "name", op: "eq", value: "x" } }, row)
     ).toBe(true);
     // UNKNOWN propagates through and/or the SQL way
     expect(
@@ -71,8 +98,8 @@ describe("matcher defaults (Postgres-flavored)", () => {
             { column: "age", op: "eq", value: 36 },
           ],
         },
-        row,
-      ),
+        row
+      )
     ).toBe(true);
     expect(
       m.evaluate(
@@ -82,21 +109,22 @@ describe("matcher defaults (Postgres-flavored)", () => {
             { column: "age", op: "eq", value: 36 },
           ],
         },
-        row,
-      ),
+        row
+      )
     ).toBe(false);
     // IN with a NULL element: match wins; no-match is UNKNOWN, not false
-    expect(m.evaluate({ column: "age", op: "in", value: [36, null] }, row)).toBe(true);
-    expect(m.evaluate({ column: "age", op: "in", value: [1, null] }, row)).toBe(false);
     expect(
-      m.evaluate(
-        { not: { column: "age", op: "in", value: [1, null] } },
-        row,
-      ),
+      m.evaluate({ column: "age", op: "in", value: [36, null] }, row)
+    ).toBe(true);
+    expect(m.evaluate({ column: "age", op: "in", value: [1, null] }, row)).toBe(
+      false
+    );
+    expect(
+      m.evaluate({ not: { column: "age", op: "in", value: [1, null] } }, row)
     ).toBe(false); // NOT UNKNOWN is still UNKNOWN
   });
 
-  it("ordering operators, including Date instants", () => {
+  test("ordering operators, including Date instants", () => {
     expect(m.evaluate({ column: "age", op: "gt", value: 35 }, row)).toBe(true);
     expect(m.evaluate({ column: "age", op: "gte", value: 36 }, row)).toBe(true);
     expect(m.evaluate({ column: "age", op: "lt", value: 36 }, row)).toBe(false);
@@ -104,30 +132,58 @@ describe("matcher defaults (Postgres-flavored)", () => {
     expect(
       m.evaluate(
         { column: "born_on", op: "lt", value: new Date("1900-01-01") },
-        row,
-      ),
+        row
+      )
+    ).toBe(true);
+    expect(m.evaluate({ column: "deleted_at", op: "gt", value: 0 }, row)).toBe(
+      false
+    );
+  });
+
+  test("in, like (case-sensitive, % and _), isNull", () => {
+    expect(m.evaluate({ column: "age", op: "in", value: [1, 36] }, row)).toBe(
+      true
+    );
+    expect(m.evaluate({ column: "age", op: "in", value: [1, 2] }, row)).toBe(
+      false
+    );
+    expect(
+      m.evaluate({ column: "email", op: "like", value: "%@lovelace.%" }, row)
     ).toBe(true);
     expect(
-      m.evaluate({ column: "deleted_at", op: "gt", value: 0 }, row),
+      m.evaluate({ column: "email", op: "like", value: "%@LOVELACE.%" }, row)
+    ).toBe(false);
+    expect(m.evaluate({ column: "name", op: "like", value: "A_a" }, row)).toBe(
+      true
+    );
+    expect(m.evaluate({ column: "name", op: "like", value: "A_" }, row)).toBe(
+      false
+    );
+    expect(
+      m.evaluate({ column: "email", op: "like", value: "%.dev" }, row)
+    ).toBe(true);
+    expect(
+      m.evaluate({ column: "deleted_at", op: "isNull", value: null }, row)
+    ).toBe(true);
+    expect(m.evaluate({ column: "name", op: "isNull", value: null }, row)).toBe(
+      false
+    );
+    // regex metacharacters in patterns are literal
+    expect(
+      m.evaluate(
+        { column: "email", op: "like", value: "ada@lovelace.dev" },
+        row
+      )
+    ).toBe(true);
+    expect(
+      m.evaluate(
+        { column: "email", op: "like", value: "ada@lovelace?dev" },
+        row
+      )
     ).toBe(false);
   });
 
-  it("in, like (case-sensitive, % and _), isNull", () => {
-    expect(m.evaluate({ column: "age", op: "in", value: [1, 36] }, row)).toBe(true);
-    expect(m.evaluate({ column: "age", op: "in", value: [1, 2] }, row)).toBe(false);
-    expect(m.evaluate({ column: "email", op: "like", value: "%@lovelace.%" }, row)).toBe(true);
-    expect(m.evaluate({ column: "email", op: "like", value: "%@LOVELACE.%" }, row)).toBe(false);
-    expect(m.evaluate({ column: "name", op: "like", value: "A_a" }, row)).toBe(true);
-    expect(m.evaluate({ column: "name", op: "like", value: "A_" }, row)).toBe(false);
-    expect(m.evaluate({ column: "email", op: "like", value: "%.dev" }, row)).toBe(true);
-    expect(m.evaluate({ column: "deleted_at", op: "isNull", value: null }, row)).toBe(true);
-    expect(m.evaluate({ column: "name", op: "isNull", value: null }, row)).toBe(false);
-    // regex metacharacters in patterns are literal
-    expect(m.evaluate({ column: "email", op: "like", value: "ada@lovelace.dev" }, row)).toBe(true);
-    expect(m.evaluate({ column: "email", op: "like", value: "ada@lovelace?dev" }, row)).toBe(false);
-  });
-
-  it("or / and / not composition", () => {
+  test("or / and / not composition", () => {
     expect(
       m.evaluate(
         {
@@ -136,8 +192,8 @@ describe("matcher defaults (Postgres-flavored)", () => {
             { not: { column: "name", op: "eq", value: "Bob" } },
           ],
         },
-        row,
-      ),
+        row
+      )
     ).toBe(true);
     expect(
       m.evaluate(
@@ -147,14 +203,14 @@ describe("matcher defaults (Postgres-flavored)", () => {
             { column: "age", op: "lt", value: 35 },
           ],
         },
-        row,
-      ),
+        row
+      )
     ).toBe(false);
   });
 });
 
 describe("matcher resolution layers", () => {
-  it("adapter semantics override defaults; app config overrides adapters", () => {
+  test("adapter semantics override defaults; app config overrides adapters", () => {
     const insensitiveLike: Matcher.Extension = {
       ops: {
         like: (a, b) =>
@@ -167,8 +223,8 @@ describe("matcher resolution layers", () => {
     expect(
       adapterLayer.evaluate(
         { column: "email", op: "like", value: "ADA@LOVELACE.DEV" },
-        row,
-      ),
+        row
+      )
     ).toBe(true);
 
     const appWins = Matcher.create(insensitiveLike, {
@@ -177,36 +233,41 @@ describe("matcher resolution layers", () => {
     expect(
       appWins.evaluate(
         { column: "email", op: "like", value: "ADA@LOVELACE.DEV" },
-        row,
-      ),
+        row
+      )
     ).toBe(false);
   });
 
-  it("custom operators can be registered", () => {
+  test("custom operators can be registered", () => {
     const m = Matcher.create({
       ops: {
-        regex: (a, b) =>
-          typeof a === "string" && new RegExp(String(b)).test(a),
+        regex: (a, b) => typeof a === "string" && new RegExp(String(b)).test(a),
       },
     });
     expect(
-      m.evaluate({ column: "email", op: "regex" as unknown as Query.Op, value: "^ada@" }, row),
+      m.evaluate(
+        { column: "email", op: "regex" as unknown as Query.Op, value: "^ada@" },
+        row
+      )
     ).toBe(true);
   });
 
-  it("an unregistered operator throws a descriptive error naming the hook", () => {
+  test("an unregistered operator throws a descriptive error naming the hook", () => {
     const m = Matcher.create();
     expect(() =>
-      m.evaluate({ column: "email", op: "regex" as unknown as Query.Op, value: ".*" }, row),
+      m.evaluate(
+        { column: "email", op: "regex" as unknown as Query.Op, value: ".*" },
+        row
+      )
     ).toThrow(
-      /No in-memory evaluator registered for operator "regex".*Orm\.configure\(\{ matcher: \{ ops: \{ regex: \.\.\. \} \} \}\)/s,
+      /No in-memory evaluator registered for operator "regex".*Orm\.configure\(\{ matcher: \{ ops: \{ regex: \.\.\. \} \} \}\)/s
     );
   });
 
-  it("an unknown condition kind throws a descriptive error", () => {
+  test("an unknown condition kind throws a descriptive error", () => {
     const m = Matcher.create();
-    expect(() => m.evaluate({ raw: "id = 1" } as unknown as Query.Condition, row)).toThrow(
-      /condition kind.*\["raw"\]/s,
-    );
+    expect(() =>
+      m.evaluate({ raw: "id = 1" } as unknown as Query.Condition, row)
+    ).toThrow(/condition kind.*\["raw"\]/s);
   });
 });

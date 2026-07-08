@@ -1,7 +1,9 @@
 // The query IR. Every value here must stay plain JSON-serializable data — no
-// functions, no class references — or the HTTP adapter is impossible. Column
-// names in the IR are database column names (snake_case), not model property
-// names; the translation happens at IR-build time in model/.
+// functions, no class references — or the HTTP adapter is impossible. ONE
+// deliberate exception: the `native` condition kind carries a function and is
+// explicitly non-portable (see its doc). Column names in the IR are database
+// column names (snake_case), not model property names; the translation
+// happens at IR-build time in model/.
 namespace Query {
   export type Op =
     | "eq"
@@ -41,9 +43,58 @@ namespace Query {
     readonly conditions: readonly Condition[];
   };
 
+  /**
+   * A CORRELATED subquery — `EXISTS (SELECT … WHERE child.fk = outer.col
+   * AND …)`. Unlike `Subquery`, its conditions may reference enclosing
+   * scopes via `outerColumn`/`outerTable`, so it cannot be lowered
+   * client-side (its truth varies per outer row): adapters execute it
+   * natively (SQL `EXISTS`) or evaluate it in memory through the matcher's
+   * `tables` hook. There is no `select`/projection — existence is the value.
+   *
+   * `outerTable` on each outer-referencing condition names the enclosing
+   * scope by TABLE NAME (nested exists nodes may reference different
+   * levels); a table that appears again inside the chain would shadow the
+   * reference in SQL, so the builder refuses that shape (the IR carries no
+   * aliases). Filter composition (`filterAs`) rewrites `outerTable` when
+   * the outer query binds the table under an alias.
+   */
+  export type Exists = {
+    /** Model whose table is probed (decode/validation across HTTP). */
+    readonly model: string;
+    readonly table: string;
+    readonly conditions: readonly Condition[];
+  };
+
   export type Condition =
     | { readonly column: string; readonly op: Op; readonly value: unknown }
     | { readonly column: string; readonly op: "in"; readonly subquery: Subquery }
+    | {
+        /** Column-vs-column against an ENCLOSING scope (only valid inside
+         * an `exists`): `column <op> outerTable.outerColumn`. Comparisons
+         * touching a NULL datum are SQL UNKNOWN — `isNull` is the IR's only
+         * IS NULL form; no executor rewrites an eq-null. */
+        readonly column: string;
+        readonly op: Op;
+        readonly outerColumn: string;
+        readonly outerTable: string;
+      }
+    | { readonly exists: Exists }
+    | {
+        /** A forwarded NATIVE predicate (`Model.native`) — the one deliberate
+         * break with the plain-JSON rule: `native` is a FUNCTION for a
+         * specific adapter's own query builder (the kysely adapter calls it
+         * with an expression builder and its `sql` tag). Explicitly
+         * NON-PORTABLE: nothing else can execute it — not the matcher, not a
+         * lowering plan, not a serializing adapter — so the
+         * `nativeConditions` capability GATES it (Lower refuses up front)
+         * and the matcher reports it unsupported (derived preload serving
+         * degrades to a lazy query). `table` names the scope the predicate
+         * was written against; the builder validates it against the table
+         * the condition actually filters (subquery/exists conditions switch
+         * scope to their own table). */
+        readonly native: unknown;
+        readonly table: string;
+      }
     | { readonly or: readonly Condition[] }
     | { readonly and: readonly Condition[] }
     | { readonly not: Condition };

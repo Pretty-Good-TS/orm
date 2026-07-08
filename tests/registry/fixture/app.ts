@@ -5,7 +5,7 @@ import {
   type TableFilter,
   type TableQuery,
 } from "../../../src/adapters/kysely.js";
-import { Model, Orm } from "../../../src/index.js";
+import { Column, Model, Orm } from "../../../src/index.js";
 import { Note, PaymentMethod, User } from "../../helpers/models.js";
 
 // The redux-DefaultRootState pattern: an app registers its concrete adapter
@@ -22,6 +22,7 @@ interface Database {
     status: string;
     charges_count: number;
   };
+  organizations: { id: number; name: string; plan: string };
 }
 
 declare module "../../../src/index.js" {
@@ -128,12 +129,17 @@ async function handleAnchors() {
   // @ts-expect-error — poly handles carry no native anchor
   void note.subject.query;
 
-  // through handles carry no anchor either — two-hop routing is not a
-  // single-table row filter, registered adapter or not
-  // @ts-expect-error — no native anchor on a through handle
-  void user.organizations.query;
-  // @ts-expect-error — nor on its chained sub-handles
-  void user.organizations.pro().query;
+  // through handles anchor on the TARGET's table — the routing pre-applies
+  // as an `id IN (join subquery)` condition, so the JOIN table (memberships,
+  // deliberately absent from this Database) never appears in the anchor's
+  // type; it rides inside the condition at runtime.
+  const organizations: ScopedTableQuery<Database, "organizations"> =
+    user.organizations.query;
+  void organizations;
+  void user.organizations.pro().query.select.selectAll();
+  void user.primaryOrganization?.query.update.set({ plan: "free" });
+  // @ts-expect-error — a through anchor is scoped: no insert, like any other
+  void user.organizations.query.insert;
 }
 void handleAnchors;
 
@@ -203,8 +209,8 @@ void db.selectFrom(reviewer.from).where(User.admins().filter);
 // table's row type; columns are compared in snake space): a drifted model's
 // filter is the explanatory error type, not a predicate.
 class Drifted extends Model.define("Drifted", "users", {
-  id: Model.Number,
-  nickName: Model.String, // no nick_name column in Database.users
+  id: Column.Number,
+  nickName: Column.String, // no nick_name column in Database.users
 }).base() {}
 // @ts-expect-error — nick_name is missing from the DB schema's table
 void db.selectFrom("users").where(Drifted.relation().filter);

@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
+import { configureAdapter } from "../helpers/registry.js";
 
 describe("relation IR building", () => {
   let adapter: FakeAdapter;
@@ -9,7 +12,7 @@ describe("relation IR building", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  it("criteria shorthand: equality, in, is null", async () => {
+  test("criteria shorthand: equality, in, is null", async () => {
     await User.on(adapter)
       .where({ email: "a@x.com", role: ["admin", "member"] })
       .all();
@@ -24,7 +27,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("explicitly-undefined criteria values contribute no filter", async () => {
+  test("explicitly-undefined criteria values contribute no filter", async () => {
     const maybeEmail: string | undefined = undefined;
     await User.on(adapter).where({ email: maybeEmail, role: "admin" }).all();
     expect(adapter.lastSelect().conditions).toEqual([
@@ -32,7 +35,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("expression-builder eq/neq with null normalize to IS (NOT) NULL", async () => {
+  test("expression-builder eq/neq with null normalize to IS (NOT) NULL", async () => {
     const { Profile } = await import("../helpers/models.js");
     await Profile.on(adapter)
       .where((p) => p.bio.eq(null))
@@ -48,7 +51,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("find with a spread of no ids resolves [] without querying", async () => {
+  test("find with a spread of no ids resolves [] without querying", async () => {
     const none: number[] = [];
     adapter.calls = [];
     const found = await User.on(adapter).find(...none);
@@ -56,32 +59,32 @@ describe("relation IR building", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("count honors limit and offset (count the page, not the table)", async () => {
+  test("count honors limit and offset (count the page, not the table)", async () => {
     const { PaymentMethod: PM } = await import("../helpers/models.js");
     expect(await PM.on(adapter).limit(2).count()).toBe(2);
     expect(await PM.on(adapter).offset(10).count()).toBe(0);
     expect(await PM.on(adapter).count()).toBe(4);
   });
 
-  it("resolves has-side foreign keys through the inverse that points BACK, not by name alone", async () => {
+  test("resolves has-side foreign keys through the inverse that points BACK, not by name alone", async () => {
     // Two owners both declare `notes`; Note declares belongsTo inverses for
     // each — name-only matching could pick the wrong foreign key.
     class Author extends Model.define("Author", "fk_authors", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      notes = Model.hasMany(Note);
+      notes = Association.hasMany(Note);
     }
     class Post extends Model.define("Post", "fk_posts", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      notes = Model.hasMany(Note);
+      notes = Association.hasMany(Note);
     }
     class Note extends Model.define("Note", "fk_notes", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
       // author first, so a name-only match would wrongly serve Post too
-      author = Model.belongsTo(Author, { inverse: (a) => a.notes });
-      post = Model.belongsTo(Post, { inverse: (p) => p.notes });
+      author = Association.belongsTo(Author, { inverse: (a) => a.notes });
+      post = Association.belongsTo(Post, { inverse: (p) => p.notes });
     }
     const local = new FakeAdapter({
       fk_authors: [{ id: 1 }],
@@ -100,14 +103,14 @@ describe("relation IR building", () => {
     expect((await author!.notes).map((n) => n.id)).toEqual([1, 2]);
   });
 
-  it("snake_cases property names into IR column names", async () => {
+  test("snake_cases property names into IR column names", async () => {
     await PaymentMethod.on(adapter).where({ chargesCount: 3 }).all();
     expect(adapter.lastSelect().conditions).toEqual([
       { column: "charges_count", op: "eq", value: 3 },
     ]);
   });
 
-  it("expression builder: per-column operators", async () => {
+  test("expression builder: per-column operators", async () => {
     await PaymentMethod.on(adapter)
       .where((pm) => pm.chargesCount.gt(5))
       .where((pm) => pm.kind.neq("bank"))
@@ -120,13 +123,13 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("expression builder: or/and/not wrappers", async () => {
+  test("expression builder: or/and/not wrappers", async () => {
     await PaymentMethod.on(adapter)
       .where((pm) =>
         Model.or(
           pm.kind.eq("card"),
-          Model.and(pm.status.eq("ok"), Model.not(pm.chargesCount.lte(1))),
-        ),
+          Model.and(pm.status.eq("ok"), Model.not(pm.chargesCount.lte(1)))
+        )
       )
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
@@ -144,7 +147,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("isNull / isNotNull on nullable columns", async () => {
+  test("isNull / isNotNull on nullable columns", async () => {
     const { Profile } = await import("../helpers/models.js");
     await Profile.on(adapter)
       .where((p) => p.bio.isNotNull())
@@ -154,7 +157,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("order picks are property accesses; limit/offset pass through", async () => {
+  test("order picks are property accesses; limit/offset pass through", async () => {
     await User.on(adapter)
       .order((u) => u.email, "desc")
       .limit(5)
@@ -166,7 +169,7 @@ describe("relation IR building", () => {
     expect(select.offset).toBe(10);
   });
 
-  it("first/last default to primary-key order; last inverts explicit order", async () => {
+  test("first/last default to primary-key order; last inverts explicit order", async () => {
     await User.on(adapter).first();
     expect(adapter.lastSelect().order).toEqual([
       { column: "id", direction: "asc" },
@@ -184,7 +187,7 @@ describe("relation IR building", () => {
     expect(last!.email).toBe("b@x.com");
   });
 
-  it("find with several ids compiles to `in`; find with one to eq+limit", async () => {
+  test("find with several ids compiles to `in`; find with one to eq+limit", async () => {
     const one = await User.on(adapter).find(2);
     expect(one!.email).toBe("b@x.com");
     expect(adapter.lastSelect().conditions).toEqual([
@@ -198,13 +201,13 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("findBy is where + first", async () => {
+  test("findBy is where + first", async () => {
     const user = await User.on(adapter).findBy({ email: "b@x.com" });
     expect(user!.id).toBe(2);
     expect(adapter.lastSelect().limit).toBe(1);
   });
 
-  it("scope calls accumulate conditions; parametered scopes take args", async () => {
+  test("scope calls accumulate conditions; parametered scopes take args", async () => {
     await User.on(adapter).admins().byEmail("a@x.com").all();
     expect(adapter.lastSelect().conditions).toEqual([
       { column: "role", op: "eq", value: "admin" },
@@ -212,7 +215,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("relations are immutable — chains fork, they don't mutate", async () => {
+  test("relations are immutable — chains fork, they don't mutate", async () => {
     const base = User.on(adapter).where({ role: "admin" });
     const forked = base.where({ email: "a@x.com" });
     await base.all();
@@ -221,7 +224,7 @@ describe("relation IR building", () => {
     expect(adapter.lastSelect().conditions).toHaveLength(2);
   });
 
-  it("updateAll snake_cases change keys; deleteAll carries conditions", async () => {
+  test("updateAll snake_cases change keys; deleteAll carries conditions", async () => {
     await PaymentMethod.on(adapter)
       .where({ kind: "card" })
       .updateAll({ chargesCount: 0 });
@@ -239,7 +242,7 @@ describe("relation IR building", () => {
     ]);
   });
 
-  it("count strips includes; exists uses limit 1", async () => {
+  test("count strips includes; exists uses limit 1", async () => {
     await User.on(adapter).includes({ paymentMethods: {} }).count();
     const count = adapter.calls.find((c) => c.method === "count")!.query;
     expect(count.includes).toEqual([]);
@@ -247,12 +250,12 @@ describe("relation IR building", () => {
     expect(adapter.lastSelect().limit).toBe(1);
   });
 
-  it("static entry points and instance methods still work through the chain", async () => {
+  test("static entry points and instance methods still work through the chain", async () => {
     const user = await User.on(adapter).findBy({ email: "a@x.com" });
     expect(user).toBeDefined();
     // custom static using scopes (goes through the default adapter — bind it)
     const { Orm } = await import("../../src/index.js");
-    Orm.configure({ adapter });
+    configureAdapter(adapter);
     try {
       const found = await User.findByEmail("b@x.com");
       expect(found!.id).toBe(2);
@@ -261,23 +264,23 @@ describe("relation IR building", () => {
     }
   });
 
-  it("a TDZ hit during reflection gets the circular-import guidance", () => {
+  test("a TDZ hit during reflection gets the circular-import guidance", () => {
     // Simulates reflecting on a model whose association target binding is
     // still in its temporal dead zone (module-scope reflection inside a
     // circular import) — the raw ReferenceError gains an explanation.
     class Broken extends Model.define("Broken", "brokens", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      other = Model.hasMany(
+      other = Association.hasMany(
         (() => {
           throw new ReferenceError(
-            "Cannot access 'Other' before initialization",
+            "Cannot access 'Other' before initialization"
           );
-        })(),
+        })()
       );
     }
     expect(() => Model.scopes(Broken)).toThrow(
-      /circular import — move that call out of module scope/,
+      /circular import — move that call out of module scope/
     );
   });
 });

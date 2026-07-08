@@ -28,7 +28,8 @@
   },
   "peerDependencies": {
     "@babel/core": ">=7.0.0",
-    "kysely": ">=0.27.0"
+    "kysely": ">=0.27.0",
+    "record-tuple": "^2.2.0"
   },
   "peerDependenciesMeta": {
     "@babel/core": {
@@ -44,7 +45,7 @@
     "@types/node": "^26.1.0",
     "@typescript/native-preview": "7.0.0-dev.20260704.1",
     "kysely": "^0.29.2",
-    "record-tuple": "^2.1.0",
+    "record-tuple": "^2.2.0",
     "tsdown": "^0.20.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"

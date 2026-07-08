@@ -1,69 +1,24 @@
-import { Schema } from "effect";
 import type Class from "./model/Class.js";
-import Association from "./model/Association.js";
-import type Column from "./model/Column.js";
 import * as Define_ from "./model/Define.js";
 import type * as Record_ from "./model/Record.js";
-import { mergeIncludes } from "./model/Relation.js";
+import { mergeIncludes, native as native_ } from "./model/Relation.js";
 import type * as Relation_ from "./model/Relation.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
 
-// The single public namespace; the module split behind it is internal.
-// Models are class declarations whose heritage clause carries the fluent
-// definition chain (columns, scopes) and whose members carry associations —
-// see src/model/Association.ts and docs/inverse-associations.md for why.
+// The behavior namespace. Models are class declarations whose heritage
+// clause carries the fluent definition chain (columns, scopes) and whose
+// members carry associations — see src/model/Association.ts and
+// docs/inverse-associations.md for why. The DEFINITION vocabularies are
+// their own public namespaces, used directly rather than forwarded from
+// here: `Column` (column schemas + metadata) and `Association`
+// (hasMany/hasOne/belongsTo/via + member types).
 namespace Model {
   // ------------------------------ defining -------------------------------
   // Re-exports carry explicit `typeof` annotations so declaration emit names
   // the alias instead of expanding types that reach non-exported internals.
 
   export const define: typeof Define_.define = Define_.define;
-
-  export const hasMany: typeof Association.hasMany = Association.hasMany;
-  export const hasOne: typeof Association.hasOne = Association.hasOne;
-  export const belongsTo: typeof Association.belongsTo = Association.belongsTo;
-
-  export type HasMany<
-    T extends Class,
-    Inv extends PropertyKey = never,
-  > = Association.HasMany<T, Inv>;
-  export type HasOne<
-    T extends Class,
-    Inv extends PropertyKey = never,
-  > = Association.HasOne<T, Inv>;
-  export type BelongsTo<
-    T extends Class,
-    Inv extends PropertyKey = never,
-  > = Association.BelongsTo<T, Inv>;
-  /** `Model.belongsTo([() => Post, () => Photo])` — see Association. */
-  export type PolymorphicBelongsTo<Ts extends readonly Class[]> =
-    Association.PolymorphicBelongsTo<Ts>;
-  /** `Model.hasMany(Organization, { through: Membership })` — many-to-many
-   * (and AR's `has_many :through`); see Association. */
-  export type HasManyThrough<
-    T extends Class,
-    J extends Class,
-  > = Association.HasManyThrough<T, J>;
-  export type HasOneThrough<
-    T extends Class,
-    J extends Class,
-  > = Association.HasOneThrough<T, J>;
-
-  // ------------------------------- columns -------------------------------
-
-  export const Number: typeof Schema.Number = Schema.Number;
-  export const String: typeof Schema.String = Schema.String;
-  export const Boolean: typeof Schema.Boolean = Schema.Boolean;
-  export const Date: typeof Schema.Date = Schema.Date;
-  /** A literal-union column — the ones criteria equality narrows on. */
-  export const Literal = <
-    const L extends readonly (string | number | boolean)[],
-  >(
-    ...literals: L
-  ): Schema.Literals<L> => Schema.Literals(literals);
-  export const Nullable = <S extends Schema.Top>(schema: S): Schema.NullOr<S> =>
-    Schema.NullOr(schema);
 
   // ----------------------------- scopes ----------------------------------
 
@@ -74,6 +29,11 @@ namespace Model {
   /** Enumerate a model's scopes for data-driven tooling:
    * `Model.scopes(User)` → `[{ name, params, meta }, ...]`. */
   export const scopes: typeof Reflect_.scopes = Reflect_.scopes;
+
+  /** Enumerate a model's columns for data-driven tooling:
+   * `Model.columns(User)` → `[{ name, column, meta }, ...]` — the property
+   * name, database column name, and declared Column metadata. */
+  export const columns: typeof Reflect_.columns = Reflect_.columns;
 
   /** Attach a nested include tree to a scoped preload branch. */
   export const scoped: typeof Scope_.scoped = Scope_.scoped;
@@ -119,6 +79,18 @@ namespace Model {
 
   export const not = (condition: Relation_.WhereExpr): Relation_.WhereExpr =>
     ({ not: condition }) as any;
+
+  // --------------------------- escape hatch -------------------------------
+
+  /** A forwarded native predicate — a condition written against the
+   * REGISTERED adapter's own query builder, riding inside an otherwise
+   * portable query: `q.where(Model.native("payment_methods", (eb, sql) =>
+   * ...))`. Raw SQL enters through the adapter's surface (the kysely
+   * adapter passes its `sql` template tag), never as a core IR kind — so it
+   * exists exactly when the adapter provides it. Opaque and non-portable by
+   * design; see Relation.native. */
+  export const native: typeof native_ = native_;
+  export type NativeWhereExpr<T extends string> = Relation_.NativeWhereExpr<T>;
 
   // ----------------------------- narrowing -------------------------------
 
@@ -236,4 +208,5 @@ namespace Model {
   export type Criteria<Inst> = Relation_.Criteria<Inst>;
 }
 
+export { Model };
 export default Model;

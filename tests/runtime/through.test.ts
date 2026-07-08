@@ -1,8 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { Membership, Organization, User, seed } from "../helpers/models.js";
+import {
+  Feature,
+  Membership,
+  Organization,
+  User,
+  seed,
+} from "../helpers/models.js";
 
 // Many-to-many (`hasMany through`) and `hasOne through`. The through hop is
 // two ordinary hops: owner → join table → target. Lazy loads make two round
@@ -16,7 +24,7 @@ describe("through associations", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  it("lazy-loads in ONE semi-join statement, distinct by target id", async () => {
+  test("lazy-loads in ONE semi-join statement, distinct by target id", async () => {
     const user = (await User.on(adapter).find(1))!;
     adapter.calls = [];
     const organizations = await user.organizations;
@@ -39,7 +47,7 @@ describe("through associations", () => {
     ]);
   });
 
-  it("without the capability, the ORM lowers: split queries, same rows", async () => {
+  test("without the capability, the ORM lowers: split queries, same rows", async () => {
     const lowered = new FakeAdapter(seed(), {
       capabilities: { subqueryConditions: false },
     });
@@ -60,7 +68,7 @@ describe("through associations", () => {
     // no join rows: the lowered in-list is empty and the ORM skips the
     // target round trip entirely
     lowered.tables["memberships"] = lowered.tables["memberships"]!.filter(
-      (row) => row["user_id"] !== 2,
+      (row) => row["user_id"] !== 2
     );
     const bare = (await User.on(lowered).find(2))!;
     lowered.calls = [];
@@ -72,7 +80,7 @@ describe("through associations", () => {
     ]);
   });
 
-  it("hasOne through resolves a single target", async () => {
+  test("hasOne through resolves a single target", async () => {
     const user = (await User.on(adapter).find(2))!;
     adapter.calls = [];
     const organization = (await user.primaryOrganization)!;
@@ -80,7 +88,7 @@ describe("through associations", () => {
     expect(adapter.lastSelect().limit).toBe(1);
   });
 
-  it("scope chains on a lazy through handle filter the target query", async () => {
+  test("scope chains on a lazy through handle filter the target query", async () => {
     const user = (await User.on(adapter).find(1))!;
     adapter.calls = [];
     const pro = await user.organizations.pro();
@@ -90,7 +98,7 @@ describe("through associations", () => {
     expect(conditions[1]).toEqual({ column: "plan", op: "eq", value: "pro" });
   });
 
-  it("preloads through the synthesized join-shaped include nodes", async () => {
+  test("preloads through the synthesized join-shaped include nodes", async () => {
     const user = (await User.on(adapter)
       .includes({ organizations: {} })
       .find(1))!;
@@ -119,7 +127,7 @@ describe("through associations", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("preloaded hasOne through extracts a singular value", async () => {
+  test("preloaded hasOne through extracts a singular value", async () => {
     const user = (await User.on(adapter)
       .includes({ primaryOrganization: {} })
       .find(2))!;
@@ -128,7 +136,7 @@ describe("through associations", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("scoped through preloads filter on the source hop and serve subsets", async () => {
+  test("scoped through preloads filter on the source hop and serve subsets", async () => {
     const user = (await User.on(adapter)
       .includes({ organizations: Organization.scopes.pro })
       .find(1))!;
@@ -154,7 +162,7 @@ describe("through associations", () => {
     expect(adapter.calls.length).toBeGreaterThan(0);
   });
 
-  it("a full-set preload serves scope chains in memory", async () => {
+  test("a full-set preload serves scope chains in memory", async () => {
     const user = (await User.on(adapter)
       .includes({ organizations: {} })
       .find(1))!;
@@ -164,19 +172,21 @@ describe("through associations", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("nested children ride the target, not the join model", async () => {
+  test("nested children ride the target, not the join model", async () => {
     const user = (await User.on(adapter)
       .includes({ organizations: { memberships: {} } })
       .find(2))!;
     adapter.calls = [];
     const [organization] = user.organizations;
     // Acme's memberships across ALL users, nested under the target
-    expect(organization!.memberships.map((m) => m.id).sort()).toEqual([1, 3, 4]);
+    expect(organization!.memberships.map((m) => m.id).sort()).toEqual([
+      1, 3, 4,
+    ]);
     expect(organization!.memberships[0]).toBeInstanceOf(Membership);
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("record.include grows through loadedness after the fact", async () => {
+  test("record.include grows through loadedness after the fact", async () => {
     const user = (await User.on(adapter).find(1))!;
     const upgraded = await user.include({ organizations: {} });
     adapter.calls = [];
@@ -184,7 +194,7 @@ describe("through associations", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  it("the reverse direction works with an explicit source selector", async () => {
+  test("the reverse direction works with an explicit source selector", async () => {
     const organization = (await Organization.on(adapter)
       .includes({ members: {} })
       .find(1))!;
@@ -199,74 +209,125 @@ describe("through associations", () => {
     expect((await lazy.members).map((u) => u.id).sort()).toEqual([1, 2]);
   });
 
-  it("through handles carry no native anchor", async () => {
-    const user = (await User.on(adapter).find(1))!;
-    expect(() => (user.organizations as any).query).toThrow(
-      /no native anchor.*join table/s,
-    );
-    expect(() => (user.primaryOrganization as any).query).toThrow(
-      /no native anchor/,
-    );
-    // ...on loaded handles too — the surface must not flip with preload state
-    const loaded = (await User.on(adapter)
+  test("the native anchor pre-applies the semi-join condition", async () => {
+    // A stub native surface: records what adapter.query receives. The real
+    // SQL round trip lives in the integration suite; this pins the IR.
+    const calls: [string, unknown][] = [];
+    const anchored = Object.assign(Object.create(adapter), {
+      capabilities: { subqueryConditions: true },
+      query: (table: string, conditions?: unknown) => {
+        calls.push([table, conditions]);
+        return { anchoredAt: table };
+      },
+    });
+    const user = (await User.on(anchored).find(1))!;
+    const routing = {
+      column: "id",
+      op: "in",
+      subquery: {
+        model: "Membership",
+        table: "memberships",
+        select: "organization_id",
+        conditions: [{ column: "user_id", op: "eq", value: 1 }],
+      },
+    };
+    expect((user.organizations as any).query).toEqual({
+      anchoredAt: "organizations",
+    });
+    expect(calls[0]).toEqual(["organizations", [routing]]);
+    // chained scopes ride after the routing, like every other anchor
+    void (user.organizations as any).pro().query;
+    expect(calls[1]).toEqual([
+      "organizations",
+      [routing, { column: "plan", op: "eq", value: "pro" }],
+    ]);
+    // the singular form anchors identically (an anchor is a row filter)
+    void (user.primaryOrganization as any).query;
+    expect(calls[2]).toEqual(["organizations", [routing]]);
+    // ...and a loaded handle's anchor is still the DATABASE, never the store
+    const loaded = (await User.on(anchored)
       .includes({ organizations: {} })
       .find(1))!;
-    expect(() => (loaded.organizations as any).query).toThrow(
-      /no native anchor/,
+    void (loaded.organizations as any).query;
+    expect(calls[3]).toEqual(["organizations", [routing]]);
+  });
+
+  test("a through anchor demands the subqueryConditions capability", async () => {
+    // FakeAdapter has no native surface at all — the plain-handle error
+    const user = (await User.on(adapter).find(1))!;
+    expect(() => (user.organizations as any).query).toThrow(
+      /no native query surface/
+    );
+    // a native surface WITHOUT inline subqueries cannot serve a through
+    // anchor: the builder runs later, outside Lower's plan selection
+    const incapable = new FakeAdapter(seed(), {
+      capabilities: { subqueryConditions: false },
+    });
+    const nativeOnly = Object.assign(Object.create(incapable), {
+      query: () => ({}),
+    });
+    const viaNative = (await User.on(nativeOnly).find(1))!;
+    expect(() => (viaNative.paymentMethods as any).query).not.toThrow();
+    expect(() => (viaNative.organizations as any).query).toThrow(
+      /subqueryConditions.*join model/s
     );
   });
 
-  it("an ambiguous hop (self-referential join table) demands explicit options", async () => {
+  test("a self-referential join table routes by the declared doors", async () => {
+    // Both doors target Person — only the walking order says which column
+    // is which; nothing is inferred from the join model's shape.
     class Person extends Model.define("Person", "people", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      friends = Model.hasMany(Person, {
-        through: Friendship,
-        source: (f) => f.friend,
-        foreignKey: "person_id",
+      friends = Association.hasMany(Person, {
+        through: Association.via(Friendship, (f) => [f.person, f.friend]),
       });
-      // no options: both hops are ambiguous on Friendship
-      broken = Model.hasMany(Person, { through: Friendship });
+      // the same table walked in the other direction
+      friendedBy = Association.hasMany(Person, {
+        through: Association.via(Friendship, (f) => [f.friend, f.person]),
+      });
     }
     class Friendship extends Model.define("Friendship", "friendships", {
-      id: Model.Number,
-      personId: Model.Number,
-      friendId: Model.Number,
+      id: Column.Number,
+      personId: Column.Number,
+      friendId: Column.Number,
     }).base() {
-      person = Model.belongsTo(Person);
-      friend = Model.belongsTo(Person);
+      person = Association.belongsTo(Person);
+      friend = Association.belongsTo(Person);
     }
     const fake = new FakeAdapter({
       people: [{ id: 1 }, { id: 2 }, { id: 3 }],
       friendships: [
         { id: 1, person_id: 1, friend_id: 2 },
         { id: 2, person_id: 1, friend_id: 3 },
+        { id: 3, person_id: 2, friend_id: 1 },
       ],
     });
     const person = (await Person.on(fake).find(1))!;
     expect((await person.friends).map((p) => p.id).sort()).toEqual([2, 3]);
-    await expect(person.broken).rejects.toThrow(
-      /"person" and "friend" both pointing at Person.*(source|foreignKey)/s,
-    );
+    expect((await person.friendedBy).map((p) => p.id)).toEqual([2]);
   });
 
-  it("code-split join models and targets resolve through the emitted thunks", async () => {
+  test("code-split hop models and targets resolve through the emitted thunks", async () => {
     class Guild extends Model.define("Guild", "guilds", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      heroes = Model.hasMany(codeSplit(Hero), { through: codeSplit(GuildHero) });
+      heroes = Association.hasMany(codeSplit(Hero), {
+        through: Association.via(codeSplit(GuildHero), (gh) => [gh.guild, gh.hero]),
+      });
     }
     class Hero extends Model.define("Hero", "heroes", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {}
     class GuildHero extends Model.define("GuildHero", "guild_heroes", {
-      id: Model.Number,
-      guildId: Model.Number,
-      heroId: Model.Number,
+      id: Column.Number,
+      guildId: Column.Number,
+      heroId: Column.Number,
     }).base() {
-      guild = Model.belongsTo(Guild);
-      // the source hop resolves via the sole not-yet-settled candidate
-      hero = Model.belongsTo(codeSplit(Hero));
+      guild = Association.belongsTo(Guild);
+      // this door's own target is code-split too: fks derive from the
+      // member, so an unsettled class delays validation, never routing
+      hero = Association.belongsTo(codeSplit(Hero));
     }
     const fake = new FakeAdapter({
       guilds: [{ id: 1 }],
@@ -282,26 +343,36 @@ describe("through associations", () => {
     expect(preloaded.heroes.map((h) => h.id).sort()).toEqual([1, 2]);
   });
 
-  it("a source selector naming the wrong member errors descriptively", async () => {
+  test("mis-declared doors error descriptively", async () => {
     class Team extends Model.define("Team", "teams", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      rosters = Model.hasMany(Roster);
-      players = Model.hasMany(Player, {
-        through: Roster,
-        source: ((r: any) => r.team) as any, // wrong: targets Team, not Player
+      rosters = Association.hasMany(Roster);
+      players = Association.hasMany(Player, {
+        // wrong: the exit door targets Team, not Player
+        through: Association.via(Roster, ((r: any) => [
+          r.team,
+          r.team,
+        ]) as any) as any,
+      });
+      captains = Association.hasMany(Player, {
+        // wrong: a column is not a door
+        through: Association.via(Roster, ((r: any) => [
+          r.team,
+          r.playerId,
+        ]) as any) as any,
       });
     }
     class Player extends Model.define("Player", "players", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {}
     class Roster extends Model.define("Roster", "rosters", {
-      id: Model.Number,
-      teamId: Model.Number,
-      playerId: Model.Number,
+      id: Column.Number,
+      teamId: Column.Number,
+      playerId: Column.Number,
     }).base() {
-      team = Model.belongsTo(Team, { inverse: (t) => t.rosters });
-      player = Model.belongsTo(Player);
+      team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
+      player = Association.belongsTo(Player);
     }
     void Roster;
     const fake = new FakeAdapter({
@@ -311,7 +382,142 @@ describe("through associations", () => {
     });
     const team = (await Team.on(fake).find(1))!;
     await expect(team.players).rejects.toThrow(
-      /source "team" targets Team, not Player/,
+      /exit door "team" on Roster targets Team, not Player/
     );
+    await expect(team.captains).rejects.toThrow(
+      /exit door "playerId" is not a plain belongsTo on Roster/
+    );
+    // ...and the retired forms name the current one
+    expect(() => Association.hasMany(Player, { through: Roster as any })).toThrow(
+      /Association\.via/
+    );
+    expect(() => Association.hasMany(Player, { through: [] as any })).toThrow(
+      /at least one/
+    );
+  });
+
+  test("multi-hop: one statement, one nested subquery per hop", async () => {
+    const user = (await User.on(adapter).find(1))!;
+    adapter.calls = [];
+    const features = await user.features;
+    // org 1 has sso+audit, org 2 has sso — distinct across the shared class
+    expect(features.map((f) => f.name).sort()).toEqual(["audit", "sso"]);
+    expect(adapter.selects().map((q) => q.table)).toEqual(["features"]);
+    expect(adapter.lastSelect().conditions).toEqual([
+      {
+        column: "id",
+        op: "in",
+        subquery: {
+          model: "OrganizationFeature",
+          table: "organization_features",
+          select: "feature_id",
+          conditions: [
+            {
+              column: "organization_id",
+              op: "in",
+              subquery: {
+                model: "Membership",
+                table: "memberships",
+                select: "organization_id",
+                conditions: [{ column: "user_id", op: "eq", value: 1 }],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    // chained scopes still ride the target
+    expect((await user.features.stable()).map((f) => f.name)).toEqual(["sso"]);
+  });
+
+  test("multi-hop lowers innermost-first on incapable adapters", async () => {
+    const lowered = new FakeAdapter(seed(), {
+      capabilities: { subqueryConditions: false },
+    });
+    const user = (await User.on(lowered).find(1))!;
+    lowered.calls = [];
+    const features = await user.features;
+    expect(features.map((f) => f.id).sort()).toEqual([1, 2]);
+    expect(lowered.selects().map((q) => q.table)).toEqual([
+      "memberships",
+      "organization_features",
+      "features",
+    ]);
+    expect(lowered.lastSelect().conditions).toEqual([
+      { column: "id", op: "in", value: [1, 2] },
+    ]);
+  });
+
+  test("multi-hop preloads nest one node pair per hop and extract distinct targets", async () => {
+    const user = (await User.on(adapter).includes({ features: {} }).find(1))!;
+    // hop 1: memberships entered by user_id
+    const node = adapter.lastSelect().includes[0]!;
+    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect([node.key, node.table, node.foreignKey]).toEqual([
+      "features",
+      "memberships",
+      "user_id",
+    ]);
+    // shared class: organization rows, carrying hop 2's join rows
+    const shared = node.children[0]!;
+    if (shared.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect([shared.key, shared.kind, shared.table, shared.foreignKey]).toEqual([
+      "organization",
+      "belongsTo",
+      "organizations",
+      "organization_id",
+    ]);
+    const hop2 = shared.children[0]!;
+    if (hop2.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect([hop2.key, hop2.kind, hop2.foreignKey]).toEqual([
+      "organization_features",
+      "hasMany",
+      "organization_id",
+    ]);
+    const target = hop2.children[0]!;
+    if (target.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    expect([target.key, target.kind, target.table, target.foreignKey]).toEqual([
+      "feature",
+      "belongsTo",
+      "features",
+      "feature_id",
+    ]);
+
+    adapter.calls = [];
+    expect(user.features.map((f) => f.name).sort()).toEqual(["audit", "sso"]);
+    expect(user.features.stable().map((f) => f.name)).toEqual(["sso"]);
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  test("scoped multi-hop includes filter on the target node and serve subsets", async () => {
+    const user = (await User.on(adapter)
+      .includes({ features: Feature.scopes.stable })
+      .find(1))!;
+    adapter.calls = [];
+    expect(user.features.stable().map((f) => f.id)).toEqual([1]);
+    expect(adapter.calls).toHaveLength(0);
+    // the bare set is larger than what was loaded — lazy re-query
+    expect((await user.features).map((f) => f.id).sort()).toEqual([1, 2]);
+    expect(adapter.calls.length).toBeGreaterThan(0);
+  });
+
+  test("multi-hop .some nests one subquery per hop", async () => {
+    // both users reach org 1's beta "audit" feature...
+    const withBeta = await User.on(adapter)
+      .where((u) => u.features.some((f) => f.beta.eq(true)))
+      .all();
+    expect(withBeta.map((u) => u.id)).toEqual([1, 2]);
+    // ...and nobody reaches org 3's "api"
+    const withApi = await User.on(adapter)
+      .where((u) => u.features.some((f) => f.name.eq("api")))
+      .all();
+    expect(withApi).toEqual([]);
+    const conditions = adapter.lastSelect().conditions[0]!;
+    // owner side outermost, target level innermost
+    expect(JSON.stringify(conditions)).toContain('"table":"memberships"');
+    expect(JSON.stringify(conditions)).toContain(
+      '"table":"organization_features"'
+    );
+    expect(JSON.stringify(conditions)).toContain('"table":"features"');
   });
 });

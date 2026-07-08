@@ -1,4 +1,5 @@
 import Model from "../Model.js";
+import Association from "../model/Association.js";
 import Bookable from "./Bookable.js";
 import CustomerProfile from "./CustomerProfile.js";
 
@@ -7,6 +8,6 @@ export default class Organization extends Model.define(
   "organizations",
   {}
 ).base() {
-  customerProfiles = Model.hasMany(CustomerProfile);
-  bookables = Model.hasMany(Bookable);
+  customerProfiles = Association.hasMany(CustomerProfile);
+  bookables = Association.hasMany(Bookable);
 }

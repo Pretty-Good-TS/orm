@@ -1,6 +1,8 @@
 # Gap analysis — what established ORMs have that we don't
 
-Date: 2026-07-05. Comparison set: **ActiveRecord** (the ergonomic north
+Date: 2026-07-05 (updated 2026-07-07: `through`/many-to-many associations
+and association existence filters shipped; their entries are removed, with
+residual sub-gaps noted in place). Comparison set: **ActiveRecord** (the ergonomic north
 star), **Prisma**, **Drizzle**, **TypeORM**, **Sequelize**, **MikroORM**,
 plus **Kysely** where query-builder features are the benchmark.
 
@@ -18,15 +20,14 @@ parity), and a fit rating:
 - **non-goal** — deliberately absent; the architecture covers the need a
   different way (see the last section).
 
-Summary of the big five, in the order they block real usage:
+Summary of the big four, in the order they block real usage:
 
 | # | Gap | Fit |
 |---|---|---|
 | 1 | Writes: create/save/update/destroy, dirty tracking | core |
-| 2 | Many-to-many & `through` associations | core |
-| 3 | Migrations / schema tooling | core (likely delegated) |
-| 4 | Query projection, aggregation, relation filters | core/natural |
-| 5 | Lifecycle hooks & validations | natural, needs a design stance |
+| 2 | Migrations / schema tooling | core (likely delegated) |
+| 3 | Query projection & aggregation | core/natural |
+| 4 | Lifecycle hooks & validations | natural, needs a design stance |
 
 ---
 
@@ -70,14 +71,13 @@ below is table stakes in all six comparison ORMs.
 
 ## 2. Association shapes
 
-- **Many-to-many** — no `has_and_belongs_to_many` / join-table story at
-  all, and no **`has_many :through`** (AR's more general form; Prisma
-  implicit/explicit m-n; Drizzle `relations` many-through; TypeORM
-  `@ManyToMany`). *Fit: core.* `through` composes well with the existing
-  machinery (an IncludeNode chain through the join model already batches;
-  the type-level handle is a plain `hasMany` to the far side), but preload
-  serving and FK resolution need a real design pass. `hasOne :through`
-  falls out of the same work.
+- ~~Many-to-many / `has_many :through`~~ — shipped 2026-07-06 as explicit
+  `Association.via` door paths (multi-hop, `hasOne` through included; HABTM
+  deliberately absent — join models are real classes). Residual: a final
+  **hasMany** link (AR's `has_many :bookings, through: :organizations`,
+  i.e. `through` referencing an own hasMany member) is composition
+  territory and unbuilt — the TS7022 probe for own-member references is
+  still open (see implementation-plan.md, "Through paths").
 - **Association options we lack**: `dependent:` (destroy/nullify/restrict
   — blocked on single-record writes), association-level default ordering
   (we deliberately exclude order from *preloads*, but AR also orders lazy
@@ -106,33 +106,60 @@ key declarations on the model definition.
 is someone else's job" extends naturally to "schema is someone else's job":
 pair with Drizzle Kit or raw kysely migrations, and optionally generate
 `Model.define` column blocks from an introspected schema. What can't be
-delegated: the model definition currently has nowhere to *declare*
-DB-level facts (indexes, uniqueness, defaults, FK constraints), so any
-generator has nothing to consume. Deciding whether column schemas grow
-that metadata (effect Schema annotations would fit) is the design
-decision here.
+delegated: the model definition needs somewhere to *declare* DB-level facts
+so a generator has something to consume. *Update 2026-07-07: that design
+decision is made and partially built — column metadata rides effect Schema
+annotations via pipe-able `Column` combinators (`primaryKey`, `generated`,
+`defaultTo`, `dbType`), introspectable through `Model.columns(cls)`. Still
+missing for a generator: table-level declarations (indexes, uniqueness, FK
+constraints, composite keys) and the generator itself.*
 
 ## 4. Query capabilities
 
 Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 
-- **Filtering by associations** — AR `joins(:x).where(x: {...})` /
-  `where.missing`, Prisma relation filters (`some`/`every`/`none`),
-  MikroORM nested where. We can preload and filter *in memory*, but cannot
-  express "users WHERE EXISTS a payment method with status ok" in the IR.
-  *Fit: natural and high-value — an `exists`-subquery Condition kind
-  referencing an association keeps the IR JSON and the matcher can
-  evaluate it against loaded rows; scopes on the target model could be
-  reused as the inner filter (`u.paymentMethods.some(PaymentMethod.scopes.ok)`).*
+- **Filtering by associations** — the core shipped 2026-07-06: `some`/
+  `none` on belongsTo (NULL fk counts as none), hasMany/hasOne (incl.
+  `as` on multi-column layouts), and through paths incl. multi-hop; the
+  inner filter is a target scope or a nested builder, nesting to any
+  depth; uncorrelated filters lower client-side on incapable adapters.
+  Still missing or refused:
+  - Prisma's **`every`** (all associated rows match) and aggregate
+    relation filters (count comparisons) — unbuilt. *Update 2026-07-07:
+    designed — [joins.md](joins.md) (`every` as sugar over shipped IR;
+    aggregate filters via association scalars).*
+  - **Polymorphic members** — multi-target belongsTo is refused
+    (existence filters need a single target), and associations riding a
+    single-column polymorphic layout are refused (ref values are
+    computed — no semi-join over a raw column).
+  - **Correlation limits** — outer references reach exactly one level;
+    same-builder column-vs-column comparisons have no IR form; and
+    self-referential correlation (the outer table reappearing anywhere
+    in the subquery chain, or adjacent hops binding one table) is
+    refused toward the native anchor, because the IR carries no aliases.
+  - The **hydrate-and-filter compat layer** for adapters without
+    `correlatedSubqueries` is deliberately unbuilt
+    (see correlated-subqueries.md).
 - **Projection** — `select`/`pluck`/`distinct`/`ids`. Adapters always
   `SELECT *`; there is no way to fetch two columns or a distinct set.
   *Fit: natural (IR field + typed pick), with one wrinkle: partially
   selected records must be typed as partial or be a different value shape
   (AR's half-loaded records are a known footgun; Prisma's `select` narrows
-  the return type — ours should too).*
+  the return type — ours should too).* *Update 2026-07-08: designed —
+  [projection.md](projection.md) (records are all-or-nothing: `select`
+  leaves the record world for plain typed rows, `annotate` keeps records
+  and adds computed scalars, `distinct` exists only in the projected
+  world, and per-entry codecs own the aggregate decode).*
 - **Aggregation** — only `count()`. No `sum`/`avg`/`min`/`max`, no
   `groupBy`/`having` (AR `group`+`calculate`, Prisma `aggregate`/
-  `groupBy`). *Fit: natural IR extension.*
+  `groupBy`). *Fit: natural IR extension.* *Update 2026-07-08: sketched
+  in [aggregation.md](aggregation.md) at all three grains —
+  whole-relation verbs (a zero-key grouping), per-record aggregates as
+  projected association scalars, and single-model grouping — `groupBy`
+  alone returns buckets of records (a client-side reshape, zero IR);
+  `.aggregate` collapses to typed group rows (a new statement kind whose
+  results are deliberately not records); all ride the
+  [projection design](projection.md).*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
   *Fit: natural (keyset pagination over `id`).*
@@ -154,9 +181,17 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   [native-escape-hatch.md](native-escape-hatch.md) (named custom kinds,
   raw SQL fragments, forwarded native predicates, and the opacity
   semantics that keep both invariants restatable).*
+  *Update 2026-07-07: forwarded native predicates are BUILT
+  (`Model.native` — see that doc's "What was built"); raw SQL rides the
+  adapter's surface through them (the kysely adapter passes its `sql` tag
+  into the callback) rather than existing as a core IR kind, and named
+  custom kinds remain the designed graduation path.*
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
   paginator gems. Composes from `where`+`order`+`limit` today, by hand.
-- **Ordering by association columns**, `NULLS FIRST/LAST`.
+- **Ordering by association columns** — *designed 2026-07-07:
+  [joins.md](joins.md) (per-row association scalars in `OrderEntry`;
+  singular paths expose columns, plural paths aggregates only)* — and
+  `NULLS FIRST/LAST`, which stays its own small `OrderEntry` flag.
 - **Composite / custom primary keys** — `id` is hardcoded in `find`,
   include batching, lazy loads, and `record.include`. String ids work;
   renamed or composite PKs do not. AR/Prisma/TypeORM all support at least
@@ -191,13 +226,16 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   `toJSON` that walks loaded associations only — never lazy ones — would
   compose beautifully with the loadedness types.)
 - **Enum helpers** — AR `enum` generates predicates (`user.admin?`),
-  bang-setters, and scopes per value. We have `Model.Literal` columns and
+  bang-setters, and scopes per value. We have `Column.Literal` columns and
   criteria narrowing, but no generated helpers.
 - **JSON/serialized column helpers** — no `Model.Json` column type (users
   can pass any effect Schema, but nothing documented); AR `store`,
   Prisma `Json`, Drizzle `jsonb` are first-class.
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
-  gems). Blocked on default-scope semantics; plugin territory.
+  gems). Blocked on default-scope semantics; plugin territory. *Update
+  2026-07-06: the plugin mechanism itself is designed —
+  [concerns.md](concerns.md) (requirement-checked columns, scopes,
+  members) — but not implemented.*
 - **`readonly` records / freezing**, **`dup`/`clone`** semantics.
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
@@ -230,8 +268,8 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   `relation.subscribe(cb)` / `watch`). The IR-as-data design was chosen
   partly for this (ElectricSQL/PGlite); it is designed-for but unbuilt.
 - **HTTP adapter** — same status: the whole IR is JSON specifically so a
-  frontend can POST it, and no such adapter exists yet. (Row 10 of the
-  README status table.)
+  frontend can POST it, and no such adapter exists yet. (The "HTTP / live
+  / wrapper adapters" row of the README status table.)
 
 ## 8. Tooling & ecosystem
 
@@ -269,11 +307,10 @@ they don't get "fixed":
 
 1. **Writes** (§1: Insert IR → create → dirty save/update/destroy →
    timestamps → upsert) — unblocks real applications and most of §5/§6.
-2. **`has_many :through` + many-to-many** (§2) — the largest read-side
-   modeling hole.
-3. **Association `exists` filters + projection + aggregation** (§4) — the
-   three query features users will hit first; all natural IR extensions.
-4. **Instrumentation seam + error taxonomy** (§7) — cheap, and
+2. **Projection + aggregation** (§4) — the query features users will hit
+   first; natural IR extensions. (`through` associations and association
+   `exists` filters, formerly here, shipped 2026-07-06.)
+3. **Instrumentation seam + error taxonomy** (§7) — cheap, and
    prerequisites for several §1 conveniences.
-5. **Schema story decision** (§3) — decide delegate-vs-own before the
+4. **Schema story decision** (§3) — decide delegate-vs-own before the
    column metadata question (indexes/defaults) accretes ad hoc.

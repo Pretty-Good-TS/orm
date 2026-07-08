@@ -1,9 +1,11 @@
-import { Kysely, sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { Kysely, sql, type SqlBool } from "kysely";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
 import {
   Charge,
@@ -25,6 +27,8 @@ const resetTables = async () => {
   await db.deleteFrom("charges").execute();
   await db.deleteFrom("payment_methods").execute();
   await db.deleteFrom("profiles").execute();
+  await db.deleteFrom("organization_features").execute();
+  await db.deleteFrom("features").execute();
   await db.deleteFrom("memberships").execute();
   await db.deleteFrom("organizations").execute();
   await db.deleteFrom("users").execute();
@@ -73,6 +77,16 @@ beforeAll(async () => {
     organization_id integer not null references organizations(id),
     role text not null
   )`.execute(db);
+  await sql`create table features (
+    id integer primary key,
+    name text not null,
+    beta boolean not null
+  )`.execute(db);
+  await sql`create table organization_features (
+    id integer primary key,
+    organization_id integer not null references organizations(id),
+    feature_id integer not null references features(id)
+  )`.execute(db);
   adapter = new KyselyAdapter(db);
   await resetTables();
 }, 60000);
@@ -86,7 +100,7 @@ afterEach(() => {
 });
 
 describe("kysely + PGlite integration", () => {
-  it("round-trips: raw inserts, ORM queries, decoded records", async () => {
+  test("round-trips: raw inserts, ORM queries, decoded records", async () => {
     const user = await User.on(adapter).findBy({ email: "a@x.com" });
     expect(user).toBeDefined();
     expect(user!.id).toBe(1);
@@ -94,7 +108,7 @@ describe("kysely + PGlite integration", () => {
     expect(typeof user!.id).toBe("number");
   });
 
-  it("where, expression builder, order, limit against real SQL", async () => {
+  test("where, expression builder, order, limit against real SQL", async () => {
     const busyCards = await PaymentMethod.on(adapter)
       .where({ kind: "card" })
       .where((pm) => pm.chargesCount.gt(5))
@@ -113,14 +127,12 @@ describe("kysely + PGlite integration", () => {
     expect(like.map((u) => u.email)).toEqual(["a@x.com"]);
 
     const grouped = await PaymentMethod.on(adapter)
-      .where((pm) =>
-        Model.or(pm.status.eq("expired"), pm.chargesCount.gte(10)),
-      )
+      .where((pm) => Model.or(pm.status.eq("expired"), pm.chargesCount.gte(10)))
       .all();
     expect(grouped.map((m) => m.id).sort()).toEqual([1, 2, 4]);
   });
 
-  it("batched includes: nested tree in level-batched queries", async () => {
+  test("batched includes: nested tree in level-batched queries", async () => {
     const users = await User.on(adapter)
       .includes({ paymentMethods: { charges: {} }, profile: {} })
       .order((u) => u.id)
@@ -129,29 +141,40 @@ describe("kysely + PGlite integration", () => {
     const [a, b] = users;
     expect(a!.paymentMethods.map((m) => m.id).sort()).toEqual([1, 2, 3]);
     expect(
-      a!.paymentMethods.find((m) => m.id === 1)!.charges.map((c) => c.amount).sort((x, y) => x - y),
+      a!.paymentMethods
+        .find((m) => m.id === 1)!
+        .charges.map((c) => c.amount)
+        .sort((x, y) => x - y)
     ).toEqual([50, 100]);
     expect(a!.profile?.bio).toBe("hi");
     expect(b!.paymentMethods.map((m) => m.id)).toEqual([4]);
     expect(b!.profile).toBeUndefined();
   });
 
-  it("scoped includes fetch the union in SQL and serve subsets", async () => {
+  test("scoped includes fetch the union in SQL and serve subsets", async () => {
     const user = await User.on(adapter)
       .includes({
         paymentMethods: Model.scoped(
-          Model.or(PaymentMethod.scopes.cards, PaymentMethod.scopes.byKind("bank")),
-          { charges: {} },
+          Model.or(
+            PaymentMethod.scopes.cards,
+            PaymentMethod.scopes.byKind("bank")
+          ),
+          { charges: {} }
         ),
       })
       .find(1);
-    expect(user!.paymentMethods.cards().map((m) => m.id).sort()).toEqual([1, 2]);
+    expect(
+      user!.paymentMethods
+        .cards()
+        .map((m) => m.id)
+        .sort()
+    ).toEqual([1, 2]);
     expect(user!.paymentMethods.byKind("bank").map((m) => m.id)).toEqual([3]);
     const full = await user!.paymentMethods;
     expect(full).toHaveLength(3);
   });
 
-  it("lazy loads route through the record's adapter", async () => {
+  test("lazy loads route through the record's adapter", async () => {
     const charge = await Charge.on(adapter).find(1);
     const method = await charge!.paymentMethod;
     expect(method.kind).toBe("card");
@@ -159,7 +182,7 @@ describe("kysely + PGlite integration", () => {
     expect(owner.email).toBe("a@x.com");
   });
 
-  it("through associations round-trip lazily and preloaded on real SQL", async () => {
+  test("through associations round-trip lazily and preloaded on real SQL", async () => {
     // lazy: join rows, then `id IN (source fks)` — distinct despite the
     // duplicate membership (user 1 → organization 1 twice in seed)
     const user = await User.on(adapter).find(1);
@@ -186,7 +209,7 @@ describe("kysely + PGlite integration", () => {
       .find(1);
     expect(scoped!.organizations.pro().map((o) => o.id)).toEqual([1]);
 
-    // the reverse direction, explicit source selector
+    // the reverse direction: the same hop, doors in the other walking order
     const acmeMembers = await Organization.on(adapter)
       .includes({ members: {} })
       .find(1);
@@ -196,7 +219,29 @@ describe("kysely + PGlite integration", () => {
     ]);
   });
 
-  it("existence filters compile to semi-join subqueries on real SQL", async () => {
+  test("multi-hop through paths run as one nested semi-join on real SQL", async () => {
+    // lazy: one statement, one nested subquery per hop, distinct targets
+    const user = await User.on(adapter).find(1);
+    const features = await user!.features;
+    expect(features.map((f) => f.name).sort()).toEqual(["audit", "sso"]);
+    // scope chains still ride the target
+    expect((await user!.features.stable()).map((f) => f.name)).toEqual(["sso"]);
+
+    // preloaded: the synthesized node chain batches through the shared class
+    const loaded = await User.on(adapter).includes({ features: {} }).find(1);
+    expect(loaded!.features.map((f) => f.name).sort()).toEqual([
+      "audit",
+      "sso",
+    ]);
+
+    // existence filter: nested subqueries compile inline
+    const withApi = await User.on(adapter)
+      .where((u) => u.features.some((f) => f.name.eq("api")))
+      .all();
+    expect(withApi).toEqual([]);
+  });
+
+  test("existence filters compile to semi-join subqueries on real SQL", async () => {
     // hasMany, with a builder filter
     const busyOwners = await User.on(adapter)
       .where((u) => u.paymentMethods.some((pm) => pm.chargesCount.gt(9)))
@@ -221,7 +266,7 @@ describe("kysely + PGlite integration", () => {
     expect(
       await User.on(adapter)
         .where((u) => u.organizations.some(Organization.scopes.pro))
-        .count(),
+        .count()
     ).toBe(2);
 
     // composes into hand-written queries: the subquery travels through
@@ -230,7 +275,7 @@ describe("kysely + PGlite integration", () => {
     // the typed assertions)
     Orm.configure({ adapter });
     const filtered = User.where((u) =>
-      u.paymentMethods.some((pm) => pm.chargesCount.gt(9)),
+      u.paymentMethods.some((pm) => pm.chargesCount.gt(9))
     ) as any;
     const rows = await adapter.db
       .selectFrom("users")
@@ -240,27 +285,65 @@ describe("kysely + PGlite integration", () => {
     expect(rows.map((r: any) => r.id)).toEqual([1]);
   });
 
-  it("count / updateAll / deleteAll", async () => {
+  test("correlated existence filters run as SQL EXISTS", async () => {
+    // child column vs parent column: no uncorrelated rewrite exists
+    const methods = await PaymentMethod.on(adapter)
+      .where((pm) => pm.charges.some((c) => c.amount.gt(pm.chargesCount)))
+      .all();
+    expect(methods.map((m) => m.id)).toEqual([1, 3]);
+    // none(): NOT EXISTS, NULL-safe by construction
+    const rest = await PaymentMethod.on(adapter)
+      .where((pm) => pm.charges.none((c) => c.amount.gt(pm.chargesCount)))
+      .all();
+    expect(rest.map((m) => m.id)).toEqual([2, 4]);
+    // nested correlation to the middle scope inside a lowerable outer form
+    const users = await User.on(adapter)
+      .where((u) =>
+        u.paymentMethods.some((pm) =>
+          pm.charges.some((c) => c.amount.gt(pm.chargesCount))
+        )
+      )
+      .all();
+    expect(users.map((u) => u.id)).toEqual([1]);
+
+    // filterAs rewrites outer references to the alias the query binds
+    Orm.configure({ adapter });
+    const correlated = PaymentMethod.where((pm) =>
+      pm.charges.some((c) => c.amount.gt(pm.chargesCount))
+    ) as any;
+    const aliased = await adapter.db
+      .selectFrom("payment_methods as pm")
+      .selectAll()
+      .where(correlated.filterAs("pm"))
+      .execute();
+    expect(aliased.map((r: any) => r.id).sort()).toEqual([1, 3]);
+  });
+
+  test("count / updateAll / deleteAll", async () => {
     expect(await PaymentMethod.on(adapter).count()).toBe(4);
     expect(
       await PaymentMethod.on(adapter).where({ kind: "bank" }).updateAll({
         status: "ok",
-      }),
+      })
     ).toBe(2);
     expect(
-      await PaymentMethod.on(adapter).where({ status: "ok" }).count(),
+      await PaymentMethod.on(adapter).where({ status: "ok" }).count()
     ).toBe(3);
     expect(
-      await Charge.on(adapter).where((c) => c.amount.lt(60)).deleteAll(),
+      await Charge.on(adapter)
+        .where((c) => c.amount.lt(60))
+        .deleteAll()
     ).toBe(2);
     expect(await Charge.on(adapter).count()).toBe(1);
     await resetTables();
   });
 
-  it("transactions: commit persists, rollback reverts, routing works", async () => {
+  test("transactions: commit persists, rollback reverts, routing works", async () => {
     Orm.configure({ adapter });
     await Orm.transaction(async (tx) => {
-      await PaymentMethod.on(tx).where({ id: 1 }).updateAll({ status: "expired" });
+      await PaymentMethod.on(tx)
+        .where({ id: 1 })
+        .updateAll({ status: "expired" });
       // visible inside the tx
       const inside = await PaymentMethod.on(tx).find(1);
       expect(inside!.status).toBe("expired");
@@ -272,14 +355,14 @@ describe("kysely + PGlite integration", () => {
       Orm.transaction(async (tx) => {
         await PaymentMethod.on(tx).where({ id: 1 }).updateAll({ status: "ok" });
         throw new Error("boom");
-      }),
+      })
     ).rejects.toThrow("boom");
     const rolledBack = await PaymentMethod.on(adapter).find(1);
     expect(rolledBack!.status).toBe("expired");
     await resetTables();
   });
 
-  it("a tx-loaded record refuses lazy loads after completion", async () => {
+  test("a tx-loaded record refuses lazy loads after completion", async () => {
     Orm.configure({ adapter });
     const leaked = await Orm.transaction(async (tx) => User.on(tx).find(1));
     await expect(async () => {
@@ -287,13 +370,13 @@ describe("kysely + PGlite integration", () => {
     }).rejects.toThrow(/transaction has completed/);
   });
 
-  it("count honors limit/offset via a bounded subquery", async () => {
+  test("count honors limit/offset via a bounded subquery", async () => {
     expect(await PaymentMethod.on(adapter).limit(2).count()).toBe(2);
     expect(await PaymentMethod.on(adapter).offset(3).count()).toBe(1);
     expect(await PaymentMethod.on(adapter).count()).toBe(4);
   });
 
-  it("nested transactions join the current one instead of crashing", async () => {
+  test("nested transactions join the current one instead of crashing", async () => {
     Orm.configure({ adapter });
     await Orm.transaction(async (tx) => {
       await tx.transaction!(async (nested) => {
@@ -308,28 +391,30 @@ describe("kysely + PGlite integration", () => {
     // and directly on the adapter: a tx-scoped KyselyAdapter joins too
     await adapter.transaction(async (outer) => {
       await outer.transaction!(async (inner) => {
-        expect(await inner.count({
-          type: "select",
-          model: "User",
-          table: "users",
-          conditions: [],
-          order: [],
-          includes: [],
-        })).toBe(2);
+        expect(
+          await inner.count({
+            type: "select",
+            model: "User",
+            table: "users",
+            conditions: [],
+            order: [],
+            includes: [],
+          })
+        ).toBe(2);
       });
     });
   });
 
-  it("SQL and the in-memory matcher agree on NOT over NULL columns", async () => {
+  test("SQL and the in-memory matcher agree on NOT over NULL columns", async () => {
     class TagUser extends Model.define("TagUser", "tag_users", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      notes = Model.hasMany(TagNote, { foreignKey: "user_id" });
+      notes = Association.hasMany(TagNote, { foreignKey: "user_id" });
     }
     class TagNote extends Model.define("TagNote", "tag_notes", {
-      id: Model.Number,
-      userId: Model.Number,
-      tag: Model.Nullable(Model.String),
+      id: Column.Number,
+      userId: Column.Number,
+      tag: Column.Nullable(Column.String),
     })
       .scope({
         notX: (q) => q.where((n) => Model.not(n.tag.eq("x"))),
@@ -355,16 +440,21 @@ describe("kysely + PGlite integration", () => {
     const viaSql = await lazyUser!.notes.notX();
     expect(viaSql.map((n) => n.id)).toEqual([2]);
     // served path — evaluated by the matcher from the full preloaded set
-    const loadedUser = await TagUser.on(adapter).includes({ notes: {} }).find(1);
+    const loadedUser = await TagUser.on(adapter)
+      .includes({ notes: {} })
+      .find(1);
     const viaMatcher = loadedUser!.notes.notX();
     expect(viaMatcher.map((n) => n.id)).toEqual([2]);
-    // and the eq-null ≡ IS NULL definition agrees both ways too
+    // and `{ tag: null }` criteria (normalized to `isNull` at build time)
+    // agree both ways too
     expect((await lazyUser!.notes.untagged()).map((n) => n.id)).toEqual([3]);
     expect(loadedUser!.notes.untagged().map((n) => n.id)).toEqual([3]);
   });
 
-  it("polymorphic belongsTo round-trips lazily and preloaded", async () => {
-    const notes = await Note.on(adapter).includes({ subject: {} }).find(1, 2, 5);
+  test("polymorphic belongsTo round-trips lazily and preloaded", async () => {
+    const notes = await Note.on(adapter)
+      .includes({ subject: {} })
+      .find(1, 2, 5);
     const user = notes[0]!.subject;
     if (!Model.is(user, User)) throw new Error("expected a User");
     expect(user.email).toBe("a@x.com");
@@ -378,27 +468,29 @@ describe("kysely + PGlite integration", () => {
     expect(Model.is(await lazy.subject, PaymentMethod)).toBe(true);
   });
 
-  it("single-column polymorphic layouts round-trip on real SQL", async () => {
+  test("single-column polymorphic layouts round-trip on real SQL", async () => {
     class PolyOwner extends Model.define("PolyOwner", "poly_owners", {
-      id: Model.Number,
-      name: Model.String,
+      id: Column.Number,
+      name: Column.String,
     }).base() {
-      stickers = Model.hasMany(PolySticker, { as: (s) => s.subject });
-      badges = Model.hasMany(PolyBadge, { as: (b) => b.subject });
+      stickers = Association.hasMany(PolySticker, { as: (s) => s.subject });
+      badges = Association.hasMany(PolyBadge, { as: (b) => b.subject });
     }
     class PolySticker extends Model.define("PolySticker", "poly_stickers", {
-      id: Model.Number,
-      label: Model.String,
+      id: Column.Number,
+      label: Column.String,
     }).base() {
-      subject = Model.belongsTo([PolyOwner], { layout: "delimited" });
+      subject = Association.belongsTo([PolyOwner], { layout: "delimited" });
     }
     class PolyBadge extends Model.define("PolyBadge", "poly_badges", {
-      id: Model.Number,
-      label: Model.String,
+      id: Column.Number,
+      label: Column.String,
     }).base() {
-      subject = Model.belongsTo([PolyOwner], { layout: "json" });
+      subject = Association.belongsTo([PolyOwner], { layout: "json" });
     }
-    await sql`create table poly_owners (id integer primary key, name text not null)`.execute(db);
+    await sql`create table poly_owners (id integer primary key, name text not null)`.execute(
+      db
+    );
     await sql`create table poly_stickers (
       id integer primary key,
       subject_ref text,
@@ -419,8 +511,16 @@ describe("kysely + PGlite integration", () => {
       await db.insertInto("poly_stickers").values(row).execute();
     for (const row of [
       // authored with the "wrong" key order — jsonb equality is semantic
-      { id: 1, subject_ref: JSON.stringify({ id: 1, type: "PolyOwner" }), label: "gold" },
-      { id: 2, subject_ref: JSON.stringify({ type: "PolyOwner", id: 2 }), label: "silver" },
+      {
+        id: 1,
+        subject_ref: JSON.stringify({ id: 1, type: "PolyOwner" }),
+        label: "gold",
+      },
+      {
+        id: 2,
+        subject_ref: JSON.stringify({ type: "PolyOwner", id: 2 }),
+        label: "silver",
+      },
     ])
       await db.insertInto("poly_badges").values(row).execute();
 
@@ -448,12 +548,14 @@ describe("kysely + PGlite integration", () => {
       .includes({ badges: {} })
       .find(1))!;
     expect(withBadges.badges.map((b) => b.label)).toEqual(["gold"]);
-    const badge = (await PolyBadge.on(adapter).includes({ subject: {} }).find(2))!;
+    const badge = (await PolyBadge.on(adapter)
+      .includes({ subject: {} })
+      .find(2))!;
     expect(Model.is(badge.subject, PolyOwner)).toBe(true);
     expect(badge.subject.name).toBe("b");
   });
 
-  it("`as`-declared associations filter by the type column in SQL", async () => {
+  test("`as`-declared associations filter by the type column in SQL", async () => {
     // User 1 and PaymentMethod 1 share subject_id = 1 in notes.
     const user = (await User.on(adapter).includes({ notes: {} }).find(1))!;
     expect(user.notes.map((n) => n.id).sort()).toEqual([1, 3]);
@@ -466,7 +568,7 @@ describe("kysely + PGlite integration", () => {
     expect(scoped.notes.short().map((n) => n.id)).toEqual([2]);
   });
 
-  it("a relation composes into a hand-written kysely query", async () => {
+  test("a relation composes into a hand-written kysely query", async () => {
     const admins = await db
       .selectFrom("users")
       .where(adapter.filter(User.admins()))
@@ -482,7 +584,7 @@ describe("kysely + PGlite integration", () => {
     expect(rows.map((r: any) => r.id)).toEqual([1]);
   });
 
-  it("composed filters qualify columns, so joins stay unambiguous", async () => {
+  test("composed filters qualify columns, so joins stay unambiguous", async () => {
     // `id` exists on both joined tables — unqualified it would be ambiguous.
     const rows = await db
       .selectFrom("users")
@@ -495,7 +597,7 @@ describe("kysely + PGlite integration", () => {
     expect(rows.map((r: any) => r.pm_id)).toEqual([3, 4]);
   });
 
-  it("an unfiltered relation composes to TRUE", async () => {
+  test("an unfiltered relation composes to TRUE", async () => {
     const rows = await db
       .selectFrom("users")
       .where(adapter.filter(User.relation()))
@@ -504,30 +606,30 @@ describe("kysely + PGlite integration", () => {
     expect(rows).toHaveLength(2);
   });
 
-  it("relation.filter composes without naming the adapter", async () => {
+  test("relation.filter composes without naming the adapter", async () => {
     Orm.configure({ adapter });
     // Untyped in this program — the typed surface is asserted in
     // tests/registry/fixture.
     const admins = await db
       .selectFrom("users")
-      .where((User.admins() as any).filter)
+      .where(User.admins().filter)
       .selectAll()
       .execute();
     expect(admins.map((r: any) => r.email)).toEqual(["a@x.com"]);
     // an unfiltered relation still compiles to TRUE
     const everyone = await db
       .selectFrom("users")
-      .where((User.relation() as any).filter)
+      .where(User.relation().filter)
       .selectAll()
       .execute();
     expect(everyone).toHaveLength(2);
   });
 
-  it("filterAs qualifies by the alias: one predicate per occurrence", async () => {
+  test("filterAs qualifies by the alias: one predicate per occurrence", async () => {
     Orm.configure({ adapter });
     const rows = await db
       .selectFrom("users as u")
-      .where((User.admins() as any).filterAs("u"))
+      .where(User.admins().filterAs("u"))
       .selectAll()
       .execute();
     expect(rows.map((r: any) => r.email)).toEqual(["a@x.com"]);
@@ -535,8 +637,8 @@ describe("kysely + PGlite integration", () => {
     const combos = await db
       .selectFrom("payment_methods as card")
       .innerJoin("payment_methods as bank", "bank.user_id", "card.user_id")
-      .where((PaymentMethod.byKind("card") as any).filterAs("card"))
-      .where((PaymentMethod.byKind("bank") as any).filterAs("bank"))
+      .where(PaymentMethod.byKind("card").filterAs("card"))
+      .where(PaymentMethod.byKind("bank").filterAs("bank"))
       .select(["card.id as card_id", "bank.id as bank_id"])
       .orderBy("card_id")
       .execute();
@@ -546,10 +648,10 @@ describe("kysely + PGlite integration", () => {
     ]);
   });
 
-  it("Model.cols / Model.alias evaluate to qualified snake refs and run", async () => {
+  test("Model.cols / Model.alias evaluate to qualified snake refs and run", async () => {
     expect(User.cols.email).toBe("users.email");
     expect(PaymentMethod.cols.chargesCount).toBe(
-      "payment_methods.charges_count",
+      "payment_methods.charges_count"
     );
     const u = User.alias("u");
     expect(u.from).toBe("users as u");
@@ -561,14 +663,14 @@ describe("kysely + PGlite integration", () => {
     const rows = await db
       .selectFrom(User.table)
       .innerJoin(PaymentMethod.table, PaymentMethod.cols.userId, User.cols.id)
-      .where((User.admins() as any).filter)
+      .where(User.admins().filter)
       .orderBy(PaymentMethod.cols.chargesCount, "desc")
       .select(PaymentMethod.cols.id)
       .execute();
     expect(rows.map((r: any) => r.id)).toEqual([1, 3, 2]);
   });
 
-  it("the transaction guard passes the adapter's own surface through", async () => {
+  test("the transaction guard passes the adapter's own surface through", async () => {
     Orm.configure({ adapter });
     await Orm.transaction(async (tx) => {
       // No Registry augmentation in this program, so tx is typed as the plain
@@ -584,12 +686,12 @@ describe("kysely + PGlite integration", () => {
     });
   });
 
-  it("Model.query surfaces the adapter's native builders", async () => {
+  test("Model.query surfaces the adapter's native builders", async () => {
     Orm.configure({ adapter });
     try {
       // Untyped in this program — the Registry is augmented per-app; the
       // typed surface is asserted in tests/registry/fixture.
-      const q = (User as any).query;
+      const q = User.query;
       const admins = await q.select
         .selectAll()
         .where("users.role", "=", "admin")
@@ -597,7 +699,9 @@ describe("kysely + PGlite integration", () => {
       expect(admins.map((r: any) => r.email)).toEqual(["a@x.com"]);
       await q.update.set({ role: "admin" }).where("users.id", "=", 2).execute();
       expect((await User.on(adapter).find(2))!.role).toBe("admin");
-      await q.insert.values({ id: 3, email: "c@x.com", role: "member" }).execute();
+      await q.insert
+        .values({ id: 3, email: "c@x.com", role: "member" })
+        .execute();
       expect(await User.on(adapter).count()).toBe(3);
       await q.delete.where("users.id", "=", 3).execute();
       expect(await User.on(adapter).count()).toBe(2);
@@ -608,90 +712,94 @@ describe("kysely + PGlite integration", () => {
     }
   });
 
-  it("Model.query honors the per-model adapter override", async () => {
+  test("Model.query honors the per-model adapter override", async () => {
     User.adapter = adapter; // no global default configured
     try {
-      const rows = await (User as any).query.select.selectAll().execute();
+      const rows = await User.query.select.selectAll().execute();
       expect(rows).toHaveLength(2);
     } finally {
       User.adapter = undefined;
     }
   });
 
-  it("relation.query anchors the native builders with the WHERE pre-applied", async () => {
+  test("relation.query anchors the native builders with the WHERE pre-applied", async () => {
     Orm.configure({ adapter });
     try {
       // Untyped in this program — the typed surface is asserted in
       // tests/registry/fixture.
-      const admins = await (User.admins() as any).query.select
-        .selectAll()
-        .execute();
+      const admins = await User.admins().query.select.selectAll().execute();
       expect(admins.map((r: any) => r.email)).toEqual(["a@x.com"]);
       // chained wheres and scope args travel; further native chaining works
-      const rows = await (PaymentMethod.byKind("card").where({ status: "ok" }) as any).query.select
-        .select(["payment_methods.id"])
+      const rows = await PaymentMethod.byKind("card")
+        .where({ status: "ok" })
+        .query.select.select(["payment_methods.id"])
         .orderBy("payment_methods.id")
         .execute();
       expect(rows.map((r: any) => r.id)).toEqual([1]);
       // scoped update touches only the relation's rows
-      const updated = await (PaymentMethod.byKind("bank") as any).query.update
-        .set({ status: "expired" })
+      const updated = await PaymentMethod.byKind("bank")
+        .query.update.set({ status: "expired" })
         .executeTakeFirst();
       expect(Number(updated.numUpdatedRows)).toBe(2);
-      expect(await PaymentMethod.on(adapter).where({ status: "expired" }).count()).toBe(3);
+      expect(
+        await PaymentMethod.on(adapter).where({ status: "expired" }).count()
+      ).toBe(3);
       // scoped delete, and insert is absent from a scoped anchor
-      await (Charge.where({ id: [1, 2] }) as any).query.delete.execute();
+      await Charge.where({ id: [1, 2] }).query.delete.execute();
       expect(await Charge.on(adapter).count()).toBe(1);
-      expect("insert" in (User.admins() as any).query).toBe(false);
-      expect("insert" in (User as any).query).toBe(true);
+      expect("insert" in User.admins().query).toBe(false);
+      expect("insert" in User.query).toBe(true);
     } finally {
       await resetTables();
     }
   });
 
-  it("relation.query resolves the relation's own adapter (.on(tx) stays scoped)", async () => {
+  test("relation.query resolves the relation's own adapter (.on(tx) stays scoped)", async () => {
     Orm.configure({ adapter });
     await expect(
       Orm.transaction(async (tx) => {
-        await (User.on(tx).admins() as any).query.update
-          .set({ role: "member" })
+        await User.on(tx)
+          .admins()
+          .query.update.set({ role: "member" })
           .execute();
         throw new Error("boom");
-      }),
+      })
     ).rejects.toThrow("boom");
     // rolled back — the scoped statement ran on the tx connection
     expect((await User.on(adapter).find(1))!.role).toBe("admin");
   });
 
-  it("association handles anchor native builders scoped to the owner", async () => {
+  test("association handles anchor native builders scoped to the owner", async () => {
     Orm.configure({ adapter });
     try {
       const user = (await User.on(adapter).find(1))!;
       // hasMany: the foreign-key routing travels
-      const rows = await (user.paymentMethods as any).query.select
+      const rows = await user.paymentMethods.query.select
         .selectAll()
         .orderBy("payment_methods.id")
         .execute();
       expect(rows.map((r: any) => r.id)).toEqual([1, 2, 3]);
       // chained scope calls travel too
-      const cards = await (user.paymentMethods as any).cards().query.select
-        .selectAll()
+      const cards = await user.paymentMethods
+        .cards()
+        .query.select.selectAll()
         .orderBy("payment_methods.id")
         .execute();
       expect(cards.map((r: any) => r.id)).toEqual([1, 2]);
       // a native write scoped to the association + chain
-      await (user.paymentMethods as any).cards().query.update
-        .set({ status: "expired" })
+      await user.paymentMethods
+        .cards()
+        .query.update.set({ status: "expired" })
         .execute();
       expect(
-        await PaymentMethod.on(adapter).where({ status: "expired" }).count(),
+        await PaymentMethod.on(adapter).where({ status: "expired" }).count()
       ).toBe(3); // pm 4 was already expired; user 1's cards (1, 2) joined it
       // belongsTo anchors on the target's table
       const pm = (await PaymentMethod.on(adapter).find(4))!;
-      const owners = await (pm.user as any).query.select.selectAll().execute();
+      const owners = await pm.user.query.select.selectAll().execute();
       expect(owners.map((o: any) => o.id)).toEqual([2]);
       // `as`-routed association: the polymorphic type filter travels
-      const notes = await (user.notes as any).query.select
+      const notes = await user.notes.query.select
         .selectAll()
         .orderBy("notes.id")
         .execute();
@@ -700,7 +808,7 @@ describe("kysely + PGlite integration", () => {
       const loaded = (await User.on(adapter)
         .includes({ paymentMethods: {} })
         .find(1))!;
-      const again = await (loaded.paymentMethods as any).query.select
+      const again = await loaded.paymentMethods.query.select
         .selectAll()
         .execute();
       expect(again).toHaveLength(3);
@@ -709,41 +817,76 @@ describe("kysely + PGlite integration", () => {
     }
   });
 
-  it("handle .query rides the record's executor: tx-loaded records stay scoped", async () => {
+  test("through handles anchor with the semi-join pre-applied on real SQL", async () => {
+    Orm.configure({ adapter });
+    try {
+      const user = (await User.on(adapter).find(1))!;
+      // the anchor is on the TARGET table; the join hop rides as `id IN
+      // (SELECT organization_id FROM memberships WHERE user_id = 1)` —
+      // distinct despite user 1's duplicate membership to organization 1
+      const rows = await user.organizations.query.select
+        .selectAll()
+        .orderBy("organizations.id")
+        .execute();
+      expect(rows.map((r: any) => r.name)).toEqual(["Acme", "Globex"]);
+      // chained scopes travel after the routing
+      const pro = await user.organizations
+        .pro()
+        .query.select.select(["organizations.id"])
+        .execute();
+      expect(pro.map((r: any) => r.id)).toEqual([1]);
+      // a native write scoped through the join: only user 1's organizations
+      const updated = await user.organizations.query.update
+        .set({ plan: "pro" })
+        .executeTakeFirst();
+      expect(Number(updated.numUpdatedRows)).toBe(2);
+      expect(await Organization.on(adapter).pro().count()).toBe(3);
+      // the singular form anchors the same row filter
+      const viaOne = await user
+        .primaryOrganization!.query.select.selectAll()
+        .orderBy("organizations.id")
+        .execute();
+      expect(viaOne.map((r: any) => r.id)).toEqual([1, 2]);
+    } finally {
+      await resetTables();
+    }
+  });
+
+  test("handle .query rides the record's executor: tx-loaded records stay scoped", async () => {
     Orm.configure({ adapter });
     await expect(
       Orm.transaction(async (tx) => {
         const user = (await User.on(tx).find(1))!;
-        await (user.paymentMethods as any).query.update
+        await user.paymentMethods.query.update
           .set({ status: "expired" })
           .execute();
         throw new Error("boom");
-      }),
+      })
     ).rejects.toThrow("boom");
     // rolled back — the anchored statement ran on the tx connection
     expect(
-      await PaymentMethod.on(adapter).where({ status: "expired" }).count(),
+      await PaymentMethod.on(adapter).where({ status: "expired" }).count()
     ).toBe(2);
   });
 
-  it("handle .query on an unresolved code-split target explains itself", async () => {
+  test("handle .query on an unresolved code-split target explains itself", async () => {
     class SplitUser extends Model.define("SplitUser", "users", {
-      id: Model.Number,
-      email: Model.String,
-      role: Model.String,
+      id: Column.Number,
+      email: Column.String,
+      role: Column.String,
     }).base() {
-      methods = Model.hasMany(codeSplit(PaymentMethod), {
+      methods = Association.hasMany(codeSplit(PaymentMethod), {
         foreignKey: "user_id",
       });
     }
     const user = (await SplitUser.on(adapter).find(1))!;
-    expect(() => (user.methods as any).query).toThrow(/code-split target/);
+    expect(() => user.methods.query).toThrow(/code-split target/);
     await user.methods; // resolves the dynamic import
-    const rows = await (user.methods as any).query.select.selectAll().execute();
+    const rows = await user.methods.query.select.selectAll().execute();
     expect(rows).toHaveLength(3);
   });
 
-  it("tx.query(Model) stays inside the transaction", async () => {
+  test("tx.query(Model) stays inside the transaction", async () => {
     Orm.configure({ adapter });
     await expect(
       Orm.transaction(async (tx) => {
@@ -753,9 +896,127 @@ describe("kysely + PGlite integration", () => {
           .where("users.id", "=", 1)
           .execute();
         throw new Error("boom");
-      }),
+      })
     ).rejects.toThrow("boom");
     // rolled back — proof the native statement ran on the tx connection
     expect((await User.on(adapter).find(1))!.role).toBe("admin");
+  });
+});
+
+// A private model pair over the shared tables, so SCOPES can carry forwarded
+// native predicates without teaching the shared models (which the isolated
+// registry programs — no kysely registration — must keep typechecking) about
+// them. The predicates are typed against the REGISTERED reference adapter
+// (KyselyAdapter<TestDatabase>): eb is an expression builder over
+// payment_methods, and `sql` is the adapter's raw-SQL surface.
+class FtsPaymentMethod extends Model.define(
+  "FtsPaymentMethod",
+  "payment_methods",
+  {
+    id: Column.Number,
+    userId: Column.Number,
+    kind: Column.Literal("card", "bank"),
+    status: Column.Literal("ok", "expired"),
+    chargesCount: Column.Number,
+  }
+)
+  .scope({
+    heavy: (q) =>
+      q.where(
+        Model.native("payment_methods", (eb) => eb("charges_count", ">", 5))
+      ),
+    // raw SQL through the adapter's own tag; interpolations bind as params
+    atLeast: (q) => (floor: number) =>
+      q.where(
+        Model.native(
+          "payment_methods",
+          (_eb, sql) => sql<SqlBool>`charges_count >= ${floor}`
+        )
+      ),
+    cards: (q) => q.where({ kind: "card" }),
+  })
+  .base() {
+  user = Association.belongsTo(NativeOwner, { inverse: (u) => u.paymentMethods });
+}
+
+class NativeOwner extends Model.define("NativeOwner", "users", {
+  id: Column.Number,
+  email: Column.String,
+  role: Column.String,
+}).base() {
+  paymentMethods = Association.hasMany(FtsPaymentMethod);
+}
+
+describe("forwarded native predicates on real SQL", () => {
+  test("a native scope filters in the database, eb and sql-tag forms alike", async () => {
+    const heavy = await FtsPaymentMethod.on(adapter)
+      .heavy()
+      .order((pm) => pm.id)
+      .all();
+    expect(heavy.map((pm) => pm.id)).toEqual([1, 4]);
+    const atLeast = await FtsPaymentMethod.on(adapter)
+      .atLeast(7)
+      .order((pm) => pm.id)
+      .all();
+    expect(atLeast.map((pm) => pm.id)).toEqual([1, 4]);
+  });
+
+  test("composes with portable predicates through Model.or", async () => {
+    const rows = await FtsPaymentMethod.on(adapter)
+      .where((pm) =>
+        Model.or(
+          pm.kind.eq("bank"),
+          Model.native(
+            "payment_methods",
+            (_eb, sql) => sql<SqlBool>`charges_count >= ${10}`
+          )
+        )
+      )
+      .order((pm) => pm.id)
+      .all();
+    expect(rows.map((pm) => pm.id)).toEqual([1, 3, 4]);
+  });
+
+  test("rides relation.filter into a hand-written query, and the .query anchor", async () => {
+    const composed = await db
+      .selectFrom("payment_methods")
+      .where(adapter.filter(FtsPaymentMethod.heavy()))
+      .select("id")
+      .orderBy("id")
+      .execute();
+    expect(composed.map((r: any) => r.id)).toEqual([1, 4]);
+    const anchored = await FtsPaymentMethod.on(adapter)
+      .heavy()
+      .query.select.select("id")
+      .orderBy("id")
+      .execute();
+    expect(anchored.map((r) => r.id)).toEqual([1, 4]);
+  });
+
+  test("serves a native-scoped preload exactly, and degrades derived access to a lazy query", async () => {
+    const owner = (await NativeOwner.on(adapter)
+      .includes({ paymentMethods: FtsPaymentMethod.scopes.heavy })
+      .findBy({ id: 1 }))!;
+    // Exact-match access serves by scope IDENTITY — no matcher involved, so
+    // the in-memory-unevaluable native predicate costs nothing here.
+    const exact = owner.paymentMethods.heavy();
+    expect(Array.isArray(exact)).toBe(true);
+    expect(exact.map((pm) => pm.id)).toEqual([1]);
+    // A derived subset would need the matcher to filter the stored rows;
+    // the native condition is unsupported there, so the access DEGRADES to
+    // a lazy database query (never a crash, never an approximation).
+    const derived = owner.paymentMethods.heavy().cards();
+    expect(Array.isArray(derived)).toBe(false);
+    expect((await derived).map((pm) => pm.id)).toEqual([1]);
+  });
+
+  test("degrades native scope calls on a full-set preload the same way", async () => {
+    const owner = (await NativeOwner.on(adapter)
+      .includes({ paymentMethods: {} })
+      .findBy({ id: 1 }))!;
+    expect(Array.isArray(owner.paymentMethods)).toBe(true); // full set, bare
+    const derived = owner.paymentMethods.heavy();
+    expect(Array.isArray(derived)).toBe(false); // → lazy re-query
+    expect((await derived).map((pm) => pm.id)).toEqual([1]);
   });
 });

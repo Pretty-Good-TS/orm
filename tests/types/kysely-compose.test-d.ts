@@ -1,10 +1,17 @@
 import type { Kysely } from "kysely";
 import { describe, expectTypeOf, test } from "vitest";
-import { KyselyAdapter, type TableQuery } from "../../src/adapters/kysely.js";
+import {
+  KyselyAdapter,
+  type ScopedTableQuery,
+  type TableFilter,
+  type TableQuery,
+} from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import type { TableOf } from "../../src/model/Relation.js";
 import type Case from "../../src/utils/Case.mts";
 import { PaymentMethod, User } from "../helpers/models.js";
+import type { TestDatabase } from "../helpers/registry.js";
 
 // Composing ORM relations into hand-written kysely queries. The adapter's
 // `DB` schema types the produced filter against the relation's table, so a
@@ -118,16 +125,16 @@ describe("kysely composition types", () => {
   test("the model ↔ schema column seam is verified at the composition site", () => {
     // A model that drifted: extra column the DB table doesn't have.
     class Drifted extends Model.define("Drifted", "users", {
-      id: Model.Number,
-      nickName: Model.String, // no nick_name column in TestDB.users
+      id: Column.Number,
+      nickName: Column.String, // no nick_name column in TestDB.users
     }).base() {}
     // @ts-expect-error — nick_name is missing from the DB schema's table
     void adapter.filter(Drifted.relation());
 
     // A model whose column type disagrees with the schema's.
     class Mistyped extends Model.define("Mistyped", "users", {
-      id: Model.Number,
-      email: Model.Number, // TestDB.users.email is a string
+      id: Column.Number,
+      email: Column.Number, // TestDB.users.email is a string
     }).base() {}
     // @ts-expect-error — email: model number vs db string
     void adapter.filter(Mistyped.relation());
@@ -186,22 +193,26 @@ describe("kysely composition types", () => {
     void adapter.query("missing_table");
   });
 
-  test("Model.query without a Registry registration is the explanatory error type", () => {
-    // The full typed surface is asserted in tests/registry/fixture (this
-    // program deliberately registers nothing).
-    // @ts-expect-error — no native surface typed until the app registers one
-    void User.query.select;
-    // @ts-expect-error — relation.query is gated the same way
-    void User.admins().query.select;
-    // @ts-expect-error — relation.filter too: the error type is no predicate
-    void db.selectFrom("users").where(User.admins().filter);
-    // @ts-expect-error — ...and filterAs is not callable until registered
+  test("the Registry types the ambient surface suite-wide (reference adapter)", async () => {
+    // tests/helpers/registry.ts registers KyselyAdapter<TestDatabase> for
+    // the whole test program — the reference implementation. (What an app
+    // sees BEFORE registering is pinned in tests/registry/unregistered.)
+    expectTypeOf(User.query).toEqualTypeOf<TableQuery<TestDatabase, "users">>();
+    expectTypeOf(User.admins().query).toEqualTypeOf<
+      ScopedTableQuery<TestDatabase, "users">
+    >();
+    expectTypeOf(User.admins().filter).toEqualTypeOf<
+      TableFilter<TestDatabase, "users">
+    >();
     void User.admins().filterAs("u");
-  });
-
-  test("handle .query is gated by the registration too", async () => {
     const user = (await User.first())!;
-    // @ts-expect-error — no native surface typed until the app registers one
-    void user.paymentMethods.query.select;
+    expectTypeOf(user.paymentMethods.query).toEqualTypeOf<
+      ScopedTableQuery<TestDatabase, "payment_methods">
+    >();
+    // ...and the registered builders stay schema-checked
+    // @ts-expect-error — wrong table's column on the registered builder
+    void User.query.select.selectAll().where("payment_methods.kind", "=", "x");
+    // @ts-expect-error — a scoped anchor has no insert
+    void User.admins().query.insert;
   });
 });

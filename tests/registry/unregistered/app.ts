@@ -1,0 +1,43 @@
+import type { Kysely } from "kysely";
+import type Adapter from "../../../src/query/Adapter.js";
+import { Model, Orm } from "../../../src/index.js";
+import { User } from "../../helpers/models.js";
+
+// What an app sees BEFORE registering an adapter type: every Registry-driven
+// surface is the explanatory error type — present (so hovers explain
+// themselves) but unusable, never `any`. This program deliberately contains
+// no augmentation; the registered surface is asserted in ../fixture and,
+// suite-wide against the reference kysely adapter, in tests/types.
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B
+  ? 1
+  : 2
+  ? true
+  : false;
+type Expect<T extends true> = T;
+
+// Without a registration, the default adapter type falls back to the plain
+// Adapter interface — untyped but honest.
+type _default = Expect<Equal<ReturnType<typeof Orm.adapter>, Adapter>>;
+
+declare const db: Kysely<{ users: { id: number; email: string; role: string } }>;
+
+// @ts-expect-error — no native surface typed until the app registers one
+void User.query.select;
+// @ts-expect-error — relation.query is gated the same way
+void User.admins().query.select;
+// @ts-expect-error — relation.filter too: the error type is no predicate
+void db.selectFrom("users").where(User.admins().filter);
+// @ts-expect-error — ...and filterAs is not callable until registered
+void User.admins().filterAs("u");
+// @ts-expect-error — Model.native's predicate parameter is typed by the registration too
+void Model.native("users", (eb) => eb("id", ">", 1));
+
+async function handles() {
+  const user = (await User.find(1))!;
+  // @ts-expect-error — handle anchors are gated by the registration too
+  void user.paymentMethods.query.select;
+  // @ts-expect-error — through handles included: same surface, same gate
+  void user.organizations.query.select;
+}
+void handles;

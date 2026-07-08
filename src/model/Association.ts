@@ -53,18 +53,92 @@ namespace Association {
       : { notAPolymorphicBelongsTo: P };
   };
 
-  // Selector projection picking the SOURCE member on a through association's
-  // join model — the belongsTo that reaches the declared target. Same
-  // bind-time key resolution as InverseNames; the selector lands on a
-  // belongsTo member (whose own type resolves in one hop), so resolution
-  // terminates without re-entering an in-flight inference. Kind AND target
-  // are both checked: on a join model with several belongsTo members, picking
-  // one that points elsewhere errors right at the definition.
-  export type SourceNames<J, T extends Class> = {
-    [P in keyof J]: J[P] extends { kind: "belongsTo"; target: () => T }
-      ? InverseTag<P>
-      : { invalidSource: P; expectedBelongsToTargeting: T };
+  // A "door" of a through hop: a plain belongsTo member on the hop's model,
+  // tagged with the class it targets so the path checker can verify the
+  // chain. Selector projection with the same bind-time key resolution as
+  // InverseNames; each picked member is a belongsTo (whose own type resolves
+  // in one hop), so resolution terminates without re-entering an in-flight
+  // inference.
+  declare const doorTarget: unique symbol;
+  export type Door<C extends Class> = { readonly [doorTarget]: C };
+  export type DoorNames<J> = {
+    [P in keyof J]: J[P] extends {
+      kind: "belongsTo";
+      target: () => infer C extends Class;
+    }
+      ? Door<C>
+      : { invalidDoor: P; expectedPlainBelongsTo: true };
   };
+
+  /**
+   * One hop of a through path — `Association.via(Membership, (m) => [m.user,
+   * m.organization])`: the hop's model (a real model class over the join
+   * table) and its two doors, IN WALKING ORDER — first the belongsTo facing
+   * the previous node (the owner, for the first hop), then the belongsTo
+   * facing the next node (the target, for the last hop). Foreign keys derive
+   * from the picked members (their own `foreignKey` overrides apply), so the
+   * declaration holds no raw column strings and every token renames.
+   */
+  declare const viaTypes: unique symbol;
+  export type Via<
+    J extends Class = Class,
+    In extends Class = Class,
+    Out extends Class = Class,
+  > = {
+    readonly model: () => J;
+    /** Entry-door member name on the hop's model. */
+    readonly in: string;
+    /** Exit-door member name on the hop's model. */
+    readonly out: string;
+    readonly [viaTypes]?: { in: In; out: Out };
+  };
+
+  export const via = <J extends Class, In extends Class, Out extends Class>(
+    model: J,
+    doors: (join: DoorNames<InstanceType<J>>) => readonly [Door<In>, Door<Out>],
+  ): Via<J, In, Out> => {
+    const [enter, exit] = doors(keyEcho) as unknown as readonly [string, string];
+    return { model: normalizeTarget(model) as () => J, in: enter, out: exit };
+  };
+
+  // The path checker: consecutive hops must agree on the class BOTH their
+  // facing doors target (the shared node the semi-join compares through —
+  // its table is never itself queried), and the last hop's exit door must
+  // target the association's target. Positions a mis-ordered array right at
+  // the declaration; what no machinery can catch is swapping the two doors
+  // of a SELF-JOIN hop (both target the same class — only the walking order
+  // carries the intent).
+  type InOf<V> = V extends Via<Class, infer In, Class> ? In : never;
+  type OutOf<V> = V extends Via<Class, Class, infer Out> ? Out : never;
+  type SameClass<A, B> = [A] extends [B]
+    ? [B] extends [A]
+      ? true
+      : false
+    : false;
+  type ValidChain<Vias extends readonly unknown[], T extends Class> =
+    Vias extends readonly [infer V, infer Next, ...infer Rest]
+      ? SameClass<OutOf<V>, InOf<Next>> extends true
+        ? ValidChain<readonly [Next, ...Rest], T>
+        : {
+            "this hop's exit door and the next hop's entry door target different classes": {
+              exit: OutOf<V>;
+              nextEntry: InOf<Next>;
+            };
+          }
+      : Vias extends readonly [infer Last]
+        ? OutOf<Last> extends T
+          ? unknown
+          : {
+              "the last hop's exit door must target the association's target": {
+                exit: OutOf<Last>;
+                target: T;
+              };
+            }
+        : { "through needs at least one Association.via(...) hop": Vias };
+  export type ValidPath<P, T extends Class> = ValidChain<
+    P extends readonly unknown[] ? P : readonly [P],
+    T
+  >;
 
   export type Options = {
     /**
@@ -129,7 +203,7 @@ namespace Association {
     readonly inverse: Inv;
     readonly foreignKey: string | undefined;
   };
-  /** `Model.belongsTo([() => Post, () => Photo])` — the member's row names
+  /** `Association.belongsTo([() => Post, () => Photo])` — the member's row names
    * its class and id, in one of three storage layouts (PolymorphicOptions).
    * Targets are enumerated thunks (the type needs the union; the babel
    * transform splits each), never an open set. No inverse option: the has
@@ -145,49 +219,34 @@ namespace Association {
     readonly delimiter: string | undefined;
   };
 
-  /** `Model.hasMany(Organization, { through: Membership })` — a collection
-   * reached in two hops: owner → join table → target (the many-to-many
-   * shape, and AR's more general `has_many :through`). The join model is a
-   * REAL model class over the join table — there is no model-less
+  /** `Association.hasMany(Organization, { through: Association.via(Membership, (m) =>
+   * [m.user, m.organization]) })` — a collection reached through a PATH of
+   * join-table hops (one `Association.via` per hop; an array chains them for
+   * multi-hop, consecutive hops meeting at a shared class). Every hop model
+   * is a REAL model class — there is no model-less
    * `has_and_belongs_to_many` form (the IR names a model on every node so
-   * remote adapters can decode; a three-line join model is the price).
-   * Through collections are DISTINCT by target id: lazy loads go
-   * `id IN (join fks)`, which returns each target once, and preloads must
-   * agree — duplicate join rows never duplicate targets. */
-  export type HasManyThrough<T extends Class, J extends Class> = {
+   * remote adapters can decode; a three-line join model is the price). The
+   * path is always explicit: both doors are spelled, so nothing is inferred
+   * from the join model's shape and a second belongsTo to the same class
+   * can never silently reroute the association. Through collections are
+   * DISTINCT by target id: loads go `id IN (nested hop subqueries)`, which
+   * returns each target once, and preloads agree — duplicate join rows
+   * never duplicate targets. */
+  export type HasManyThrough<T extends Class> = {
     readonly [brand]: true;
     readonly kind: "hasManyThrough";
     readonly target: () => T;
-    readonly through: () => J;
-    readonly source: string | undefined;
-    readonly foreignKey: string | undefined;
+    /** The hop list, owner side first (a single via normalizes to one hop). */
+    readonly path: readonly Via[];
   };
-  /** The singular form: the first target reached through the join table
+  /** The singular form: the first target reached through the path
    * (`hasOne :through`). Which one is unspecified when several join rows
    * match — the same no-order caveat as a plain hasOne. */
-  export type HasOneThrough<T extends Class, J extends Class> = {
+  export type HasOneThrough<T extends Class> = {
     readonly [brand]: true;
     readonly kind: "hasOneThrough";
     readonly target: () => T;
-    readonly through: () => J;
-    readonly source: string | undefined;
-    readonly foreignKey: string | undefined;
-  };
-
-  export type ThroughOptions<T extends Class, J extends Class> = {
-    /** The join model (a model class whose table holds the two foreign
-     * keys). Its belongsTo declarations are what the hops resolve through. */
-    readonly through: J;
-    /** Which belongsTo on the join model reaches the target. Default: the
-     * unique belongsTo targeting the target class; two candidates (a
-     * self-referential join like friendships) make this option mandatory. */
-    readonly source?: (
-      member: SourceNames<InstanceType<J>, T>,
-    ) => InverseTag<PropertyKey>;
-    /** Foreign-key column on the JOIN table pointing at the OWNER. Default:
-     * the unique belongsTo on the join model targeting the owner, else the
-     * snake_cased owner model name + `_id`. */
-    readonly foreignKey?: string;
+    readonly path: readonly Via[];
   };
 
   export type Any =
@@ -195,14 +254,14 @@ namespace Association {
     | HasOne<Class>
     | BelongsTo<Class>
     | PolymorphicBelongsTo<Class[]>
-    | HasManyThrough<Class, Class>
-    | HasOneThrough<Class, Class>;
+    | HasManyThrough<Class>
+    | HasOneThrough<Class>;
 
   /** The associations that have exactly one target thunk. */
   export type Targeted = Exclude<Any, { kind: "polymorphicBelongsTo" }>;
 
-  /** The associations that route through a join model. */
-  export type Through = HasManyThrough<Class, Class> | HasOneThrough<Class, Class>;
+  /** The associations that route through a path of join-model hops. */
+  export type Through = HasManyThrough<Class> | HasOneThrough<Class>;
 
   // Runtime: the selector is executed against a proxy that echoes the
   // accessed key, so the inverse's name is available as a value as well.
@@ -224,28 +283,44 @@ namespace Association {
       ? () => value
       : value;
 
-  const resolveSource = (options?: {
-    source?: (member: any) => any;
-  }): string | undefined =>
-    options?.source ? (options.source(keyEcho) as string) : undefined;
+  // Normalizes a declared through path to a hop list; the value shape is
+  // checked here so an untyped caller passing the retired forms (a bare join
+  // class, `source:`/`foreignKey:` options) gets told the current one.
+  const throughPath = (through: unknown): Via[] => {
+    const hops = (Array.isArray(through) ? through : [through]).map(
+      (hop: any) => {
+        if (
+          typeof hop?.model === "function" &&
+          typeof hop?.in === "string" &&
+          typeof hop?.out === "string"
+        )
+          return hop as Via;
+        throw new Error(
+          "through takes Association.via(JoinModel, (j) => [j.entryDoor, " +
+            "j.exitDoor]) — one hop, or an array of hops for a multi-hop path.",
+        );
+      },
+    );
+    if (hops.length === 0)
+      throw new Error("through needs at least one Association.via(...) hop.");
+    return hops;
+  };
 
   const through = (
     kind: "hasManyThrough" | "hasOneThrough",
     target: any,
-    options: { through: any; source?: (member: any) => any; foreignKey?: string },
+    options: { through: unknown },
   ) => ({
     [brand]: true,
     kind,
     target: normalizeTarget(target),
-    through: normalizeTarget(options.through),
-    source: resolveSource(options),
-    foreignKey: options.foreignKey,
+    path: throughPath(options.through),
   });
 
-  export function hasMany<T extends Class, J extends Class>(
+  export function hasMany<T extends Class, const P extends Via | readonly Via[]>(
     target: T,
-    options: ThroughOptions<T, J>,
-  ): HasManyThrough<T, J>;
+    options: { readonly through: P & ValidPath<P, T> },
+  ): HasManyThrough<T>;
   export function hasMany<T extends Class>(
     target: T,
     options?: Options & {
@@ -257,10 +332,10 @@ namespace Association {
   ): HasMany<T>;
   export function hasMany(
     target: Class,
-    options?: Options & { as?: (member: any) => any; through?: Class },
+    options?: Options & { as?: (member: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
-      return through("hasManyThrough", target, options as any);
+      return through("hasManyThrough", target, options as { through: unknown });
     return {
       [brand]: true,
       kind: "hasMany",
@@ -271,10 +346,10 @@ namespace Association {
     };
   }
 
-  export function hasOne<T extends Class, J extends Class>(
+  export function hasOne<T extends Class, const P extends Via | readonly Via[]>(
     target: T,
-    options: ThroughOptions<T, J>,
-  ): HasOneThrough<T, J>;
+    options: { readonly through: P & ValidPath<P, T> },
+  ): HasOneThrough<T>;
   export function hasOne<T extends Class>(
     target: T,
     options?: Options & {
@@ -283,10 +358,10 @@ namespace Association {
   ): HasOne<T>;
   export function hasOne(
     target: Class,
-    options?: Options & { as?: (member: any) => any; through?: Class },
+    options?: Options & { as?: (member: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
-      return through("hasOneThrough", target, options as any);
+      return through("hasOneThrough", target, options as { through: unknown });
     return {
       [brand]: true,
       kind: "hasOne",
@@ -396,31 +471,39 @@ namespace Association {
     return undefined;
   };
 
-  // The join-model thunk of a through association, memoized like targets.
-  const resolvedThrough = new WeakMap<Through, Promise<Class>>();
-  const settledThrough = new WeakMap<Through, Class>();
-  export const resolveThrough = (association: Through): Promise<Class> => {
-    let promise = resolvedThrough.get(association);
+  // The hop-model thunks of a through path, memoized like targets.
+  const resolvedHops = new WeakMap<Through, Promise<readonly Class[]>>();
+  const settledHops = new WeakMap<Through, readonly Class[]>();
+  export const resolveHops = (
+    association: Through,
+  ): Promise<readonly Class[]> => {
+    let promise = resolvedHops.get(association);
     if (!promise) {
-      promise = resolveThunk(association.through).then((cls) => {
-        settledThrough.set(association, cls);
-        return cls;
+      promise = Promise.all(
+        association.path.map((hop) => resolveThunk(hop.model)),
+      ).then((classes) => {
+        settledHops.set(association, classes);
+        return classes;
       });
-      resolvedThrough.set(association, promise);
+      resolvedHops.set(association, promise);
     }
     return promise;
   };
 
-  /** The join model if synchronously available — `syncTarget`'s twin. */
-  export const syncThrough = (association: Through): Class | undefined => {
-    const known = settledThrough.get(association);
+  /** The hop models if ALL are synchronously available — `syncTarget`'s
+   * twin, over the whole path. */
+  export const syncHops = (
+    association: Through,
+  ): readonly Class[] | undefined => {
+    const known = settledHops.get(association);
     if (known) return known;
-    const value = association.through() as unknown;
-    if (typeof value === "function") {
-      settledThrough.set(association, value as Class);
-      return value as Class;
+    const values = association.path.map((hop) => hop.model() as unknown);
+    if (values.every((value) => typeof value === "function")) {
+      const classes = values as Class[];
+      settledHops.set(association, classes);
+      return classes;
     }
-    void resolveThrough(association);
+    void resolveHops(association);
     return undefined;
   };
 

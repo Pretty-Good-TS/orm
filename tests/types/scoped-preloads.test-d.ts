@@ -1,5 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { PaymentMethod, Profile, User } from "../helpers/models.js";
 
 // One spec constant, shared by the query and the serializer demand.
@@ -67,15 +69,15 @@ describe("scoped preloads (subset semantics)", () => {
     expectTypeOf(await access).toMatchTypeOf<{ id: number }[]>();
     // boolean is a union of literals too — a boolean-typed arg is dynamic
     class Flagged extends Model.define("Flagged", "flagged", {
-      id: Model.Number,
-      on: Model.Boolean,
+      id: Column.Number,
+      on: Column.Boolean,
     })
       .scope({ by: (q) => (on: boolean) => q.where({ on }) })
       .base() {}
     class Holder extends Model.define("Holder", "holders", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      flags = Model.hasMany(Flagged);
+      flags = Association.hasMany(Flagged);
     }
     const dynamic: boolean = Math.random() > 0.5;
     const holder = (await Holder.includes({

@@ -1,9 +1,13 @@
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 
 export class User extends Model.define("User", "users", {
-  id: Model.Number,
-  email: Model.String,
-  role: Model.Literal("admin", "member"),
+  // metadata combinators are inert at query time — this pins that the whole
+  // suite behaves identically with them present
+  id: Column.Number.pipe(Column.primaryKey, Column.generated),
+  email: Column.String,
+  role: Column.Literal("admin", "member"),
 })
   .scope({
     admins: Model.scope((q) => q.where({ role: "admin" }), {
@@ -14,14 +18,26 @@ export class User extends Model.define("User", "users", {
     byEmail: (q) => (email: string) => q.where({ email }),
   })
   .base() {
-  paymentMethods = Model.hasMany(PaymentMethod);
-  profile = Model.hasOne(Profile);
-  notes = Model.hasMany(Note, { as: (n) => n.subject });
-  pinnedNote = Model.hasOne(Note, { as: (n) => n.subject });
-  memberships = Model.hasMany(Membership);
-  // source omitted: Membership has exactly one belongsTo targeting Organization
-  organizations = Model.hasMany(Organization, { through: Membership });
-  primaryOrganization = Model.hasOne(Organization, { through: Membership });
+  paymentMethods = Association.hasMany(PaymentMethod);
+  profile = Association.hasOne(Profile);
+  notes = Association.hasMany(Note, { as: (n) => n.subject });
+  pinnedNote = Association.hasOne(Note, { as: (n) => n.subject });
+  memberships = Association.hasMany(Membership);
+  // through paths are always explicit: the hop model and its two doors
+  // (belongsTo members), in walking order — owner side first
+  organizations = Association.hasMany(Organization, {
+    through: Association.via(Membership, (m) => [m.user, m.organization]),
+  });
+  primaryOrganization = Association.hasOne(Organization, {
+    through: Association.via(Membership, (m) => [m.user, m.organization]),
+  });
+  // multi-hop: consecutive hops meet at a shared class (Organization)
+  features = Association.hasMany(Feature, {
+    through: [
+      Association.via(Membership, (m) => [m.user, m.organization]),
+      Association.via(OrganizationFeature, (of) => [of.organization, of.feature]),
+    ],
+  });
 
   static findByEmail(email: string) {
     return this.byEmail(email).first();
@@ -29,27 +45,27 @@ export class User extends Model.define("User", "users", {
 }
 
 export class Profile extends Model.define("Profile", "profiles", {
-  id: Model.Number,
-  userId: Model.Number,
-  bio: Model.Nullable(Model.String),
+  id: Column.Number,
+  userId: Column.Number,
+  bio: Column.Nullable(Column.String),
 })
   .scope({
     withBio: (q) => q.where((p) => p.bio.isNotNull()),
     bioless: (q) => q.where({ bio: null }),
   })
   .base() {
-  user = Model.belongsTo(User, { inverse: (u) => u.profile });
+  user = Association.belongsTo(User, { inverse: (u) => u.profile });
 }
 
 export class PaymentMethod extends Model.define(
   "PaymentMethod",
   "payment_methods",
   {
-    id: Model.Number,
-    userId: Model.Number,
-    kind: Model.Literal("card", "bank"),
-    status: Model.Literal("ok", "expired"),
-    chargesCount: Model.Number,
+    id: Column.Number,
+    userId: Column.Number,
+    kind: Column.Literal("card", "bank"),
+    status: Column.Literal("ok", "expired"),
+    chargesCount: Column.Number,
   },
 )
   .scope({
@@ -61,63 +77,88 @@ export class PaymentMethod extends Model.define(
     busy: (q) => q.where((pm) => pm.chargesCount.gt(5)),
   })
   .base() {
-  user = Model.belongsTo(User, { inverse: (u) => u.paymentMethods });
-  charges = Model.hasMany(Charge);
-  notes = Model.hasMany(Note, { as: (n) => n.subject });
+  user = Association.belongsTo(User, { inverse: (u) => u.paymentMethods });
+  charges = Association.hasMany(Charge);
+  notes = Association.hasMany(Note, { as: (n) => n.subject });
 }
 
 export class Charge extends Model.define("Charge", "charges", {
-  id: Model.Number,
-  paymentMethodId: Model.Number,
-  amount: Model.Number,
+  id: Column.Number,
+  paymentMethodId: Column.Number,
+  amount: Column.Number,
 }).base() {
-  paymentMethod = Model.belongsTo(PaymentMethod, {
+  paymentMethod = Association.belongsTo(PaymentMethod, {
     inverse: (pm) => pm.charges,
   });
 }
 
 export class Note extends Model.define("Note", "notes", {
-  id: Model.Number,
-  subjectType: Model.Nullable(Model.Literal("User", "PaymentMethod")),
-  subjectId: Model.Nullable(Model.Number),
-  body: Model.String,
+  id: Column.Number,
+  subjectType: Column.Nullable(Column.Literal("User", "PaymentMethod")),
+  subjectId: Column.Nullable(Column.Number),
+  body: Column.String,
 })
   .scope({
     short: (q) => q.where((n) => n.body.like("s%")),
   })
   .base() {
-  subject = Model.belongsTo([User, PaymentMethod]);
+  subject = Association.belongsTo([User, PaymentMethod]);
 }
 
 export class Organization extends Model.define("Organization", "organizations", {
-  id: Model.Number,
-  name: Model.String,
-  plan: Model.Literal("free", "pro"),
+  id: Column.Number,
+  name: Column.String,
+  plan: Column.Literal("free", "pro"),
 })
   .scope({
     pro: (q) => q.where({ plan: "pro" }),
     byPlan: (q) => (plan: "free" | "pro") => q.where({ plan }),
   })
   .base() {
-  memberships = Model.hasMany(Membership);
-  // explicit source: the selector form, picked off the join model's members
-  members = Model.hasMany(User, { through: Membership, source: (m) => m.user });
+  memberships = Association.hasMany(Membership);
+  // the reverse direction: same hop model, doors in the other walking order
+  members = Association.hasMany(User, {
+    through: Association.via(Membership, (m) => [m.organization, m.user]),
+  });
 }
 
 export class Membership extends Model.define("Membership", "memberships", {
-  id: Model.Number,
-  userId: Model.Number,
-  organizationId: Model.Number,
-  role: Model.Literal("owner", "member"),
+  id: Column.Number,
+  userId: Column.Number,
+  organizationId: Column.Number,
+  role: Column.Literal("owner", "member"),
 })
   .scope({
     owners: (q) => q.where({ role: "owner" }),
   })
   .base() {
-  user = Model.belongsTo(User, { inverse: (u) => u.memberships });
-  organization = Model.belongsTo(Organization, {
+  user = Association.belongsTo(User, { inverse: (u) => u.memberships });
+  organization = Association.belongsTo(Organization, {
     inverse: (o) => o.memberships,
   });
+}
+
+export class Feature extends Model.define("Feature", "features", {
+  id: Column.Number,
+  name: Column.String,
+  beta: Column.Boolean,
+})
+  .scope({
+    stable: (q) => q.where({ beta: false }),
+  })
+  .base() {}
+
+export class OrganizationFeature extends Model.define(
+  "OrganizationFeature",
+  "organization_features",
+  {
+    id: Column.Number,
+    organizationId: Column.Number,
+    featureId: Column.Number,
+  },
+).base() {
+  organization = Association.belongsTo(Organization);
+  feature = Association.belongsTo(Feature);
 }
 
 export const seed = (): { [table: string]: { [column: string]: unknown }[] } => ({
@@ -149,6 +190,18 @@ export const seed = (): { [table: string]: { [column: string]: unknown }[] } => 
     // collections are DISTINCT by target id
     { id: 3, user_id: 1, organization_id: 1, role: "member" },
     { id: 4, user_id: 2, organization_id: 1, role: "member" },
+  ],
+  features: [
+    { id: 1, name: "sso", beta: false },
+    { id: 2, name: "audit", beta: true },
+    { id: 3, name: "api", beta: false },
+  ],
+  organization_features: [
+    { id: 1, organization_id: 1, feature_id: 1 },
+    { id: 2, organization_id: 1, feature_id: 2 },
+    // org 2 shares feature 1 with org 1: pins multi-hop distinctness
+    { id: 3, organization_id: 2, feature_id: 1 },
+    { id: 4, organization_id: 3, feature_id: 3 },
   ],
   notes: [
     { id: 1, subject_type: "User", subject_id: 1, body: "self note" },

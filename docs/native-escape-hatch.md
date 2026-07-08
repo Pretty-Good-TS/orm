@@ -1,10 +1,63 @@
 # Native escape hatch: raw SQL & forwarded adapter predicates (plan)
 
-Status: DESIGN, not implemented. Date: 2026-07-06. Resolves the "raw SQL
-escape hatch" tension flagged in [gaps.md](gaps.md) §4, and records the
-serving/opacity semantics worked out alongside the semi-join plan and the
-matcher `enabled` setting (the setting has its own section below; the
+Status: rung 3 BUILT (2026-07-07, see "What was built" below); rungs 1–2 and
+the type-level opacity brand remain design. Date: 2026-07-06. Resolves the
+"raw SQL escape hatch" tension flagged in [gaps.md](gaps.md) §4, and records
+the serving/opacity semantics worked out alongside the semi-join plan and
+the matcher `enabled` setting (the setting has its own section below; the
 final section sequences all three, which share infrastructure).
+
+## What was built (2026-07-07)
+
+Rung 3 only — `Model.native`, the forwarded-predicate passthrough — with
+three deviations from the sketch below, all deliberate:
+
+- **No `Model.sql`, ever as a core IR kind (decision, not deferral): raw SQL
+  is the ADAPTER's concept.** The kysely adapter passes its `sql` template
+  tag as the callback's second parameter (`Model.native("posts", (_eb, sql)
+  => sql<SqlBool>`…`)`), so raw SQL exists exactly when the registered
+  adapter provides it, dialect questions never reach core, and the IR keeps
+  a single non-JSON exception instead of two escape kinds. An adapter
+  without SQL simply types no such parameter. (Named custom kinds — rung 1 —
+  remain the designed graduation path and are still unbuilt.)
+- **The table is a named argument, not inferred**: `Model.native("posts",
+  fn)`, typed `T extends Adapter.NativeTables<Orm.DefaultAdapter>`
+  (autocompletes; unknown names refused), with the callback typed
+  `Adapter.NativeOf<Orm.DefaultAdapter, T>` (a new `native` entry in the
+  adapter's `queryTypes` map — kysely: `(eb: ExpressionBuilder<DB, T>, sql:
+  Sql) => Expression<SqlBool>`). The sketch's `q.where(Model.native(fn))`
+  cannot type the callback: the natural home for a native predicate is a
+  scope body, and a scope body cannot reference its own model class (the
+  define chain precedes the class — the standing TS7022 line). The declared
+  table is checked against the relation's table at `where` (a
+  `NativeWhereExpr<T>` overload; the covariant phantom degrades to loose in
+  generic contexts like composed filters do), and re-checked at RUNTIME by a
+  walker over freshly added conditions — combinators erase the phantom, and
+  subquery/exists conditions switch the scope to their own table (a native
+  inside `some(...)` names the TARGET's table).
+- **IR**: `{ native: fn, table }` (the one documented non-JSON exception).
+  **Capability**: `nativeConditions`, a hard GATE in
+  `Lower.assertCapabilities` (statement conditions + include nodes, every
+  execution path, before any round trip) — kysely declares it; FakeAdapter
+  doesn't. The matcher refuses evaluation with a message distinct from the
+  register-an-evaluator family (no evaluator CAN be registered) and
+  `supports()` reports false, so derived preload serving degrades to lazy
+  and exact-match serving is untouched — the access-path matrix below holds
+  at runtime as written.
+
+**Type-level opacity brand: NOT built** — the same deliberate stance the
+subquery/exists work shipped with ("serving degrade unchanged"): a derived
+chain over an opaque scope types as served but returns a lazy promise at
+runtime. The lie already exists for subquery-condition scopes on
+matcher-blind adapters; solving it is ONE piece of work (the
+`ChainServed`/`ServesSpace` split below) that should land together with the
+`matcher: { enabled }` setting, which needs the identical exact-vs-derived
+split. Flag on implementation.
+
+Tests: refusal surfaces in tests/runtime/native.test.ts; execution,
+composition (`filter`, `.query` anchor, `Model.or`), and the serving matrix
+in tests/integration/kysely.test.ts; type pins in
+tests/types/native.test-d.ts and tests/registry/unregistered.
 
 The problem: every comparison ORM has a way to say something the query
 language can't. Ours can't bolt one on naively — two invariants stand in
@@ -247,7 +300,7 @@ is per-test swappable).
 
 - No raw SQL in ORDER BY / projections / includes — conditions only.
   (Order/projection escape hatches belong to the gaps.md §4 projection
-  work, not here.)
+  work — designed 2026-07-08: [projection.md](projection.md) — not here.)
 - No auto-parsing of fragments to recover evaluability. Opaque means
   opaque.
 - No implicit client-side fallback that *evaluates* something else — the

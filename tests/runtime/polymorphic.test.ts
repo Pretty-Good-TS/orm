@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { Note, PaymentMethod, User, seed } from "../helpers/models.js";
 
@@ -10,7 +12,7 @@ describe("polymorphic associations", () => {
   });
 
   describe("polymorphic belongsTo (lazy)", () => {
-    it("resolves each row to the class its type column names", async () => {
+    test("resolves each row to the class its type column names", async () => {
       const [userNote, methodNote] = await Note.on(adapter).find(1, 2);
       const subject1 = await userNote!.subject;
       if (!(subject1 instanceof User)) throw new Error("expected a User");
@@ -21,7 +23,7 @@ describe("polymorphic associations", () => {
       expect(subject2.kind).toBe("card");
     });
 
-    it("queries the named target table by the id column", async () => {
+    test("queries the named target table by the id column", async () => {
       const note = await Note.on(adapter).find(2);
       adapter.calls = [];
       await note!.subject;
@@ -31,33 +33,33 @@ describe("polymorphic associations", () => {
       expect(query.limit).toBe(1);
     });
 
-    it("a null type/id pair resolves to undefined without querying", async () => {
+    test("a null type/id pair resolves to undefined without querying", async () => {
       const orphan = await Note.on(adapter).find(5);
       adapter.calls = [];
       expect(await orphan!.subject).toBeUndefined();
       expect(adapter.calls).toHaveLength(0);
     });
 
-    it("a type value no declared target claims rejects", async () => {
+    test("a type value no declared target claims rejects", async () => {
       class Untyped extends Model.define("Untyped", "untyped_notes", {
-        id: Model.Number,
-        thingType: Model.String,
-        thingId: Model.Number,
+        id: Column.Number,
+        thingType: Column.String,
+        thingId: Column.Number,
       }).base() {
-        thing = Model.belongsTo([User, PaymentMethod]);
+        thing = Association.belongsTo([User, PaymentMethod]);
       }
       const local = new FakeAdapter({
         untyped_notes: [{ id: 1, thing_type: "Ghost", thing_id: 9 }],
       });
       const record = await Untyped.on(local).find(1);
       await expect(record!.thing).rejects.toThrow(
-        /Unknown polymorphic type "Ghost" for "thing" on Untyped/,
+        /Unknown polymorphic type "Ghost" for "thing" on Untyped/
       );
     });
   });
 
   describe("polymorphic belongsTo (preload)", () => {
-    it("includes({subject: {}}) serves each row's own class synchronously", async () => {
+    test("includes({subject: {}}) serves each row's own class synchronously", async () => {
       const notes = await Note.on(adapter).includes({ subject: {} }).find(1, 2);
       adapter.calls = [];
       const user = notes[0]!.subject;
@@ -69,7 +71,7 @@ describe("polymorphic associations", () => {
       expect(adapter.calls).toHaveLength(0);
     });
 
-    it("the include node carries the fan-out targets", async () => {
+    test("the include node carries the fan-out targets", async () => {
       await Note.on(adapter).includes({ subject: {} }).all();
       const node = adapter.lastSelect().includes[0]!;
       if (node.kind !== "polymorphicBelongsTo") throw new Error("wrong kind");
@@ -90,12 +92,12 @@ describe("polymorphic associations", () => {
       ]);
     });
 
-    it("a null pair preloads as absent", async () => {
+    test("a null pair preloads as absent", async () => {
       const orphan = await Note.on(adapter).includes({ subject: {} }).find(5);
       expect(orphan!.subject).toBeUndefined();
     });
 
-    it("record.include({subject: {}}) loads after the fact", async () => {
+    test("record.include({subject: {}}) loads after the fact", async () => {
       const note = await Note.on(adapter).find(1);
       await note!.include({ subject: {} });
       adapter.calls = [];
@@ -103,22 +105,22 @@ describe("polymorphic associations", () => {
       expect(adapter.calls).toHaveLength(0);
     });
 
-    it("scope expressions and children on a polymorphic branch reject", async () => {
+    test("scope expressions and children on a polymorphic branch reject", async () => {
       await expect(
         Note.on(adapter)
           .includes({ subject: Note.scopes.short as never })
-          .all(),
+          .all()
       ).rejects.toThrow(/can only be included whole/);
       await expect(
         Note.on(adapter)
           .includes({ subject: { profile: {} } as never })
-          .all(),
+          .all()
       ).rejects.toThrow(/can only be included whole/);
     });
   });
 
   describe("hasMany/hasOne through `as`", () => {
-    it("lazy loads filter by both the id and the type column", async () => {
+    test("lazy loads filter by both the id and the type column", async () => {
       const user = (await User.on(adapter).first())!;
       adapter.calls = [];
       const notes = await user.notes;
@@ -131,7 +133,7 @@ describe("polymorphic associations", () => {
       ]);
     });
 
-    it("two owners with the same id stay separate", async () => {
+    test("two owners with the same id stay separate", async () => {
       // PaymentMethod 1 and User 1 share subject_id = 1; the type column
       // routes each note to exactly one owner.
       const method = (await PaymentMethod.on(adapter).find(1))!;
@@ -139,7 +141,7 @@ describe("polymorphic associations", () => {
       expect(notes.map((n) => n.id)).toEqual([2]);
     });
 
-    it("preloads carry the type filter in the include node", async () => {
+    test("preloads carry the type filter in the include node", async () => {
       const user = (await User.on(adapter).includes({ notes: {} }).find(1))!;
       const node = adapter.lastSelect().includes[0]!;
       if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
@@ -152,7 +154,7 @@ describe("polymorphic associations", () => {
       expect(adapter.calls).toHaveLength(0);
     });
 
-    it("scoped preloads through `as` follow the normal serving rules", async () => {
+    test("scoped preloads through `as` follow the normal serving rules", async () => {
       const method = (await PaymentMethod.on(adapter)
         .includes({ notes: Note.scopes.short })
         .find(1))!;
@@ -165,7 +167,7 @@ describe("polymorphic associations", () => {
       expect(all.map((n) => n.id)).toEqual([2]);
     });
 
-    it("hasOne through `as` picks from the owner's branch only", async () => {
+    test("hasOne through `as` picks from the owner's branch only", async () => {
       const b = (await User.on(adapter).find(2))!;
       const pinned = await b.pinnedNote;
       expect(pinned!.id).toBe(4);

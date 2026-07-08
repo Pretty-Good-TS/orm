@@ -1,6 +1,16 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type { ScopedTableQuery } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
-import { Membership, Organization, User } from "../helpers/models.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import {
+  Feature,
+  Membership,
+  Organization,
+  OrganizationFeature,
+  User,
+} from "../helpers/models.js";
+import type { TestDatabase } from "../helpers/registry.js";
 
 // Through associations at the type level: the handle carries the TARGET's
 // full scope-call/serving surface, loadedness rides the same machinery as
@@ -56,18 +66,29 @@ describe("through association types", () => {
     void scoped.organizations.map((o) => o.id);
   });
 
-  test("through handles carry no native query anchor; plain handles do", async () => {
+  test("through handles carry the native anchor, typed like plain ones", async () => {
+    // The anchor speaks the TARGET's table — the join table only appears
+    // inside the pre-applied subquery at runtime, so it never enters the
+    // anchor's type.
     const user = (await User.first())!;
-    void user.paymentMethods.query; // positive control: plain hasMany
-    // @ts-expect-error — no anchor on a through handle
-    void user.organizations.query;
-    // @ts-expect-error — nor on its chained sub-handles
-    void user.organizations.pro().query;
-    // @ts-expect-error — nor on the singular form
-    void user.primaryOrganization.query;
+    expectTypeOf(user.organizations.query).toEqualTypeOf<
+      ScopedTableQuery<TestDatabase, "organizations">
+    >();
+    // chained sub-handles keep the identical anchor
+    expectTypeOf(user.organizations.pro().query).toEqualTypeOf<
+      ScopedTableQuery<TestDatabase, "organizations">
+    >();
+    void user.organizations.query.select.selectAll().orderBy("organizations.id");
+    void user.primaryOrganization?.query.update.set({ plan: "free" });
+    // @ts-expect-error — a through anchor is scoped: no insert
+    void user.organizations.query.insert;
+    // @ts-expect-error — wrong table's column on the anchored builder
+    void user.organizations.query.select.selectAll().where("users.role", "=", "x");
     const loaded = (await User.includes({ organizations: {} }).first())!;
-    // @ts-expect-error — nor when loaded: the surface never flips
-    void loaded.organizations.query;
+    // the surface never flips with preload state
+    expectTypeOf(loaded.organizations.query).toEqualTypeOf<
+      ScopedTableQuery<TestDatabase, "organizations">
+    >();
   });
 
   test("preload demands can require through branches", async () => {
@@ -81,68 +102,97 @@ describe("through association types", () => {
     void serialize(bare);
   });
 
-  test("the source selector only accepts a belongsTo targeting the target", () => {
+  test("doors must be belongsTo members and the path must reach the target", () => {
     class Team extends Model.define("Team", "teams", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      rosters = Model.hasMany(Roster);
-      players = Model.hasMany(Player, {
-        through: Roster,
-        source: (r) => r.player,
+      rosters = Association.hasMany(Roster);
+      players = Association.hasMany(Player, {
+        through: Association.via(Roster, (r) => [r.team, r.player]),
       });
-      // @ts-expect-error — `team` targets Team, not Player
-      bad1 = Model.hasMany(Player, { through: Roster, source: (r) => r.team });
-      // @ts-expect-error — a column is not a source
-      bad2 = Model.hasMany(Player, { through: Roster, source: (r) => r.id });
-      // @ts-expect-error — `as` does not combine with `through`
-      bad3 = Model.hasMany(Player, { through: Roster, as: (p: any) => p.x });
     }
     class Player extends Model.define("Player", "players", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {}
     class Roster extends Model.define("Roster", "rosters", {
-      id: Model.Number,
-      teamId: Model.Number,
-      playerId: Model.Number,
+      id: Column.Number,
+      teamId: Column.Number,
+      playerId: Column.Number,
     }).base() {
-      team = Model.belongsTo(Team, { inverse: (t) => t.rosters });
-      player = Model.belongsTo(Player);
+      team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
+      player = Association.belongsTo(Player);
     }
+    const wrongExit = Association.via(Roster, (r) => [r.player, r.team]);
+    // @ts-expect-error — the exit door targets Team, not Player
+    void Association.hasMany(Player, { through: wrongExit });
+    // @ts-expect-error — a column is not a door
+    void Association.via(Roster, (r) => [r.team, r.id]);
+    // @ts-expect-error — a hasMany member is not a door either
+    void Association.via(Team, (t) => [t.rosters, t.rosters]);
+    // @ts-expect-error — the retired bare-class form names no doors
+    void Association.hasMany(Player, { through: Roster });
+    // @ts-expect-error — an empty path has no hops
+    void Association.hasMany(Player, { through: [] });
     void [Team, Player, Roster];
+  });
+
+  test("multi-hop paths must chain through a shared class", () => {
+    // the multi-hop positive lives in the fixtures (User.features)
+    void Association.hasMany(Feature, {
+      through: [
+        Association.via(Membership, (m) => [m.user, m.organization]),
+        Association.via(OrganizationFeature, (of) => [of.organization, of.feature]),
+      ],
+    });
+    const toOrganizations = Association.via(Membership, (m) => [m.user, m.organization]);
+    const featureBothWays = Association.via(OrganizationFeature, (of) => [of.feature, of.feature]);
+    const backToUsers = Association.via(Membership, (m) => [m.organization, m.user]);
+    // @ts-expect-error — hop 1 exits at Organization, hop 2 enters at Feature
+    void Association.hasMany(Feature, { through: [toOrganizations, featureBothWays] });
+    // @ts-expect-error — the last hop must exit at the target (User ≠ Feature)
+    void Association.hasMany(Feature, { through: [toOrganizations, backToUsers] });
   });
 
   test("a through member is not a valid inverse for a belongsTo", () => {
     class Group extends Model.define("Group", "groups", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
-      people = Model.hasMany(Person, { through: Seat });
+      seats = Association.hasMany(Seat);
+      people = Association.hasMany(Person, {
+        through: Association.via(Seat, (s) => [s.group, s.person]),
+      });
     }
     class Person extends Model.define("Person", "people", {
-      id: Model.Number,
+      id: Column.Number,
     }).base() {
       // @ts-expect-error — inverses land on plain has-side members only
-      group = Model.belongsTo(Group, { inverse: (g) => g.people });
+      group = Association.belongsTo(Group, { inverse: (g) => g.people });
     }
     class Seat extends Model.define("Seat", "seats", {
-      id: Model.Number,
-      groupId: Model.Number,
-      personId: Model.Number,
+      id: Column.Number,
+      groupId: Column.Number,
+      personId: Column.Number,
     }).base() {
-      person = Model.belongsTo(Person);
+      group = Association.belongsTo(Group, { inverse: (g) => g.seats });
+      person = Association.belongsTo(Person);
     }
     void [Group, Person, Seat];
   });
 
-  test("descriptor types name the target and join directly", () => {
+  test("descriptor types name the target directly; hops are reusable values", () => {
     expectTypeOf<
       InstanceType<typeof User>["organizations"]
-    >().toEqualTypeOf<
-      Model.HasManyThrough<typeof Organization, typeof Membership>
-    >();
+    >().toEqualTypeOf<Association.HasManyThrough<typeof Organization>>();
     expectTypeOf<
       InstanceType<typeof User>["primaryOrganization"]
-    >().toEqualTypeOf<
-      Model.HasOneThrough<typeof Organization, typeof Membership>
+    >().toEqualTypeOf<Association.HasOneThrough<typeof Organization>>();
+    expectTypeOf<
+      InstanceType<typeof User>["features"]
+    >().toEqualTypeOf<Association.HasManyThrough<typeof Feature>>();
+    expectTypeOf(
+      Association.via(Membership, (m) => [m.user, m.organization]),
+    ).toEqualTypeOf<
+      Association.Via<typeof Membership, typeof User, typeof Organization>
     >();
   });
 });

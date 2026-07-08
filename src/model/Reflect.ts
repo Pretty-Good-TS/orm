@@ -4,7 +4,7 @@ import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
-import type Column from "./Column.js";
+import Column from "./Column.js";
 import Scope from "./Scope.js";
 
 // Runtime model metadata. `define(...).base()` stashes its definition under a
@@ -107,7 +107,7 @@ namespace Reflect_ {
 
   export const belongsToForeignKey = (
     key: string,
-    association: Association.Any,
+    association: Exclude<Association.Any, Association.Through>,
   ): string => association.foreignKey ?? `${snakeCase(key)}_id`;
 
   // ----------------------- polymorphic routing ---------------------------
@@ -243,7 +243,7 @@ namespace Reflect_ {
     targetCls: any,
   ): string => {
     if (association.foreignKey) return association.foreignKey;
-    const unverified: [string, Association.Any][] = [];
+    const unverified: [string, Association.BelongsTo<any>][] = [];
     for (const [targetKey, targetAssoc] of of(targetCls).associations) {
       if (targetAssoc.kind !== "belongsTo" || targetAssoc.inverse !== key)
         continue;
@@ -259,96 +259,95 @@ namespace Reflect_ {
 
   // -------------------------- through routing ----------------------------
 
-  /** The join model's belongsTo members bucketed by whether they provably
-   * point at `cls`: `resolved` do; `unverified` might (their code-split
-   * target hasn't settled). */
-  const belongsToTargeting = (joinCls: any, cls: any) => {
-    const resolved: [string, Association.Any][] = [];
-    const unverified: [string, Association.Any][] = [];
-    for (const [key, association] of of(joinCls).associations) {
-      if (association.kind !== "belongsTo") continue;
-      const pointsAt = Association.syncTarget(association);
-      if (pointsAt === cls) resolved.push([key, association]);
-      else if (pointsAt === undefined) unverified.push([key, association]);
-    }
-    return { resolved, unverified };
+  /** One resolved hop of a through path: the hop model's identity plus both
+   * doors' member names and foreign-key columns. */
+  export type ThroughHop = {
+    readonly cls: any;
+    readonly model: string;
+    readonly table: string;
+    /** Entry door (faces the previous node) and its FK column on this table. */
+    readonly inKey: string;
+    readonly inFk: string;
+    readonly inMember: Association.BelongsTo<any>;
+    /** Exit door (faces the next node) and its FK column on this table. */
+    readonly outKey: string;
+    readonly outFk: string;
+    readonly outMember: Association.BelongsTo<any>;
   };
 
-  /** Owner → join hop of a through association: the FK column on the JOIN
-   * table pointing at the owner. The explicit option, else the unique
-   * belongsTo on the join model that provably targets the owner, else the
-   * owner-name convention. TWO provable candidates (a self-referential join
-   * table like friendships) are a hard error — silently picking one would
-   * route half the rows. */
-  export const throughForeignKey = (
+  /** Resolves a through path's declared doors against its (already resolved)
+   * hop classes. Every door must be a plain belongsTo on its hop model;
+   * entry doors must target the previous node's class (the owner, for the
+   * first hop) and exit doors the next node's (the target, for the last) —
+   * checked when the door's target class is synchronously known. A
+   * code-split door target that hasn't settled skips the CHECK, never the
+   * resolution: foreign keys derive from the member (its own `foreignKey`
+   * override applies), not from the class. */
+  export const throughHops = (
     ownerCls: any,
     key: string,
     association: Association.Through,
-    joinCls: any,
-  ): string => {
-    if (association.foreignKey) return association.foreignKey;
-    const { resolved, unverified } = belongsToTargeting(joinCls, ownerCls);
-    if (resolved.length > 1)
-      throw new Error(
-        `"${key}" on ${of(ownerCls).name}: ${of(joinCls).name} has ` +
-          `${resolved.map(([k]) => `"${k}"`).join(" and ")} both pointing at ` +
-          `${of(ownerCls).name} — pass { foreignKey } to say which column ` +
-          `names the owner.`,
-      );
-    if (resolved.length === 1)
-      return belongsToForeignKey(resolved[0]![0], resolved[0]![1]);
-    if (unverified.length === 1)
-      return belongsToForeignKey(unverified[0]![0], unverified[0]![1]);
-    return `${snakeCase(of(ownerCls).name)}_id`;
-  };
-
-  /** Join → target hop of a through association: the nesting key its rows
-   * ride under in preload trees, and the FK column on the join table. With
-   * a `source` selector, that member (a plain belongsTo whose target must be
-   * the association's target); else the unique belongsTo targeting the
-   * target class (two candidates make `source` mandatory); else the
-   * target-name convention. */
-  export const throughSource = (
-    ownerCls: any,
-    key: string,
-    association: Association.Through,
-    joinCls: any,
+    hopClasses: readonly any[],
     targetCls: any,
-  ): { key: string; foreignKey: string } => {
-    if (association.source !== undefined) {
-      const member = of(joinCls).associations.get(association.source);
+  ): ThroughHop[] => {
+    const owner = of(ownerCls).name;
+    const door = (
+      hopCls: any,
+      name: string,
+      role: "entry" | "exit",
+    ): Association.BelongsTo<any> => {
+      const member = of(hopCls).associations.get(name);
       if (member?.kind !== "belongsTo")
         throw new Error(
-          `"${key}" on ${of(ownerCls).name}: source names ` +
-            `"${association.source}", which is not a plain belongsTo on ` +
-            `${of(joinCls).name}.`,
+          `"${key}" on ${owner}: through ${role} door "${name}" is not a ` +
+            `plain belongsTo on ${of(hopCls).name}.`,
         );
-      const pointsAt = Association.syncTarget(member);
-      if (pointsAt !== undefined && pointsAt !== targetCls)
-        throw new Error(
-          `"${key}" on ${of(ownerCls).name}: source "${association.source}" ` +
-            `targets ${of(pointsAt).name}, not ${of(targetCls).name}.`,
-        );
-      return {
-        key: association.source,
-        foreignKey: belongsToForeignKey(association.source, member),
-      };
-    }
-    const { resolved, unverified } = belongsToTargeting(joinCls, targetCls);
-    if (resolved.length > 1)
-      throw new Error(
-        `"${key}" on ${of(ownerCls).name}: ${of(joinCls).name} has ` +
-          `${resolved.map(([k]) => `"${k}"`).join(" and ")} both pointing at ` +
-          `${of(targetCls).name} — pass { source } to say which one this ` +
-          `association reaches through.`,
-      );
-    const match = resolved[0] ?? (unverified.length === 1 ? unverified[0] : undefined);
-    if (match)
-      return { key: match[0], foreignKey: belongsToForeignKey(match[0], match[1]) };
-    return {
-      key: snakeCase(of(targetCls).name),
-      foreignKey: `${snakeCase(of(targetCls).name)}_id`,
+      return member;
     };
+    const checkTarget = (
+      hop: { cls: any },
+      name: string,
+      member: Association.BelongsTo<any>,
+      role: "entry" | "exit",
+      expected: any,
+    ) => {
+      if (expected === undefined) return;
+      const pointsAt = Association.syncTarget(member);
+      if (pointsAt !== undefined && pointsAt !== expected)
+        throw new Error(
+          `"${key}" on ${owner}: through ${role} door "${name}" on ` +
+            `${of(hop.cls).name} targets ${of(pointsAt).name}, not ` +
+            `${of(expected).name}.`,
+        );
+    };
+    const hops = association.path.map((via, index) => {
+      const cls = hopClasses[index];
+      const meta = of(cls);
+      const inMember = door(cls, via.in, "entry");
+      const outMember = door(cls, via.out, "exit");
+      return {
+        cls,
+        model: meta.name,
+        table: meta.table,
+        inKey: via.in,
+        inFk: belongsToForeignKey(via.in, inMember),
+        inMember,
+        outKey: via.out,
+        outFk: belongsToForeignKey(via.out, outMember),
+        outMember,
+      };
+    });
+    hops.forEach((hop, index) => {
+      // Consecutive hops meet at the class both facing doors target.
+      const previous =
+        index === 0
+          ? ownerCls
+          : Association.syncTarget(hops[index - 1]!.outMember);
+      checkTarget(hop, hop.inKey, hop.inMember, "entry", previous);
+    });
+    const last = hops[hops.length - 1]!;
+    checkTarget(last, last.outKey, last.outMember, "exit", targetCls);
+    return hops;
   };
 
   // ------------------------- scope enumeration ---------------------------
@@ -381,6 +380,26 @@ namespace Reflect_ {
       }
       return { name, params, meta: Scope.metaOf(def) };
     });
+
+  export type ColumnInfo = {
+    /** Property name on the record. */
+    readonly name: string;
+    /** Database column name (the snake_cased property name). */
+    readonly column: string;
+    /** The column's declared metadata annotations (see Column.Meta). */
+    readonly meta: Column.Meta;
+  };
+
+  /** Enumerate a model's columns for data-driven tooling:
+   * `Model.columns(User)` → `[{ name, column, meta }, ...]`. */
+  export const columns = (cls: any): ColumnInfo[] => {
+    const meta = of(cls);
+    return [...meta.columnNames].map(([name, column]) => ({
+      name,
+      column,
+      meta: Column.meta(meta.columns[name]!),
+    }));
+  };
 }
 
 export default Reflect_;

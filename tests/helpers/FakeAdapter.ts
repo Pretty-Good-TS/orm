@@ -22,25 +22,34 @@ export class FakeAdapter implements Adapter {
   matcher: Matcher.Extension;
   /** Capable by default (mirrors a real database adapter); construct with
    * `{ capabilities: { subqueryConditions: false } }` to exercise the
-   * client-side lowering plan instead. */
-  capabilities: { readonly subqueryConditions: boolean };
+   * client-side lowering plan, or `{ correlatedSubqueries: false }` to
+   * exercise core's capability gate. */
+  capabilities: {
+    readonly subqueryConditions: boolean;
+    readonly correlatedSubqueries: boolean;
+  };
 
   constructor(
     tables: { [table: string]: Row[] } = {},
     options?: {
       matcher?: Matcher.Extension;
-      capabilities?: { subqueryConditions?: boolean };
+      capabilities?: {
+        subqueryConditions?: boolean;
+        correlatedSubqueries?: boolean;
+      };
     },
   ) {
     this.tables = tables;
-    // The subquery evaluator closes over the tables; on `matcher` (not just
-    // the private evaluator) so record-side preload serving gets it too.
+    // The table hook (for subquery/exists evaluation) closes over the data;
+    // on `matcher` (not just the private evaluator) so record-side preload
+    // serving gets it too.
     this.matcher = {
-      subquery: (subquery: Query.Subquery) => this.subqueryValues(subquery),
+      tables: (table: string) => this.tables[table] ?? [],
       ...options?.matcher,
     };
     this.capabilities = {
       subqueryConditions: options?.capabilities?.subqueryConditions ?? true,
+      correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
     };
   }
 
@@ -48,17 +57,10 @@ export class FakeAdapter implements Adapter {
     return Matcher.create(this.matcher);
   }
 
-  private subqueryValues(subquery: Query.Subquery): unknown[] {
-    const matcher = this.evaluator();
-    return (this.tables[subquery.table] ?? [])
-      .filter((row) => matcher.evaluateAll(subquery.conditions, row))
-      .map((row) => row[subquery.select]);
-  }
-
   private rowsFor(query: Query.Select): Row[] {
     const matcher = this.evaluator();
     let rows = (this.tables[query.table] ?? []).filter((row) =>
-      matcher.evaluateAll(query.conditions, row),
+      matcher.evaluateAll(query.conditions, row, query.table),
     );
     for (const { column, direction } of [...query.order].reverse())
       rows = [...rows].sort((a, b) => {
@@ -98,7 +100,7 @@ export class FakeAdapter implements Adapter {
           continue;
         }
         const candidates = (this.tables[node.table] ?? []).filter((child) =>
-          matcher.evaluateAll(node.conditions, child),
+          matcher.evaluateAll(node.conditions, child, node.table),
         );
         if (node.kind === "belongsTo") {
           const match =
@@ -147,7 +149,7 @@ export class FakeAdapter implements Adapter {
     const matcher = this.evaluator();
     let affected = 0;
     for (const row of this.tables[query.table] ?? [])
-      if (matcher.evaluateAll(query.conditions, row)) {
+      if (matcher.evaluateAll(query.conditions, row, query.table)) {
         Object.assign(row, query.changes);
         affected += 1;
       }
@@ -159,7 +161,7 @@ export class FakeAdapter implements Adapter {
     const matcher = this.evaluator();
     const rows = this.tables[query.table] ?? [];
     const keep = rows.filter(
-      (row) => !matcher.evaluateAll(query.conditions, row),
+      (row) => !matcher.evaluateAll(query.conditions, row, query.table),
     );
     const affected = rows.length - keep.length;
     this.tables[query.table] = keep;

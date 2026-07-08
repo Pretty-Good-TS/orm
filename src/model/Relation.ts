@@ -32,6 +32,83 @@ declare const condBrand: unique symbol;
  * chainable methods, so grouping is always explicit. */
 export type WhereExpr = { readonly [condBrand]: true };
 
+declare const nativeTableKey: unique symbol;
+/** What `Model.native` returns: a WhereExpr carrying the table it was
+ * written against as a covariant phantom, so `where` can check it against
+ * the relation's table (a literal mismatch fails; a generic `string`-table
+ * context accepts any — the same degrade-to-loose as composed filters). The
+ * phantom is REQUIRED so a plain WhereExpr never satisfies the native
+ * `where` overload — the runtime dispatches on the value's brand. */
+export type NativeWhereExpr<T extends string> = WhereExpr & {
+  readonly [nativeTableKey]: T;
+};
+
+/** Runtime brand distinguishing a `Model.native` value from a criteria
+ * object at the `where` argument (symbol-keyed, so no column name can
+ * collide; adapters and JSON both ignore it). */
+export const nativeBrand = Symbol("orm.native.where");
+
+/**
+ * A forwarded native predicate — the query-passthrough escape hatch: a
+ * condition written directly against the REGISTERED adapter's own query
+ * builder, riding inside an otherwise portable query.
+ *
+ *     heavy: (q) =>
+ *       q.where(Model.native("payment_methods", (eb, sql) =>
+ *         sql<SqlBool>`charges_count > failed_count * ${2}`))
+ *
+ * The mirror image of `relation.filter`: `.filter` exports model predicates
+ * INTO hand-written native queries; `native` imports native predicates INTO
+ * model queries. The callback's type comes from the adapter's `queryTypes`
+ * entry for the table (the kysely adapter hands it an expression builder
+ * plus its `sql` template tag — raw SQL enters through the ADAPTER's
+ * surface, never as a core IR kind, so it exists exactly where an adapter
+ * provides it). The table is named explicitly — a scope body cannot
+ * reference its own model class (the define chain precedes it), and the
+ * string is checked against the relation's table at `where`, then again at
+ * runtime.
+ *
+ * Deliberately on the UNCHECKED side of the model ↔ schema seam (DB space,
+ * snake_case), like `.query` anchors. OPAQUE everywhere else: the matcher
+ * reports it unsupported (derived preload serving degrades to a lazy
+ * query; exact-match serving is identity-based and unaffected), and any
+ * adapter without the `nativeConditions` capability refuses the query up
+ * front.
+ */
+export const native = <T extends Adapter.NativeTables<Orm.DefaultAdapter>>(
+  table: T,
+  predicate: Adapter.NativeOf<Orm.DefaultAdapter, T>,
+): NativeWhereExpr<T> =>
+  ({ native: predicate, table, [nativeBrand]: true }) as unknown as NativeWhereExpr<T>;
+
+/** Native predicates execute in the scope of ONE table; this walks freshly
+ * added conditions and refuses one declared for a table other than the one
+ * it would filter (subquery/exists conditions switch scope to their own
+ * table — a native inside a `some(...)` filter names the TARGET's table).
+ * The type-level check at `where` catches direct use; this catches what the
+ * types cannot see — natives nested through combinators or builders, where
+ * the table phantom has been erased to WhereExpr. */
+const assertNativeTables = (
+  table: string,
+  conditions: readonly Query.Condition[],
+): void => {
+  for (const c of conditions) {
+    if ("or" in c) assertNativeTables(table, c.or);
+    else if ("and" in c) assertNativeTables(table, c.and);
+    else if ("not" in c) assertNativeTables(table, [c.not]);
+    else if ("subquery" in c)
+      assertNativeTables(c.subquery.table, c.subquery.conditions);
+    else if ("exists" in c)
+      assertNativeTables(c.exists.table, c.exists.conditions);
+    else if ("native" in c && c.table !== table)
+      throw new Error(
+        `Model.native("${c.table}", ...) used in a query over "${table}": a ` +
+          `forwarded native predicate executes in the scope of the table it ` +
+          `filters — declare it for that table.`,
+      );
+  }
+};
+
 type IsColumnValue<V> = V extends { readonly [Association.brand]: true }
   ? false
   : V extends (...args: never[]) => unknown
@@ -73,23 +150,44 @@ export type CriteriaNarrow<Inst, C> = {
     : never]: C[K] extends readonly (infer E)[] ? E : C[K];
 };
 
+// Invariance anchor for ref-vs-ref comparisons: ColumnRef is otherwise all
+// methods (bivariant), so without a phantom, ColumnRef<string> would be
+// assignable to ColumnRef<"card" | "bank"> through contravariance and a
+// wrong-typed outer reference would typecheck. A function-typed PROPERTY
+// (not a method) is checked strictly in both directions.
+declare const refValue: unique symbol;
+
+/** A column reference of the same base value type, for correlated
+ * comparisons (`pm.kind.eq(u.preferredKind)`) — nullability may differ on
+ * either side; comparisons touching NULL data are SQL UNKNOWN. */
+export type RefOf<V> =
+  | ColumnRef<V>
+  | ColumnRef<NonNullable<V>>
+  | ColumnRef<NonNullable<V> | null>;
+
 type Comparable<V> = {
-  gt(value: V): WhereExpr;
-  gte(value: V): WhereExpr;
-  lt(value: V): WhereExpr;
-  lte(value: V): WhereExpr;
+  gt(value: V | RefOf<V>): WhereExpr;
+  gte(value: V | RefOf<V>): WhereExpr;
+  lt(value: V | RefOf<V>): WhereExpr;
+  lte(value: V | RefOf<V>): WhereExpr;
 };
 
 /** A typed column reference: operators are methods, so each column type
- * determines its available operator set. */
+ * determines its available operator set. Comparison operators also accept
+ * another column ref of the same value type — a reference to the ENCLOSING
+ * builder's columns builds a correlated condition (exactly one level out;
+ * see ExistsRef). */
 export type ColumnRef<V> = {
-  eq(value: V): WhereExpr;
-  neq(value: V): WhereExpr;
+  readonly [refValue]?: (value: V) => V;
+  eq(value: V | RefOf<V>): WhereExpr;
+  neq(value: V | RefOf<V>): WhereExpr;
   in(values: readonly V[]): WhereExpr;
 } & (NonNullable<V> extends number
   ? Comparable<NonNullable<V>>
   : NonNullable<V> extends string
-    ? Comparable<NonNullable<V>> & { like(pattern: string): WhereExpr }
+    ? Comparable<NonNullable<V>> & {
+        like(pattern: string | RefOf<string>): WhereExpr;
+      }
     : NonNullable<V> extends Date
       ? Comparable<NonNullable<V>>
       : {}) &
@@ -190,6 +288,9 @@ type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
 type Result<Inst, I, N> = Overlay<RecordType<Inst, I>, N>;
 
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
+  /** A forwarded native predicate (`Model.native`), checked against this
+   * relation's table. Never narrows — its meaning is the adapter's. */
+  where(expr: NativeWhereExpr<T>): Relation<Inst, Scopes, I, N, T>;
   where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N, T>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst>,
@@ -298,16 +399,24 @@ export const stateOf = (relation: unknown): State | undefined =>
   (relation as any)?.[relState];
 
 const columnSym = Symbol("orm.columnRef");
+const scopeSym = Symbol("orm.columnRef.scope");
+
+/** Identity of one expression-builder invocation: which scope a ref came
+ * from, and the table outer references to it are qualified with. */
+type RefScope = { readonly token: object; readonly table: string };
 
 // -------------------------- existence filters ----------------------------
 
 /** The target-side filter of some/none, as subquery conditions: a scope
  * expression evaluates through the target's scope definitions (same
  * machinery as scoped preloads — or/and trees welcome), a function is a
- * nested expression builder over the target. */
+ * nested expression builder over the target. The nested builder's PARENT is
+ * the enclosing builder's scope, so refs closed over from there become
+ * correlated conditions. */
 const existsFilterConditions = (
   target: any,
   filter: unknown,
+  parent: RefScope,
 ): Query.Condition[] => {
   if (filter === undefined) return [];
   if (Scope.isExpr(filter)) {
@@ -315,18 +424,48 @@ const existsFilterConditions = (
     return condition === undefined ? [] : [condition];
   }
   if (typeof filter === "function")
-    return [(filter as (refs: any) => Query.Condition)(whereRefs(target))];
+    return [
+      (filter as (refs: any) => Query.Condition)(whereRefs(target, parent)),
+    ];
   throw new Error(
     `some/none take a scope expression (Model.scopes.x) or a builder ` +
       `callback, got ${JSON.stringify(filter)}.`,
   );
 };
 
-/** Runtime of ExistsRef: builds the uncorrelated semi-join condition from
- * the association's routing — the same foreign-key resolution handles use.
+/** Whether any condition (at any depth) references the given enclosing
+ * table — the correlated-vs-uncorrelated fork for some/none emission. */
+const hasOuterRefs = (
+  conditions: readonly Query.Condition[],
+  table: string,
+): boolean =>
+  conditions.some((c) =>
+    "or" in c
+      ? hasOuterRefs(c.or, table)
+      : "and" in c
+        ? hasOuterRefs(c.and, table)
+        : "not" in c
+          ? hasOuterRefs([c.not], table)
+          : "exists" in c
+            ? hasOuterRefs(c.exists.conditions, table)
+            : "subquery" in c
+              ? hasOuterRefs(c.subquery.conditions, table)
+              : "outerColumn" in c && c.outerTable === table,
+  );
+
+/** Runtime of ExistsRef: builds the semi-join condition from the
+ * association's routing — the same foreign-key resolution handles use.
  * Synchronous by design (conditions are plain data): code-split targets must
- * have settled, like the native-anchor path. */
-const existsRef = (model: any, key: string, association: Association.Any) => {
+ * have settled, like the native-anchor path. UNCORRELATED filters emit the
+ * `subquery` (IN) form, which every adapter can run (Lower splits it);
+ * filters referencing the enclosing builder's columns emit the correlated
+ * `exists` form, which adapters must execute themselves. */
+const existsRef = (
+  model: any,
+  key: string,
+  association: Association.Any,
+  scope: RefScope,
+) => {
   const some = (filter?: unknown): Query.Condition => {
     const ownerName = Reflect_.of(model).name;
     if (association.kind === "polymorphicBelongsTo")
@@ -342,10 +481,47 @@ const existsRef = (model: any, key: string, association: Association.Any) => {
           `filter.`,
       );
     const targetMeta = Reflect_.of(target);
-    const inner = existsFilterConditions(target, filter);
-    if (association.kind === "belongsTo")
+    const inner = existsFilterConditions(target, filter, scope);
+    const correlated = hasOuterRefs(inner, scope.table);
+    // The IR carries no aliases, so a correlated reference to a table that
+    // appears again inside the subquery chain would resolve to the INNER
+    // occurrence in SQL (innermost scope wins) — silently wrong. Refuse.
+    const chainTables = (...joins: readonly any[]) => [
+      targetMeta.table,
+      ...joins.map((join) => Reflect_.of(join).table),
+    ];
+    const refuseShadow = (...joins: readonly any[]) => {
+      if (correlated && chainTables(...joins).includes(scope.table))
+        throw new Error(
+          `"${key}".some on ${ownerName}: a correlated reference to ` +
+            `"${scope.table}" would be shadowed — the same table appears ` +
+            `inside the subquery, and the IR carries no aliases to ` +
+            `disambiguate. Use the native anchor for self-referential ` +
+            `correlation.`,
+        );
+    };
+    if (association.kind === "belongsTo") {
+      const foreignKey = Reflect_.belongsToForeignKey(key, association);
+      if (correlated) {
+        refuseShadow();
+        return {
+          exists: {
+            model: targetMeta.name,
+            table: targetMeta.table,
+            conditions: [
+              {
+                column: "id",
+                op: "eq",
+                outerColumn: foreignKey,
+                outerTable: scope.table,
+              },
+              ...inner,
+            ],
+          },
+        };
+      }
       return {
-        column: Reflect_.belongsToForeignKey(key, association),
+        column: foreignKey,
         op: "in",
         subquery: {
           model: targetMeta.name,
@@ -354,42 +530,105 @@ const existsRef = (model: any, key: string, association: Association.Any) => {
           conditions: inner,
         },
       };
+    }
     if (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
     ) {
-      const join = Association.syncThrough(association);
-      if (!join)
+      const hopClasses = Association.syncHops(association);
+      if (!hopClasses)
         throw new Error(
-          `"${key}".some on ${ownerName}: the code-split join model has not ` +
-            `resolved yet — await any query touching the association once, ` +
-            `then filter.`,
+          `"${key}".some on ${ownerName}: a code-split join model on the ` +
+            `association's path has not resolved yet — await any query ` +
+            `touching the association once, then filter.`,
         );
-      const joinMeta = Reflect_.of(join);
-      const source = Reflect_.throughSource(model, key, association, join, target);
-      // One subquery per hop; the nested one keeps target-row existence
-      // honest (a dangling source fk matches nothing, like the loads).
-      return {
-        column: "id",
-        op: "in",
-        subquery: {
-          model: joinMeta.name,
-          table: joinMeta.table,
-          select: Reflect_.throughForeignKey(model, key, association, join),
-          conditions: [
-            {
-              column: source.foreignKey,
-              op: "in",
-              subquery: {
-                model: targetMeta.name,
-                table: targetMeta.table,
-                select: "id",
-                conditions: inner,
+      const hops = Reflect_.throughHops(model, key, association, hopClasses, target);
+      if (correlated) {
+        // Every hop becomes an exists level. The inner filter's outer refs
+        // skip every hop and name the owner's table directly, and each
+        // hop's entry ref names its immediate parent (SQL scoping resolves
+        // through every enclosing level; the matcher's scope stack mirrors
+        // it) — so the owner's table must not reappear anywhere in the
+        // chain, and no two ADJACENT levels may bind the same table.
+        refuseShadow(...hops.map((hop) => hop.cls));
+        const levels = [scope.table, ...hops.map((hop) => hop.table)];
+        if (levels.some((table, index) => table === levels[index + 1]))
+          throw new Error(
+            `"${key}".some on ${ownerName}: adjacent hops of this path bind ` +
+              `the same table, so the entry reference between them would be ` +
+              `shadowed — the IR carries no aliases to disambiguate. Use ` +
+              `the native anchor for self-referential correlation.`,
+          );
+        const last = hops[hops.length - 1]!;
+        let existsCondition: Query.Condition = {
+          exists: {
+            model: targetMeta.name,
+            table: targetMeta.table,
+            conditions: [
+              {
+                column: "id",
+                op: "eq",
+                outerColumn: last.outFk,
+                outerTable: last.table,
               },
+              ...inner,
+            ],
+          },
+        };
+        for (let index = hops.length - 1; index >= 1; index -= 1) {
+          const hop = hops[index]!;
+          const previous = hops[index - 1]!;
+          existsCondition = {
+            exists: {
+              model: hop.model,
+              table: hop.table,
+              conditions: [
+                {
+                  column: hop.inFk,
+                  op: "eq",
+                  outerColumn: previous.outFk,
+                  outerTable: previous.table,
+                },
+                existsCondition,
+              ],
             },
-          ],
-        },
+          };
+        }
+        return {
+          exists: {
+            model: hops[0]!.model,
+            table: hops[0]!.table,
+            conditions: [
+              {
+                column: hops[0]!.inFk,
+                op: "eq",
+                outerColumn: "id",
+                outerTable: scope.table,
+              },
+              existsCondition,
+            ],
+          },
+        };
+      }
+      // One subquery per hop, innermost first; the target-level one keeps
+      // target-row existence honest (a dangling exit fk matches nothing,
+      // like the loads).
+      let subquery: Query.Subquery = {
+        model: targetMeta.name,
+        table: targetMeta.table,
+        select: "id",
+        conditions: inner,
       };
+      for (let index = hops.length - 1; index >= 0; index -= 1) {
+        const hop = hops[index]!;
+        subquery = {
+          model: hop.model,
+          table: hop.table,
+          select: hop.inFk,
+          conditions: [{ column: hop.outFk, op: "in", subquery }],
+        };
+      }
+      return { column: "id", op: "in", subquery };
     }
     const routing = Reflect_.asRouting(model, association, target);
     if (routing?.via)
@@ -399,19 +638,38 @@ const existsRef = (model: any, key: string, association: Association.Any) => {
           `whose ref values are computed — not expressible as a semi-join ` +
           `over a raw column.`,
       );
+    const foreignKey =
+      routing?.foreignKey ??
+      Reflect_.hasForeignKey(model, key, association, target);
+    const typeConditions =
+      routing?.typeCondition === undefined ? [] : [routing.typeCondition];
+    if (correlated) {
+      refuseShadow();
+      return {
+        exists: {
+          model: targetMeta.name,
+          table: targetMeta.table,
+          conditions: [
+            {
+              column: foreignKey,
+              op: "eq",
+              outerColumn: "id",
+              outerTable: scope.table,
+            },
+            ...typeConditions,
+            ...inner,
+          ],
+        },
+      };
+    }
     return {
       column: "id",
       op: "in",
       subquery: {
         model: targetMeta.name,
         table: targetMeta.table,
-        select:
-          routing?.foreignKey ??
-          Reflect_.hasForeignKey(model, key, association, target),
-        conditions: [
-          ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
-          ...inner,
-        ],
+        select: foreignKey,
+        conditions: [...typeConditions, ...inner],
       },
     };
   };
@@ -436,31 +694,75 @@ const existsRef = (model: any, key: string, association: Association.Any) => {
   return { some, none };
 };
 
-const whereRefs = (model: any): any =>
-  new Proxy(
+const whereRefs = (model: any, parent?: RefScope): any => {
+  const token: RefScope["token"] = {};
+  const table = Reflect_.of(model).table;
+  // Classifies a ref handed to an operator: refs from THIS builder are a
+  // same-scope column comparison (unsupported — no IR form yet), refs from
+  // the immediately ENCLOSING builder become correlated outer references,
+  // anything further out (or from an unrelated builder) is refused —
+  // correlation reaches exactly one level.
+  const outerRef = (
+    value: unknown,
+  ): { outerColumn: string; outerTable: string } | undefined => {
+    if (value === null || typeof value !== "object") return undefined;
+    if (!(columnSym in value)) return undefined;
+    const refToken = (value as any)[scopeSym];
+    if (refToken === token)
+      throw new Error(
+        `Comparing two columns of the same builder isn't supported — column ` +
+          `refs compose with values, or with the ENCLOSING builder's columns ` +
+          `inside some/none (correlated filters).`,
+      );
+    if (parent !== undefined && refToken === parent.token)
+      return {
+        outerColumn: (value as any)[columnSym],
+        outerTable: parent.table,
+      };
+    throw new Error(
+      `This column ref belongs to an unrelated builder scope — correlated ` +
+        `references reach exactly ONE level out (the immediately enclosing ` +
+        `some/none builder).`,
+    );
+  };
+  return new Proxy(
     {},
     {
       get(_target, prop) {
         if (typeof prop !== "string") return undefined;
         const association = Reflect_.of(model).associations.get(prop);
-        if (association) return existsRef(model, prop, association);
+        if (association)
+          return existsRef(model, prop, association, { token, table });
         const column = Reflect_.snakeCase(prop);
         const op =
           (op: Query.Op) =>
-          (value: unknown = null): Query.Condition => ({ column, op, value });
+          (value: unknown = null): Query.Condition => {
+            const outer = outerRef(value);
+            return outer ? { column, op, ...outer } : { column, op, value };
+          };
         return {
           [columnSym]: column,
-          // eq/neq with null normalize to IS (NOT) NULL — SQL `= NULL` is
-          // never true, which is never what the caller meant, and this keeps
-          // the IR's meaning identical across SQL and the in-memory matcher.
-          eq: (value: unknown = null): Query.Condition =>
-            value === null
+          [scopeSym]: token,
+          // eq/neq with null normalize to the `isNull` op HERE, at build
+          // time — SQL `= NULL` is never true, which is never what the
+          // caller meant. This is the IR's ONLY IS NULL form: executors
+          // apply no eq-null rewrite, so a hand-authored eq-null keeps SQL's
+          // UNKNOWN semantics. (Ref arguments are checked first; ref
+          // comparisons follow SQL null semantics.)
+          eq: (value: unknown = null): Query.Condition => {
+            const outer = outerRef(value);
+            if (outer) return { column, op: "eq", ...outer };
+            return value === null
               ? { column, op: "isNull", value: null }
-              : { column, op: "eq", value },
-          neq: (value: unknown = null): Query.Condition =>
-            value === null
+              : { column, op: "eq", value };
+          },
+          neq: (value: unknown = null): Query.Condition => {
+            const outer = outerRef(value);
+            if (outer) return { column, op: "neq", ...outer };
+            return value === null
               ? { not: { column, op: "isNull", value: null } }
-              : { column, op: "neq", value },
+              : { column, op: "neq", value };
+          },
           gt: op("gt"),
           gte: op("gte"),
           lt: op("lt"),
@@ -473,6 +775,7 @@ const whereRefs = (model: any): any =>
       },
     },
   );
+};
 
 const criteriaConditions = (criteria: {
   [prop: string]: unknown;
@@ -489,10 +792,20 @@ const criteriaConditions = (criteria: {
       return { column, op: "eq", value };
     });
 
-const whereConditions = (model: any, argument: unknown): Query.Condition[] =>
-  typeof argument === "function"
-    ? [argument(whereRefs(model))]
-    : criteriaConditions(argument as { [prop: string]: unknown });
+const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
+  const conditions =
+    typeof argument === "function"
+      ? [argument(whereRefs(model)) as Query.Condition]
+      : typeof argument === "object" &&
+          argument !== null &&
+          nativeBrand in argument
+        ? [argument as unknown as Query.Condition]
+        : criteriaConditions(argument as { [prop: string]: unknown });
+  // Builders can nest natives through combinators, where the table phantom
+  // has been erased — validate every entry point uniformly.
+  assertNativeTables(Reflect_.of(model).table, conditions);
+  return conditions;
+};
 
 const isScopedValue = (value: unknown): boolean =>
   Scope.isExpr(value) ||
@@ -664,37 +977,80 @@ export const resolveIncludes = async (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
     ) {
-      // The through hop encodes as ORDINARY nested nodes — a hasMany over the
-      // join table whose single belongsTo child is the source — so every
-      // adapter batches it with machinery it already has; the IR gains
-      // nothing new. Scope conditions and children ride the SOURCE node (they
-      // are target-space); the outer node is bare join routing. It is
-      // `hasMany` even for hasOneThrough: a hasOne hop would attach ONE
-      // arbitrary join row, and a scoped include could then read null while
-      // the lazy path (which scans all join rows) finds a match — extraction
-      // to a singular value happens in the preload store instead.
-      const join = await Association.resolveThrough(association);
-      const joinMeta = Reflect_.of(join);
-      const source = Reflect_.throughSource(model, key, association, join, target);
-      const sourceNode: Query.IncludeNode = {
-        key: source.key,
+      // The through path encodes as ORDINARY nested nodes — so every adapter
+      // batches it with machinery it already has; the IR gains nothing new.
+      // Each hop contributes a hasMany over its join table (entered by the
+      // entry fk) plus a belongsTo to the class its exit door targets: for
+      // middle hops that is the shared node class (queried here, unlike the
+      // pure fk-chain of the semi-join loads — nesting joins through pks,
+      // which is what IncludeNode speaks), for the last hop the target.
+      // Scope conditions and children ride the LAST node (target-space);
+      // every outer node is bare routing. The outermost node is `hasMany`
+      // even for hasOneThrough: a hasOne hop would attach ONE arbitrary join
+      // row, and a scoped include could then read null while the lazy path
+      // (which scans all join rows) finds a match — extraction to a
+      // singular value happens in the preload store, walking `path`.
+      const hopClasses = await Association.resolveHops(association);
+      const hops = Reflect_.throughHops(
+        model,
+        key,
+        association,
+        hopClasses,
+        target,
+      );
+      const last = hops[hops.length - 1]!;
+      // Innermost node: the target, reached by the last hop's exit door.
+      let child: Query.IncludeNode = {
+        key: last.outKey,
         kind: "belongsTo",
         model: targetMeta.name,
         table: targetMeta.table,
-        foreignKey: source.foreignKey,
+        foreignKey: last.outFk,
         scope: expr === null ? null : Scope.toScopeExpr(expr),
         conditions: scopeCondition === undefined ? [] : [scopeCondition],
-        children: Object.values(children).map((child: any) => child.node),
+        children: Object.values(children).map((c: any) => c.node),
       };
+      const path: string[] = [last.outKey];
+      for (let index = hops.length - 2; index >= 0; index -= 1) {
+        const hop = hops[index]!;
+        const next = hops[index + 1]!;
+        const middle = await Association.resolveTarget(hop.outMember);
+        const middleMeta = Reflect_.of(middle);
+        // The shared-node class's rows carry the next hop's join rows under
+        // the join TABLE's name (there may be no member to borrow a name
+        // from; extraction reads `path`, adapters nest verbatim).
+        child = {
+          key: hop.outKey,
+          kind: "belongsTo",
+          model: middleMeta.name,
+          table: middleMeta.table,
+          foreignKey: hop.outFk,
+          scope: null,
+          conditions: [],
+          children: [
+            {
+              key: next.table,
+              kind: "hasMany",
+              model: next.model,
+              table: next.table,
+              foreignKey: next.inFk,
+              scope: null,
+              conditions: [],
+              children: [child],
+            },
+          ],
+        };
+        path.unshift(hop.outKey, next.table);
+      }
       const node: Query.IncludeNode = {
         key,
         kind: "hasMany",
-        model: joinMeta.name,
-        table: joinMeta.table,
-        foreignKey: Reflect_.throughForeignKey(model, key, association, join),
+        model: hops[0]!.model,
+        table: hops[0]!.table,
+        foreignKey: hops[0]!.inFk,
         scope: null,
         conditions: [],
-        children: [sourceNode],
+        children: [child],
       };
       tree[key] = {
         association,
@@ -703,7 +1059,7 @@ export const resolveIncludes = async (
         children,
         node,
         raw,
-        through: { sourceKey: source.key },
+        through: { path },
       };
       continue;
     }

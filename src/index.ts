@@ -1,4 +1,8 @@
-export { default, default as Model } from "./Model.js";
+export { default as Model } from "./Model.js";
+// The definition vocabularies — used directly, not forwarded through Model:
+// `Column.Number.pipe(Column.primaryKey)`, `Association.hasMany(Target)`.
+export { default as Column } from "./model/Column.js";
+export { default as Association } from "./model/Association.js";
 export { default as Orm } from "./Orm.js";
 export type { Registry } from "./Orm.js";
 export { default as Matcher } from "./query/Matcher.js";

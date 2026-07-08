@@ -1,12 +1,14 @@
 import Model from "../../../src/Model.js";
+import Association from "../../../src/model/Association.js";
+import Column from "../../../src/model/Column.js";
 import Book from "./Book.js";
 import Tag from "./Tag.js";
 
 export default class Tagging extends Model.define("Tagging", "taggings", {
-  id: Model.Number,
-  bookId: Model.Number,
-  tagId: Model.Number,
+  id: Column.Number,
+  bookId: Column.Number,
+  tagId: Column.Number,
 }).base() {
-  book = Model.belongsTo(Book, { inverse: (b) => b.taggings });
-  tag = Model.belongsTo(Tag, { inverse: (t) => t.taggings });
+  book = Association.belongsTo(Book, { inverse: (b) => b.taggings });
+  tag = Association.belongsTo(Tag, { inverse: (t) => t.taggings });
 }

@@ -29,7 +29,12 @@ type TableOfClass<T> = T extends { readonly table: infer Tb extends string }
  * scoped surface with the association's routing (and the chain's scopes)
  * pre-applied, through the record's own executor. A chain-TERMINATING
  * member — it adds no depth to the chain type space (ChainAtCap unaffected)
- * and is identical on both loadedness branches (the surface never flips). */
+ * and is identical on both loadedness branches (the surface never flips).
+ * Through handles anchor too: their routing pre-applies as an `id IN
+ * (join-table subquery)` condition, which native builders can't plan around
+ * (`Lower` never sees them) — so the access demands the adapter's
+ * `subqueryConditions` capability at runtime. The anchor's TYPE speaks only
+ * the target's table; the join table rides inside the condition. */
 type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
@@ -82,17 +87,12 @@ type ChainAtCap<Chain> = Chain extends readonly [
 // `scopes` static (homomorphic over it, so scope renames propagate to access
 // sites). Each call appends to the AND-chain; the sub-handle is independently
 // served-or-lazy by the subset-match rule.
-// `Q` is the native-anchor surface the handle carries: `HandleQuery<T>` for
-// the single-hop kinds, `{}` for through handles — two-hop routing is not a
-// single-table row filter, so there is nothing a native anchor could
-// pre-apply (the runtime access throws; anchor on the join model instead).
 type ManyScopeCalls<
   T extends Class,
   B,
   Chain extends readonly unknown[],
   Children,
   NAcc,
-  Q = HandleQuery<T>,
 > = ChainAtCap<Chain> extends true
   ? {}
   : {
@@ -101,7 +101,7 @@ type ManyScopeCalls<
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN } }
     ? <const A extends P>(
         ...args: A
-      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN, Q>
+      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN>
     : never;
 };
 
@@ -111,9 +111,8 @@ type ManySubHandle<
   Chain extends readonly unknown[],
   Children,
   NAcc,
-  Q = HandleQuery<T>,
-> = ManyScopeCalls<T, B, Chain, Children, NAcc, Q> &
-  Q &
+> = ManyScopeCalls<T, B, Chain, Children, NAcc> &
+  HandleQuery<T> &
   (ChainServed<B, Chain> extends true
     ? LoadedMany<Overlay<RecordType<InstanceType<T>, Children>, NAcc>>
     : Promise<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
@@ -124,7 +123,6 @@ type OneScopeCalls<
   Chain extends readonly unknown[],
   Children,
   NAcc,
-  Q = HandleQuery<T>,
 > = ChainAtCap<Chain> extends true
   ? {}
   : {
@@ -133,7 +131,7 @@ type OneScopeCalls<
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN } }
     ? <const A extends P>(
         ...args: A
-      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN, Q>
+      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN>
     : never;
 };
 
@@ -148,18 +146,17 @@ type OneSubHandle<
   Chain extends readonly unknown[],
   Children,
   NAcc,
-  Q = HandleQuery<T>,
 > = ChainServed<B, Chain> extends true
   ?
       | (Overlay<RecordType<InstanceType<T>, Children>, NAcc> &
           Promise<Overlay<RecordType<InstanceType<T>, Children>, NAcc> | undefined> &
-          OneScopeCalls<T, B, Chain, Children, NAcc, Q> &
-          Q)
+          OneScopeCalls<T, B, Chain, Children, NAcc> &
+          HandleQuery<T>)
       | undefined
   :
       | (Promise<Overlay<RecordType<InstanceType<T>>, NAcc> | undefined> &
-          OneScopeCalls<T, B, Chain, Children, NAcc, Q> &
-          Q)
+          OneScopeCalls<T, B, Chain, Children, NAcc> &
+          HandleQuery<T>)
       | undefined;
 
 // Loadedness at the record level is decided by this phantom, not by the
@@ -219,29 +216,27 @@ type ChildrenPhantom<T extends Class, Children> = {
   readonly [childrenKey]?: RecordType<InstanceType<T>, Children>;
 };
 
-export type HasManyHandle<T extends Class, IV, Q = HandleQuery<T>> = [
-  IV,
-] extends [never]
+export type HasManyHandle<T extends Class, IV> = [IV] extends [never]
   ? Promise<RecordType<InstanceType<T>>[]> &
-      ManyScopeCalls<T, "none", [], {}, {}, Q> &
-      Q &
+      ManyScopeCalls<T, "none", [], {}, {}> &
+      HandleQuery<T> &
       ServesPhantom<never> &
       ChildrenPhantom<T, {}>
   : IV extends { readonly [Scope.exprBrand]: any }
     ? Promise<RecordType<InstanceType<T>>[]> &
-        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, Q> &
-        Q &
+        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+        HandleQuery<T> &
         ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? Promise<RecordType<InstanceType<T>>[]> &
-          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, Q> &
-          Q &
+          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+          HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<E>>> &
           ChildrenPhantom<T, ChildrenOf<IV>>
       : LoadedMany<RecordType<InstanceType<T>, IV>> &
-          ManyScopeCalls<T, "all", [], IV, {}, Q> &
-          Q &
+          ManyScopeCalls<T, "all", [], IV, {}> &
+          HandleQuery<T> &
           ServesPhantom<unknown> &
           ChildrenPhantom<T, IV>;
 
@@ -262,13 +257,12 @@ export type SingularHandle<
   T extends Class,
   IV,
   Kind extends SingularKind,
-  Q = HandleQuery<T>,
 > = [IV] extends [never]
   ? MaybeHandle<
       Kind,
       Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
-        OneScopeCalls<T, "none", [], {}, {}, Q> &
-        Q &
+        OneScopeCalls<T, "none", [], {}, {}> &
+        HandleQuery<T> &
         ServesPhantom<never> &
         ChildrenPhantom<T, {}>
     >
@@ -276,8 +270,8 @@ export type SingularHandle<
     ? MaybeHandle<
         Kind,
         Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
-          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, Q> &
-          Q &
+          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+          HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}>
       >
@@ -285,8 +279,8 @@ export type SingularHandle<
       ? MaybeHandle<
           Kind,
           Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
-            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, Q> &
-            Q &
+            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+            HandleQuery<T> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>>
         >
@@ -294,15 +288,15 @@ export type SingularHandle<
         ?
             | (RecordType<InstanceType<T>, IV> &
                 Promise<RecordType<InstanceType<T>, IV> | undefined> &
-                OneScopeCalls<T, "all", [], IV, {}, Q> &
-                Q &
+                OneScopeCalls<T, "all", [], IV, {}> &
+                HandleQuery<T> &
                 ServesPhantom<unknown> &
                 ChildrenPhantom<T, IV>)
             | undefined
         : RecordType<InstanceType<T>, IV> &
             Promise<RecordType<InstanceType<T>, IV>> &
-            OneScopeCalls<T, "all", [], IV, {}, Q> &
-            Q &
+            OneScopeCalls<T, "all", [], IV, {}> &
+            HandleQuery<T> &
             ServesPhantom<unknown> &
             ChildrenPhantom<T, IV>;
 
@@ -357,10 +351,10 @@ export type RecordType<Inst, I = {}> = {
               readonly kind: "hasManyThrough";
               readonly target: () => infer T extends Class;
             }
-          ? // Through handles: the full scope-call/serving surface of the
-            // TARGET, but no native `.query` anchor (Q = {}) — two-hop
-            // routing is not a single-table row filter.
-            HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never, {}>
+          ? // Through handles are the TARGET's surface wholesale — scope
+            // calls, serving, and the native anchor (routing pre-applies as
+            // an `id IN (join subquery)`; see HandleQuery).
+            HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
           : Inst[K] extends {
                 readonly [Association.brand]: true;
                 readonly kind: "hasOneThrough";
@@ -369,8 +363,7 @@ export type RecordType<Inst, I = {}> = {
             ? SingularHandle<
                 T,
                 K extends keyof I ? NonNullable<I[K]> : never,
-                "hasOne",
-                {}
+                "hasOne"
               >
             : Inst[K] extends {
                   readonly [Association.brand]: true;
@@ -518,9 +511,11 @@ export type ResolvedInclude = {
   /** The raw spec value this entry resolved from — kept so record.include can
    * merge new demands with what is already loaded. */
   readonly raw: unknown;
-  /** Through branch only: the nesting key target rows ride under inside each
-   * join row (the node is join-shaped; extraction happens at store time). */
-  readonly through?: { readonly sourceKey: string };
+  /** Through branch only: the descent keys from a first-hop join row down to
+   * a target row (the node tree is path-shaped; extraction happens at store
+   * time). Alternating steps: even indexes are belongsTo hops (pluck one),
+   * odd indexes are hasMany hops (flatten arrays). */
+  readonly through?: { readonly path: readonly string[] };
 };
 export type ResolvedTree = { readonly [key: string]: ResolvedInclude };
 
@@ -538,10 +533,21 @@ type RecordState = {
   readonly adapter: Adapter;
   readonly row: Adapter.Row;
   readonly preloads: Map<string, PreloadBranch>;
-  /** Memoized handles per association + chain — identity stability. */
-  readonly chains: Map<string, unknown>;
-  /** Memoized in-flight/settled lazy loads per association + chain. */
-  readonly lazy: Map<string, Promise<unknown>>;
+  /** Memoized handles, per association then per scope chain (two-level so
+   * keys never need a delimiter and a branch refresh is one delete) —
+   * identity stability. */
+  readonly chains: Map<string, Map<string, unknown>>;
+  /** Memoized in-flight/settled lazy loads, same two-level shape. */
+  readonly lazy: Map<string, Map<string, Promise<unknown>>>;
+};
+
+/** The per-chain memo map for one association, created on first use. */
+const memoFor = <V>(maps: Map<string, Map<string, V>>, key: string) => {
+  const existing = maps.get(key);
+  if (existing) return existing;
+  const created = new Map<string, V>();
+  maps.set(key, created);
+  return created;
 };
 
 const stateOf = (record: any): RecordState => record[$state];
@@ -607,21 +613,37 @@ const polymorphicTargetOf = (
   return target;
 };
 
-// A through branch's adapter rows are JOIN rows with the target nested under
-// the source key; extraction dedupes by target id — the lazy path loads via
-// `id IN (join fks)`, which returns each target once, so duplicate join rows
-// must not duplicate targets here either (preload ≡ lazy ≡ matcher).
-const extractThrough = (raw: unknown, sourceKey: string): Adapter.Row[] => {
+// A through branch's adapter rows are first-hop JOIN rows with the rest of
+// the path nested inside; extraction walks the descent keys (belongsTo steps
+// pluck, hasMany steps flatten) and dedupes by target id — the lazy path
+// loads via `id IN (nested hop subqueries)`, which returns each target once,
+// so duplicate join rows must not duplicate targets here either
+// (preload ≡ lazy ≡ matcher).
+const extractThrough = (
+  raw: unknown,
+  path: readonly string[],
+): Adapter.Row[] => {
+  let rows: Adapter.Row[] = Array.isArray(raw) ? (raw as Adapter.Row[]) : [];
+  path.forEach((step, index) => {
+    rows =
+      index % 2 === 0
+        ? (rows
+            .map((row) => row[step])
+            .filter(
+              (value) => value !== null && value !== undefined,
+            ) as Adapter.Row[])
+        : rows.flatMap((row) =>
+            Array.isArray(row[step]) ? (row[step] as Adapter.Row[]) : [],
+          );
+  });
   const picked: Adapter.Row[] = [];
   const seen = new Set<unknown>();
-  for (const join of Array.isArray(raw) ? raw : []) {
-    const child = (join as Adapter.Row)[sourceKey];
-    if (child === null || child === undefined) continue;
-    const id = (child as Adapter.Row)["id"];
-    const dedupeKey = id === undefined ? child : id;
+  for (const row of rows) {
+    const id = row["id"];
+    const dedupeKey = id === undefined ? row : id;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    picked.push(child as Adapter.Row);
+    picked.push(row);
   }
   return picked;
 };
@@ -636,7 +658,7 @@ const storePreload = (
   const raw = row[key];
   const value = entry.through
     ? (() => {
-        const rows = extractThrough(raw, entry.through.sourceKey);
+        const rows = extractThrough(raw, entry.through.path);
         return entry.association.kind === "hasManyThrough"
           ? rows.map((r) =>
               materialize(entry.target, r, state.adapter, entry.children),
@@ -667,13 +689,9 @@ const storePreload = (
     value,
   });
   // Refresh anything derived from the previous branch of this association.
-  for (const map of [state.chains, state.lazy])
-    for (const memoKey of [...map.keys()])
-      if (memoKey.startsWith(`${key} `)) map.delete(memoKey);
+  state.chains.delete(key);
+  state.lazy.delete(key);
 };
-
-const memoKeyFor = (key: string, chain: readonly Scope.RuntimeEntry[]) =>
-  `${key} ${Scope.chainKey(chain)}`;
 
 const handleFor = (
   record: any,
@@ -681,14 +699,15 @@ const handleFor = (
   chain: readonly Scope.RuntimeEntry[],
 ): any => {
   const state = stateOf(record);
-  const memoKey = memoKeyFor(key, chain);
-  if (state.chains.has(memoKey)) return state.chains.get(memoKey);
+  const chains = memoFor(state.chains, key);
+  const chainKey = Scope.chainKey(chain);
+  if (chains.has(chainKey)) return chains.get(chainKey);
   const association = Reflect_.of(state.cls).associations.get(key)!;
   const handle =
     association.kind === "hasMany" || association.kind === "hasManyThrough"
       ? manyHandle(record, key, association, chain)
       : oneHandle(record, key, association, chain);
-  state.chains.set(memoKey, handle);
+  chains.set(chainKey, handle);
   return handle;
 };
 
@@ -727,7 +746,7 @@ const resolveServed = (
   if (!matcher.supports(conditions)) return { served: false };
   const targetMeta = Reflect_.of(branch.target);
   const matches = (target: any) =>
-    matcher.evaluateAll(conditions, targetMeta.rowOf(target));
+    matcher.evaluateAll(conditions, targetMeta.rowOf(target), targetMeta.table);
   return association.kind === "hasMany" || association.kind === "hasManyThrough"
     ? { served: true, value: (branch.value as any[]).filter(matches) }
     : {
@@ -780,10 +799,55 @@ const handleConditions = (
   return conditions;
 };
 
+/** The routing condition of a through association: membership in the path's
+ * exit-fk projection for this owner — one nested semi-join condition per
+ * hop, innermost first:
+ * `id IN (SELECT <exit fk> FROM <hop n> WHERE <entry fk> IN ( … WHERE
+ * <hop 0 entry fk> = <owner id>))`.
+ * Shared by lazy loads (where `Lower` picks the plan: inline SQL or a
+ * client-side split, recursively) and the native anchor (where the adapter
+ * must inline it — see handleQuery's capability demand). All hop classes
+ * must already be resolved. DISTINCT by target id by construction: `IN`
+ * returns each target once, however many join rows point at it. */
+const throughCondition = (
+  ownerCls: any,
+  key: string,
+  association: Association.Through,
+  hopClasses: readonly any[],
+  target: any,
+  ownerId: unknown,
+): Query.Condition => {
+  const hops = Reflect_.throughHops(
+    ownerCls,
+    key,
+    association,
+    hopClasses,
+    target,
+  );
+  const [first, ...rest] = hops;
+  let subquery: Query.Subquery = {
+    model: first!.model,
+    table: first!.table,
+    select: first!.outFk,
+    conditions: [{ column: first!.inFk, op: "eq", value: ownerId }],
+  };
+  for (const hop of rest)
+    subquery = {
+      model: hop.model,
+      table: hop.table,
+      select: hop.outFk,
+      conditions: [{ column: hop.inFk, op: "in", subquery }],
+    };
+  return { column: "id", op: "in", subquery };
+};
+
 /** The native anchor for a handle: the association's routing conditions plus
  * the chain, pre-applied through the record's OWN executor — a record loaded
  * inside a transaction anchors on the transaction. Polymorphic belongsTo has
- * no single table to anchor and never reaches here. */
+ * no single table to anchor and never reaches here. A through handle anchors
+ * on the TARGET table with its semi-join condition pre-applied — native
+ * builders execute later, outside `Lower`'s plan selection, so the adapter
+ * itself must compile subqueries inline (`subqueryConditions`). */
 const handleQuery = (
   record: any,
   key: string,
@@ -792,18 +856,6 @@ const handleQuery = (
 ): unknown => {
   const state = stateOf(record);
   const owner = Reflect_.of(state.cls).name;
-  // Structural, not a capability gap: two-hop routing is not a single-table
-  // row filter, so no adapter could pre-apply it. (The type-level surface
-  // omits `query` on through handles; this is the dynamic-access twin.)
-  if (
-    association.kind === "hasManyThrough" ||
-    association.kind === "hasOneThrough"
-  )
-    throw new Error(
-      `"${key}".query on ${owner}: a through association has no native ` +
-        `anchor — its rows live two hops away, through the join table. ` +
-        `Anchor on the join model instead.`,
-    );
   if (!state.adapter.query)
     throw new Error(
       `"${key}".query on ${owner}: the record's adapter exposes no native ` +
@@ -811,8 +863,8 @@ const handleQuery = (
         `database-backed adapter, or use the portable relation API.`,
     );
   // Callers guard the kind at the proxy layer (poly members fall through to
-  // the record; through kinds threw above); the cast records that guarantee.
-  const targeted = association as Exclude<Association.Targeted, Association.Through>;
+  // the record); the cast records that guarantee.
+  const targeted = association as Association.Targeted;
   const target = Association.syncTarget(targeted);
   if (!target)
     throw new Error(
@@ -820,6 +872,35 @@ const handleQuery = (
         `not resolved yet — await the association (or any query touching ` +
         `it) once, then anchor.`,
     );
+  if (
+    targeted.kind === "hasManyThrough" ||
+    targeted.kind === "hasOneThrough"
+  ) {
+    if (state.adapter.capabilities?.subqueryConditions !== true)
+      throw new Error(
+        `"${key}".query on ${owner}: a through anchor pre-applies an ` +
+          "`id IN (<join table>)` subquery condition, and the record's " +
+          "adapter does not declare the `subqueryConditions` capability — " +
+          `a native builder runs later, so nothing can split the subquery ` +
+          `into round trips for it. Anchor on the join model instead.`,
+      );
+    const hopClasses = Association.syncHops(targeted);
+    if (!hopClasses)
+      throw new Error(
+        `"${key}".query on ${owner}: a code-split join model on the ` +
+          `association's path has not resolved yet — await the association ` +
+          `(or any query touching it) once, then anchor.`,
+      );
+    const id = record.id;
+    if (id === undefined)
+      throw new Error(
+        `Cannot anchor "${key}" on ${owner}: the record has no "id" column value.`,
+      );
+    return state.adapter.query(Reflect_.of(target).table, [
+      throughCondition(state.cls, key, targeted, hopClasses, target, id),
+      ...scopeChainConditions(target, chain),
+    ]);
+  }
   const conditions = handleConditions(
     record,
     key,
@@ -974,8 +1055,9 @@ const lazyLoad = (
   chain: readonly Scope.RuntimeEntry[],
 ): Promise<unknown> => {
   const state = stateOf(record);
-  const memoKey = memoKeyFor(key, chain);
-  const pending = state.lazy.get(memoKey);
+  const lazy = memoFor(state.lazy, key);
+  const chainKey = Scope.chainKey(chain);
+  const pending = lazy.get(chainKey);
   if (pending) return pending;
   const promise = (async () => {
     let target: any;
@@ -1003,13 +1085,14 @@ const lazyLoad = (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
     ) {
-      // One statement — `id IN (join-table subquery)`: adapters with the
+      // One statement — `id IN (nested hop subqueries)`: adapters with the
       // subqueryConditions capability run the semi-join inline (one round
-      // trip); for the rest Lower.select splits it into the join-rows +
-      // `id IN (literal fks)` plan. Identical rows either way, and DISTINCT
-      // by target id by construction (preload extraction dedupes to agree).
+      // trip); for the rest Lower.select splits it, innermost first, into
+      // one round trip per hop + `id IN (literal fks)`. Identical rows
+      // either way, and DISTINCT by target id by construction (preload
+      // extraction dedupes to agree).
       target = await Association.resolveTarget(association);
-      const join = await Association.resolveThrough(association);
+      const hopClasses = await Association.resolveHops(association);
       // Validates the chain's scopes before any round trip.
       const chainConditions = scopeChainConditions(target, chain);
       const id = record.id;
@@ -1018,30 +1101,8 @@ const lazyLoad = (
           `Cannot lazy-load "${key}" on ${Reflect_.of(state.cls).name}: the ` +
             `record has no "id" column value.`,
         );
-      const joinMeta = Reflect_.of(join);
-      const source = Reflect_.throughSource(state.cls, key, association, join, target);
       conditions.push(
-        {
-          column: "id",
-          op: "in",
-          subquery: {
-            model: joinMeta.name,
-            table: joinMeta.table,
-            select: source.foreignKey,
-            conditions: [
-              {
-                column: Reflect_.throughForeignKey(
-                  state.cls,
-                  key,
-                  association,
-                  join,
-                ),
-                op: "eq",
-                value: id,
-              },
-            ],
-          },
-        },
+        throughCondition(state.cls, key, association, hopClasses, target, id),
         ...chainConditions,
       );
     } else {
@@ -1075,7 +1136,7 @@ const lazyLoad = (
     );
     return plural ? records : records[0];
   })();
-  state.lazy.set(memoKey, promise);
+  lazy.set(chainKey, promise);
   return promise;
 };
 
@@ -1083,8 +1144,9 @@ const lazyLoad = (
  * trip. The new spec is MERGED with every branch already in the preload
  * store and the merged branches are refetched, so loadedness only ever grows
  * (the type contract is `I & I2` — a plain replace could downgrade a branch
- * out from under a binding whose type still says it is loaded). Same-key
- * scoped-over-scoped conflicts throw, mirroring the relation-level rule. */
+ * out from under a binding whose type still says it is loaded). The merge is
+ * Relation.mergeIncludes — the SAME one relation.includes chaining and
+ * Model.Preload.spec use: additive, same-key scoped branches OR together. */
 const includeInto = async (record: any, includes: unknown): Promise<any> => {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);

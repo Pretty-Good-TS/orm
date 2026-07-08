@@ -31,7 +31,7 @@ From `docs/inverse-associations.md` — violating any of these silently breaks
 rename propagation or reintroduces TS7022:
 
 - All mapped types in model plumbing stay **homomorphic** (`[K in keyof X]`);
-  `as` remaps only to *filter*.
+  `as` remaps only to _filter_.
 - Object-literal arguments keep the **concrete contextual intersection**
   (`arg: I & Shape<M>`, never bare `I`).
 - Names that should rename are **property accesses or object-literal keys**,
@@ -116,7 +116,7 @@ The IR (`query/Query.ts`), all plain data:
 namespace Query {
   export type Select = {
     readonly type: "select";
-    readonly model: string;            // model name, e.g. "User"
+    readonly model: string; // model name, e.g. "User"
     readonly table: string;
     readonly conditions: readonly Condition[];
     readonly order: readonly { column: string; direction: "asc" | "desc" }[];
@@ -128,9 +128,18 @@ namespace Query {
     | { readonly column: string; readonly op: Op; readonly value: unknown }
     | { readonly or: readonly Condition[] }
     | { readonly not: Condition };
-  export type Op = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "like" | "isNull";
+  export type Op =
+    | "eq"
+    | "neq"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "in"
+    | "like"
+    | "isNull";
   export type IncludeNode = {
-    readonly key: string;              // association member name
+    readonly key: string; // association member name
     readonly kind: "hasMany" | "hasOne" | "belongsTo";
     readonly table: string;
     readonly foreignKey: string;
@@ -147,8 +156,10 @@ namespace Query {
     | { readonly name: string; readonly args: readonly unknown[] }
     | { readonly or: readonly ScopeExpr[] }
     | { readonly and: readonly ScopeExpr[] };
-  export type Update = { readonly type: "update"; /* table, conditions, changes */ };
-  export type Delete = { readonly type: "delete"; /* table, conditions */ };
+  export type Update = {
+    readonly type: "update" /* table, conditions, changes */;
+  };
+  export type Delete = { readonly type: "delete" /* table, conditions */ };
 }
 ```
 
@@ -161,7 +172,10 @@ interface Adapter {
   update(query: Query.Update): Promise<number>;
   delete(query: Query.Delete): Promise<number>;
   /** Live queries (ElectricSQL/PGlite). Optional capability. */
-  subscribe?(query: Query.Select, onRows: (rows: readonly Adapter.Row[]) => void): () => void;
+  subscribe?(
+    query: Query.Select,
+    onRows: (rows: readonly Adapter.Row[]) => void
+  ): () => void;
   /** Transactions. Optional capability; `tx` is the same interface, scoped. */
   transaction?<T>(fn: (tx: Adapter) => Promise<T>): Promise<T>;
   /** Optional matcher overrides so in-memory evaluation matches this
@@ -182,7 +196,7 @@ Interface notes for the later adapters:
 - **Transactions & multi-tenancy**: both reduce to "everything is an
   adapter" — a tenant is an adapter instance the app constructs; a
   transaction is a scoped adapter handed out by `transaction`. The IR is
-  untouched: it describes *what* to run, the executor decides *where*.
+  untouched: it describes _what_ to run, the executor decides _where_.
 - Adapters receive **includes declaratively** and decide join vs. batched
   loads themselves; the library only fixes the returned row shape (nested vs
   flat+sidecar — the one open decision; resolve in Phase 2, start with
@@ -194,13 +208,13 @@ rename-safe:
 ```ts
 // Criteria shorthand — AND of equalities. Object-literal keys against a
 // homomorphic mapped type carry the mappedTypeOrigin link, so they rename.
-User.where({ email: "a@b.c" })
+User.where({ email: "a@b.c" });
 
 // Expression builder for everything else — modeled on kysely's post-0.24
 // design (expressions are self-contained VALUES; combinators are wrappers),
 // which maps 1:1 onto the IR.
-User.where((u) => u.age.gt(18))
-User.where((u) => Model.or(u.email.like("%@a.com"), u.age.gt(65)))
+User.where((u) => u.age.gt(18));
+User.where((u) => Model.or(u.email.like("%@a.com"), u.age.gt(65)));
 ```
 
 Departures from kysely, both deliberate:
@@ -236,11 +250,11 @@ routing (designed for multi-tenant and transactions):
 - **Records capture their executor**: lazy loads and `record.include` route
   through the adapter the record was loaded from — a tenant-A record never
   lazy-loads from tenant B; a tx-loaded record reads consistently inside its
-  transaction. Lazy-loading through a *completed* transaction throws a
+  transaction. Lazy-loading through a _completed_ transaction throws a
   descriptive error rather than silently escaping the tx — one more reason
   preloads are the default posture. (Revisitable.)
 
-Model metadata needed by the IR (name, table, columns are currently *dropped*
+Model metadata needed by the IR (name, table, columns are currently _dropped_
 by `defineChain`; associations only exist on instances): `model/Reflect.ts`
 instantiates each class once, lazily, and caches
 `{ name, table, columns, associations, scopes }` — safe because member
@@ -325,7 +339,7 @@ export type RecordType<Inst, I extends Includes<Inst> = {}> = {
 ```
 
 Preloaded members are typed `Resolved & Promise<Resolved>`, not `Resolved`
-alone. The intersection makes a more-preloaded record a *subtype* of a
+alone. The intersection makes a more-preloaded record a _subtype_ of a
 less-preloaded one — a serializer demanding
 `Preloaded<User, { customerProfiles: {} }>` must accept a record that also
 loaded `paymentMethods`, which resolved-only types would reject — and lets
@@ -386,7 +400,7 @@ const withBookings = {
   customerProfiles: {
     bookings: Model.scoped(
       Model.or(Booking.scopes.upcoming, Booking.scopes.overdue),
-      { bookable: {} },
+      { bookable: {} }
     ),
   },
 };
@@ -394,12 +408,14 @@ const withBookings = {
 const user = await User.includes(withBookings).first();
 
 const profile = user.customerProfiles[0];
-profile.bookings.upcoming();             // ✓ loaded — union, matcher-filtered
-profile.bookings.overdue();              // ✓ loaded — same union
+profile.bookings.upcoming(); // ✓ loaded — union, matcher-filtered
+profile.bookings.overdue(); // ✓ loaded — same union
 profile.bookings.upcoming()[0].bookable; // ✓ children came along
-await profile.bookings;                  // still lazy — full set never loaded
+await profile.bookings; // still lazy — full set never loaded
 
-function serializeUser(user: Model.Preloaded<typeof User, typeof withBookings>) {}
+function serializeUser(
+  user: Model.Preloaded<typeof User, typeof withBookings>
+) {}
 ```
 
 Mechanics:
@@ -421,7 +437,7 @@ Mechanics:
   chain's conditions are then evaluated in memory (matcher below). A
   full-set preload is the empty expression, so it serves every subset
   demand. Soundness: rows satisfying any or-branch are in the loaded union;
-  requesting *fewer* scopes than a branch = a larger set than was loaded —
+  requesting _fewer_ scopes than a branch = a larger set than was loaded —
   correctly stays `Promise`.
 - An or-composed preload fetches the **union in one query** (the IR `or` node
   is n-ary); every component access path is served from it by the matcher.
@@ -445,7 +461,7 @@ Mechanics:
   set is unbounded once scopes take args). Exact-match access returns the
   stored rows directly with no matcher involved, so even a scope with
   in-memory-unevaluable conditions serves its own exact path; derived paths
-  matcher-filter the stored rows by the requested chain's *full* conditions
+  matcher-filter the stored rows by the requested chain's _full_ conditions
   (the subset check only guarantees containment). Memoization gives identity
   stability (`bookings.upcoming() === bookings.upcoming()`) and avoids
   repeated O(n) filtering.
@@ -458,6 +474,7 @@ Mechanics:
   preload. **Built as a configurable evaluator registry** — one evaluator per
   condition kind/op — so support for new condition kinds and semantics can be
   added without touching the core. Resolution layers, later wins:
+
   1. built-in defaults: the closed IR op set, Postgres-flavored semantics
      (case-sensitive `like`, etc.);
   2. the adapter's optional `matcher` extension — an adapter ships its
@@ -490,7 +507,7 @@ else.**
 - **Nesting: in**, via `Model.scoped(expr, children)`; children hang off the
   subset's element type.
 
-Type-machinery notes: with no callbacks, the accumulated `I` *is* the literal
+Type-machinery notes: with no callbacks, the accumulated `I` _is_ the literal
 tree — refs and combinator nodes are inert branded data, so there is no
 `Includes → Relation` type cycle, no contextual-callback inference, and
 nothing anywhere near a heritage clause. The genuinely new type-level work is
@@ -580,6 +597,7 @@ Rules:
   scope-call map returns `Relation<..., N_body>` for `true`,
   `Relation<..., N_decl>` for a declared shape, and the unnarrowed relation
   otherwise.
+
 - **Result typing is a homomorphic overlay**, not a bare intersection —
   `{ [K in keyof Inst]: K extends keyof N ? Inst[K] & N[K] : Inst[K] }` —
   preserving the homomorphism invariant (rename) and keeping hovers readable.
@@ -629,7 +647,7 @@ the `Model.scopes(User)` reflection helper enumerates the same objects for
 data-driven tooling:
 
 ```ts
-Model.scopes(User)
+Model.scopes(User);
 // → [{ name: "byEmail", params: 1, meta: { title, description, expose } },
 //    { name: "recent",  params: 0, meta: undefined }]
 ```
@@ -701,7 +719,7 @@ Everything above landed as specified. Where reality pushed back:
 
 - **Record-level loadedness is decided by a `serves` phantom, not the
   scope-call surface.** Relating two record types compares the handles'
-  generic scope-call signatures with their args left *abstract*, so the
+  generic scope-call signatures with their args left _abstract_, so the
   `Served` conditional inside their return types can never settle — loadedness
   was invisible to demand checking. Each handle carries an optional
   contravariant phantom `(demand: D) => void` with `D = unknown` for a
@@ -723,7 +741,7 @@ Everything above landed as specified. Where reality pushed back:
   Mismatches on either phantom fail fast — see the next point.
 - **The typed scope-call chain depth is capped (at 8).** Chains accumulate a
   growing tuple, making the handle type space infinitely deep. A comparison
-  that trips TypeScript's recursion limiter is *assumed true and cached*,
+  that trips TypeScript's recursion limiter is _assumed true and cached_,
   which silently broke the subset-vs-full-set rule for later, unrelated
   checks (found via an order-dependent type-fixture failure). Finite types
   make every comparison decidable; the runtime supports longer chains.
@@ -1005,7 +1023,9 @@ adapter the library hands back carries it:
 
 ```ts
 declare module "@repo/orm" {
-  interface Registry { adapter: KyselyAdapter<Database> }
+  interface Registry {
+    adapter: KyselyAdapter<Database>;
+  }
 }
 ```
 
@@ -1045,7 +1065,7 @@ Composing a scope into a hand-written kysely query:
   `raw` getter (`Kysely<any>`) because the IR speaks dynamic strings.
 - `adapter.filter(relation)` compiles the relation's accumulated conditions
   (scope calls + wheres) into `(eb: ExpressionBuilder<DB, Table & keyof DB>)
-  => Expression<SqlBool>` for `.where(...)`. Columns are QUALIFIED with the
+=> Expression<SqlBool>` for `.where(...)`. Columns are QUALIFIED with the
   model's table (composed filters run in queries where other tables are
   joined; unqualified `id` would be ambiguous — integration-tested against
   PG). Empty conditions compile to kysely's `eb.and([])` ≡ TRUE. Includes /
@@ -1205,12 +1225,12 @@ tests/case-pin drift-guard program are GONE; Reflect.ts imports the real
 thing (`import type Case from "../utils/Case.mts"`, SnakeCase =
 Case.FromCamel → Case.ToSnake). allowImportingTsExtensions is on in the
 ROOT tsconfig (legal: nothing tsc-emits), the registry fixture asks for
-types:["node"] (utils/UFunction names NodeJS.* and now rides into that
+types:["node"] (utils/UFunction names NodeJS.\* and now rides into that
 program through Reflect), and record-tuple + the recreated RegExp.escape
 polyfill remain as vendor completeness.
 
 ACCEPTED, NOT FIXED: dist .d.mts inlines the utils type graph — including
-UString/UObject's `declare global` blocks (String.split / Object.*
+UString/UObject's `declare global` blocks (String.split / Object.\*
 overrides leak into consumers' programs) and ~27kB of unused declarations.
 To be resolved with a build plugin stripping `declare global` (and
 tree-shaking dead types) from emitted .d.mts — TODO marker sits in
@@ -1235,7 +1255,7 @@ footgun for scoped work: the getter resolves the RELATION's adapter
 stays inside the transaction (integration-proved by rollback).
 
 - The Adapter capability grew a second parameter: `query?(table,
-  conditions?)`. With conditions, the kysely adapter returns
+conditions?)`. With conditions, the kysely adapter returns
   `ScopedTableQuery` — select/update/delete pre-filtered via the same
   `qualify` + `withConditions` path as `filter` (columns qualified so
   native joins stay unambiguous) — and NO insert (a row filter cannot
@@ -1243,7 +1263,7 @@ stays inside the transaction (integration-proved by rollback).
   runtime anchor adds `insert` via defineProperty, NOT object spread — a
   spread would EVALUATE the getter once and freeze a single builder.
 - The `queryTypes` phantom entry is now `{ model: TableQuery; relation:
-  ScopedTableQuery }` per table; `Adapter.QueryEntry` projects the entry,
+ScopedTableQuery }` per table; `Adapter.QueryEntry` projects the entry,
   `Adapter.QueryOf` picks `model` (Model.query), core `RelationQuery`
   (Relation.ts) picks `relation` for `RelationBase.query`; error types
   pass through both.
@@ -1271,7 +1291,7 @@ stays inside the transaction (integration-proved by rollback).
   (fk / `as` routing via `asRouting.ownerConditions` / belongsTo id-eq,
   plus `scopeChainConditions`), shared by lazy loads and `handleQuery`,
   which hands the conditions to the existing `adapter.query(table,
-  conditions)` capability THROUGH THE RECORD'S OWN EXECUTOR
+conditions)` capability THROUGH THE RECORD'S OWN EXECUTOR
   (`state.adapter`) — tx-scoping is automatic, no ambient resolution
   anywhere in this form (rollback-proved). A belongsTo with a NULL foreign
   key anchors to an always-false condition (`in []` → `eb.lit(false)`):
@@ -1288,7 +1308,7 @@ stays inside the transaction (integration-proved by rollback).
   off resolution as a side effect, so the guidance is self-fulfilling
   (integration-tested: throw → await → anchor works).
 - TYPES: `HandleQuery<T> = { readonly query:
-  RelationQuery<Orm.DefaultAdapter, TableOfClass<T>> }` intersected into
+RelationQuery<Orm.DefaultAdapter, TableOfClass<T>> }` intersected into
   ManySubHandle/OneSubHandle and all HasManyHandle/SingularHandle
   loadedness branches. It TERMINATES chains — no new depth in the chain
   type space (ChainAtCap untouched), identical on every loadedness branch
@@ -1314,7 +1334,7 @@ with the declarations. Verbosity had two sources, fixed separately:
   passes ITSELF (`adapter.filter(relation)`) — pure, nothing executes, so
   ambient resolution has no tx hazard. Typing: phantom entry gained
   `filter: TableFilter<DB,T>` and `filterAs: <A extends string>(alias: A)
-  => AliasedFilter<DB,T,A>` — a generic FUNCTION type on a concrete entry
+=> AliasedFilter<DB,T,A>` — a generic FUNCTION type on a concrete entry
   is how the alias parameter survives projection (no HKTs needed); core
   `RelationFilter`/`RelationFilterAs` (Relation.ts) project them.
 - SEAM CHECK RESOLVED for filters (the open choice, taken HALF-way, on
@@ -1332,10 +1352,10 @@ with the declarations. Verbosity had two sources, fixed separately:
 - `Model.cols` / `Model.alias(a)` (Define.ts statics, adapter-free):
   `cols` is a homomorphic ColumnRefs<Table, Column.Props<Columns>> map —
   values are `${qualifier}.${SnakeCase<K>}` template literals, runtime
-  built once from Reflect_.snakeCase. RENAME-PROVED: rename.test.ts now
+  built once from Reflect\_.snakeCase. RENAME-PROVED: rename.test.ts now
   asserts `Book.cols.title` and `Author.alias("a").cols.fullName` are in
   the column declaration's rename group. `alias(a)` returns `{ from:
-  "table as a", name, cols }`; the alias string itself is query-local and
+"table as a", name, cols }`; the alias string itself is query-local and
   never renames (it names nothing in the model).
 - Alias soundness (probed + pinned in kysely-compose): wrong alias
   rejected; same alias bound to a DIFFERENT table rejected; plain filter
@@ -1395,7 +1415,7 @@ NOTES FOR THE WRITES DESIGN (gap #1) — the only real residue lives there:
 
 1. Creation defaults: Rails' `user.cards.create` inherits `kind: "card"`
    from the twin's scope. Our form: `user.paymentMethods.cards()
-   .create(...)` should inherit the chain's EQUALITY conditions (they are
+.create(...)` should inherit the chain's EQUALITY conditions (they are
    already plain data in the IR). Arbitrary predicates can't set
    attributes in Rails either, so equality-only is parity.
 2. Per-subset lifecycle rules (`dependent: :destroy` on drafts vs
@@ -1473,7 +1493,7 @@ mechanism. Decisions and invariants:
   reference", and raw `NOT IN (… NULL …)` would select nothing — a
   plan-dependent divergence otherwise.
 - **Capability + lowering (Lower.ts)**: `adapter.capabilities?.
-  subqueryConditions` means "you may receive subquery IR". Without it the
+subqueryConditions` means "you may receive subquery IR". Without it the
   ORM NEVER sends one — `Lower.select/count/update/delete_` (the new
   plan-selection seam every core execution passes through) rewrites each
   subquery innermost-first into a literal deduped `in` list via its own
@@ -1495,7 +1515,7 @@ mechanism. Decisions and invariants:
   exact-match serving never needs the matcher and is unaffected.
 - **Surface**: WhereRefs = column half & association half (both homomorphic
   — rename pinned via `a.books.some` in tests/rename). `ExistsRef.some/
-  none(filter?)` where filter is a target-space scope expression (or/and
+none(filter?)` where filter is a target-space scope expression (or/and
   trees reuse dnfCondition) or a nested builder (recurses). whereRefs now
   takes the MODEL (associations resolve via reflection). Routing reuses
   handle resolution: belongsTo → `fk IN (select id …)`; hasMany/hasOne →
@@ -1517,3 +1537,341 @@ mechanism. Decisions and invariants:
   the no-client-side-fallback stance recorded in
   docs/correlated-subqueries.md — read that before extending the subquery
   machinery (trigger: parent-column refs in some/none builders).
+
+## Correlated existence filters (2026-07-06, same day — minimal form)
+
+`pm.charges.some((c) => c.amount.gt(pm.chargesCount))` — the inner builder
+closes over the enclosing builder's refs. Full record (incl. the DELIBERATELY
+unbuilt hydrate-and-filter compatibility layer) in
+docs/correlated-subqueries.md; invariants:
+
+- IR: `{ exists: { model, table, conditions } }` + outer-ref scalar
+  `{ column, op, outerColumn, outerTable }` (per-CONDITION outerTable —
+  nested levels reference different scopes; through refs skip the join).
+  NULL DATA compares UNKNOWN in every executor (eq-null convention is for
+  condition values only — matcher guards eq/neq refs explicitly).
+- Emission fork in existsRef: no outer refs → `subquery` (IN) form
+  unchanged, lowering guarantee intact; outer refs → exists. A correlated
+  exists nested inside an uncorrelated subquery survives lowering (Lower
+  descends but never lowers exists).
+- Scope tokens on whereRefs: same-scope compare refused (no IR form),
+  parent scope → outer ref, further/foreign → refused (ONE level).
+  Self-shadow refused (IR has no aliases; SQL would resolve innermost).
+- ColumnRef ops accept `V | RefOf<V>`; invariance via a phantom
+  function-typed PROPERTY [refValue] (methods are bivariant —
+  ColumnRef<string> must not satisfy ColumnRef<"card"|"bank">).
+- Matcher: Extension.subquery hook REPLACED by Extension.tables
+  ((name) => rows); matcher owns all semantics via a scope STACK (frames
+  {table,row}, outer refs resolve innermost-first by table name);
+  evaluate/evaluateAll gained optional root-table arg (all internal
+  callers pass it). supports() covers exists → serving degrade unchanged.
+- Kysely: eb.exists + eb.ref for outer side; filterAs rewrites
+  outerTable === modelTable refs through exists nodes (aliasOuterRefs);
+  uncorrelated subqueries skipped by construction (they contain no refs to
+  the model table — emission would have chosen exists).
+- NO new capability flag: no fallback is possible, so a flag would only
+  relocate a loud error (kysely native, Fake via tables hook, HTTP
+  forwards; others throw register-an-evaluator).
+- Amendment (same day): `correlatedSubqueries` capability ADDED as a hard
+  GATE — Lower.assertCapabilities refuses exists-carrying queries up front
+  (statement + include-node conditions, every execution path, before any
+  round trip) with an error naming the capability. First gating flag
+  (subqueryConditions remains a plan-picker). Kysely + FakeAdapter declare
+  it; Fake takes { correlatedSubqueries: false } for testing the gate.
+
+## Through anchors: `.query` on through handles (2026-07-06)
+
+The "no native anchor on through handles" restriction (above) was a
+structural claim that the subquery IR dissolved: the routing is now ONE
+synchronous, pure condition — `{ column: "id", op: "in", subquery: {...} }`
+— so through handles anchor like every other handle. What changed:
+
+- The `Q` handle-type parameter (added solely to omit `query` on through
+  handles) is REMOVED; every non-polymorphic handle carries `HandleQuery<T>`
+  again. The anchor's type speaks only the TARGET's table (`ScopedTableQuery
+<DB, "organizations">`); the join table rides inside the pre-applied
+  condition, so it needn't exist in the registered DB type (pinned in the
+  registry fixture — memberships is deliberately absent there).
+- `throughCondition` (Record.ts) is the single builder of the semi-join
+  condition, shared by lazy loads (where `Lower` picks inline-vs-split) and
+  `handleQuery`. `Association.syncThrough` is `syncTarget`'s twin for the
+  join thunk (unresolved code-split join → the explanatory anchor error).
+- CAPABILITY RULE (new): a through anchor demands
+  `capabilities.subqueryConditions === true` at access time. `adapter.query`
+  hands conditions to NATIVE builders the app executes later — outside
+  `Lower`'s plan selection — so no client-side split is possible; an
+  adapter that can't inline subqueries gets a descriptive throw naming the
+  capability. First surface where `.query` works on one native adapter but
+  not a hypothetical non-inlining one. Scoped anchors still have no
+  `insert`; writes through the anchor scope by the semi-join
+  (`UPDATE ... WHERE id IN (SELECT ...)`).
+
+## Test program registration: the kysely reference adapter (2026-07-06)
+
+The MAIN test program now registers `KyselyAdapter<TestDatabase>`
+(tests/helpers/registry.ts — rides in via the root tsconfig include, no
+imports needed), so every Registry-driven surface (`Model.query`,
+`relation.query`/`.filter`/`.filterAs`, handle anchors, `Orm.adapter()`,
+`Orm.transaction`) is fully typed suite-wide and type tests assert the REAL
+reference surface instead of unregistered error types. This supersedes the
+earlier "main program registers nothing" arrangement (above). Structure:
+
+- `TestDatabase` = one snake-cased table per model in tests/helpers/models.ts
+  — what the seam check compares against. Keep it in sync when adding models
+  (a missing table makes `.filter`/`.query` the absent-table error type,
+  which integration/type tests will trip on immediately).
+- FakeAdapter runtime tests keep executing against the registered TYPE via
+  `configureAdapter(...)` (same helper file) — the ONE place the
+  configure-registry check is deliberately opted out of; `.on(adapter)`
+  needs nothing (it takes any Adapter).
+- The negative spaces each live in their own tsc program (augmentations
+  merge program-wide), both compiled by tests/registry/registry.test.ts:
+  `tests/registry/unregistered` pins the pre-registration error types;
+  `tests/registry/fixture` keeps its deliberately NARROW Database for
+  absent-table gating + drifted-model seam rejections + the configure
+  rejection. Both dirs (and the fixture's) are excluded from the root
+  program in tsconfig.json.
+- Integration (kysely + PGlite) dropped its `as any` casts on query/filter
+  surfaces — it now reads as the typed reference usage. Casts remain only
+  where models are deliberately outside TestDatabase (polymorphic-layout
+  locals like stickers) or where a runtime double diverges by design.
+
+## Through paths: explicit `Model.via` doors, multi-hop, inference removed (2026-07-06)
+
+The `{ through: Class, source?, foreignKey? }` form is GONE (same-day
+replacement, nothing shipped): a through association now always declares an
+explicit path — `through: Model.via(Membership, (m) => [m.user,
+m.organization])`, or an ARRAY of vias for multi-hop. Decisions and
+invariants:
+
+- **No inference, by design.** Both doors (belongsTo members on the hop
+  model, in WALKING ORDER: entry faces the previous node, exit the next)
+  are always spelled. Rationale (LOCKED — do not reintroduce an inferred
+  shorthand as ergonomics): an inferred hop is a claim about the shape of
+  ANOTHER file — "the hop model has exactly one belongsTo targeting X" —
+  which holds only until that file changes for its own reasons. Adding an
+  unrelated `billingOrganization = belongsTo(Organization)` to Membership
+  would then break (ambiguity error at query time, far from the causing
+  edit) or — under a name-convention fallback — silently reroute every
+  through association in OTHER models that leaned on uniqueness. An
+  association's meaning must be local to its own declaration: the only
+  edits that may change what it loads are edits to that line, or renaming
+  a door member (co-renamed by the language service, rejected loudly by
+  the compiler if missed). Secondary reasons: disambiguation needed a
+  rename-unsafe raw column string (`foreignKey:`), and the inferred form
+  had no multi-hop story. User-facing statement: README "Why the path is
+  always explicit". Doors are
+  key-echo selectors (rename-pinned in tests/rename for both positions);
+  FKs derive from the picked members, so their own `foreignKey` overrides
+  apply transitively and the declaration holds zero raw strings.
+- **Descriptors**: kinds unchanged (`hasManyThrough`/`hasOneThrough`), now
+  carrying `path: readonly Via[]` (normalized; `Via = { model: () => J,
+in, out }` + phantom door classes). `HasManyThrough<T>`/`HasOneThrough<T>`
+  lost the join-class type param — nothing consumed it. Resolution:
+  `Association.resolveHops`/`syncHops` (all-or-nothing over the path).
+- **Type checking split**: `DoorNames<J>` (kind check + `Door<C>` target
+  extraction, per-member lazy — same TS7022 discipline as inverse/as) at
+  the `Model.via` call; `ValidPath<P, T>` (recursive tuple fold: adjacent
+  hops' facing doors target the SAME class, last exit targets T, non-empty)
+  at the hasMany/hasOne call. The uncatchable case: swapping the doors of a
+  SELF-JOIN hop — both target the same class; only walking order carries
+  intent (documented, runtime-checkable by nothing either).
+- **Runtime checking** (`Reflect_.throughHops`): doors must exist and be
+  plain belongsTo; entry/exit target checks run when `syncTarget` knows the
+  class — an unsettled code-split door target delays VALIDATION, never
+  routing (FKs come from members). Multi-line errors name owner, key, hop
+  model, door, and role.
+- **Multi-hop execution**: consecutive hops meet at a shared class whose
+  table the SEMI-JOIN never queries — loads/anchors/exists compile to one
+  nested `Subquery` per hop (`Query.ts` already allowed nesting; `Lower`
+  already lowers innermost-first recursively, one round trip per hop on
+  incapable adapters; `knownEmpty` short-circuit unchanged). Correlated
+  `some/none` nests one `exists` per hop, each level referencing its
+  immediate parent by table name, the user's filter referencing the owner
+  across all levels — so correlated refuses when the owner's table appears
+  anywhere in the chain (existing rule) OR any two ADJACENT levels bind the
+  same table (new rule, multi-hop only).
+- **Multi-hop preloads** DO query the shared classes: the synthesized node
+  chain alternates hasMany(hop table, entry fk) → belongsTo(shared class /
+  target via exit fk) — IncludeNode joins through pks only, and the middle
+  models make every link pk-based. Middle hasMany nodes nest under the NEXT
+  HOP'S TABLE NAME as key; `ResolvedInclude.through.path` records the
+  descent keys (even index = belongsTo pluck, odd = hasMany flatten) for
+  extraction, which dedupes by target id at the end. Scope conditions and
+  children still ride the last (target) node only. Adapters and the IR:
+  UNTOUCHED, still.
+- Babel: `via` joined ASSOCIATION_METHODS (arg-0 rewrite gives every hop
+  model its own split point; receiver-gated, so other libraries' `.via` is
+  never touched); the through-property rewrite was deleted (through values
+  are calls now, not class refs). `Model.Via` exported; hops are plain
+  reusable values (build a path once, share across declarations).
+- What the path form deliberately does NOT cover: a final hasMany link
+  (AR's `has_many :bookings, through: :organizations` — FK on the TARGET) —
+  that is composition (`through: this.organizations`) territory, unbuilt;
+  the TS7022 probe for own-member references remains open.
+
+## Forwarded native predicates: `Model.native` (2026-07-07)
+
+The query-passthrough escape hatch — rung 3 of docs/native-escape-hatch.md,
+built ALONE by decision: no `Model.sql` core IR kind (raw SQL is the
+ADAPTER's concept — the kysely adapter passes its `sql` tag as the
+callback's second parameter, so raw SQL exists exactly when the registered
+adapter provides it), and named custom kinds (rung 1) remain the designed
+graduation path, unbuilt. Full record + deviations in that doc's "What was
+built" section; invariants:
+
+- Authoring: `Model.native("payment_methods", (eb, sql) => …)` returns a
+  `NativeWhereExpr<T>` (WhereExpr + covariant table phantom). The table is
+  NAMED, not inferred — a scope body cannot reference its own model class
+  (define chain precedes it, the standing TS7022 line). Types come from the
+  Registry: `Adapter.NativeTables` constrains/autocompletes the table,
+  `Adapter.NativeOf` projects the callback from the adapter's `queryTypes`
+  `native` entry (kysely: `NativePredicate<DB, T>`); unregistered programs
+  get the explanatory error types (pinned in tests/registry/unregistered).
+- `where` overloads (relation + static) check the phantom against the
+  relation's table; a runtime walker re-checks freshly added conditions
+  where combinators erased the phantom — recursing with subquery/exists
+  conditions re-scoped to THEIR tables (a native inside `some(…)` names the
+  target's table).
+- IR: `{ native: fn, table }` — the ONE documented non-JSON condition kind.
+  `nativeConditions` capability is a hard GATE (Lower.assertCapabilities,
+  statement + include-node conditions, all four execution paths, before any
+  round trip): nothing but the adapter the callback was typed for can ever
+  execute it. Kysely declares it and compiles by CALLING the fn with
+  (eb, sql); `qualify` passes natives through untouched (the callback owns
+  its column scoping — filterAs cannot re-qualify a function; qualified
+  columns under an alias fail loudly at SQL time, same regime as the
+  narrow-CTE boundary).
+- Opacity is runtime-complete and type-DEFERRED: matcher `supports()` false
+  - a distinct cannot-evaluate error (no evaluator CAN be registered), so
+    derived preload serving degrades to a lazy query while exact-match
+    serving (scope identity) still works — pinned on real SQL. The type-level
+    opaque brand (ChainServed/ServesSpace split) is deliberately NOT built,
+    the same stance as subquery/exists scopes; build it together with the
+    `matcher: { enabled }` setting (identical exact-vs-derived split). Flag
+    on implementation.
+- No babel change (the first argument is a table string, not a class); no
+  rename pins (table strings and DB-space columns don't rename — the
+  unchecked side of the seam, like `.query`).
+
+## `isNull` is the IR's only IS NULL form (2026-07-07)
+
+The eq-null-means-IS-NULL courtesy convention was removed from executors
+(kysely's compile, the matcher's eq/neq evaluators). The builders were
+already the only sanctioned IR producers and already normalize every
+IS NULL intent — `.eq(null)`, `.neq(null)`, `.isNull()`/`.isNotNull()`,
+criteria `{ x: null }`, belongsTo `none()`'s orphan arm — to the `isNull`
+op at build time, so no library-built IR changes meaning. What changed:
+a hand-authored `{ op: "eq", value: null }` now keeps SQL's semantics
+(`= NULL` → UNKNOWN, row excluded) instead of receiving a courtesy
+rewrite to IS NULL.
+
+Rationale: one canonical form, and it's the one the type system can hold
+adapters to — `isNull` is a member of the `Op` union (exhaustiveness-
+checkable; the kysely OPERATORS table checks it with `satisfies`), while
+a value convention is prose no checker enforces. `eq` now means SQL `=`
+unconditionally, whatever the operand. The matcher's special eq/neq
+guard on NULL outer-ref data also fell away — the evaluators are
+uniformly 3VL, so the guard had nothing left to protect.
+
+Amends the correlated-filters section's "eq-null convention is for
+condition values only" note (2026-07-06): there is no condition-value
+convention anymore, at any layer below the builders.
+
+## Scopes composing scopes: the block rule (2026-07-07, documented)
+
+Long-standing behavior, now pinned and documented (README "Scopes composing
+scopes", Define.scope doc comment, tests/types/scope-compose.test-d.ts,
+runtime pin in tests/runtime/scopes.test.ts) because it is the define
+chain's sharpest edge:
+
+- A scope body's `q` is `Relation<Columns, Scopes, …>` where `Scopes` is
+  what accumulated in EARLIER `.scope` blocks — each block's defs can chain
+  prior blocks' scopes, fully typed, and `narrows` flows through the
+  chained call (pinned with NEGATIVE assertions: an `any` leak would make
+  positive pins pass vacuously).
+- SAME-block sibling calls are a type error but resolve at runtime
+  (relations attach every scope name regardless of block) — so `(q as
+any).sibling()` runs and silently forfeits typing/narrows. The fix is
+  always a later block: block order IS the declared dependency order.
+- Making same-block references typecheck was PROBED (2026-07-07,
+  scope-selfref probes) and is a dead end, not a deferral: the only
+  self-reference channel, `ThisType<S>`, resolves sibling members through
+  the generic's CONSTRAINT (`Def<Rel>` → `object | ((…) => object)`),
+  because every def is context-sensitive (unannotated `q`) and so cannot
+  participate in the inference round that fixes `S` — annotating the
+  referenced sibling does not help (the access still goes through the
+  constraint), and full annotations would require naming the columns type,
+  which is unspeakable inside the chain. Worse, the constraint fallback
+  MASKS mutual-reference cycles (no circularity error — the loose type
+  swallows it). Do not re-attempt via ThisType; a variadic
+  `.scope(block1, block2)` would infer left-to-right like `pipe` but is
+  spelling-identical to chaining, so it buys nothing.
+- Preload-serving identity is untouched by composition: a composed scope is
+  its own atomic name in the DNF machinery — no subset relation is assumed
+  between `okCards` and `ok` (sound in both directions: serving the broader
+  from the narrower would be wrong; the narrower from the broader is the
+  ordinary derived-path matcher filter).
+
+## Expressive columns + direct definition namespaces (2026-07-07)
+
+Two coupled changes: columns gained declarative metadata, and the definition
+vocabularies stopped being forwarded through `Model`.
+
+**Column metadata (`src/model/Column.ts`).** Considered adopting
+[effect-qb](https://github.com/relsunkaev/effect-qb)'s Column definitions and
+rejected the dependency: its published build peers on effect ^3 while we are
+on the 4.0 beta line (Schema is a different API across that split, and its
+main branch pins a different beta than ours — a beta-to-beta version
+treadmill on a pre-1.0 single-maintainer package, at the ORM's most
+user-facing surface). Its API *shape* was worth copying; we own the ~100
+lines instead. Design:
+
+- A column stays literally an effect Schema. Metadata combinators
+  (`primaryKey`, `generated`, `defaultTo(value)`, `dbType(string)`) are
+  pipe-able and attach one annotation each under `"orm/"`-prefixed keys —
+  effect merges annotations key-by-key, so they stack; probed on
+  4.0.0-beta.59. They are IDENTITY at the type level (return
+  `S["Rebuild"]`), so property typing, criteria checking, and literal
+  narrowing are untouched (pinned in tests/types/columns.test-d.ts with
+  negative assertions).
+- `Column.meta(schema)` reads metadata back, scanning the top node AND its
+  checks (effect attaches `.annotate` to the last check when checks exist).
+  Combinators must be applied OUTERMOST — an annotation piped inside a
+  `Nullable(...)` wrapper is invisible at the top node (pinned; documented).
+- `Model.columns(cls)` (Reflect.columns) enumerates
+  `{ name, column, meta }` for data-driven tooling, mirroring
+  `Model.scopes`.
+- The primary-key GATE (Define.define runtime): the query IR's
+  include/anchor contract keys rows by the `id` column (adapters fetch
+  include children by `child["id"]`, through subqueries anchor
+  `{ column: "id" }`, polymorphic refs restore ids by the target's id
+  schema), so honoring a non-`id` — or composite — primary key is a
+  cross-cutting IR/adapter project, not a metadata question. Until that
+  lands, `Column.primaryKey` anywhere but the `id` property throws at the
+  definition; carrying a declaration the runtime would silently ignore is
+  worse than refusing it. `generated`/`defaultTo`/`dbType` are carried,
+  introspectable, and deliberately unconsumed (insert payload typing when
+  writes land; DDL tooling someday).
+- Known deferred: `Reflect.rowOf` copies DECODED property values to column
+  names without encoding — fine while columns are identity-ish, wrong once
+  a transforming column (e.g. Date-from-string) feeds a write path. Pin
+  down the encode direction when writes land.
+
+**Direct namespaces.** `Column` and `Association` are public namespaces
+exported from the package entry and used directly; `Model` no longer
+forwards `Number/String/Boolean/Date/Literal/Nullable` or
+`hasMany/hasOne/belongsTo/via` (+ the association member types). The entry
+has NO default export — `Model` is a named export like its siblings
+(`import { Model, Association, Column } from "@repo/orm"`); the internal
+module-level default exports (src/Model.ts etc.) are module plumbing, not
+public surface. `Model`
+keeps behavior: `define`, scope tagging/enumeration, combinators
+(`or/and/not`), `native`, `is`, `Preload`, and the reflection enumerations
+(`scopes`, `columns`). The babel code-split transform needed NO change —
+it matches any receiver imported from the ORM (`options.modules`) plus the
+method-name set, so `Association.hasMany(...)` splits exactly like the old
+spelling; its tests now spell the public form (`import { Model,
+Association } from "@repo/orm"`). Scope tagging (`Model.scope`) and the
+expression combinators were deliberately NOT moved: they are cross-domain
+behavior (where-exprs + preload-spec exprs), not a definition vocabulary.

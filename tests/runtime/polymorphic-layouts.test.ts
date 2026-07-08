@@ -1,40 +1,42 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
 class Owner extends Model.define("Owner", "owners", {
-  id: Model.Number,
-  name: Model.String,
+  id: Column.Number,
+  name: Column.String,
 }).base() {
-  stickers = Model.hasMany(Sticker, { as: (s) => s.subject });
-  badges = Model.hasMany(Badge, { as: (b) => b.subject });
+  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
+  badges = Association.hasMany(Badge, { as: (b) => b.subject });
 }
 
 class Widget extends Model.define("Widget", "widgets", {
-  id: Model.String, // string ids: the delimited layout must NOT numify these
-  label: Model.String,
+  id: Column.String, // string ids: the delimited layout must NOT numify these
+  label: Column.String,
 }).base() {
-  stickers = Model.hasMany(Sticker, { as: (s) => s.subject });
+  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
 }
 
 class Sticker extends Model.define("Sticker", "stickers", {
-  id: Model.Number,
-  subjectRef: Model.Nullable(Model.String),
-  label: Model.String,
+  id: Column.Number,
+  subjectRef: Column.Nullable(Column.String),
+  label: Column.String,
 })
   .scope({ starred: (q) => q.where((s) => s.label.like("%*%")) })
   .base() {
-  subject = Model.belongsTo([Owner, Widget], {
+  subject = Association.belongsTo([Owner, Widget], {
     layout: "delimited",
   });
 }
 
 class Badge extends Model.define("Badge", "badges", {
-  id: Model.Number,
-  label: Model.String,
+  id: Column.Number,
+  label: Column.String,
 }).base() {
-  subject = Model.belongsTo([Owner, Widget], { layout: "json" });
+  subject = Association.belongsTo([Owner, Widget], { layout: "json" });
 }
 
 const seed = () => ({
@@ -67,7 +69,7 @@ describe("polymorphic storage layouts", () => {
   });
 
   describe("delimited", () => {
-    it("lazy loads restore the target's native id type", async () => {
+    test("lazy loads restore the target's native id type", async () => {
       const onOwner = (await Sticker.on(adapter).find(1))!;
       adapter.calls = [];
       const owner = await onOwner.subject;
@@ -86,7 +88,7 @@ describe("polymorphic storage layouts", () => {
       ]);
     });
 
-    it("preloads fan out per target and a null ref stays absent", async () => {
+    test("preloads fan out per target and a null ref stays absent", async () => {
       const stickers = await Sticker.on(adapter)
         .includes({ subject: {} })
         .find(1, 3, 4);
@@ -103,7 +105,7 @@ describe("polymorphic storage layouts", () => {
       expect(node.targets.map((t) => t.idKind)).toEqual(["number", "string"]);
     });
 
-    it("has sides match whole refs, lazily and preloaded", async () => {
+    test("has sides match whole refs, lazily and preloaded", async () => {
       const owner = (await Owner.on(adapter).find(1))!;
       adapter.calls = [];
       const stickers = await owner.stickers;
@@ -126,20 +128,20 @@ describe("polymorphic storage layouts", () => {
       expect(adapter.calls).toHaveLength(0);
     });
 
-    it("a ref without the delimiter rejects as malformed", async () => {
+    test("a ref without the delimiter rejects as malformed", async () => {
       const local = new FakeAdapter({
         ...seed(),
         stickers: [{ id: 9, subject_ref: "garbage", label: "x" }],
       });
       const sticker = (await Sticker.on(local).find(9))!;
       await expect(sticker.subject).rejects.toThrow(
-        /Malformed polymorphic reference "garbage"/,
+        /Malformed polymorphic reference "garbage"/
       );
     });
   });
 
   describe("json", () => {
-    it("lazy loads read the object ref, ids keep their JSON type", async () => {
+    test("lazy loads read the object ref, ids keep their JSON type", async () => {
       const gold = (await Badge.on(adapter).find(1))!;
       adapter.calls = [];
       expect(await gold.subject).toBeInstanceOf(Owner);
@@ -151,14 +153,14 @@ describe("polymorphic storage layouts", () => {
       expect(await (await Badge.on(adapter).find(3))!.subject).toBeUndefined();
     });
 
-    it("preloads resolve each row's class from the object", async () => {
+    test("preloads resolve each row's class from the object", async () => {
       const badges = await Badge.on(adapter).includes({ subject: {} }).all();
       expect(badges[0]!.subject).toBeInstanceOf(Owner);
       expect(badges[1]!.subject).toBeInstanceOf(Widget);
       expect(badges[2]!.subject).toBeUndefined();
     });
 
-    it("has sides compare refs semantically (key order never matters)", async () => {
+    test("has sides compare refs semantically (key order never matters)", async () => {
       const owner = (await Owner.on(adapter).find(1))!;
       adapter.calls = [];
       const badges = await owner.badges;
@@ -183,14 +185,14 @@ describe("polymorphic storage layouts", () => {
 
   describe("global configuration", () => {
     class Tag extends Model.define("Tag", "tags", {
-      id: Model.Number,
-      label: Model.String,
+      id: Column.Number,
+      label: Column.String,
     }).base() {
       // no layout named — inherits the global default at query time
-      subject = Model.belongsTo([Owner, Widget]);
+      subject = Association.belongsTo([Owner, Widget]);
     }
 
-    it("a member without a layout inherits Orm.configure's default", async () => {
+    test("a member without a layout inherits Orm.configure's default", async () => {
       Orm.configure({ polymorphic: { layout: "delimited", delimiter: "/" } });
       const local = new FakeAdapter({
         ...seed(),
@@ -202,7 +204,7 @@ describe("polymorphic storage layouts", () => {
       expect(subject.id).toBe(2);
     });
 
-    it("falls back to the two-column convention with no configuration", async () => {
+    test("falls back to the two-column convention with no configuration", async () => {
       const local = new FakeAdapter({
         ...seed(),
         tags: [{ id: 1, subject_type: "Owner", subject_id: 2, label: "t" }],
@@ -211,7 +213,7 @@ describe("polymorphic storage layouts", () => {
       expect(await tag.subject).toBeInstanceOf(Owner);
     });
 
-    it("a member's explicit layout beats the global default", async () => {
+    test("a member's explicit layout beats the global default", async () => {
       Orm.configure({ polymorphic: { layout: "json" } });
       // Sticker names layout: "delimited" — the global json default loses
       const sticker = (await Sticker.on(adapter).find(1))!;

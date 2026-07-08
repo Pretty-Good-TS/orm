@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
+import { configureAdapter } from "../helpers/registry.js";
 
 describe("smoke", () => {
   let adapter: FakeAdapter;
@@ -9,7 +10,7 @@ describe("smoke", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  it("queries, decodes, and routes through the explicit adapter", async () => {
+  test("queries, decodes, and routes through the explicit adapter", async () => {
     const user = await User.on(adapter).where({ email: "a@x.com" }).first();
     expect(user).toBeDefined();
     expect(user!.id).toBe(1);
@@ -22,7 +23,7 @@ describe("smoke", () => {
     expect(select.limit).toBe(1);
   });
 
-  it("lazy-loads associations through the record's adapter", async () => {
+  test("lazy-loads associations through the record's adapter", async () => {
     const user = await User.on(adapter).find(1);
     const methods = await user!.paymentMethods;
     expect(methods.map((m) => m.id).sort()).toEqual([1, 2, 3]);
@@ -32,7 +33,7 @@ describe("smoke", () => {
     expect(owner.email).toBe("a@x.com");
   });
 
-  it("preloads a nested tree in one select and serves it synchronously", async () => {
+  test("preloads a nested tree in one select and serves it synchronously", async () => {
     adapter.calls = [];
     const user = await User.on(adapter)
       .includes({ paymentMethods: { charges: {} } })
@@ -49,12 +50,15 @@ describe("smoke", () => {
     expect(awaited.map((m) => m.id).sort()).toEqual([1, 2, 3]);
   });
 
-  it("serves scoped preloads by subset-match and keeps the bare set lazy", async () => {
+  test("serves scoped preloads by subset-match and keeps the bare set lazy", async () => {
     adapter.calls = [];
     const spec = {
       paymentMethods: Model.scoped(
-        Model.or(PaymentMethod.scopes.cards, PaymentMethod.scopes.byKind("bank")),
-        { charges: {} },
+        Model.or(
+          PaymentMethod.scopes.cards,
+          PaymentMethod.scopes.byKind("bank")
+        ),
+        { charges: {} }
       ),
     };
     const user = await User.on(adapter).includes(spec).find(1);
@@ -76,7 +80,7 @@ describe("smoke", () => {
     expect(adapter.selects()).toHaveLength(2);
   });
 
-  it("scope chains on unloaded associations re-query with scope conditions", async () => {
+  test("scope chains on unloaded associations re-query with scope conditions", async () => {
     const user = await User.on(adapter).find(1);
     adapter.calls = [];
     const okCards = await user!.paymentMethods.cards().ok();
@@ -89,25 +93,29 @@ describe("smoke", () => {
     ]);
   });
 
-  it("supports the default adapter, counts, updates, deletes", async () => {
+  test("supports the default adapter, counts, updates, deletes", async () => {
     const { Orm } = await import("../../src/index.js");
-    Orm.configure({ adapter });
+    configureAdapter(adapter);
     try {
       expect(await PaymentMethod.count()).toBe(4);
       expect(await PaymentMethod.cards().count()).toBe(2);
-      expect(await PaymentMethod.where({ status: "expired" }).exists()).toBe(true);
+      expect(await PaymentMethod.where({ status: "expired" }).exists()).toBe(
+        true
+      );
       expect(
-        await PaymentMethod.where({ kind: "bank" }).updateAll({ status: "ok" }),
+        await PaymentMethod.where({ kind: "bank" }).updateAll({ status: "ok" })
       ).toBe(2);
       expect(await PaymentMethod.where({ status: "expired" }).count()).toBe(1);
-      expect(await PaymentMethod.where({ status: "expired" }).deleteAll()).toBe(1);
+      expect(await PaymentMethod.where({ status: "expired" }).deleteAll()).toBe(
+        1
+      );
       expect(await PaymentMethod.count()).toBe(3);
     } finally {
       Orm.configure({ adapter: undefined });
     }
   });
 
-  it("snakeCase agrees with its type-level twin on the pinned cases", async () => {
+  test("snakeCase agrees with its type-level twin on the pinned cases", async () => {
     // The same inputs are asserted at the type level in
     // tests/types/kysely-compose.test-d.ts — change one, change both.
     const { default: Reflect_ } = await import("../../src/model/Reflect.js");

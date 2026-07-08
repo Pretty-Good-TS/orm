@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import { PaymentMethod, Profile, User } from "../helpers/models.js";
 
 describe("where", () => {
@@ -49,26 +50,26 @@ describe("where", () => {
   });
 
   test("reserved scope names are rejected at the definition", () => {
-    void Model.define("Ok", "oks", { id: Model.Number }).scope({
+    void Model.define("Ok", "oks", { id: Column.Number }).scope({
       recent: (q) => q,
     });
-    void Model.define("Bad", "bads", { id: Model.Number }).scope({
+    void Model.define("Bad", "bads", { id: Column.Number }).scope({
       // @ts-expect-error — `count` would silently replace the static
       count: (q) => q,
     });
-    void Model.define("Bad2", "bads", { id: Model.Number }).scope({
+    void Model.define("Bad2", "bads", { id: Column.Number }).scope({
       // @ts-expect-error — thenable protocol name
       then: (q) => q,
     });
-    void Model.define("Bad3", "bads", { id: Model.Number }).scope({
+    void Model.define("Bad3", "bads", { id: Column.Number }).scope({
       // @ts-expect-error — `query` is the native query surface
       query: (q) => q,
     });
-    void Model.define("Bad4", "bads", { id: Model.Number }).scope({
+    void Model.define("Bad4", "bads", { id: Column.Number }).scope({
       // @ts-expect-error — `filter` is the composed-predicate surface
       filter: (q) => q,
     });
-    void Model.define("Bad5", "bads", { id: Model.Number }).scope({
+    void Model.define("Bad5", "bads", { id: Column.Number }).scope({
       // @ts-expect-error — `cols` is the column-reference static
       cols: (q) => q,
     });

@@ -38,6 +38,11 @@ export const throughInclude = () => Book.includes({ tags: {} }).all();
 export const authorsWithRecentBooks = () =>
   Author.where((a) => a.books.some(Book.scopes.recent)).all();
 
+// Correlated filters close over the outer builder's refs — the outer column
+// is a property access too, so it co-renames with the column definition.
+export const selfTitledAuthors = () =>
+  Author.where((a) => a.books.some((b) => b.title.eq(a.fullName))).all();
+
 // Column refs for hand-written native queries: property accesses against the
 // homomorphic cols projection, so they co-rename with the column definitions
 // (a raw "books.title" string never would).

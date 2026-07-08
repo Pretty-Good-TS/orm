@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import { PaymentMethod, User } from "../helpers/models.js";
 
 describe("query narrowing", () => {
@@ -73,7 +74,7 @@ describe("query narrowing", () => {
 
   test("a declared narrows the body does not imply errors at the definition", () => {
     void Model.define("Bad", "bads", {
-      kind: Model.Literal("a", "b"),
+      kind: Column.Literal("a", "b"),
     }).scope({
       // @ts-expect-error — body implies { kind: "a" }, not { kind: "b" }
       broken: Model.scope((q) => q.where({ kind: "a" }), {
@@ -82,8 +83,8 @@ describe("query narrowing", () => {
     });
     // narrowing MORE than declared is fine
     void Model.define("Ok", "oks", {
-      kind: Model.Literal("a", "b"),
-      status: Model.Literal("x", "y"),
+      kind: Column.Literal("a", "b"),
+      status: Column.Literal("x", "y"),
     }).scope({
       fine: Model.scope((q) => q.where({ kind: "a", status: "x" }), {
         narrows: { kind: "a" },

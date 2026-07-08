@@ -33,16 +33,38 @@ interface Adapter {
    */
   matcher?: Matcher.Extension;
   /**
-   * Capability flags. `subqueryConditions`: this adapter accepts conditions
-   * carrying a `subquery` operand (Query.Subquery — the semi-join form) —
+   * Capability flags. Two kinds of flag, deliberately different in force:
+   *
+   * `subqueryConditions` — this adapter accepts conditions carrying a
+   * `subquery` operand (Query.Subquery — the uncorrelated semi-join form);
    * SQL adapters compile them inline; a forwarding adapter (HTTP) that
    * POSTs IR to a capable server declares it too. WITHOUT the flag the ORM
    * never sends subquery IR to this adapter: each subquery is lowered
    * client-side — the inner select runs as its own round trip and the
    * projected values are spliced in as a literal `in` list — so queries run
-   * everywhere; the flag only picks the plan.
+   * everywhere; this flag only PICKS THE PLAN.
+   *
+   * `correlatedSubqueries` — this adapter executes `exists` conditions
+   * (Query.Exists), whose truth varies per outer row. No client-side
+   * fallback is possible (there is no literal to splice), so this flag
+   * GATES: without it, the ORM refuses such a query up front — before any
+   * round trip — with an error naming the capability, instead of failing
+   * somewhere inside the adapter.
+   *
+   * `nativeConditions` — this adapter executes forwarded native predicates
+   * (`Model.native` — conditions carrying a FUNCTION written against this
+   * adapter's own query builder). Also a GATE, for a stronger reason than
+   * `correlatedSubqueries`: the value is only meaningful to the adapter
+   * whose surface typed it, so no other executor — matcher, lowering,
+   * forwarding — can ever stand in. Declare it only if `query`-style
+   * builders exist to hand the function (the kysely adapter calls it with
+   * an expression builder and its `sql` tag).
    */
-  capabilities?: { readonly subqueryConditions?: boolean };
+  capabilities?: {
+    readonly subqueryConditions?: boolean;
+    readonly correlatedSubqueries?: boolean;
+    readonly nativeConditions?: boolean;
+  };
   /**
    * Native composition (optional capability): the adapter's own query-builder
    * surface anchored at one table — what `Model.query` and `relation.query`
@@ -108,6 +130,31 @@ namespace Adapter {
   }
     ? Q
     : QueryEntry<A, T>;
+
+  /** The table names the registered adapter types a native surface for —
+   * what constrains (and autocompletes) `Model.native`'s table argument.
+   * `string` when no adapter type is registered: the error then surfaces on
+   * the predicate parameter (NativeOf), where it can explain itself. */
+  export type NativeTables<A> = A extends { readonly [queryTypes]?: infer M }
+    ? M extends object
+      ? keyof M & string
+      : string
+    : string;
+
+  /** The forwarded-predicate callback type the registered adapter declares
+   * for one table (the `native` entry of its `queryTypes` map) — what types
+   * `Model.native`'s second argument. Error types (unregistered, unknown
+   * table) pass through; a registered surface without a `native` entry gets
+   * its own explanatory type. */
+  export type NativeOf<A, T extends string> = QueryEntry<A, T> extends {
+    readonly native: infer F;
+  }
+    ? F
+    : QueryEntry<A, T> extends { readonly model: unknown }
+      ? {
+          "the registered adapter declares no forwarded native predicate type (queryTypes `native` entry) for this table": T;
+        }
+      : QueryEntry<A, T>;
 }
 
 export default Adapter;

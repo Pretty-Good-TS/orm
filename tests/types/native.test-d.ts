@@ -1,0 +1,80 @@
+import type { ExpressionBuilder, Sql, SqlBool } from "kysely";
+import { describe, expectTypeOf, test } from "vitest";
+import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
+import { PaymentMethod, User } from "../helpers/models.js";
+import type { TestDatabase } from "../helpers/registry.js";
+
+// Forwarded native predicates: the callback's type comes from the REGISTERED
+// adapter's queryTypes entry for the named table (the same projection that
+// types `.query`/`.filter`), and `where` checks the declared table against
+// the relation's. The pre-registration error surface is pinned in
+// tests/registry/unregistered.
+
+describe("Model.native types", () => {
+  test("the callback is typed by the registered adapter's entry for the table", () => {
+    void Model.native("payment_methods", (eb, sqlTag) => {
+      expectTypeOf(eb).toEqualTypeOf<
+        ExpressionBuilder<TestDatabase, "payment_methods">
+      >();
+      // the adapter's raw-SQL surface rides along
+      expectTypeOf(sqlTag).toEqualTypeOf<Sql>();
+      return eb("charges_count", ">", 1);
+    });
+  });
+
+  test("table names come from the registered schema; unknown ones are refused", () => {
+    // @ts-expect-error — not a table the registered adapter types
+    void Model.native("nope", () => {});
+  });
+
+  test("columns are checked in DB space by the adapter's own builder", () => {
+    // @ts-expect-error — chargesCount is the MODEL-space name; the callback speaks snake_case
+    void Model.native("payment_methods", (eb) => eb("chargesCount", ">", 1));
+  });
+
+  test("where checks the native's table against the relation's", () => {
+    void PaymentMethod.where(
+      Model.native("payment_methods", (eb) => eb("charges_count", ">", 1)),
+    );
+    // ...on chained relations too
+    void PaymentMethod.cards().where(
+      Model.native("payment_methods", (eb) => eb("charges_count", ">", 1)),
+    );
+    // @ts-expect-error — a users-table predicate cannot filter payment_methods
+    void PaymentMethod.where(Model.native("users", (eb) => eb("id", ">", 1)));
+    // @ts-expect-error — the same check at the static entry point
+    void User.where(Model.native("payment_methods", (eb) => eb("charges_count", ">", 1)));
+  });
+
+  test("a scope body's q carries the concrete table, so natives type in place", () => {
+    void Model.define("Fts", "payment_methods", { id: Column.Number }).scope({
+      heavy: (q) =>
+        q.where(
+          Model.native(
+            "payment_methods",
+            (_eb, sql) => sql<SqlBool>`charges_count > ${5}`,
+          ),
+        ),
+      // @ts-expect-error — a wrong table is refused inside the definition chain too
+      wrong: (q) => q.where(Model.native("users", (eb) => eb("id", ">", 1))),
+    });
+  });
+
+  test("native exprs compose under the combinators as WhereExpr", () => {
+    void PaymentMethod.where((pm) =>
+      Model.or(
+        pm.kind.eq("card"),
+        Model.native(
+          "payment_methods",
+          (_eb, sql) => sql<SqlBool>`charges_count > ${5}`,
+        ),
+      ),
+    );
+    void PaymentMethod.where(() =>
+      Model.not(
+        Model.native("payment_methods", (eb) => eb("charges_count", ">", 5)),
+      ),
+    );
+  });
+});

@@ -13,6 +13,91 @@ namespace Lower {
   const capable = (adapter: Adapter): boolean =>
     adapter.capabilities?.subqueryConditions === true;
 
+  // ---- the capability gates ----------------------------------------------
+  // Correlated (`exists`) conditions have no client-side plan — their truth
+  // varies per outer row — so `correlatedSubqueries` GATES rather than picks:
+  // core refuses up front, before any round trip, with an error naming the
+  // capability. (Contrast `subqueryConditions`, which only selects between
+  // inline SQL and the lowering below.) Forwarded native predicates gate the
+  // same way on `nativeConditions`, for a stronger reason: the condition is
+  // a function for one specific adapter's builder — no other executor can
+  // ever stand in.
+
+  const hasExists = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) =>
+      "or" in c
+        ? hasExists(c.or)
+        : "and" in c
+          ? hasExists(c.and)
+          : "not" in c
+            ? hasExists([c.not])
+            : "exists" in c
+              ? true
+              : "subquery" in c
+                ? hasExists(c.subquery.conditions)
+                : false,
+    );
+
+  const nodeHasExists = (node: Query.IncludeNode): boolean =>
+    "conditions" in node &&
+    (hasExists(node.conditions) || node.children.some(nodeHasExists));
+
+  const hasNative = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) =>
+      "or" in c
+        ? hasNative(c.or)
+        : "and" in c
+          ? hasNative(c.and)
+          : "not" in c
+            ? hasNative([c.not])
+            : "exists" in c
+              ? hasNative(c.exists.conditions)
+              : "subquery" in c
+                ? hasNative(c.subquery.conditions)
+                : "native" in c,
+    );
+
+  const nodeHasNative = (node: Query.IncludeNode): boolean =>
+    "conditions" in node &&
+    (hasNative(node.conditions) || node.children.some(nodeHasNative));
+
+  const assertCapabilities = (
+    adapter: Adapter,
+    conditions: readonly Query.Condition[],
+    includes?: readonly Query.IncludeNode[],
+  ): void => {
+    if (
+      adapter.capabilities?.correlatedSubqueries !== true &&
+      (hasExists(conditions) || includes?.some(nodeHasExists))
+    )
+      throw new Error(
+        `This query carries a correlated subquery (an \`exists\` condition ` +
+          `— its truth varies per outer row), and the adapter does not ` +
+          `declare the \`correlatedSubqueries\` capability. Correlated ` +
+          `conditions cannot be split client-side the way plain subqueries ` +
+          `are; execute through a capable adapter (the kysely adapter is ` +
+          `one), or restructure the filter without outer references.`,
+      );
+    if (
+      adapter.capabilities?.nativeConditions !== true &&
+      (hasNative(conditions) || includes?.some(nodeHasNative))
+    )
+      throw new Error(
+        `This query carries a forwarded native predicate (\`Model.native\` ` +
+          `— a function written against a specific adapter's own query ` +
+          `builder), and the adapter does not declare the ` +
+          `\`nativeConditions\` capability. A native predicate is only ` +
+          `meaningful to the adapter it was typed for; execute through that ` +
+          `adapter (the kysely adapter declares it), or express the filter ` +
+          `portably.`,
+      );
+  };
+
+  // Exists (correlated) conditions are NOT lowered — their truth varies per
+  // outer row, so there is no literal to splice; they pass through to the
+  // adapter (which executes them natively or via its matcher's `tables`
+  // hook). But an UNCORRELATED subquery nested inside one is still
+  // context-free, so the walkers descend and lower it in place.
   const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((condition) =>
       "or" in condition
@@ -21,7 +106,9 @@ namespace Lower {
           ? hasSubquery(condition.and)
           : "not" in condition
             ? hasSubquery([condition.not])
-            : "subquery" in condition,
+            : "exists" in condition
+              ? hasSubquery(condition.exists.conditions)
+              : "subquery" in condition,
     );
 
   const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
@@ -56,6 +143,13 @@ namespace Lower {
     if ("or" in c) return { or: await conditions(adapter, c.or) };
     if ("and" in c) return { and: await conditions(adapter, c.and) };
     if ("not" in c) return { not: await condition(adapter, c.not) };
+    if ("exists" in c)
+      return {
+        exists: {
+          ...c.exists,
+          conditions: await conditions(adapter, c.exists.conditions),
+        },
+      };
     if ("subquery" in c)
       return {
         column: c.column,
@@ -95,6 +189,7 @@ namespace Lower {
       (c) =>
         "column" in c &&
         !("subquery" in c) &&
+        !("outerColumn" in c) &&
         c.op === "in" &&
         Array.isArray(c.value) &&
         c.value.length === 0,
@@ -104,6 +199,7 @@ namespace Lower {
     adapter: Adapter,
     query: Query.Select,
   ): Promise<readonly Adapter.Row[]> => {
+    assertCapabilities(adapter, query.conditions, query.includes);
     if (capable(adapter)) return adapter.select(query);
     const lowered = await conditions(adapter, query.conditions);
     if (knownEmpty(lowered)) return [];
@@ -120,6 +216,7 @@ namespace Lower {
     adapter: Adapter,
     query: Query.Select,
   ): Promise<number> => {
+    assertCapabilities(adapter, query.conditions);
     if (capable(adapter)) return adapter.count(query);
     const lowered = await conditions(adapter, query.conditions);
     if (knownEmpty(lowered)) return 0;
@@ -130,6 +227,7 @@ namespace Lower {
     adapter: Adapter,
     query: Query.Update,
   ): Promise<number> => {
+    assertCapabilities(adapter, query.conditions);
     if (capable(adapter)) return adapter.update(query);
     const lowered = await conditions(adapter, query.conditions);
     if (knownEmpty(lowered)) return 0;
@@ -140,6 +238,7 @@ namespace Lower {
     adapter: Adapter,
     query: Query.Delete,
   ): Promise<number> => {
+    assertCapabilities(adapter, query.conditions);
     if (capable(adapter)) return adapter.delete(query);
     const lowered = await conditions(adapter, query.conditions);
     if (knownEmpty(lowered)) return 0;

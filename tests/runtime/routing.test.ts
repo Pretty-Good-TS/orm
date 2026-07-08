@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type Model from "../../src/Model.js";
 import Orm from "../../src/Orm.js";
 import type Adapter from "../../src/query/Adapter.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { User, seed } from "../helpers/models.js";
+import { configureAdapter } from "../helpers/registry.js";
 
 describe("execution routing", () => {
   let defaultAdapter: FakeAdapter;
@@ -19,13 +20,15 @@ describe("execution routing", () => {
     User.adapter = undefined;
   });
 
-  it("throws a descriptive error when nothing is configured", async () => {
-    await expect(User.first()).rejects.toThrow(/Orm\.configure\(\{ adapter \}\)/);
+  test("throws a descriptive error when nothing is configured", async () => {
+    await expect(User.first()).rejects.toThrow(
+      /Orm\.configure\(\{ adapter \}\)/
+    );
   });
 
-  it("resolves explicit .on over the per-model override over the default", async () => {
+  test("resolves explicit .on over the per-model override over the default", async () => {
     const override = new FakeAdapter(seed());
-    Orm.configure({ adapter: defaultAdapter });
+    configureAdapter(defaultAdapter);
 
     await User.first();
     expect(defaultAdapter.selects()).toHaveLength(1);
@@ -40,16 +43,16 @@ describe("execution routing", () => {
     expect(override.selects()).toHaveLength(1);
   });
 
-  it("records capture their executor: lazy loads stay on the loading adapter", async () => {
-    Orm.configure({ adapter: defaultAdapter });
+  test("records capture their executor: lazy loads stay on the loading adapter", async () => {
+    configureAdapter(defaultAdapter);
     const user = await User.on(explicit).find(1);
     await user!.paymentMethods;
     expect(explicit.selects()).toHaveLength(2);
     expect(defaultAdapter.selects()).toHaveLength(0);
   });
 
-  it("Orm.transaction routes and refuses lazy loads after completion", async () => {
-    Orm.configure({ adapter: defaultAdapter });
+  test("Orm.transaction routes and refuses lazy loads after completion", async () => {
+    configureAdapter(defaultAdapter);
     const leaked = await Orm.transaction(async (tx) => {
       const user = await User.on(tx).find(1);
       // inside the transaction lazy loads work and go to the tx
@@ -66,8 +69,8 @@ describe("execution routing", () => {
     expect(defaultAdapter.selects()).toHaveLength(2);
   });
 
-  it("nested transactions join the current one and stay guarded", async () => {
-    Orm.configure({ adapter: defaultAdapter });
+  test("nested transactions join the current one and stay guarded", async () => {
+    configureAdapter(defaultAdapter);
     const record = await Orm.transaction(async (tx) => {
       let inner: Model.RecordType<User> | undefined;
       // joining: the nested callback gets the SAME guarded adapter
@@ -85,8 +88,8 @@ describe("execution routing", () => {
     }).rejects.toThrow(/transaction has completed/);
   });
 
-  it("the tx guard passes the adapter's own surface through", async () => {
-    Orm.configure({ adapter: defaultAdapter });
+  test("the tx guard passes the adapter's own surface through", async () => {
+    configureAdapter(defaultAdapter);
     await Orm.transaction(async (tx) => {
       await User.on(tx).find(1);
       // The guard wraps only the Adapter query surface; anything else the
@@ -98,43 +101,45 @@ describe("execution routing", () => {
     });
   });
 
-  it("Orm.transaction demands the capability", async () => {
+  test("Orm.transaction demands the capability", async () => {
     const incapable: Adapter = {
       select: async () => [],
       count: async () => 0,
       update: async () => 0,
       delete: async () => 0,
     };
-    Orm.configure({ adapter: incapable });
+    configureAdapter(incapable);
     await expect(Orm.transaction(async () => {})).rejects.toThrow(
-      /does not support transactions/,
+      /does not support transactions/
     );
   });
 
-  it("Model.query demands the native-query capability", async () => {
-    Orm.configure({ adapter: defaultAdapter });
+  test("Model.query demands the native-query capability", async () => {
+    configureAdapter(defaultAdapter);
     // the FakeAdapter speaks only the IR — no native surface
     expect(() => (User as any).query).toThrow(/no native query surface/);
     expect(() => (User.admins() as any).query).toThrow(
-      /no native query surface/,
+      /no native query surface/
     );
     const user = (await User.find(1))!;
     expect(() => (user.paymentMethods as any).query).toThrow(
-      /no native query surface/,
+      /no native query surface/
     );
     // the composed-filter surface is a separate capability, same regime
     expect(() => (User.admins() as any).filter).toThrow(
-      /no composed-filter surface/,
+      /no composed-filter surface/
     );
     expect(() => (User.admins() as any).filterAs("u")).toThrow(
-      /no composed-filter surface/,
+      /no composed-filter surface/
     );
     // Model.cols / Model.alias are pure naming — no adapter involved at all
     expect(User.cols.email).toBe("users.email");
     expect(User.alias("u").cols.email).toBe("u.email");
   });
 
-  it("Model.query with nothing configured gives the configure hint", () => {
-    expect(() => (User as any).query).toThrow(/Orm\.configure\(\{ adapter \}\)/);
+  test("Model.query with nothing configured gives the configure hint", () => {
+    expect(() => (User as any).query).toThrow(
+      /Orm\.configure\(\{ adapter \}\)/
+    );
   });
 });

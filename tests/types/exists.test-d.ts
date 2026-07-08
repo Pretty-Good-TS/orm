@@ -57,4 +57,21 @@ describe("existence filter types", () => {
     void Membership.where((m) => m.organization.some(Organization.scopes.pro));
     void Membership.where((m) => m.user.some());
   });
+
+  test("correlated refs: same value type required, nullability may differ", () => {
+    // number vs number — the correlated comparison compiles
+    void PaymentMethod.where((pm) =>
+      pm.charges.some((c) => c.amount.gt(pm.chargesCount)),
+    );
+    // string vs string across an `as`-declared association
+    void User.where((u) => u.notes.some((n) => n.body.eq(u.email)));
+    // nullable outer against non-null inner is fine (SQL 3VL covers NULLs)
+    void User.where((u) =>
+      u.profile.some((p) => p.bio.eq(u.email)),
+    );
+    // @ts-expect-error — a literal-union column never equals a plain string ref
+    void User.where((u) => u.paymentMethods.some((pm) => pm.kind.eq(u.email)));
+    // @ts-expect-error — number ref into a string comparison
+    void User.where((u) => u.paymentMethods.some((pm) => pm.status.eq(pm.id)));
+  });
 });

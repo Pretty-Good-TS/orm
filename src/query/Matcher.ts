@@ -11,9 +11,10 @@ import Query from "./Query.js";
 // and in SQL. That forces THREE-VALUED logic — a comparison touching NULL is
 // UNKNOWN (encoded as `undefined`), `not` of UNKNOWN stays UNKNOWN (so
 // `not(eq)` excludes NULL rows exactly like SQL), and only conditions that
-// evaluate to `true` select a row. The one deliberate definition: `eq`/`neq`
-// with a null CONDITION VALUE mean IS (NOT) NULL — the builder normalizes
-// `.eq(null)` that way, and SQL adapters compile it that way.
+// evaluate to `true` select a row. NULL gets no special case on either side:
+// `isNull` is the IR's ONLY IS NULL form — the builders normalize `.eq(null)`
+// to it before any IR exists — so an `eq` arriving with a null condition
+// value compares UNKNOWN here exactly as `= NULL` does in SQL.
 namespace Matcher {
   /** Evaluates one operator: `columnValue <op> conditionValue`. Returning
    * `undefined` means SQL UNKNOWN (the row is not selected, and `not` keeps
@@ -26,24 +27,31 @@ namespace Matcher {
   export type Extension = {
     readonly ops?: { readonly [op: string]: OpEvaluator };
     /**
-     * Evaluates a subquery to its projected values (rows of `table` matching
-     * `conditions`, column `select`); the matcher applies IN semantics after
-     * excluding null projections (the IR contract). Adapters holding their
-     * data in memory (FakeAdapter, live stores) can provide this; without
-     * it, subquery conditions are unsupported — `supports` returns false
-     * and evaluation throws.
+     * Row access for subquery/exists conditions — they probe OTHER tables,
+     * which a per-row matcher cannot do alone. Adapters holding their data
+     * in memory (FakeAdapter, live stores) provide this; without it, those
+     * conditions are unsupported — `supports` returns false and evaluation
+     * throws. The matcher applies the semantics itself (IN over non-null
+     * projections; EXISTS truth; outer references resolved against the
+     * scope stack) — the hook only supplies rows.
      */
-    readonly subquery?: (subquery: Query.Subquery) => readonly unknown[];
+    readonly tables?: (
+      table: string,
+    ) => readonly { readonly [column: string]: unknown }[];
   };
 
   export type Instance = {
     evaluate(
       condition: Query.Condition,
       row: { readonly [column: string]: unknown },
+      table?: string,
     ): boolean;
+    /** `table` names the root scope — required only for conditions carrying
+     * outer references (correlated exists); plain evaluation ignores it. */
     evaluateAll(
       conditions: readonly Query.Condition[],
       row: { readonly [column: string]: unknown },
+      table?: string,
     ): boolean;
     /** Whether every condition can be evaluated by this instance — the
      * degrade-gracefully probe: preload serving falls back to a lazy query
@@ -111,18 +119,8 @@ namespace Matcher {
   };
 
   export const defaults: { readonly [op: string]: OpEvaluator } = {
-    eq: (a, b) =>
-      isNullish(b)
-        ? isNullish(a) // eq null ≡ IS NULL (see module comment)
-        : isNullish(a)
-          ? undefined
-          : equal(a, b),
-    neq: (a, b) =>
-      isNullish(b)
-        ? !isNullish(a) // neq null ≡ IS NOT NULL
-        : isNullish(a)
-          ? undefined
-          : !equal(a, b),
+    eq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : equal(a, b)),
+    neq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : !equal(a, b)),
     gt: (a, b) => {
       const order = compare(a, b);
       return order === undefined ? undefined : order > 0;
@@ -169,21 +167,40 @@ namespace Matcher {
     ...extensions: readonly (Extension | undefined)[]
   ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
-    let subqueryValues: Extension["subquery"];
+    let tables: Extension["tables"];
     for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
-      if (extension?.subquery) subqueryValues = extension.subquery;
+      if (extension?.tables) tables = extension.tables;
     }
+
+    const needTables = () => {
+      if (!tables)
+        throw new Error(
+          `No in-memory evaluator for subquery/exists conditions. They need ` +
+            `table access — provide it via the adapter's \`matcher\` ` +
+            `extension ({ tables: (name) => rows }) or Orm.configure({ matcher }).`,
+        );
+      return tables;
+    };
+
+    // Evaluation carries a SCOPE STACK (innermost last): subquery/exists
+    // push a frame per candidate row, and outer references resolve against
+    // enclosing frames by table name.
+    type Frame = {
+      readonly table: string | undefined;
+      readonly row: { readonly [column: string]: unknown };
+    };
 
     // Three-valued evaluation: undefined = SQL UNKNOWN.
     const evaluate3 = (
       condition: Query.Condition,
-      row: { readonly [column: string]: unknown },
+      stack: readonly Frame[],
     ): boolean | undefined => {
+      const row = stack[stack.length - 1]!.row;
       if ("or" in condition) {
         let unknown = false;
         for (const c of condition.or) {
-          const v = evaluate3(c, row);
+          const v = evaluate3(c, stack);
           if (v === true) return true;
           if (v === undefined) unknown = true;
         }
@@ -192,33 +209,71 @@ namespace Matcher {
       if ("and" in condition) {
         let unknown = false;
         for (const c of condition.and) {
-          const v = evaluate3(c, row);
+          const v = evaluate3(c, stack);
           if (v === false) return false;
           if (v === undefined) unknown = true;
         }
         return unknown ? undefined : true;
       }
       if ("not" in condition) {
-        const v = evaluate3(condition.not, row);
+        const v = evaluate3(condition.not, stack);
         return v === undefined ? undefined : !v;
       }
-      // Before the scalar branch: a subquery condition also carries `column`
-      // and `op: "in"`, and the plain `in` evaluator would silently read its
-      // missing `value` as "empty list" — mis-selecting instead of failing.
+      // Before the scalar branch: subquery/outerColumn conditions also carry
+      // `column` + `op`, and the plain evaluators would silently misread
+      // their missing `value` — mis-selecting instead of failing.
       if ("subquery" in condition) {
-        if (!subqueryValues)
-          throw new Error(
-            `No in-memory evaluator for subquery conditions. They need table ` +
-              `access — register one via the adapter's \`matcher\` extension ` +
-              `({ subquery: (sub) => values }) or Orm.configure({ matcher }).`,
-          );
+        const sub = condition.subquery;
         // Null projections are excluded by the IR contract; then it is the
         // ordinary IN evaluation (respecting an overridden `in`, 3VL intact).
-        const values = subqueryValues(condition.subquery).filter(
-          (value) => !isNullish(value),
-        );
+        const values = needTables()(sub.table)
+          .filter((candidate) =>
+            sub.conditions.every(
+              (c) =>
+                evaluate3(c, [...stack, { table: sub.table, row: candidate }]) ===
+                true,
+            ),
+          )
+          .map((candidate) => candidate[sub.select])
+          .filter((value) => !isNullish(value));
         return ops["in"]!(row[condition.column], values);
       }
+      if ("exists" in condition) {
+        const target = condition.exists;
+        // EXISTS is two-valued: a row either passes the inner WHERE or not.
+        return needTables()(target.table).some((candidate) =>
+          target.conditions.every(
+            (c) =>
+              evaluate3(c, [...stack, { table: target.table, row: candidate }]) ===
+              true,
+          ),
+        );
+      }
+      if ("outerColumn" in condition) {
+        for (let i = stack.length - 2; i >= 0; i--) {
+          if (stack[i]!.table !== condition.outerTable) continue;
+          const outerValue = stack[i]!.row[condition.outerColumn];
+          // Row data compares with SQL semantics — a NULL datum is UNKNOWN,
+          // which every evaluator now yields natively (no eq-null special
+          // case exists to guard against).
+          return ops[condition.op]!(row[condition.column], outerValue);
+        }
+        throw new Error(
+          `Outer reference to "${condition.outerTable}.${condition.outerColumn}" ` +
+            `has no enclosing scope — pass the root table to evaluate/evaluateAll.`,
+        );
+      }
+      if ("native" in condition)
+        // Distinct from the register-an-evaluator errors below: no evaluator
+        // CAN be registered — the value is a function for one specific
+        // adapter's builder, not data the matcher could interpret.
+        throw new Error(
+          `A forwarded native predicate (Model.native on "${condition.table}") ` +
+            `cannot be evaluated in memory: it is a function for the owning ` +
+            `adapter's own query builder, not portable IR. Execute through ` +
+            `that adapter (the \`nativeConditions\` capability), or express ` +
+            `the filter portably.`,
+        );
       if ("column" in condition) {
         const evaluator = ops[condition.op];
         if (!evaluator)
@@ -242,17 +297,25 @@ namespace Matcher {
       if ("not" in condition) return supportsOne(condition.not);
       if ("subquery" in condition)
         return (
-          subqueryValues !== undefined &&
-          condition.subquery.conditions.every(supportsOne)
+          tables !== undefined && condition.subquery.conditions.every(supportsOne)
         );
+      if ("exists" in condition)
+        return (
+          tables !== undefined && condition.exists.conditions.every(supportsOne)
+        );
+      // Native predicates are NEVER supported here — see the evaluation error.
+      if ("native" in condition) return false;
       if ("column" in condition) return ops[condition.op] !== undefined;
       return false; // unknown kinds: evaluation would throw
     };
 
     return {
-      evaluate: (condition, row) => evaluate3(condition, row) === true,
-      evaluateAll: (conditions, row) =>
-        conditions.every((condition) => evaluate3(condition, row) === true),
+      evaluate: (condition, row, table) =>
+        evaluate3(condition, [{ table, row }]) === true,
+      evaluateAll: (conditions, row, table) =>
+        conditions.every(
+          (condition) => evaluate3(condition, [{ table, row }]) === true,
+        ),
       supports: (conditions) => conditions.every(supportsOne),
     };
   };

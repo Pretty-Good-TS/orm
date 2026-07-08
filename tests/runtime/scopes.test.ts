@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { User, seed } from "../helpers/models.js";
 
@@ -9,7 +10,7 @@ describe("scope registry", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  it("enumerates scopes with params and tagged metadata", () => {
+  test("enumerates scopes with params and tagged metadata", () => {
     const scopes = Model.scopes(User);
     expect(scopes).toEqual([
       {
@@ -21,7 +22,7 @@ describe("scope registry", () => {
     ]);
   });
 
-  it("exposes referenceable scope values on the `scopes` static", () => {
+  test("exposes referenceable scope values on the `scopes` static", () => {
     const ref = User.scopes.byEmail;
     expect(typeof ref).toBe("function");
     expect(ref.scopeName).toBe("byEmail");
@@ -29,49 +30,49 @@ describe("scope registry", () => {
     // an inert expression node — plain data plus the brand (a symbol key, so
     // introspection goes through own-symbol reflection)
     const node = Object.getOwnPropertySymbols(applied).map(
-      (sym) => (applied as unknown as Record<symbol, unknown>)[sym],
+      (sym) => (applied as unknown as Record<symbol, unknown>)[sym]
     )[0];
     expect(node).toEqual({ kind: "call", name: "byEmail", args: ["a@x.com"] });
   });
 
-  it("tagged and plain scopes are indistinguishable as calls", async () => {
+  test("tagged and plain scopes are indistinguishable as calls", async () => {
     await User.on(adapter).admins().all();
     expect(adapter.lastSelect().conditions).toEqual([
       { column: "role", op: "eq", value: "admin" },
     ]);
   });
 
-  it("reserved scope names fail loudly at the definition", () => {
+  test("reserved scope names fail loudly at the definition", () => {
     // The names are smuggled past NoReservedScopes on purpose — the type
     // rejection is asserted in where.test-d.ts; this is the runtime guard.
     expect(() =>
-      Model.define("Bad", "bads", { id: Model.Number }).scope({
+      Model.define("Bad", "bads", { id: Column.Number }).scope({
         count: (q: unknown) => q,
-      } as unknown as {}),
+      } as unknown as {})
     ).toThrow(/Scope "count" .* collides with a built-in/);
     expect(() =>
-      Model.define("Bad2", "bads", { id: Model.Number }).scope({
+      Model.define("Bad2", "bads", { id: Column.Number }).scope({
         then: (q: unknown) => q,
-      } as unknown as {}),
+      } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad3", "bads", { id: Model.Number }).scope({
+      Model.define("Bad3", "bads", { id: Column.Number }).scope({
         query: (q: unknown) => q,
-      } as unknown as {}),
+      } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad4", "bads", { id: Model.Number }).scope({
+      Model.define("Bad4", "bads", { id: Column.Number }).scope({
         filter: (q: unknown) => q,
-      } as unknown as {}),
+      } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad5", "bads", { id: Model.Number }).scope({
+      Model.define("Bad5", "bads", { id: Column.Number }).scope({
         alias: (q: unknown) => q,
-      } as unknown as {}),
+      } as unknown as {})
     ).toThrow(/collides with a built-in/);
   });
 
-  it("data-driven invocation: membership check then dynamic call", async () => {
+  test("data-driven invocation: membership check then dynamic call", async () => {
     const name = "byEmail" as string; // arrives as data, e.g. a saved query
     expect(name in User.scopes).toBe(true);
     expect("deleteAll" in User.scopes).toBe(false);
@@ -82,5 +83,36 @@ describe("scope registry", () => {
     >;
     const found = await scopes[name]!("b@x.com").all();
     expect(found.map((u) => u.id)).toEqual([2]);
+  });
+
+  // The BLOCK RULE (types pinned in tests/types/scope-compose.test-d.ts):
+  // scope bodies may call other scopes on q — typed only for scopes from
+  // EARLIER .scope blocks. At runtime the block boundary does not exist
+  // (relations attach every scope), pinned here so the docs' warning stays
+  // true: a same-block sibling call behind a cast runs, and forfeits typing.
+  test("scope bodies chain other scopes; blocks are a type boundary only", async () => {
+    class Layered extends Model.define("Layered", "payment_methods", {
+      id: Column.Number,
+      kind: Column.Literal("card", "bank"),
+      status: Column.Literal("ok", "expired"),
+    })
+      .scope({
+        ok: (q) => q.where({ status: "ok" }),
+        // same-block sibling: a type error (hence the cast) — but resolves
+        sameBlock: (q) => (q as any).ok().where({ kind: "bank" }),
+      })
+      .scope({
+        okCards: (q) => q.ok().where({ kind: "card" }),
+      })
+      .base() {}
+    const layered = await Layered.on(adapter).okCards().all();
+    expect(layered.map((pm) => pm.id)).toEqual([1]);
+    // the chained call accumulated BOTH scopes' conditions
+    expect(adapter.lastSelect().conditions).toEqual([
+      { column: "status", op: "eq", value: "ok" },
+      { column: "kind", op: "eq", value: "card" },
+    ]);
+    const sameBlock = await Layered.on(adapter).sameBlock().all();
+    expect(sameBlock.map((pm) => pm.id)).toEqual([3]);
   });
 });

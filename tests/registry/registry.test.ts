@@ -1,23 +1,32 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, test } from "vitest";
 
-// The fixture registers a KyselyAdapter<Database> via module augmentation and
-// asserts the typed surface (see fixture/app.ts). It compiles as its own tsc
-// program because the augmentation merges program-wide: the main suite
-// configures FakeAdapters, which a KyselyAdapter registration would
-// (correctly) reject. `@ts-expect-error` inside the fixture covers the
-// negative space — tsc fails on unused directives, so a vacuous pass is
-// impossible.
+// Augmentations merge program-wide, so each Registry state is its own tsc
+// program: `fixture` registers a KyselyAdapter<Database> over a deliberately
+// NARROW schema (absent-table gating, drifted-model seam checks, the
+// configure rejection); `unregistered` pins the pre-registration error
+// types. The MAIN suite registers the reference kysely adapter suite-wide
+// (tests/helpers/registry.ts), which is why neither negative space can live
+// there. `@ts-expect-error` inside the programs covers the negative space —
+// tsc fails on unused directives, so a vacuous pass is impossible.
 describe("adapter registry", () => {
-  it("the augmentation fixture typechecks as its own program", () => {
+  const compiles = (project: string) => {
     const root = fileURLToPath(new URL("../..", import.meta.url));
     expect(() =>
       execFileSync(
         process.execPath,
-        ["node_modules/typescript/bin/tsc", "-p", "tests/registry/fixture"],
-        { cwd: root, encoding: "utf8", stdio: "pipe" },
-      ),
+        ["node_modules/typescript/bin/tsc", "-p", project],
+        { cwd: root, encoding: "utf8", stdio: "pipe" }
+      )
     ).not.toThrow();
+  };
+
+  test("the augmentation fixture typechecks as its own program", () => {
+    compiles("tests/registry/fixture");
+  });
+
+  test("the unregistered program pins the pre-registration error types", () => {
+    compiles("tests/registry/unregistered");
   });
 });

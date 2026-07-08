@@ -1,4 +1,5 @@
 import Model from "../Model.js";
+import Association from "../model/Association.js";
 import Bookable from "./Bookable.js";
 import Booking from "./Booking.js";
 import Organization from "./Organization.js";
@@ -11,15 +12,17 @@ export default class CustomerProfile extends Model.define(
 )
   .scope({ scope1: (q) => q })
   .base() {
-  user = Model.belongsTo(User, {
+  user = Association.belongsTo(User, {
     inverse: (u) => u.customerProfiles,
   });
-  organization = Model.belongsTo(Organization, {
+  organization = Association.belongsTo(Organization, {
     inverse: (o) => o.customerProfiles,
   });
-  bookings = Model.hasMany(Booking);
+  bookings = Association.hasMany(Booking);
   // many-to-many: bookables reached through the bookings join model
-  bookables = Model.hasMany(Bookable, { through: Booking });
+  bookables = Association.hasMany(Bookable, {
+    through: Association.via(Booking, (b) => [b.customerProfile, b.bookable]),
+  });
 
   static test() {
     return this;

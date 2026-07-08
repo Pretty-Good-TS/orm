@@ -1,0 +1,15 @@
+{
+  // The inverse of ../fixture: a program with NO Registry augmentation, so
+  // the pre-registration surface stays pinned (the main suite registers the
+  // kysely reference adapter suite-wide via tests/helpers/registry.ts, so
+  // it can no longer assert this negative space). Compiled by
+  // tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude — see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}
