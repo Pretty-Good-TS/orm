@@ -2201,3 +2201,92 @@ ride it:
   (`matcher: { conditions: { custom } }` survives as override-only).
   Naming rule applied throughout: "custom" bare only where context
   supplies the noun; namespace nesting, never camelCase compounds.
+
+## Custom conditions BUILT (2026-07-10, same day as the design)
+
+Rung 1 of the escape-hatch ladder, exactly as settled in
+[native-escape-hatch.md](partially-implemented/native-escape-hatch.md)
+("Custom conditions" section) plus one discovered piece:
+
+- **Core**: `src/query/CustomCondition.ts` (internal shared machinery —
+  `Definition<Args>` with an invariant args phantom for binding-site
+  inference, the `ref` symbol, `of()`); IR arm `{ custom: name, args }` in
+  Query.Condition (plain JSON; the definition rides under the symbol, so
+  spreads keep it and JSON.stringify never sees it).
+- **Authoring**: `Condition.custom(name)<Args>({ matches? })` →
+  `Condition.Custom<Args>` (src/model/Condition.ts). Empty wire names
+  refused at declaration.
+- **`CustomWhereExpr`** (the discovered piece): the constructor's return is
+  a BRANDED WhereExpr with its own `where` overload — a plain-WhereExpr
+  overload would swallow `NativeWhereExpr`'s wrong-table check (every
+  native extends WhereExpr) and admit bare combinator values the runtime
+  reads as criteria. Runtime `where` dispatch keys on the definition
+  symbol beside `nativeBrand`.
+- **Matcher**: evaluate/supports follow the riding definition to `matches`
+  (row in DB SPACE, snake_case + decoded — the same rows ops read;
+  three-valued, `undefined` = UNKNOWN). `Matcher.Extension` gained
+  `conditions: { custom: { [name]: evaluator } }` — the OVERRIDE channel
+  (wins over `matches`, later-extension-wins like ops; also the only way
+  to evaluate a rehydrated condition). The unknown-shape error no longer
+  points at Orm.configure (that advice belonged to the pre-custom world).
+- **Kysely**: constructor gained `options: { conditions: { custom:
+  [...] } }`; bindings made by `KyselyAdapter.Condition.custom(def,
+  (eb, sql, args) => …)` (class/namespace merge; `eb` deliberately
+  DB-wide — a custom condition is not table-bound). Lookup identity-first,
+  wire-name fallback for rehydrated conditions; an impostor definition
+  meeting a mounted name is refused at COMPILE, two mounted at MOUNT;
+  identical bindings dedupe. Options ride into `transaction()`'s inner
+  adapter. `qualify` passes the arm through (no own column). No capability
+  flag — custom conditions are portable; refusal is per-name at
+  compile/evaluate.
+- **Registry-free by design** (pinned in tests/registry/unregistered): a
+  definition must be declarable in an adapter-free package.
+
+Tests (+23): tests/runtime/custom-conditions.test.ts (evaluation, 3VL,
+combinators, JSON wire form, refusals, override channel, derived-serving
+restore/degrade incl. via Orm.configure), "custom conditions on real SQL"
+in tests/integration/kysely.test.ts (compile, Model.or composition,
+unmounted/collision/impostor refusals, transaction ride-through),
+tests/types/custom-conditions.test-d.ts (curried declaration, args
+checking, binding inference, mount-option shape). Still unbuilt from the
+doc: the type-level opacity brand + `matcher: { enabled }` setting.
+
+## Adapter side hoisted to `Adapter.Base` (2026-07-10, hours after the build)
+
+The per-adapter custom-condition surface (`KyselyAdapter.Condition.{Custom,
+custom}` namespace, hand-rolled maps/collision logic, per-adapter options
+type) was deleted the day it shipped, replaced by common machinery in core
+(user direction: portable across adapters, a base adapter class, no loss of
+inline inference — a Registry-typed common binder was proposed and REJECTED
+for losing package-side inference):
+
+- **`Adapter.Base<P>`** (query/Adapter.ts): abstract class carrying the
+  `conditions:` constructor option (`Adapter.Base.Options<P>`), mount-time
+  validation (wire-name collision refusal, identical-binding dedupe), and
+  `protected customPredicate(condition): P` (identity-first, wire-name
+  fallback, impostor refusal; errors prefixed `this.constructor.name`). It
+  declares select/count/update/delete ABSTRACT and `implements Adapter`
+  once — concrete adapters drop their `implements` clause. The `Adapter`
+  interface stays as the structural CONSUMER contract: FakeAdapter and the
+  prototype-delegating Orm.transaction guard satisfy it by shape, and an
+  adapter locked into a vendor base class implements it directly.
+- **Curried compile** — `(args) => P` where `P` is the adapter's
+  NATIVE-PREDICATE form (kysely: `NativePredicate<any, any>`, the existing
+  type): a custom-condition binding turns args into a rung-3 predicate,
+  and the adapter executes it through the same call as a native. This is
+  what makes one type parameter carry the whole adapter-specific half (no
+  higher-kinded types).
+- **`Adapter.Conditions`** (core): `Binding<P>`, `Options<P>`, `Binder<P>`,
+  and `binder<P>()` — the typed binder factory. Statics can't reference
+  class type parameters, so the binder is the ONE line an adapter writes
+  beside its extends clause: `static readonly Condition =
+  Adapter.Conditions.binder<P>()`. (The class-expression-factory mixin that
+  would let statics inherit was rejected: protected members in mixin bases
+  are a declaration-emit minefield.) Public surface unchanged:
+  `KyselyAdapter.Condition.custom(def, ({ floor }) => (eb, sql) => ...)`.
+
+Kysely's whole custom-condition contribution is now: the extends clause,
+the static binder line, `super(options)`, and a one-line compile arm
+(`this.customPredicate(condition)(eb, sql)`). Tests updated to the curried
+signature; error-message pins unchanged (the base's wording matches, with
+the class-name prefix now coming from `this.constructor.name`).

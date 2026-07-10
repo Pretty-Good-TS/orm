@@ -11,6 +11,7 @@ import type {
   ColumnValues,
   Criteria,
   CriteriaNarrow,
+  CustomWhereExpr,
   GroupPick,
   GroupedRelation,
   NativeWhereExpr,
@@ -92,6 +93,10 @@ export type ModelStatics<
   where<This extends Class>(
     this: This,
     expr: NativeWhereExpr<Table>,
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  where<This extends Class>(
+    this: This,
+    expr: CustomWhereExpr,
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   where<This extends Class>(
     this: This,

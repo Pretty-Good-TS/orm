@@ -202,8 +202,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   (`Condition.native`, moved from `Model.native` 2026-07-10 — see that
   doc's "What was built"); raw SQL rides the
   adapter's surface through them (the kysely adapter passes its `sql` tag
-  into the callback) rather than existing as a core IR kind, and named
-  custom kinds remain the designed graduation path.*
+  into the callback) rather than existing as a core IR kind.*
+  *Update 2026-07-10: the graduation path is BUILT too — custom conditions
+  (`Condition.custom`: named, package-distributable, matcher-evaluable via
+  definition-site `matches`, compiled per adapter via mounted bindings) —
+  see that doc's "Custom conditions" section. This gap is CLOSED except
+  the type-level opacity brand.*
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
   paginator gems. Composes from `where`+`order`+`limit` today, by hand.
 - **Ordering by association columns** — *designed 2026-07-07:

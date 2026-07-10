@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { RecordTuple } from "record-tuple";
 import TemporalValues from "../query/Temporal.js";
 import type Adapter from "../query/Adapter.js";
+import CustomCondition from "../query/CustomCondition.js";
 import Lower from "../query/Lower.js";
 import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
@@ -53,6 +54,16 @@ export type NativeWhereExpr<T extends string> = WhereExpr & {
  * object at the `where` argument (symbol-keyed, so no column name can
  * collide; adapters and JSON both ignore it). */
 export const nativeBrand = Symbol("orm.native.where");
+
+declare const customExprKey: unique symbol;
+/** What a `Condition.Custom` constructor returns: a WhereExpr branded so
+ * custom-condition VALUES are accepted positionally at `where`. Plain
+ * WhereExpr deliberately has no such overload — a bare combinator value
+ * (`Model.or(...)`) belongs inside the builder-function form, where the
+ * runtime can tell it from a criteria object. */
+export type CustomWhereExpr = WhereExpr & {
+  readonly [customExprKey]: true;
+};
 
 /**
  * A forwarded native predicate — the query-passthrough escape hatch: a
@@ -604,6 +615,9 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. */
   where(expr: NativeWhereExpr<T>): Relation<Inst, Scopes, I, N, T>;
+  /** A custom condition (`Condition.custom`) as a value. Never narrows —
+   * its meaning lives in its definition and the adapter's binding. */
+  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T>;
   where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N, T>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst>,
@@ -1595,7 +1609,9 @@ const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
       ? [argument(whereRefs(model)) as Query.Condition]
       : typeof argument === "object" &&
           argument !== null &&
-          nativeBrand in argument
+          // Branded condition VALUES ride through as-is (never criteria
+          // translation): forwarded natives and custom conditions.
+          (nativeBrand in argument || CustomCondition.ref in argument)
         ? [argument as unknown as Query.Condition]
         : criteriaConditions(argument as { [prop: string]: unknown });
   // Builders can nest natives through combinators, where the table phantom

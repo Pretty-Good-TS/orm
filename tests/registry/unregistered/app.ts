@@ -33,6 +33,13 @@ void User.admins().filterAs("u");
 // @ts-expect-error — Condition.native's predicate parameter is typed by the registration too
 void Condition.native("users", (eb) => eb("id", ">", 1));
 
+// Condition.custom, by contrast, is REGISTRY-FREE by design (a definition
+// must be declarable in an adapter-free package): fully usable pre-registration.
+const adminish = Condition.custom("test.adminish")<{ role: string }>({
+  matches: (row, { role }) => row.role === role,
+});
+void User.where(adminish({ role: "admin" }));
+
 async function handles() {
   const user = (await User.find(1))!;
   // @ts-expect-error — handle anchors are gated by the registration too

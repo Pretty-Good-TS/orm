@@ -234,8 +234,8 @@ Note the import shape: everything is a named export —
 `Model` carries behavior (defining, querying, combinators); the definition
 vocabularies `Column`, `Association`, `Preload` (specs, `fn`, aggregate
 demands, `Resolved`), and `Condition` (authoring beyond the criteria
-grammar — `native` today) are their own namespaces, not forwarded through
-it.
+grammar — `custom` and `native`) are their own namespaces, not forwarded
+through it.
 
 ### Polymorphic associations
 
@@ -1150,9 +1150,62 @@ nothing pretends otherwise:
   in-memory approximation), while **exact-match** scoped preloads still serve
   — they serve by scope identity, not by evaluation.
 
-Anything used more than once should graduate to a named custom condition kind
-(portable, matcher-extensible) — that rung of the ladder is designed but not
-built; see [docs/partially-implemented/native-escape-hatch.md](docs/partially-implemented/native-escape-hatch.md).
+Anything used more than once should graduate to a **custom condition**.
+
+### `Condition.custom`: named, portable custom conditions
+
+A custom condition is a named predicate with its own args type — declared
+once, usable anywhere a condition goes, and distributable as a package. The
+declaration is the dialect-independent half and imports only the ORM:
+
+```ts
+export const withinRadius = Condition.custom("geo.withinRadius")<{
+  lat: number; lng: number; km: number;
+}>({
+  matches: (row, { lat, lng, km }) =>
+    haversine(row.lat, row.lng, lat, lng) <= km,
+});
+
+Store.where(withinRadius({ lat: 37.7, lng: -122.4, km: 5 }));
+```
+
+`matches` is the condition's in-memory semantics (three-valued, like every
+matcher evaluator: `undefined` is SQL UNKNOWN; its `row` is in DB space).
+It travels WITH the definition, so nothing registers anywhere: derived
+preload serving, FakeAdapter tests, subset filtering all just work. Omit it
+and the condition is opaque — derived serving degrades to a lazy query,
+exactly like a native predicate.
+
+The dialect-bound half — the compiler — mounts on the adapter (a package
+ships it as an adapter subpath, e.g. `geo-conditions/kysely`):
+
+```ts
+const geo = [
+  KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
+    sql<SqlBool>`earth_distance(ll_to_earth(${lat}, ${lng}),
+                                ll_to_earth(lat, lng)) < ${km * 1000}`),
+];
+
+new KyselyAdapter<Database>(db, { conditions: { custom: geo } });
+```
+
+A binding is curried — args in, one of the adapter's **native predicates**
+out (the same shape a `Condition.native` callback has): a custom condition
+is a named, portable layer over the anonymous escape hatch. The whole
+adapter side is inherited machinery: `KyselyAdapter extends Adapter.Base`,
+which owns the `conditions:` option, mount-time collision refusal, and
+resolution — an adapter author writes one `extends` clause and one static
+line (`Adapter.Conditions.binder<ItsPredicate>()`) and gets identical
+semantics.
+
+On the wire the condition is plain JSON — `{ custom: "geo.withinRadius",
+args: { … } }` — so it stays portable; in-process the value carries its
+definition under a JSON-invisible symbol, which is how the matcher finds
+`matches` and how adapters look bindings up by identity. An adapter without
+a mounted binding refuses the condition loudly, and two different
+definitions meeting under one wire name are refused at mount — prefix wire
+names with your package name. Design record:
+[docs/partially-implemented/native-escape-hatch.md](docs/partially-implemented/native-escape-hatch.md).
 
 ## Development notes
 

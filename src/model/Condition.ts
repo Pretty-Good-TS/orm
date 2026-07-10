@@ -1,3 +1,4 @@
+import CustomCondition from "../query/CustomCondition.js";
 import { native as native_ } from "./Relation.js";
 import type * as Relation_ from "./Relation.js";
 
@@ -6,9 +7,9 @@ import type * as Relation_ from "./Relation.js";
  * namespace, like `Column`, `Association`, and `Preload` (used directly,
  * never forwarded through `Model`). The portable forms need no vocabulary
  * of their own — criteria objects and `Model.or`/`Model.and` compose them —
- * so what lives here are the doors OUT of that grammar. Today: `native`.
- * The designed `Condition.custom` door (named, package-distributable
- * conditions with per-adapter compilers) lands here when built — see
+ * so what lives here are the doors OUT of that grammar: `custom` (named,
+ * package-distributable conditions with per-adapter compilers) and `native`
+ * (an anonymous predicate forwarded to the registered adapter) — see
  * docs/partially-implemented/native-escape-hatch.md.
  */
 namespace Condition {
@@ -27,9 +28,72 @@ namespace Condition {
 
   /** What `Condition.native` returns: a WhereExpr carrying the table it was
    * written against as a covariant phantom, checked against the relation's
-   * table at `where`. (`Condition.custom(...)` returns `Condition.Custom`
-   * when built — same rule: `Condition.x` constructs a `Condition.X`.) */
+   * table at `where`. (Same rule as `Condition.custom` → `Condition.Custom`:
+   * `Condition.x` constructs a `Condition.X`.) */
   export type Native<T extends string> = Relation_.NativeWhereExpr<T>;
+
+  /**
+   * Declare a CUSTOM condition — a named, portable, package-distributable
+   * predicate; the graduation path for any escape hatch used twice:
+   *
+   *     export const withinRadius = Condition.custom("geo.withinRadius")<{
+   *       lat: number; lng: number; km: number;
+   *     }>({
+   *       matches: (row, { lat, lng, km }) =>
+   *         haversine(row.lat, row.lng, lat, lng) <= km,
+   *     });
+   *
+   *     Store.where(withinRadius({ lat: 37.7, lng: -122.4, km: 5 }))
+   *
+   * This is the dialect-INDEPENDENT half: the wire name (package-prefixed
+   * by convention — collisions are refused where two different definitions
+   * meet), the args type, and optional in-memory semantics. `matches`
+   * travels WITH the definition — the matcher follows it with no
+   * registration step, so derived preload serving just works; without it
+   * the condition is opaque (derived serving degrades to a lazy query;
+   * exact-identity serving is unaffected). Its `row` is in DB space
+   * (snake_case columns, decoded values), the same seam the compilers live
+   * on; three-valued: `undefined` = SQL UNKNOWN.
+   *
+   * The dialect-BOUND half — the compiler — mounts on the adapter:
+   * `KyselyAdapter.Condition.custom(withinRadius, (eb, sql, args) => ...)`
+   * via `new KyselyAdapter(db, { conditions: { custom: [...] } })`. An
+   * adapter without a mounted binding refuses the condition loudly. On the
+   * wire the condition is plain JSON — `{ custom: name, args }` — with the
+   * definition riding in-process under a JSON-invisible symbol.
+   */
+  export function custom<N extends string>(name: N) {
+    if (name === "")
+      throw new Error(
+        `Condition.custom needs a wire name — package-prefixed by ` +
+          `convention, e.g. "geo.withinRadius".`,
+      );
+    return <Args extends object = Record<string, never>>(definition?: {
+      readonly matches?: CustomCondition.Evaluator<Args>;
+    }): Custom<Args> => {
+      const shared: CustomCondition.Definition<Args> = {
+        name,
+        ...(definition?.matches ? { matches: definition.matches } : {}),
+      };
+      const construct = (args: Args) =>
+        ({
+          custom: name,
+          args,
+          [CustomCondition.ref]: shared,
+        }) as unknown as Relation_.CustomWhereExpr;
+      return Object.assign(construct, {
+        [CustomCondition.ref]: shared,
+      }) as Custom<Args>;
+    };
+  }
+
+  /** What `Condition.custom` returns: the typed constructor — calling it
+   * with args yields a WhereExpr usable anywhere one goes (`where`, scope
+   * bodies, `Model.or`/`and`/`not`). It carries its definition (the
+   * identity adapters bind against) under a JSON-invisible symbol. */
+  export type Custom<Args> = {
+    (args: Args): Relation_.CustomWhereExpr;
+  } & CustomCondition.Carrier<Args>;
 }
 
 export { Condition };

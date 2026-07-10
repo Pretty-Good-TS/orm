@@ -264,10 +264,10 @@ describe("matcher resolution layers", () => {
     );
   });
 
-  test("an unknown condition kind throws a descriptive error", () => {
+  test("an unknown condition shape throws a descriptive error", () => {
     const m = Matcher.create();
     expect(() =>
       m.evaluate({ raw: "id = 1" } as unknown as Query.Condition, row)
-    ).toThrow(/condition kind.*\["raw"\]/s);
+    ).toThrow(/condition shaped \["raw"\]/s);
   });
 });

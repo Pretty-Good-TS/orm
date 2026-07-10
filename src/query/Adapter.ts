@@ -1,3 +1,4 @@
+import CustomCondition from "./CustomCondition.js";
 import type Matcher from "./Matcher.js";
 import type Query from "./Query.js";
 
@@ -194,6 +195,142 @@ namespace Adapter {
         if (value === true) merged[flag] = true;
     return merged;
   };
+
+  /** The custom-condition mounting vocabulary shared by every adapter that
+   * COMPILES custom conditions (`Condition.custom`) — the common half the
+   * user-facing design promises: one binding shape, one options entry, one
+   * set of mount/resolve semantics. `P` is the only adapter-specific piece:
+   * the adapter's own native-predicate form (kysely: `(eb, sql) =>
+   * Expression<SqlBool>`), which is also what `Condition.native` callbacks
+   * are — a binding turns args into a rung-3 predicate. */
+  export namespace Conditions {
+    /** One mounted binding: a definition paired with its compiler for this
+     * adapter — args in, the adapter's native predicate out. */
+    export type Binding<P = unknown> = {
+      readonly definition: CustomCondition.Definition<any>;
+      readonly compile: (args: any) => P;
+    };
+
+    export type Options<P> = {
+      readonly custom?: readonly Binding<P>[];
+    };
+
+    /** What an adapter's `Condition` static holds — see `binder`. */
+    export type Binder<P> = {
+      /** Bind a custom condition (`Condition.custom(...)`) to this
+       * adapter's compiler — the dialect-BOUND half; the definition itself
+       * stays adapter-free. `args` arrives exactly as authored; the
+       * returned predicate lives in DB space (the adapter's own checking),
+       * like every forwarded surface. */
+      custom<Args>(
+        definition: CustomCondition.Carrier<Args>,
+        compile: (args: Args) => P,
+      ): Binding<P>;
+    };
+
+    /** The typed binder — an adapter exposes the whole authoring surface as
+     * ONE static line: `static readonly Condition =
+     * Adapter.Conditions.binder<ItsPredicate>()`. Statics cannot reference
+     * class type parameters, which is why this is a factory beside
+     * `Adapter.Base` rather than an inherited member. */
+    export const binder = <P>(): Binder<P> => ({
+      custom: (definition, compile) => ({
+        definition: definition[CustomCondition.ref],
+        compile,
+      }),
+    });
+  }
+
+  /**
+   * The base adapter class — the producer-side skeleton. It declares the
+   * required execution contract as abstract members (so a concrete adapter
+   * writes `extends Adapter.Base<P>` and nothing else; the `Adapter`
+   * interface stays the structural CONSUMER contract, still satisfiable by
+   * shape for test doubles and delegating wrappers) and carries the common
+   * custom-condition machinery: the `conditions` options entry, mount-time
+   * validation, and resolution.
+   *
+   * Mount semantics (identical for every adapter): two DIFFERENT
+   * definitions under one wire name are refused at construction; the same
+   * binding twice dedupes. Resolution is identity-first (the definition
+   * riding the condition), wire-name fallback only for conditions
+   * rehydrated from JSON; an impostor definition meeting a mounted name is
+   * refused at compile. Errors are prefixed with the concrete class name.
+   */
+  export abstract class Base<P> implements Adapter {
+    abstract select(query: Query.Select): Promise<readonly Row[]>;
+    abstract count(query: Query.Select): Promise<number>;
+    abstract update(query: Query.Update): Promise<number>;
+    abstract delete(query: Query.Delete): Promise<number>;
+
+    /** Mounted custom-condition bindings, by definition identity and by
+     * wire name (the rehydration fallback). */
+    private readonly customConditions = new Map<
+      CustomCondition.Definition<any>,
+      Conditions.Binding<P>
+    >();
+    private readonly customConditionsByName = new Map<
+      string,
+      Conditions.Binding<P>
+    >();
+
+    constructor(protected readonly options?: Base.Options<P>) {
+      for (const binding of options?.conditions?.custom ?? []) {
+        const name = binding.definition.name;
+        const existing = this.customConditionsByName.get(name);
+        if (existing && existing.definition !== binding.definition)
+          throw new Error(
+            `${this.constructor.name}: two different custom conditions are ` +
+              `mounted under the wire name "${name}". Wire names must be ` +
+              `unique per adapter — package-prefix them (e.g. ` +
+              `"geo.withinRadius").`,
+          );
+        this.customConditions.set(binding.definition, binding);
+        this.customConditionsByName.set(name, binding);
+      }
+    }
+
+    /** Resolve a custom condition to its predicate in this adapter's form
+     * (the mounted binding's compile, applied to the condition's args) —
+     * what a concrete adapter calls from its condition compiler. */
+    protected customPredicate(condition: {
+      readonly custom: string;
+      readonly args: unknown;
+    }): P {
+      const definition = CustomCondition.of(condition);
+      const byName = this.customConditionsByName.get(condition.custom);
+      // Identity-first; the name path serves rehydrated conditions only. A
+      // definition that misses identity while ANOTHER holds its name is the
+      // wire-name collision (refused at mount when both are mounted; refused
+      // here when they meet across the mount boundary).
+      if (definition && byName && !this.customConditions.has(definition))
+        throw new Error(
+          `${this.constructor.name}: the custom condition ` +
+            `"${condition.custom}" is not the one mounted under that wire ` +
+            `name — two different definitions share it. Wire names must be ` +
+            `unique — package-prefix them (e.g. "geo.withinRadius").`,
+        );
+      const binding = definition
+        ? this.customConditions.get(definition)
+        : byName;
+      if (!binding)
+        throw new Error(
+          `${this.constructor.name}: no binding mounted for the custom ` +
+            `condition "${condition.custom}". Mount one at construction — ` +
+            `{ conditions: { custom: [YourAdapter.Condition.custom(` +
+            `theCondition, (args) => ...)] } }.`,
+        );
+      return binding.compile(condition.args);
+    }
+  }
+
+  export namespace Base {
+    /** The common constructor-options shape `Adapter.Base` accepts — the
+     * mounting entrypoint every subclass shares. */
+    export type Options<P> = {
+      readonly conditions?: Conditions.Options<P>;
+    };
+  }
 
   /** Phantom key an adapter declares its per-table native query map under:
    * `declare readonly [Adapter.queryTypes]?: { [T in tables]: { model: ...;

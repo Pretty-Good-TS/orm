@@ -2,7 +2,7 @@ export { default as Model } from "./Model.js";
 // The definition vocabularies — used directly, not forwarded through Model:
 // `Column.Number.pipe(Column.primaryKey)`, `Association.hasMany(Target)`,
 // `Preload.spec(User, ...)` / `Preload.aggregate(Target, ...)`,
-// `Condition.native(table, ...)`.
+// `Condition.custom(name)<Args>({ matches })` / `Condition.native(table, ...)`.
 export { default as Column } from "./model/Column.js";
 export { default as Association } from "./model/Association.js";
 export { default as Preload } from "./model/Preload.js";

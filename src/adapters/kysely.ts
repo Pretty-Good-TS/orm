@@ -83,6 +83,8 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
     ? condition // no own column (the outer-ref arm compiles qualified)
     : "native" in condition
     ? condition
+    : "custom" in condition
+    ? condition // no own column; args are opaque to qualification
     : { ...condition, column: `${table}.${condition.column}` };
 
 // An aliased composition (`filterAs`) binds the model's table under another
@@ -220,8 +222,25 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // (`declare module "@repo/orm" { interface Registry { adapter:
 // KyselyAdapter<Database> } }`) and `Orm.adapter().db` / `.filter(...)` are
 // fully typed everywhere without threading generics.
-export class KyselyAdapter<DB = any> implements Adapter {
-  constructor(readonly db: Kysely<DB>) {}
+export class KyselyAdapter<DB = any> extends Adapter.Base<
+  NativePredicate<any, any>
+> {
+  /** The custom-condition authoring surface (`KyselyAdapter.Condition.custom`)
+   * — the inherited machinery typed to THIS adapter's predicate form: a
+   * binding's compile is `(args) => (eb, sql) => Expression<SqlBool>`, i.e.
+   * args in, a native predicate out (deliberately DB-wide: a custom
+   * condition is not bound to one table). Mounting, collision refusal, and
+   * resolution all live on `Adapter.Base`. */
+  static readonly Condition = Adapter.Conditions.binder<
+    NativePredicate<any, any>
+  >();
+
+  constructor(
+    readonly db: Kysely<DB>,
+    options?: Adapter.Base.Options<NativePredicate<any, any>>,
+  ) {
+    super(options);
+  }
 
   /** Subqueries compile inline — uncorrelated IN by the IR contract (no
    * lower-uncorrelated-subqueries plugin needed), correlated EXISTS and
@@ -406,6 +425,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
       // (Condition.native, typed via the Registry): call it where a hand-written
       // callback would run, with the raw-SQL tag alongside.
       return (condition.native as NativePredicate<any, any>)(eb, sql);
+    if ("custom" in condition)
+      // Resolution (identity-first, refusals) lives on Adapter.Base; the
+      // resolved value IS a native predicate — executed exactly like the
+      // arm above.
+      return this.customPredicate(condition)(eb, sql);
     if ("outerColumn" in condition) {
       // Column-vs-column against an enclosing scope; the outer side must be
       // qualified explicitly (unqualified names resolve to the innermost
@@ -725,6 +749,10 @@ export class KyselyAdapter<DB = any> implements Adapter {
 
   async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
     if (this.db.isTransaction) return fn(this);
-    return this.db.transaction().execute((trx) => fn(new KyselyAdapter(trx)));
+    // Mounted options ride into the transaction's adapter — a custom
+    // condition must compile inside `tx` exactly as outside it.
+    return this.db
+      .transaction()
+      .execute((trx) => fn(new KyselyAdapter(trx, this.options)));
   }
 }

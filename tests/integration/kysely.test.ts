@@ -1024,6 +1024,95 @@ describe("forwarded native predicates on real SQL", () => {
   });
 });
 
+// A custom condition's dialect-independent half (declared once, adapter-free)
+// and its kysely binding (the dialect-bound compiler, mounted at
+// construction). The declaration would live in a distributable package; the
+// binding in that package's kysely subpath.
+const chargesAtLeast = Condition.custom("test.chargesAtLeast")<{
+  floor: number;
+}>({
+  matches: (row, { floor }) => Number(row.charges_count) >= floor,
+});
+
+const chargesAtLeastKysely = KyselyAdapter.Condition.custom(
+  chargesAtLeast,
+  ({ floor }) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count >= ${floor}`
+);
+
+describe("custom conditions on real SQL", () => {
+  test("a mounted binding compiles and filters in the database", async () => {
+    const mounted = new KyselyAdapter(db, {
+      conditions: { custom: [chargesAtLeastKysely] },
+    });
+    const rows = await PaymentMethod.on(mounted)
+      .where(chargesAtLeast({ floor: 7 }))
+      .order((pm) => pm.id)
+      .all();
+    expect(rows.map((pm) => pm.id)).toEqual([1, 4]);
+  });
+
+  test("composes with portable predicates through Model.or", async () => {
+    const mounted = new KyselyAdapter(db, {
+      conditions: { custom: [chargesAtLeastKysely] },
+    });
+    const rows = await PaymentMethod.on(mounted)
+      .where((pm) => Model.or(pm.kind.eq("bank"), chargesAtLeast({ floor: 10 })))
+      .order((pm) => pm.id)
+      .all();
+    expect(rows.map((pm) => pm.id)).toEqual([1, 3, 4]);
+  });
+
+  test("an unmounted custom condition is refused loudly", async () => {
+    await expect(
+      PaymentMethod.on(adapter).where(chargesAtLeast({ floor: 7 })).all()
+    ).rejects.toThrow(
+      /no binding mounted for the custom condition "test\.chargesAtLeast"/
+    );
+  });
+
+  test("mounts ride into transactions", async () => {
+    const mounted = new KyselyAdapter(db, {
+      conditions: { custom: [chargesAtLeastKysely] },
+    });
+    await mounted.transaction(async (tx) => {
+      const rows = await PaymentMethod.on(tx)
+        .where(chargesAtLeast({ floor: 7 }))
+        .order((pm) => pm.id)
+        .all();
+      expect(rows.map((pm) => pm.id)).toEqual([1, 4]);
+    });
+  });
+
+  test("refuses two different definitions under one wire name at mount", () => {
+    const impostor = Condition.custom("test.chargesAtLeast")<{ floor: number }>();
+    const impostorBinding = KyselyAdapter.Condition.custom(
+      impostor,
+      ({ floor }) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count < ${floor}`
+    );
+    expect(
+      () =>
+        new KyselyAdapter(db, {
+          conditions: { custom: [chargesAtLeastKysely, impostorBinding] },
+        })
+    ).toThrow(/two different custom conditions.*"test\.chargesAtLeast"/s);
+    // The same binding twice is a no-op, not a collision.
+    const deduped = new KyselyAdapter(db, {
+      conditions: { custom: [chargesAtLeastKysely, chargesAtLeastKysely] },
+    });
+    expect(deduped).toBeInstanceOf(KyselyAdapter);
+  });
+
+  test("refuses an impostor definition meeting the mount at compile", async () => {
+    const impostor = Condition.custom("test.chargesAtLeast")<{ floor: number }>();
+    const mounted = new KyselyAdapter(db, {
+      conditions: { custom: [chargesAtLeastKysely] },
+    });
+    await expect(
+      PaymentMethod.on(mounted).where(impostor({ floor: 7 })).all()
+    ).rejects.toThrow(/not the one mounted under that wire name/);
+  });
+});
+
 describe("aggregation on real SQL", () => {
   test("whole-relation verbs decode pg's string aggregates", async () => {
     // pg returns sum(int) as bigint and avg as numeric — strings on the

@@ -10,12 +10,12 @@
     [projection](designing/projection.md).
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
     grain 2 (`annotate`) is [projection](designing/projection.md)'s.
-  - [native-escape-hatch.md](partially-implemented/native-escape-hatch.md) — rung 3
-    built (`Condition.native`, with `Matcher.supports` + degrade-to-lazy);
-    rung 2's core-IR form (`Model.sql`) DECLINED by decision; still open:
-    custom conditions (rung 1 — authoring design SETTLED 2026-07-10,
-    unbuilt), the type-level opacity brand, and the `matcher: { enabled }`
-    setting (the last two share one exact-vs-derived type split).
+  - [native-escape-hatch.md](partially-implemented/native-escape-hatch.md) — rungs 1
+    and 3 built (`Condition.custom` 2026-07-10, `Condition.native` with
+    `Matcher.supports` + degrade-to-lazy); rung 2's core-IR form
+    (`Model.sql`) DECLINED by decision; still open: the type-level opacity
+    brand and the `matcher: { enabled }` setting (one exact-vs-derived
+    type split, parameterized twice).
 - **[designing/](designing/)** — designs awaiting build (projection, the
   Effect-first rework, concerns). Implementation-ready or close; not
   started.

@@ -132,6 +132,23 @@ namespace Query {
         readonly table: string;
       }
     | {
+        /** A CUSTOM condition (`Condition.custom` — a named, portable,
+         * app/package-defined predicate). The enumerable shape is plain
+         * JSON: `custom` is the definition's package-prefixed wire name and
+         * `args` its authored arguments (opaque to core — no codec touches
+         * them). In-process the value ALSO carries a symbol-keyed reference
+         * to its definition (CustomCondition.ref, invisible to
+         * JSON.stringify): the matcher follows it to `matches` with no
+         * registration step, and adapters look bindings up identity-first,
+         * falling back to the wire name only for conditions rehydrated from
+         * JSON. An adapter without a mounted binding refuses the name
+         * loudly; a matcher without `matches` (or a configured override)
+         * reports it unsupported, so derived preload serving degrades to a
+         * lazy query. */
+        readonly custom: string;
+        readonly args: unknown;
+      }
+    | {
         /** Scalar-vs-value: `(SELECT count(*) …) >= 3`. No `column` — the
          * scalar IS the left side. */
         readonly scalar: Scalar;

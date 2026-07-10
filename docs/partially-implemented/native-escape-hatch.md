@@ -1,10 +1,10 @@
 # Native escape hatch: raw SQL & forwarded adapter predicates (plan)
 
 Status: rung 3 BUILT (2026-07-07, see "What was built" below; moved to
-`Condition.native` 2026-07-10); rung 2's core-IR form DECLINED; rung 1's
-authoring design SETTLED 2026-07-10 (see "Custom conditions" below) but
-unbuilt, as are the type-level opacity brand and the `matcher: { enabled }`
-setting. Date: 2026-07-06. Resolves the "raw SQL escape hatch" tension
+`Condition.native` 2026-07-10); rung 2's core-IR form DECLINED; rung 1
+(custom conditions) BUILT 2026-07-10, same day its authoring design settled
+(see "Custom conditions" below). Still unbuilt: the type-level opacity
+brand and the `matcher: { enabled }` setting. Date: 2026-07-06. Resolves the "raw SQL escape hatch" tension
 flagged in [gaps.md](../gaps.md) §4, and records the serving/opacity
 semantics worked out alongside the semi-join plan and the matcher `enabled`
 setting (the setting has its own section below; the final section sequences
@@ -23,9 +23,8 @@ deliberate:
   => sql<SqlBool>`…`)`), so raw SQL exists exactly when the registered
   adapter provides it, dialect questions never reach core, and the IR keeps
   a single non-JSON exception instead of two escape kinds. An adapter
-  without SQL simply types no such parameter. (Custom conditions — rung 1 —
-  remain the designed graduation path and are still unbuilt; their
-  authoring design settled 2026-07-10, next section.)
+  without SQL simply types no such parameter. (Custom conditions — rung 1,
+  the graduation path — were designed and BUILT 2026-07-10; next section.)
 - **The table is a named argument, not inferred**: `Condition.native("posts",
   fn)`, typed `T extends Adapter.NativeTables<Orm.DefaultAdapter>`
   (autocompletes; unknown names refused), with the callback typed
@@ -65,9 +64,14 @@ composition (`filter`, `.query` anchor, `Model.or`), and the serving matrix
 in tests/integration/kysely.test.ts; type pins in
 tests/types/native.test-d.ts and tests/registry/unregistered.
 
-## Custom conditions: authoring design settled (2026-07-10)
+## Custom conditions: authoring design settled (2026-07-10) — BUILT same day
 
-Two amendments; everything below this section predates them.
+Two amendments; everything below this section predates them. Built as
+designed later the same day (tests: tests/runtime/custom-conditions.test.ts,
+"custom conditions on real SQL" in tests/integration/kysely.test.ts, type
+pins in tests/types/custom-conditions.test-d.ts plus a registry-free pin in
+tests/registry/unregistered), with one discovered addition — see
+`CustomWhereExpr` at the end of this section.
 
 **The public home is a `Condition` namespace** (src/model/Condition.ts,
 `import { Condition }` — the Column/Association/Preload pattern: used
@@ -97,9 +101,12 @@ export const withinRadius = Condition.custom("geo.withinRadius")<{
 // → Condition.Custom<Args>, the typed constructor — a full citizen:
 Store.where(withinRadius({ lat: 37.7, lng: -122.4, km: 5 }));
 
-// bind — the package's adapter subpath (e.g. geo-conditions/kysely)
+// bind — the package's adapter subpath (e.g. geo-conditions/kysely).
+// CURRIED (revised at build, same day): args in, one of the adapter's
+// NATIVE PREDICATES out — a custom condition is a named, portable layer
+// over rung 3's anonymous form.
 export const geo = [
-  KyselyAdapter.Condition.custom(withinRadius, (eb, sql, { lat, lng, km }) =>
+  KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
     sql`earth_distance(ll_to_earth(${lat}, ${lng}), ll_to_earth(lat, lng))
         < ${km * 1000}`),
 ];
@@ -144,10 +151,51 @@ new KyselyAdapter<AppDatabase>(db, { conditions: { custom: geo } });
   also makes the connective string greppable: `Condition.custom` appears
   at declaration and binding sites alike.
 
-Still unbuilt — this settles the design. Remaining build order: custom
-conditions first, then the opacity brand + `matcher: { enabled }` setting
-(one exact-vs-derived split parameterized twice, now smaller: static for
-custom conditions, Registry-independent).
+**Built with one addition the design hadn't named — `CustomWhereExpr`**
+(model/Relation.ts): the constructor returns a BRANDED WhereExpr, and
+`where` gained an overload for exactly that brand. A plain-WhereExpr
+overload was rejected twice over: it would swallow the wrong-table check on
+`NativeWhereExpr` (every native extends WhereExpr, so a mismatched table
+would silently match the looser overload), and it would type-admit bare
+combinator values (`Model.or(...)`) that the RUNTIME would misread as
+criteria objects — those stay builder-function-only. Runtime dispatch at
+`where` keys on the definition symbol, beside `nativeBrand`. Two more
+build-time notes: `matches` receives the row in DB SPACE (snake_case
+columns, decoded values — the same rows the matcher's operators read), and
+the impostor case (a condition whose definition misses identity while
+another definition holds its wire name at the adapter) is refused at
+COMPILE, completing the mount-time collision check across the mount
+boundary.
+
+**Adapter side revised same day — `Adapter.Base<P>`** (the per-adapter
+namespace lasted hours): every adapter hand-rolling its own
+`X.Condition.{Custom,custom}`, options entry, maps, and refusal logic was
+the wrong distribution of labor. The common half now lives in core as a
+base class the adapter EXTENDS: `Adapter.Base<P>` carries the
+`conditions:` constructor option, mount-time validation, and
+`customPredicate()` resolution (errors prefixed with the concrete class
+name), and declares the required execution members abstract — so a
+concrete adapter writes `extends Adapter.Base<ItsPredicate>` with no
+`implements` clause, while the `Adapter` INTERFACE survives unchanged as
+the structural consumer contract (test doubles and the prototype-
+delegating transaction guard still satisfy it by shape; an adapter locked
+into a vendor base class implements it directly and takes the machinery
+compositionally). `P` — the one adapter-specific type — is the adapter's
+native-predicate form, which is why the binding compile is CURRIED:
+`compile(args)` yields exactly what a `Condition.native` callback is, and
+kysely executes it through the same call (`this.customPredicate(c)(eb,
+sql)`; for kysely `P = NativePredicate<any, any>`, the existing type).
+The typed binder is the one piece that cannot be inherited (statics can't
+see class type parameters), so it's a one-line static instantiation:
+`static readonly Condition = Adapter.Conditions.binder<P>()` — preserving
+the settled public surface `AdapterX.Condition.custom(def, fn)` with full
+inline inference, packages included (no Registry involved; the
+Registry-typed common binder was considered and REJECTED for exactly that
+loss).
+
+Still unbuilt after this: the opacity brand + `matcher: { enabled }`
+setting (one exact-vs-derived split parameterized twice, now smaller:
+static for custom conditions, Registry-independent).
 
 The problem: every comparison ORM has a way to say something the query
 language can't. Ours can't bolt one on naively — two invariants stand in
@@ -423,17 +471,18 @@ which is preserved as written):
    `.none()`) with routing reused from handles (hasForeignKey/asRouting/
    through hops). First core-emitted condition needing `supports()`.
 3. **This escape hatch**: `Condition.native` BUILT 2026-07-07; `Model.sql`
-   DECLINED; custom conditions remain — authoring design settled
-   2026-07-10 (section above), unbuilt.
+   DECLINED; custom conditions designed and BUILT 2026-07-10 (section
+   above).
 4. **`matcher: { enabled }` setting** (own section above): rides the same
    exact-vs-derived split — implement the split once, parameterize twice
    (per-scope via the opaque brand, globally via the setting). Cheapest
    built together with, or immediately after, the type-level half of the
    opacity work.
 
-Testing obligations when built: parity matrix per access path (the table
-above) at runtime AND as type tests; a custom condition with `matches`
-pinning derived serving restored (and one without pinning degrade-to-lazy
-plus static opacity); wire-name collision refusal; FakeAdapter/HTTP
-rejection errors; rename pins for any new authoring surface;
+Testing obligations — the custom-conditions build (2026-07-10) covered its
+share: derived serving restored by `matches` and degrade-to-lazy without it
+(runtime suite); wire-name collision refusal at mount AND at compile
+(integration suite); FakeAdapter rejection errors (HTTP's await that
+adapter); type pins for the new authoring surfaces. Remaining with the
+brand work: the parity matrix as TYPE tests, static-opacity pins, and the
 poisoning-order fixture re-run after the ServesSpace encoding change.

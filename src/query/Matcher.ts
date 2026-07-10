@@ -1,3 +1,4 @@
+import CustomCondition from "./CustomCondition.js";
 import Query from "./Query.js";
 import TemporalValues from "./Temporal.js";
 
@@ -39,6 +40,19 @@ namespace Matcher {
     readonly tables?: (
       table: string,
     ) => readonly { readonly [column: string]: unknown }[];
+    /**
+     * Evaluator OVERRIDES for custom conditions, by wire name — for
+     * definitions you don't own (a package's `matches` you need to correct,
+     * or a rehydrated condition whose definition object never traveled).
+     * NOT a registration requirement: a `Condition.custom` definition
+     * carries its own `matches`, which the matcher follows with no
+     * configuration at all. An override wins over the definition's.
+     */
+    readonly conditions?: {
+      readonly custom?: {
+        readonly [name: string]: CustomCondition.Evaluator<any>;
+      };
+    };
   };
 
   export type Instance = {
@@ -204,9 +218,12 @@ namespace Matcher {
     ...extensions: readonly (Extension | undefined)[]
   ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
+    const customs: { [name: string]: CustomCondition.Evaluator<any> } = {};
     let tables: Extension["tables"];
     for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
+      if (extension?.conditions?.custom)
+        Object.assign(customs, extension.conditions.custom);
       if (extension?.tables) tables = extension.tables;
     }
 
@@ -404,6 +421,23 @@ namespace Matcher {
             `that adapter (the \`nativeConditions\` capability), or express ` +
             `the filter portably.`,
         );
+      if ("custom" in condition) {
+        // Override (by wire name) wins over the definition's own `matches` —
+        // the same later-wins layering as ops. A bare rehydrated condition
+        // carries no definition; only an override can evaluate it.
+        const evaluator =
+          customs[condition.custom] ?? CustomCondition.of(condition)?.matches;
+        if (!evaluator)
+          throw new Error(
+            `The custom condition "${condition.custom}" has no in-memory ` +
+              `semantics here: its definition carries no \`matches\` and no ` +
+              `override is configured. Add \`matches\` at the ` +
+              `Condition.custom declaration, or configure ` +
+              `Orm.configure({ matcher: { conditions: { custom: { ` +
+              `"${condition.custom}": ... } } } }).`,
+          );
+        return evaluator(row, condition.args);
+      }
       if ("column" in condition) {
         const evaluator = ops[condition.op];
         if (!evaluator)
@@ -415,9 +449,9 @@ namespace Matcher {
         return evaluator(row[condition.column], condition.value);
       }
       throw new Error(
-        `No in-memory evaluator registered for condition kind ` +
-          `${JSON.stringify(Object.keys(condition))}. Custom condition kinds need an ` +
-          `evaluator registered via Orm.configure({ matcher: { ... } }).`,
+        `No in-memory evaluation for a condition shaped ` +
+          `${JSON.stringify(Object.keys(condition))} — not an IR form this ` +
+          `matcher knows.`,
       );
     };
 
@@ -441,6 +475,11 @@ namespace Matcher {
         );
       // Native predicates are NEVER supported here — see the evaluation error.
       if ("native" in condition) return false;
+      if ("custom" in condition)
+        return (
+          customs[condition.custom] !== undefined ||
+          CustomCondition.of(condition)?.matches !== undefined
+        );
       if ("column" in condition) return ops[condition.op] !== undefined;
       return false; // unknown kinds: evaluation would throw
     };
