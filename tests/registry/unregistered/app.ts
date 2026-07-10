@@ -1,6 +1,6 @@
 import type { Kysely } from "kysely";
 import type Adapter from "../../../src/query/Adapter.js";
-import { Model, Orm } from "../../../src/index.js";
+import { Condition, Orm } from "../../../src/index.js";
 import { User } from "../../helpers/models.js";
 
 // What an app sees BEFORE registering an adapter type: every Registry-driven
@@ -30,8 +30,8 @@ void User.admins().query.select;
 void db.selectFrom("users").where(User.admins().filter);
 // @ts-expect-error — ...and filterAs is not callable until registered
 void User.admins().filterAs("u");
-// @ts-expect-error — Model.native's predicate parameter is typed by the registration too
-void Model.native("users", (eb) => eb("id", ">", 1));
+// @ts-expect-error — Condition.native's predicate parameter is typed by the registration too
+void Condition.native("users", (eb) => eb("id", ">", 1));
 
 async function handles() {
   const user = (await User.find(1))!;

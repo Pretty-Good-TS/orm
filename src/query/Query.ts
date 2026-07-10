@@ -116,7 +116,7 @@ namespace Query {
       }
     | { readonly exists: Exists }
     | {
-        /** A forwarded NATIVE predicate (`Model.native`) — the one deliberate
+        /** A forwarded NATIVE predicate (`Condition.native`) — the one deliberate
          * break with the plain-JSON rule: `native` is a FUNCTION for a
          * specific adapter's own query builder (the kysely adapter calls it
          * with an expression builder and its `sql` tag). Explicitly

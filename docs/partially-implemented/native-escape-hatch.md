@@ -1,31 +1,37 @@
 # Native escape hatch: raw SQL & forwarded adapter predicates (plan)
 
-Status: rung 3 BUILT (2026-07-07, see "What was built" below); rungs 1–2 and
-the type-level opacity brand remain design. Date: 2026-07-06. Resolves the
-"raw SQL escape hatch" tension flagged in [gaps.md](../gaps.md) §4, and records
-the serving/opacity semantics worked out alongside the semi-join plan and
-the matcher `enabled` setting (the setting has its own section below; the
-final section sequences all three, which share infrastructure).
+Status: rung 3 BUILT (2026-07-07, see "What was built" below; moved to
+`Condition.native` 2026-07-10); rung 2's core-IR form DECLINED; rung 1's
+authoring design SETTLED 2026-07-10 (see "Custom conditions" below) but
+unbuilt, as are the type-level opacity brand and the `matcher: { enabled }`
+setting. Date: 2026-07-06. Resolves the "raw SQL escape hatch" tension
+flagged in [gaps.md](../gaps.md) §4, and records the serving/opacity
+semantics worked out alongside the semi-join plan and the matcher `enabled`
+setting (the setting has its own section below; the final section sequences
+all three, which share infrastructure).
 
 ## What was built (2026-07-07)
 
-Rung 3 only — `Model.native`, the forwarded-predicate passthrough — with
-three deviations from the sketch below, all deliberate:
+Rung 3 only — `Condition.native`, the forwarded-predicate passthrough
+(built as `Model.native`; moved to the `Condition` namespace 2026-07-10,
+see the next section) — with three deviations from the sketch below, all
+deliberate:
 
 - **No `Model.sql`, ever as a core IR kind (decision, not deferral): raw SQL
   is the ADAPTER's concept.** The kysely adapter passes its `sql` template
-  tag as the callback's second parameter (`Model.native("posts", (_eb, sql)
+  tag as the callback's second parameter (`Condition.native("posts", (_eb, sql)
   => sql<SqlBool>`…`)`), so raw SQL exists exactly when the registered
   adapter provides it, dialect questions never reach core, and the IR keeps
   a single non-JSON exception instead of two escape kinds. An adapter
-  without SQL simply types no such parameter. (Named custom kinds — rung 1 —
-  remain the designed graduation path and are still unbuilt.)
-- **The table is a named argument, not inferred**: `Model.native("posts",
+  without SQL simply types no such parameter. (Custom conditions — rung 1 —
+  remain the designed graduation path and are still unbuilt; their
+  authoring design settled 2026-07-10, next section.)
+- **The table is a named argument, not inferred**: `Condition.native("posts",
   fn)`, typed `T extends Adapter.NativeTables<Orm.DefaultAdapter>`
   (autocompletes; unknown names refused), with the callback typed
   `Adapter.NativeOf<Orm.DefaultAdapter, T>` (a new `native` entry in the
   adapter's `queryTypes` map — kysely: `(eb: ExpressionBuilder<DB, T>, sql:
-  Sql) => Expression<SqlBool>`). The sketch's `q.where(Model.native(fn))`
+  Sql) => Expression<SqlBool>`). The sketch's `q.where(Condition.native(fn))`
   cannot type the callback: the natural home for a native predicate is a
   scope body, and a scope body cannot reference its own model class (the
   define chain precedes the class — the standing TS7022 line). The declared
@@ -59,6 +65,90 @@ composition (`filter`, `.query` anchor, `Model.or`), and the serving matrix
 in tests/integration/kysely.test.ts; type pins in
 tests/types/native.test-d.ts and tests/registry/unregistered.
 
+## Custom conditions: authoring design settled (2026-07-10)
+
+Two amendments; everything below this section predates them.
+
+**The public home is a `Condition` namespace** (src/model/Condition.ts,
+`import { Condition }` — the Column/Association/Preload pattern: used
+directly, never forwarded through Model). `Model.native` moved to
+`Condition.native` and `Model.NativeWhereExpr` became `Condition.Native<T>`
+(rule: `Condition.x(...)` constructs a `Condition.X`). The namespace exists
+so both escape doors share one noun — and rung 1's term of art is **custom
+condition**; the earlier "named custom condition kind" is retired ("kind"
+carried no meaning and read as covering built-ins).
+
+**Rung 1's authoring design** (supersedes the "registration surface ...
+design open" note and the `Matcher.Extension` evaluator channel below).
+The organizing decision: split a custom condition into its
+dialect-INDEPENDENT half — wire name, args type, in-memory semantics —
+declared once and distributable as an adapter-free package, and its
+dialect-BOUND half — the compiler — shipped as the package's adapter
+subpath and mounted on the adapter. Nothing else registers anywhere:
+
+```ts
+// declare — the portable core (adapter-free; imports only the ORM)
+export const withinRadius = Condition.custom("geo.withinRadius")<{
+  lat: number; lng: number; km: number;
+}>({
+  matches: (row, { lat, lng, km }) =>
+    haversine(row.lat, row.lng, lat, lng) <= km,
+});
+// → Condition.Custom<Args>, the typed constructor — a full citizen:
+Store.where(withinRadius({ lat: 37.7, lng: -122.4, km: 5 }));
+
+// bind — the package's adapter subpath (e.g. geo-conditions/kysely)
+export const geo = [
+  KyselyAdapter.Condition.custom(withinRadius, (eb, sql, { lat, lng, km }) =>
+    sql`earth_distance(ll_to_earth(${lat}, ${lng}), ll_to_earth(lat, lng))
+        < ${km * 1000}`),
+];
+
+// mount — the consumer's one line
+new KyselyAdapter<AppDatabase>(db, { conditions: { custom: geo } });
+```
+
+- **IR**: `{ custom: "geo.withinRadius", args }` — plain JSON, so the
+  portability invariant holds and `"custom" in c` is the structural
+  discriminant like every other arm. In-process the constructed value ALSO
+  carries a symbol-keyed reference to its definition (invisible to
+  `JSON.stringify`), so the matcher needs no registration step at all:
+  `supports()` and evaluation follow the reference to `matches`. Define
+  it, use it — derived serving works.
+- **`matches` lives at the declaration**, not in a config channel, because
+  in-memory semantics are dialect-independent (only compilation is
+  per-adapter) — and this makes opacity STATIC: a definition without
+  `matches` returns opaque-branded expressions. The "types can't probe"
+  asymmetry recorded in the opacity section below dissolves for custom
+  conditions; the brand work that remains is `Condition.native` plus the
+  global setting. Evaluator semantics match `OpEvaluator`: `boolean |
+  undefined`, where `undefined` is SQL UNKNOWN.
+- **Compiler lookup is identity-first** (the symbol reference), wire-name
+  fallback only for conditions rehydrated over HTTP — where mounting on
+  the far side is the deliberate trust gate (the injection-policy stance
+  in "Adapter obligations" below stands).
+- **Wire names are package-prefixed by convention** (`"geo.withinRadius"`).
+  Two DIFFERENT definitions meeting under one name at a mount or
+  rehydration point are refused loudly; re-mounting the same object
+  dedupes silently. Collisions exist only at the wire — in-process
+  identity is the object.
+- **`Orm.configure({ matcher: { conditions: { custom: { name: fn } } } })`**
+  remains as the OVERRIDE channel for definitions you don't own, not a
+  registration requirement.
+- **The naming rule that shaped every surface**: "custom" is an adjective
+  and appears bare only where context supplies the noun —
+  `Condition.custom`, and the `{ custom: ... }` arm inside a Condition.
+  Everywhere else it nests under the noun (`KyselyAdapter.Condition.custom`,
+  `conditions: { custom }`), by namespace nesting, never camelCase
+  compounds (`customCondition` was considered and rejected). The nesting
+  also makes the connective string greppable: `Condition.custom` appears
+  at declaration and binding sites alike.
+
+Still unbuilt — this settles the design. Remaining build order: custom
+conditions first, then the opacity brand + `matcher: { enabled }` setting
+(one exact-vs-derived split parameterized twice, now smaller: static for
+custom conditions, Registry-independent).
+
 The problem: every comparison ORM has a way to say something the query
 language can't. Ours can't bolt one on naively — two invariants stand in
 the way:
@@ -85,7 +175,12 @@ otherwise; it **restates both invariants** so they stay checkable:
 Ordered by preference; the API should make the healthier forms the
 easier ones.
 
-### 1. Named custom condition kinds (portable, full citizen)
+### 1. Custom conditions (portable, full citizen)
+
+(Original sketch — the settled authoring design is the "Custom conditions"
+section above: `Condition.custom` declaration with `matches`, the IR
+discriminant is `custom` not `kind`, and the evaluator no longer rides
+`Matcher.Extension`.)
 
 ```ts
 // IR — plain JSON, HTTP-portable:
@@ -128,7 +223,7 @@ byFts: (q) => (needle: string) =>
 // authoring — the adapter's own expression builder, typed through the
 // Registry (same phantom channel as `.query`/`.filter`):
 heavy: (q) =>
-  q.where(Model.native((eb) => eb("charges_count", ">", eb.ref("failed_count"))))
+  q.where(Condition.native((eb) => eb("charges_count", ">", eb.ref("failed_count"))))
 
 // IR — carries a FUNCTION; explicitly non-portable:
 { native: (eb) => ... }
@@ -188,7 +283,8 @@ The types currently assume every chain is evaluable (`ChainServed<"all",
 Chain>` is unconditionally true) — sound today because the where-builder
 only emits the closed op set. Opaque conditions need a brand that flows:
 
-- `Model.sql` / `Model.native` (and evaluator-less named kinds) return a
+- `Condition.native` (and, statically, `matches`-less custom conditions —
+  see the settled design above; `Model.sql` was declined) returns a
   `WhereExpr` variant carrying an `opaque` phantom flag.
 - A scope whose body uses one carries the flag in its `exprBrand`
   metadata; DNF entries inherit it (same channel `narrows` rides).
@@ -220,20 +316,23 @@ reason exact-match serving of opaque scopes is sound, so pin it in tests.
 
 ## Adapter obligations
 
-- **KyselyAdapter**: `compile` gains three cases — named kinds (look up
-  the registered compiler; unknown kind keeps the loud error), `sql`
-  (kysely's `sql` template with params), `native` (call the function with
-  `eb`). Registration surface for named-kind compilers rides the adapter
-  constructor or a registry — design open, lean constructor-option.
-- **FakeAdapter / matcher-backed adapters**: named kinds work iff an
-  evaluator is registered (tests should register one and pin derived
-  serving coming back). `sql`/`native` throw descriptively at evaluation.
-- **HTTP adapter (future)**: named kinds and `sql` travel as JSON;
-  `native` is refused at serialization with an error naming the scope to
-  fix. Whether the far side *accepts* `sql` is its own policy decision
-  (arbitrary SQL from a client is an injection surface — the server-side
-  executor should be able to disallow kind 2 wholesale and require named
-  kinds; note this in the HTTP adapter's plan when it exists).
+- **KyselyAdapter**: `compile` gains a `custom` case — identity-first
+  lookup of the mounted binding (wire-name fallback for rehydrated
+  conditions); an unmounted custom condition keeps the loud unknown error.
+  (`native` shipped 2026-07-07; a separate `sql` case was declined with
+  `Model.sql`.) Registration surface settled 2026-07-10:
+  `KyselyAdapter.Condition.custom(def, fn)` bindings mounted via the
+  `conditions: { custom: [...] }` constructor option.
+- **FakeAdapter / matcher-backed adapters**: custom conditions work iff
+  the definition carries `matches` (tests should pin derived serving
+  restored by it, and degrade-to-lazy without it). `native` throws
+  descriptively at evaluation.
+- **HTTP adapter (future)**: custom conditions travel as JSON; `native`
+  is refused at serialization with an error naming the scope to fix.
+  Mounting on the far side is the trust gate — the server-side executor
+  accepts only custom conditions whose definitions it has (arbitrary
+  client SQL never travels: that rung was declined; note this in the
+  HTTP adapter's plan when it exists).
 
 ## The matcher setting: `matcher: { enabled: boolean }`
 
@@ -309,24 +408,23 @@ is per-test swappable).
 
 ## Shared infrastructure & sequencing
 
-Three planned work items touch the same seams; build order matters:
+Four work items touch the same seams; build order mattered (items 1–2
+BUILT, and rung 3 shipped ahead of rung 1 — the reverse of the plan below,
+which is preserved as written):
 
-1. **`Matcher.supports` + degrade-to-lazy** (small, from the semi-join
-   plan): prerequisite for everything above and for the subquery
-   condition kind. Ships alone safely — today nothing emits unevaluable
-   conditions, so it's pure infrastructure.
-2. **Semi-join / exists condition kind** (separate plan, discussed
+1. **`Matcher.supports` + degrade-to-lazy** — BUILT (small, from the
+   semi-join plan): prerequisite for everything above and for the subquery
+   condition kind. Shipped alone safely — pure infrastructure.
+2. **Semi-join / exists condition kind** — BUILT (separate plan, discussed
    2026-07-06): `{ column, op: "in", subquery: { model, table, select,
    conditions } }` — uncorrelated by design (composes with `filterAs`
    aliasing untouched; Postgres plans it as a hashed semi-join).
    Delivers association-exists filters (`u.paymentMethods.some(...)`,
    `.none()`) with routing reused from handles (hasForeignKey/asRouting/
-   through hops), and single-round-trip through lazy loads behind an
-   adapter capability flag. First core-emitted condition needing
-   `supports()`.
-3. **This escape hatch**: named kinds first (they're also the semi-join
-   story's extension point), then `Model.sql`, then `Model.native` with
-   the Registry-typed callback.
+   through hops). First core-emitted condition needing `supports()`.
+3. **This escape hatch**: `Condition.native` BUILT 2026-07-07; `Model.sql`
+   DECLINED; custom conditions remain — authoring design settled
+   2026-07-10 (section above), unbuilt.
 4. **`matcher: { enabled }` setting** (own section above): rides the same
    exact-vs-derived split — implement the split once, parameterize twice
    (per-scope via the opaque brand, globally via the setting). Cheapest
@@ -334,7 +432,8 @@ Three planned work items touch the same seams; build order matters:
    opacity work.
 
 Testing obligations when built: parity matrix per access path (the table
-above) at runtime AND as type tests; a named kind with evaluator pinning
-derived serving restored; FakeAdapter/HTTP rejection errors; rename pins
-for any new authoring surface; poisoning-order fixture re-run after the
-ServesSpace encoding change.
+above) at runtime AND as type tests; a custom condition with `matches`
+pinning derived serving restored (and one without pinning degrade-to-lazy
+plus static opacity); wire-name collision refusal; FakeAdapter/HTTP
+rejection errors; rename pins for any new authoring surface;
+poisoning-order fixture re-run after the ServesSpace encoding change.

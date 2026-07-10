@@ -199,7 +199,8 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   raw SQL fragments, forwarded native predicates, and the opacity
   semantics that keep both invariants restatable).*
   *Update 2026-07-07: forwarded native predicates are BUILT
-  (`Model.native` — see that doc's "What was built"); raw SQL rides the
+  (`Condition.native`, moved from `Model.native` 2026-07-10 — see that
+  doc's "What was built"); raw SQL rides the
   adapter's surface through them (the kysely adapter passes its `sql` tag
   into the callback) rather than existing as a core IR kind, and named
   custom kinds remain the designed graduation path.*

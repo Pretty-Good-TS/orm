@@ -230,10 +230,12 @@ Model.columns(SomeModel);
 ```
 
 Note the import shape: everything is a named export —
-`import { Model, Association, Column, Preload } from "@repo/orm"`. `Model`
-carries behavior (defining, querying, combinators); the definition
-vocabularies `Column`, `Association`, and `Preload` (specs, `fn`, aggregate
-demands, `Resolved`) are their own namespaces, not forwarded through it.
+`import { Model, Association, Column, Preload, Condition } from "@repo/orm"`.
+`Model` carries behavior (defining, querying, combinators); the definition
+vocabularies `Column`, `Association`, `Preload` (specs, `fn`, aggregate
+demands, `Resolved`), and `Condition` (authoring beyond the criteria
+grammar — `native` today) are their own namespaces, not forwarded through
+it.
 
 ### Polymorphic associations
 
@@ -1101,10 +1103,10 @@ singular handle, `.query` shadows a target column literally named `query` —
 the same regime as `then`/`catch`/`finally`; the column stays reachable on
 the awaited record.
 
-### `Model.native`: forwarded native predicates
+### `Condition.native`: forwarded native predicates
 
 `.query` replaces the whole statement; sometimes only one **condition** needs
-the escape hatch, inside an otherwise portable query. `Model.native` forwards
+the escape hatch, inside an otherwise portable query. `Condition.native` forwards
 a predicate written against the registered adapter's own builder — the mirror
 image of `relation.filter`, which exports model predicates *into* native
 queries:
@@ -1113,10 +1115,10 @@ queries:
 class Post extends Model.define("Post", "posts", { ... })
   .scope({
     byFts: (q) => (needle: string) =>
-      q.where(Model.native("posts", (_eb, sql) =>
+      q.where(Condition.native("posts", (_eb, sql) =>
         sql<SqlBool>`search_vector @@ plainto_tsquery(${needle})`)),
     controversial: (q) =>
-      q.where(Model.native("posts", (eb) =>
+      q.where(Condition.native("posts", (eb) =>
         eb("downvotes", ">", eb.ref("upvotes")))),
   })
   .base() { ... }

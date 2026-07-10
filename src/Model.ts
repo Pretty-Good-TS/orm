@@ -3,7 +3,6 @@ import * as Define_ from "./model/Define.js";
 // A value import (aggKey — the aggregate-demand symbol, for scoped's
 // rows-only guard); safe: Record.ts never imports back into Model.ts.
 import * as Record_ from "./model/Record.js";
-import { native as native_ } from "./model/Relation.js";
 import type * as Relation_ from "./model/Relation.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
@@ -103,17 +102,11 @@ namespace Model {
   export const not = (condition: Relation_.WhereExpr): Relation_.WhereExpr =>
     ({ not: condition } as any);
 
-  // --------------------------- escape hatch -------------------------------
-
-  /** A forwarded native predicate — a condition written against the
-   * REGISTERED adapter's own query builder, riding inside an otherwise
-   * portable query: `q.where(Model.native("payment_methods", (eb, sql) =>
-   * ...))`. Raw SQL enters through the adapter's surface (the kysely
-   * adapter passes its `sql` template tag), never as a core IR kind — so it
-   * exists exactly when the adapter provides it. Opaque and non-portable by
-   * design; see Relation.native. */
-  export const native: typeof native_ = native_;
-  export type NativeWhereExpr<T extends string> = Relation_.NativeWhereExpr<T>;
+  // Condition authoring beyond the criteria grammar (native forwarded
+  // predicates today; the designed custom-condition door when built) is its
+  // OWN public namespace — `import { Condition }` — like Column and
+  // Association: used directly, never forwarded from here. See
+  // src/model/Condition.ts.
 
   // ----------------------------- narrowing -------------------------------
 

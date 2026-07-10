@@ -39,7 +39,7 @@ declare const condBrand: unique symbol;
 export type WhereExpr = { readonly [condBrand]: true };
 
 declare const nativeTableKey: unique symbol;
-/** What `Model.native` returns: a WhereExpr carrying the table it was
+/** What `Condition.native` returns: a WhereExpr carrying the table it was
  * written against as a covariant phantom, so `where` can check it against
  * the relation's table (a literal mismatch fails; a generic `string`-table
  * context accepts any — the same degrade-to-loose as composed filters). The
@@ -49,7 +49,7 @@ export type NativeWhereExpr<T extends string> = WhereExpr & {
   readonly [nativeTableKey]: T;
 };
 
-/** Runtime brand distinguishing a `Model.native` value from a criteria
+/** Runtime brand distinguishing a `Condition.native` value from a criteria
  * object at the `where` argument (symbol-keyed, so no column name can
  * collide; adapters and JSON both ignore it). */
 export const nativeBrand = Symbol("orm.native.where");
@@ -60,7 +60,7 @@ export const nativeBrand = Symbol("orm.native.where");
  * builder, riding inside an otherwise portable query.
  *
  *     heavy: (q) =>
- *       q.where(Model.native("payment_methods", (eb, sql) =>
+ *       q.where(Condition.native("payment_methods", (eb, sql) =>
  *         sql<SqlBool>`charges_count > failed_count * ${2}`))
  *
  * The mirror image of `relation.filter`: `.filter` exports model predicates
@@ -108,7 +108,7 @@ const assertNativeTables = (
       assertNativeTables(c.exists.table, c.exists.conditions);
     else if ("native" in c && c.table !== table)
       throw new Error(
-        `Model.native("${c.table}", ...) used in a query over "${table}": a ` +
+        `Condition.native("${c.table}", ...) used in a query over "${table}": a ` +
           `forwarded native predicate executes in the scope of the table it ` +
           `filters — declare it for that table.`,
       );
@@ -601,7 +601,7 @@ export interface AggregatedRelation<Inst, K, V> {
 }
 
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
-  /** A forwarded native predicate (`Model.native`), checked against this
+  /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. */
   where(expr: NativeWhereExpr<T>): Relation<Inst, Scopes, I, N, T>;
   where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N, T>;

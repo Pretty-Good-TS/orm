@@ -2174,3 +2174,30 @@ time. Same day the demo models moved out of `src/` into `sandbox/`
 (user reorganization; `sandbox` added to the tsconfig include, imports
 repointed at `../../src/…`, the `_usage.ts` type playground moved with
 them — nothing in `src/` imports a model anymore).
+
+## `Condition` namespace: native moves, custom-condition design settles (2026-07-10)
+
+A new public `Condition` namespace (src/model/Condition.ts, exported like
+Column/Association/Preload — used directly, never forwarded) is the home
+for condition authoring beyond the portable criteria grammar. Two changes
+ride it:
+
+- **`Model.native` → `Condition.native`** (and `Model.NativeWhereExpr` →
+  `Condition.Native<T>`; the internal Relation.NativeWhereExpr name is
+  unchanged). Pure move — no behavior change; error texts, comments, tests,
+  README all repointed. Historical records above spell `Model.native` as
+  written at the time.
+- **Custom conditions (rung 1 of the escape-hatch ladder): authoring
+  design SETTLED, unbuilt** — recorded in
+  [native-escape-hatch.md](partially-implemented/native-escape-hatch.md)
+  ("Custom conditions" section): `Condition.custom("pkg.name")<Args>({
+  matches })` declares the dialect-independent half (package-distributable,
+  adapter-free; `matches` at the declaration makes opacity STATIC);
+  `AdapterX.Condition.custom(def, fn)` binds the compiler;
+  `conditions: { custom: [...] }` mounts; IR arm `{ custom: name, args }`;
+  in-process the value carries a symbol-keyed definition ref so the
+  matcher needs no registration. Supersedes the old "named custom
+  condition kinds" term and the Matcher.Extension evaluator channel
+  (`matcher: { conditions: { custom } }` survives as override-only).
+  Naming rule applied throughout: "custom" bare only where context
+  supplies the noun; namespace nesting, never camelCase compounds.

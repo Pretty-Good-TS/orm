@@ -67,7 +67,7 @@ interface Adapter {
    * to splice, so no lowering exists).
    *
    * `nativeConditions` — this adapter executes forwarded native predicates
-   * (`Model.native` — conditions carrying a FUNCTION written against this
+   * (`Condition.native` — conditions carrying a FUNCTION written against this
    * adapter's own query builder), for a stronger reason: the value is only
    * meaningful to the adapter whose surface typed it, so no other executor
    * — matcher, plugin, forwarding — can ever stand in. Declare it only if
@@ -234,7 +234,7 @@ namespace Adapter {
     : QueryEntry<A, T>;
 
   /** The table names the registered adapter types a native surface for —
-   * what constrains (and autocompletes) `Model.native`'s table argument.
+   * what constrains (and autocompletes) `Condition.native`'s table argument.
    * `string` when no adapter type is registered: the error then surfaces on
    * the predicate parameter (NativeOf), where it can explain itself. */
   export type NativeTables<A> = A extends { readonly [queryTypes]?: infer M }
@@ -245,7 +245,7 @@ namespace Adapter {
 
   /** The forwarded-predicate callback type the registered adapter declares
    * for one table (the `native` entry of its `queryTypes` map) — what types
-   * `Model.native`'s second argument. Error types (unregistered, unknown
+   * `Condition.native`'s second argument. Error types (unregistered, unknown
    * table) pass through; a registered surface without a `native` entry gets
    * its own explanatory type. */
   export type NativeOf<A, T extends string> = QueryEntry<A, T> extends {

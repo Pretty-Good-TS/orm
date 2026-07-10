@@ -1,12 +1,13 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Condition from "../../src/model/Condition.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Matcher from "../../src/query/Matcher.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 
-// Forwarded native predicates (`Model.native`): opaque, non-portable
+// Forwarded native predicates (`Condition.native`): opaque, non-portable
 // conditions carrying a FUNCTION for the registered adapter's own query
 // builder. This suite pins the refusal surfaces — the `nativeConditions`
 // capability gate, the table validation, the matcher's opacity. Execution
@@ -18,7 +19,7 @@ import { PaymentMethod, User, seed } from "../helpers/models.js";
 // FakeAdapter EXECUTES. That type/runtime split is exactly the mismatch the
 // capability gate turns into a loud, early error.
 const heavy = () =>
-  Model.native("payment_methods", (eb) => eb("charges_count", ">", 5));
+  Condition.native("payment_methods", (eb) => eb("charges_count", ">", 5));
 
 // A private model pair over the shared tables, so a SCOPE can carry a native
 // predicate without teaching the shared models (which the isolated registry
@@ -92,7 +93,7 @@ describe("forwarded native predicates (refusal surfaces)", () => {
   test("refuses a native declared for another table, synchronously at where", () => {
     // Direct use is already a TYPE error; the runtime check is the backstop.
     expect(() => (User.where as any)(heavy())).toThrow(
-      /Model\.native\("payment_methods", \.\.\.\) used in a query over "users"/
+      /Condition\.native\("payment_methods", \.\.\.\) used in a query over "users"/
     );
   });
 
@@ -106,11 +107,11 @@ describe("forwarded native predicates (refusal surfaces)", () => {
     expect(() =>
       User.where((u) =>
         u.paymentMethods.some(() =>
-          Model.native("users", (eb) => eb("id", ">", 0))
+          Condition.native("users", (eb) => eb("id", ">", 0))
         )
       )
     ).toThrow(
-      /Model\.native\("users", \.\.\.\) used in a query over "payment_methods"/
+      /Condition\.native\("users", \.\.\.\) used in a query over "payment_methods"/
     );
   });
 

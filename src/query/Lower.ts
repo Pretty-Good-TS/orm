@@ -131,7 +131,7 @@ namespace Lower {
       (hasNative(conditions) || includes?.some(nodeHasNative))
     )
       throw new Error(
-        `This query carries a forwarded native predicate (\`Model.native\` ` +
+        `This query carries a forwarded native predicate (\`Condition.native\` ` +
           `— a function written against a specific adapter's own query ` +
           `builder), and the adapter does not declare the ` +
           `\`nativeConditions\` capability. A native predicate is only ` +

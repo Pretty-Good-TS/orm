@@ -398,7 +398,7 @@ namespace Matcher {
         // CAN be registered — the value is a function for one specific
         // adapter's builder, not data the matcher could interpret.
         throw new Error(
-          `A forwarded native predicate (Model.native on "${condition.table}") ` +
+          `A forwarded native predicate (Condition.native on "${condition.table}") ` +
             `cannot be evaluated in memory: it is a function for the owning ` +
             `adapter's own query builder, not portable IR. Execute through ` +
             `that adapter (the \`nativeConditions\` capability), or express ` +

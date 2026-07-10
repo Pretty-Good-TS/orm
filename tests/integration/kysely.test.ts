@@ -5,6 +5,7 @@ import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
+import Condition from "../../src/model/Condition.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
@@ -925,12 +926,12 @@ class FtsPaymentMethod extends Model.define(
   .scope({
     heavy: (q) =>
       q.where(
-        Model.native("payment_methods", (eb) => eb("charges_count", ">", 5))
+        Condition.native("payment_methods", (eb) => eb("charges_count", ">", 5))
       ),
     // raw SQL through the adapter's own tag; interpolations bind as params
     atLeast: (q) => (floor: number) =>
       q.where(
-        Model.native(
+        Condition.native(
           "payment_methods",
           (_eb, sql) => sql<SqlBool>`charges_count >= ${floor}`
         )
@@ -968,7 +969,7 @@ describe("forwarded native predicates on real SQL", () => {
       .where((pm) =>
         Model.or(
           pm.kind.eq("bank"),
-          Model.native(
+          Condition.native(
             "payment_methods",
             (_eb, sql) => sql<SqlBool>`charges_count >= ${10}`
           )

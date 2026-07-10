@@ -197,8 +197,9 @@ type; the provide at the edge is *checked against* the registration —
 the same "fails at the one place the promise is made" property
 `Orm.configure` has today, relocated. Every surface that reads types
 from the registry rather than from a value — `relation.query`,
-`relation.filter`/`filterAs`, `Model.native` via
-`Adapter.QueryOf`/`NativeOf` — is untouched.
+`relation.filter`/`filterAs`, `Condition.native` (moved from
+`Model.native` 2026-07-10) via `Adapter.QueryOf`/`NativeOf` — is
+untouched.
 
 Resolution order is preserved with R as the new *last* step: explicit
 `.on(adapter)` > per-model override > `yield* CurrentAdapter`. The

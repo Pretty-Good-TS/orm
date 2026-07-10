@@ -174,7 +174,7 @@ export type AliasedFilter<DB, T extends keyof DB, A extends string> = (
   eb: ExpressionBuilder<DB & Record<A, Selectable<DB[T & keyof DB]>>, A>
 ) => Expression<SqlBool>;
 
-/** The forwarded-predicate callback `Model.native(table, ...)` takes with
+/** The forwarded-predicate callback `Condition.native(table, ...)` takes with
  * this adapter registered: kysely's expression builder over the one table,
  * plus the `sql` template tag — the adapter's raw-SQL surface
  * (`` sql<SqlBool>`search_vector @@ plainto_tsquery(${needle})` ``,
@@ -403,7 +403,7 @@ export class KyselyAdapter<DB = any> implements Adapter {
     }
     if ("native" in condition)
       // A forwarded predicate authored against THIS adapter's surface
-      // (Model.native, typed via the Registry): call it where a hand-written
+      // (Condition.native, typed via the Registry): call it where a hand-written
       // callback would run, with the raw-SQL tag alongside.
       return (condition.native as NativePredicate<any, any>)(eb, sql);
     if ("outerColumn" in condition) {

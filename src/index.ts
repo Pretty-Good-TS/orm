@@ -1,10 +1,12 @@
 export { default as Model } from "./Model.js";
 // The definition vocabularies — used directly, not forwarded through Model:
 // `Column.Number.pipe(Column.primaryKey)`, `Association.hasMany(Target)`,
-// `Preload.spec(User, ...)` / `Preload.aggregate(Target, ...)`.
+// `Preload.spec(User, ...)` / `Preload.aggregate(Target, ...)`,
+// `Condition.native(table, ...)`.
 export { default as Column } from "./model/Column.js";
 export { default as Association } from "./model/Association.js";
 export { default as Preload } from "./model/Preload.js";
+export { default as Condition } from "./model/Condition.js";
 export { default as Orm } from "./Orm.js";
 export type { Registry } from "./Orm.js";
 export { default as Matcher } from "./query/Matcher.js";
