@@ -73,10 +73,20 @@ interface Adapter {
    * — matcher, plugin, forwarding — can ever stand in. Declare it only if
    * `query`-style builders exist to hand the function (the kysely adapter
    * calls it with an expression builder and its `sql` tag).
+   *
+   * `scalarSubqueries` — this adapter executes scalar subqueries
+   * (Query.Scalar: association aggregates and singular-path columns, in
+   * condition and order positions), whose VALUE varies per outer row —
+   * same force as `correlatedSubqueries`, its own flag from birth
+   * (widening a deployed flag's meaning would silently break honest
+   * forwarding adapters). Covers scalars in every position they will ever
+   * appear: condition arms, order entries, and — when projection.md lands
+   * — projection/`computed` entries.
    */
   capabilities?: {
     readonly correlatedSubqueries?: boolean;
     readonly nativeConditions?: boolean;
+    readonly scalarSubqueries?: boolean;
   };
   /**
    * Statement middleware, outermost first — the general seam for machinery

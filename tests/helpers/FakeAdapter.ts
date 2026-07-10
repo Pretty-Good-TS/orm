@@ -23,12 +23,14 @@ export class FakeAdapter implements Adapter {
   tables: { [table: string]: Row[] };
   matcher: Matcher.Extension;
   /** Capable by default (mirrors a real database adapter); construct with
-   * `{ correlatedSubqueries: false }` to exercise core's capability gate.
-   * Subqueries need no flag — the matcher's `tables` hook executes them
-   * inline; mount `plugins: [lowerUncorrelatedSubqueries()]` to exercise the client-side
+   * `{ correlatedSubqueries: false }` / `{ scalarSubqueries: false }` to
+   * exercise core's capability gates. Subqueries need no flag — the
+   * matcher's `tables` hook executes them inline; mount
+   * `plugins: [lowerUncorrelatedSubqueries()]` to exercise the client-side
    * splitting plan instead. */
   capabilities: {
     readonly correlatedSubqueries: boolean;
+    readonly scalarSubqueries: boolean;
   };
   plugins?: readonly Adapter.Plugin[];
 
@@ -40,6 +42,7 @@ export class FakeAdapter implements Adapter {
       plugins?: readonly Adapter.Plugin[];
       capabilities?: {
         correlatedSubqueries?: boolean;
+        scalarSubqueries?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -57,6 +60,7 @@ export class FakeAdapter implements Adapter {
     this.plugins = options?.plugins;
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
+      scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,
     };
     if (options?.capabilities?.group === false)
       Object.defineProperty(this, "group", { value: undefined });
@@ -71,18 +75,31 @@ export class FakeAdapter implements Adapter {
     let rows = (this.tables[query.table] ?? []).filter((row) =>
       matcher.evaluateAll(query.conditions, row, query.table),
     );
-    for (const { column, direction } of [...query.order].reverse())
+    for (const entry of [...query.order].reverse()) {
+      // A scalar entry orders by the per-row subquery value (the matcher
+      // evaluates it through the same tables hook as scalar conditions).
+      const valueOf =
+        "scalar" in entry
+          ? (row: Row) => matcher.scalar(entry.scalar, row, query.table)
+          : (row: Row) => row[entry.column];
       rows = [...rows].sort((a, b) => {
         // ORDER BY over untyped row values: Temporal values through their
         // own total order (their valueOf throws by design); otherwise JS's
         // polymorphic `<` coercion is the deliberate stand-in for SQL
-        // comparison on the seeded fixtures.
-        const l = a[column] as any;
-        const r = b[column] as any;
+        // comparison on the seeded fixtures. NULLs sort as +infinity
+        // (Postgres: NULLS LAST ascending, FIRST descending) — scalar
+        // values are NULL for every empty set, so placement matters here.
+        const l = valueOf(a) as any;
+        const r = valueOf(b) as any;
+        const lNull = l === null || l === undefined;
+        const rNull = r === null || r === undefined;
         const cmp =
-          TemporalValues.compare(l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
-        return direction === "asc" ? cmp : -cmp;
+          lNull || rNull
+            ? (lNull ? 1 : 0) - (rNull ? 1 : 0)
+            : TemporalValues.compare(l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
+        return entry.direction === "asc" ? cmp : -cmp;
       });
+    }
     if (query.offset !== undefined) rows = rows.slice(query.offset);
     if (query.limit !== undefined) rows = rows.slice(0, query.limit);
     return rows;

@@ -126,9 +126,9 @@ native anchor, where kysely aliases fix it).
   uncorrelated `groupBy`/`having` on `Subquery` when aggregation (gaps §4)
   lands. Mind the **count bug** (Kim 1982) if ever rewriting to joins:
   zero-child parents vanish from inner-join forms.
-- **Aggregates vs parent columns** ("count > u.quota") — still unbuilt;
-  needs correlated aggregates, a further extension of `exists` (or scalar
-  subqueries). Not sized here.
+- **Aggregates vs parent columns** ("count > u.quota") — BUILT 2026-07-10
+  as scalar subqueries ([scalar.md](scalar.md)):
+  `u.things.count().gt(u.quota)` emits the scalar-vs-outer-column arm.
 - **Hot paths** — denormalize (counter caches, gaps §1).
 
 ## Compatibility layer: NOT built (kept for later)

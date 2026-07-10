@@ -25,7 +25,9 @@ const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
           ? hasSubquery([condition.not])
           : "exists" in condition
             ? hasSubquery(condition.exists.conditions)
-            : "subquery" in condition,
+            : "scalar" in condition
+              ? hasSubquery(condition.scalar.conditions)
+              : "subquery" in condition,
   );
 
 const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
@@ -71,6 +73,18 @@ const condition = async (
       exists: {
         ...c.exists,
         conditions: await conditions(run, c.exists.conditions),
+      },
+    };
+  // A scalar passes through unlowered (its value varies per outer row — it
+  // gates on `scalarSubqueries` instead), but an uncorrelated subquery
+  // nested inside its chain (an aggregate's `some()`-style filter) is still
+  // context-free and lowers in place, exactly as inside `exists`.
+  if ("scalar" in c)
+    return {
+      ...c,
+      scalar: {
+        ...c.scalar,
+        conditions: await conditions(run, c.scalar.conditions),
       },
     };
   if ("subquery" in c)

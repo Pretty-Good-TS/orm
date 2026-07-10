@@ -66,6 +66,41 @@ namespace Query {
     readonly conditions: readonly Condition[];
   };
 
+  /**
+   * A SCALAR subquery — one value computed per outer row by walking an
+   * association path (joins.md / scalar.md): an aggregate over a plural
+   * association (`(SELECT count(*) FROM things WHERE things.some_model_id
+   * = some_models.id)`) or a singular path's column (`(SELECT name FROM
+   * owners WHERE EXISTS (...))`). Shaped like `Exists` plus a projection;
+   * correlated BY CONSTRUCTION — the routing predicate is always an
+   * `outerColumn`/`outerTable` condition, and through/path hops chain one
+   * `exists` per level inside `conditions` (never `Subquery`, whose
+   * contract forbids outer refs). Because the aggregate runs over TARGET
+   * rows reached through `exists`, nothing multiplies: a through count is
+   * distinct-by-id by construction, so there is no `distinct` field.
+   *
+   * Its value varies per outer row, so there is no client-side lowering —
+   * the `scalarSubqueries` capability GATES (like `exists`). NULL
+   * semantics are SQL's in every executor: empty set → `count` 0, other
+   * aggregates NULL; missing singular row → NULL; >1 rows under a
+   * `column` select is a loud ERROR everywhere (hasOne discipline), never
+   * an arbitrary pick; comparisons touching a NULL scalar are UNKNOWN.
+   */
+  export type Scalar = {
+    /** Model whose table is aggregated/read (decode across HTTP: min/max
+     * and singular columns decode through this model's column codec). */
+    readonly model: string;
+    readonly table: string;
+    readonly select:
+      | { readonly column: string } // singular paths only
+      | { readonly agg: "count" } // count(*)
+      | {
+          readonly agg: "max" | "min" | "sum" | "avg";
+          readonly column: string;
+        };
+    readonly conditions: readonly Condition[];
+  };
+
   export type Condition =
     | { readonly column: string; readonly op: Op; readonly value: unknown }
     | { readonly column: string; readonly op: "in"; readonly subquery: Subquery }
@@ -96,14 +131,37 @@ namespace Query {
         readonly native: unknown;
         readonly table: string;
       }
+    | {
+        /** Scalar-vs-value: `(SELECT count(*) …) >= 3`. No `column` — the
+         * scalar IS the left side. */
+        readonly scalar: Scalar;
+        readonly op: Op;
+        readonly value: unknown;
+      }
+    | {
+        /** Scalar-vs-outer-column, one level out: `(SELECT sum(value) …) >
+         * some_models.threshold`. `outerTable` follows `filterAs` aliasing
+         * like every outer ref. */
+        readonly scalar: Scalar;
+        readonly op: Op;
+        readonly outerColumn: string;
+        readonly outerTable: string;
+      }
     | { readonly or: readonly Condition[] }
     | { readonly and: readonly Condition[] }
     | { readonly not: Condition };
 
-  export type OrderEntry = {
-    readonly column: string;
-    readonly direction: "asc" | "desc";
-  };
+  export type OrderEntry =
+    | {
+        readonly column: string;
+        readonly direction: "asc" | "desc";
+      }
+    | {
+        /** Order by an association scalar. NULL placement is the dialect's
+         * default until a NULLS FIRST/LAST flag exists (joins.md). */
+        readonly scalar: Scalar;
+        readonly direction: "asc" | "desc";
+      };
 
   // Scope expressions serialize by name + args; they are the library's
   // subset-identity key for preload serving. Adapters may ignore `scope` on

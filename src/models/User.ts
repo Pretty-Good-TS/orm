@@ -3,9 +3,11 @@ import Association from "../model/Association.js";
 import Column from "../model/Column.js";
 import CustomerProfile from "./CustomerProfile.js";
 import PaymentMethod from "./PaymentMethod.js";
+import StaffProfile from "./StaffProfile.ts";
 
-export default class User extends Model.define("User", "users", {
+class User extends Model.define("User", "users", {
   id: Column.Number,
+  publicId: Column.String,
   email: Column.String,
   passwordDigest: Column.String,
 })
@@ -13,6 +15,8 @@ export default class User extends Model.define("User", "users", {
   .base() {
   customerProfiles = Association.hasMany(CustomerProfile);
   paymentMethods = Association.hasMany(PaymentMethod);
+  staffProfiles = Association.hasMany(StaffProfile);
+  config = Association.hasOne(User.Config);
 
   static test() {
     return this;
@@ -22,5 +26,27 @@ export default class User extends Model.define("User", "users", {
   }
   test3() {
     return this;
+  }
+}
+export default User;
+
+namespace User {
+  export class Serializer {
+    static asJson = Model.Preload.fn(
+      Model.Preload.spec(User, {
+        config: {},
+      }),
+      (user) => ({
+        id: user.publicId,
+        email: user.email,
+        config: user.config,
+      })
+    );
+  }
+
+  export class Config extends Model.define("UserConfig", "user_configs", {
+    someFlag: Column.Boolean,
+  }).base() {
+    user = Association.belongsTo(User, { inverse: (u) => u.config });
   }
 }

@@ -54,6 +54,17 @@ namespace Matcher {
       row: { readonly [column: string]: unknown },
       table?: string,
     ): boolean;
+    /** One scalar subquery's VALUE for one outer row (Query.Scalar
+     * semantics: empty set → count 0 / others null; >1 rows under a
+     * singular `column` select throws loudly). Needs the `tables` hook,
+     * like exists — this is what in-memory adapters sort by for scalar
+     * ORDER entries (FakeAdapter), and what condition evaluation folds
+     * internally. */
+    scalar(
+      scalar: Query.Scalar,
+      row: { readonly [column: string]: unknown },
+      table?: string,
+    ): unknown;
     /** Whether every condition can be evaluated by this instance — the
      * degrade-gracefully probe: preload serving falls back to a lazy query
      * (never throws mid-property-access) when a derived subset would need an
@@ -217,6 +228,77 @@ namespace Matcher {
       readonly row: { readonly [column: string]: unknown };
     };
 
+    /** An outer reference against the stack, innermost-first from `from`
+     * (plain outer refs start one above the current frame; scalar
+     * comparison arms include the current frame — see the branches). */
+    const resolveOuter = (
+      stack: readonly Frame[],
+      outerTable: string,
+      outerColumn: string,
+      from: number,
+    ): unknown => {
+      for (let i = from; i >= 0; i--)
+        if (stack[i]!.table === outerTable) return stack[i]!.row[outerColumn];
+      throw new Error(
+        `Outer reference to "${outerTable}.${outerColumn}" has no ` +
+          `enclosing scope — pass the root table to evaluate/evaluateAll.`,
+      );
+    };
+
+    /** One scalar subquery's value for the current stack: probe the
+     * scalar's table, keep candidates passing its conditions (hop refs
+     * resolve through the pushed frame), fold `select` with SQL semantics —
+     * NULL data never contributes; the empty set is `count` 0 and NULL for
+     * every other aggregate; a singular column select of >1 rows is a loud
+     * error in EVERY executor (SQL raises; picking one would be silent
+     * divergence). */
+    const scalarValue = (
+      scalar: Query.Scalar,
+      stack: readonly Frame[],
+    ): unknown => {
+      const matches = needTables()(scalar.table).filter((candidate) =>
+        scalar.conditions.every(
+          (c) =>
+            evaluate3(c, [...stack, { table: scalar.table, row: candidate }]) ===
+            true,
+        ),
+      );
+      const select = scalar.select;
+      if (!("agg" in select)) {
+        if (matches.length > 1)
+          throw new Error(
+            `Scalar subquery over "${scalar.table}" returned ` +
+              `${matches.length} rows for one outer row — a singular ` +
+              `association path must yield at most one (SQL raises the ` +
+              `same error; fix the data or the association's cardinality).`,
+          );
+        return matches.length === 0 ? null : (matches[0]![select.column] ?? null);
+      }
+      if (select.agg === "count") return matches.length;
+      const values = matches
+        .map((row) => row[select.column])
+        .filter((value) => !isNullish(value));
+      if (values.length === 0) return null;
+      if (select.agg === "sum")
+        return values.reduce((a: any, b: any) => a + b, 0);
+      if (select.agg === "avg")
+        return (
+          (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
+        );
+      // min/max order like the comparison evaluators: Temporal values by
+      // their own total order, everything else by coerced `<` (the same
+      // stand-in FakeAdapter's ORDER BY and group fold use).
+      const before = (x: unknown, y: unknown) => {
+        const order = temporalCompare(x, y);
+        return order !== undefined
+          ? order < 0
+          : (comparable(x) as any) < (comparable(y) as any);
+      };
+      return values.reduce((a, b) =>
+        select.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
+      );
+    };
+
     // Three-valued evaluation: undefined = SQL UNKNOWN.
     const evaluate3 = (
       condition: Query.Condition,
@@ -275,19 +357,41 @@ namespace Matcher {
           ),
         );
       }
+      // The scalar arms MUST precede the outerColumn branch: the
+      // scalar-vs-outer-column arm carries `outerColumn` but no `column`,
+      // so the branch below would read `row[undefined]` and silently
+      // evaluate UNKNOWN — mis-selecting instead of comparing.
+      if ("scalar" in condition) {
+        const value = scalarValue(condition.scalar, stack);
+        const other =
+          "outerColumn" in condition
+            ? // The scalar compares against a column of the scope it SITS
+              // in (a builder's own column — the useful case) or one level
+              // out, so resolution starts at the CURRENT frame, unlike
+              // plain outer refs (which always point outward from inside a
+              // subquery frame).
+              resolveOuter(stack, condition.outerTable, condition.outerColumn, stack.length - 1)
+            : condition.value;
+        const evaluator = ops[condition.op];
+        if (!evaluator)
+          throw new Error(
+            `No in-memory evaluator registered for operator "${condition.op}". ` +
+              `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
+              `or through the adapter's \`matcher\` extension.`,
+          );
+        return evaluator(value, other);
+      }
       if ("outerColumn" in condition) {
-        for (let i = stack.length - 2; i >= 0; i--) {
-          if (stack[i]!.table !== condition.outerTable) continue;
-          const outerValue = stack[i]!.row[condition.outerColumn];
-          // Row data compares with SQL semantics — a NULL datum is UNKNOWN,
-          // which every evaluator now yields natively (no eq-null special
-          // case exists to guard against).
-          return ops[condition.op]!(row[condition.column], outerValue);
-        }
-        throw new Error(
-          `Outer reference to "${condition.outerTable}.${condition.outerColumn}" ` +
-            `has no enclosing scope — pass the root table to evaluate/evaluateAll.`,
+        // Row data compares with SQL semantics — a NULL datum is UNKNOWN,
+        // which every evaluator now yields natively (no eq-null special
+        // case exists to guard against).
+        const outerValue = resolveOuter(
+          stack,
+          condition.outerTable,
+          condition.outerColumn,
+          stack.length - 2,
         );
+        return ops[condition.op]!(row[condition.column], outerValue);
       }
       if ("native" in condition)
         // Distinct from the register-an-evaluator errors below: no evaluator
@@ -329,6 +433,12 @@ namespace Matcher {
         return (
           tables !== undefined && condition.exists.conditions.every(supportsOne)
         );
+      if ("scalar" in condition)
+        return (
+          tables !== undefined &&
+          ops[condition.op] !== undefined &&
+          condition.scalar.conditions.every(supportsOne)
+        );
       // Native predicates are NEVER supported here — see the evaluation error.
       if ("native" in condition) return false;
       if ("column" in condition) return ops[condition.op] !== undefined;
@@ -342,6 +452,7 @@ namespace Matcher {
         conditions.every(
           (condition) => evaluate3(condition, [{ table, row }]) === true,
         ),
+      scalar: (scalar, row, table) => scalarValue(scalar, [{ table, row }]),
       supports: (conditions) => conditions.every(supportsOne),
     };
   };

@@ -1,12 +1,16 @@
 # Joins: what we build instead (plan)
 
-Status: DESIGN, not implemented. Date: 2026-07-07. Answers the question
-left open in [gaps.md](gaps.md) §4 — AR's `joins(:x).where(x: {...})` and
-everything users reach for it for — and folds in three residuals recorded
-there: Prisma's `every`, aggregate relation filters, and "ordering by
-association columns." *(Update 2026-07-09: the Scalar primitive and its
-read surfaces now have an implementation-ready design —
-[scalar.md](scalar.md).)*
+Status: use-cases 1–3 SHIPPED, 4–5 as designed. Date: 2026-07-07.
+Answers the question left open in [gaps.md](gaps.md) §4 — AR's
+`joins(:x).where(x: {...})` and everything users reach for it for — and
+folds in three residuals recorded there: Prisma's `every`, aggregate
+relation filters, and "ordering by association columns." *(Update
+2026-07-09: the Scalar primitive and its read surfaces got an
+implementation-ready design — [scalar.md](scalar.md). Update 2026-07-10:
+BUILT — the Scalar IR, `every`, aggregate filters, and ordering by
+association values all shipped; see scalar.md's status note for the one
+emission deviation. Projection positions still ride
+[projection.md](projection.md).)*
 
 Examples use a generic cast: `SomeModel` (table `some_models`, columns
 `kind`/`value`/`threshold`) with `things = hasMany(Thing)` (table

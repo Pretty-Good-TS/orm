@@ -79,6 +79,8 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
     ? { not: qualify(table, condition.not) }
     : "exists" in condition
     ? condition // inner columns live in the SUBQUERY's scope
+    : "scalar" in condition
+    ? condition // no own column (the outer-ref arm compiles qualified)
     : "native" in condition
     ? condition
     : { ...condition, column: `${table}.${condition.column}` };
@@ -105,6 +107,20 @@ const aliasOuterRefs = (
         exists: {
           ...condition.exists,
           conditions: condition.exists.conditions.map((c) =>
+            aliasOuterRefs(from, to, c)
+          ),
+        },
+      }
+    : "scalar" in condition
+    ? // Both scalar arms: outer refs INSIDE the scalar's chain follow the
+      // alias, and the scalar-vs-outer-column arm's own outerTable does too.
+      {
+        ...("outerColumn" in condition && condition.outerTable === from
+          ? { ...condition, outerTable: to }
+          : condition),
+        scalar: {
+          ...condition.scalar,
+          conditions: condition.scalar.conditions.map((c) =>
             aliasOuterRefs(from, to, c)
           ),
         },
@@ -208,12 +224,14 @@ export class KyselyAdapter<DB = any> implements Adapter {
   constructor(readonly db: Kysely<DB>) {}
 
   /** Subqueries compile inline — uncorrelated IN by the IR contract (no
-   * lower-uncorrelated-subqueries plugin needed), correlated EXISTS by capability — and forwarded
-   * native predicates are this adapter's own callbacks (compile calls them
-   * with an expression builder and the `sql` tag). */
+   * lower-uncorrelated-subqueries plugin needed), correlated EXISTS and
+   * scalar subqueries by capability — and forwarded native predicates are
+   * this adapter's own callbacks (compile calls them with an expression
+   * builder and the `sql` tag). */
   readonly capabilities = {
     correlatedSubqueries: true,
     nativeConditions: true,
+    scalarSubqueries: true,
   } as const;
 
   /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
@@ -351,6 +369,38 @@ export class KyselyAdapter<DB = any> implements Adapter {
           condition.exists.conditions
         )
       );
+    if ("scalar" in condition) {
+      const scalar = this.compileScalar(condition.scalar);
+      // Scalar-vs-outer-column: the outer side must be qualified explicitly
+      // (same rule as the outer-ref arm below).
+      const rhs =
+        "outerColumn" in condition
+          ? eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
+          : undefined;
+      if (condition.op === "isNull")
+        return eb(scalar, "is", null) as Expression<SqlBool>;
+      if (condition.op === "in") {
+        if (rhs !== undefined)
+          throw new Error(
+            `KyselyAdapter: operator "in" is not supported with a column ` +
+              `reference.`
+          );
+        const values = ("value" in condition ? condition.value : []) as readonly unknown[];
+        return values.length === 0
+          ? eb.lit(false)
+          : (eb(scalar, "in", values.map(encodeValue)) as Expression<SqlBool>);
+      }
+      const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
+      if (!operator)
+        throw new Error(
+          `KyselyAdapter: unsupported operator "${String(condition.op)}".`
+        );
+      return eb(
+        scalar,
+        operator,
+        rhs ?? encodeValue("value" in condition ? condition.value : null)
+      ) as Expression<SqlBool>;
+    }
     if ("native" in condition)
       // A forwarded predicate authored against THIS adapter's surface
       // (Model.native, typed via the Registry): call it where a hand-written
@@ -402,11 +452,34 @@ export class KyselyAdapter<DB = any> implements Adapter {
     );
   }
 
+  /** One scalar subquery (Query.Scalar) as a value expression — an
+   * aggregate or single column selected from the scalar's table under its
+   * conditions (outer refs compile through the ordinary condition arms; the
+   * enclosing statement's FROM provides their scope). Usable wherever
+   * kysely takes an expression: comparisons and ORDER BY. */
+  private compileScalar(scalar: Query.Scalar): Expression<any> {
+    const from = this.raw.selectFrom(scalar.table);
+    const select = scalar.select;
+    const selected =
+      "agg" in select
+        ? from.select((eb: ExpressionBuilder<any, any>) =>
+            (select.agg === "count"
+              ? eb.fn.countAll()
+              : (eb.fn as any)[select.agg](select.column)
+            ).as("value")
+          )
+        : from.select(select.column);
+    return this.withConditions(selected, scalar.conditions);
+  }
+
   async select(query: Query.Select): Promise<readonly Adapter.Row[]> {
     let qb = this.raw.selectFrom(query.table).selectAll();
     qb = this.withConditions(qb, query.conditions);
-    for (const { column, direction } of query.order)
-      qb = qb.orderBy(column, direction);
+    for (const entry of query.order)
+      qb =
+        "scalar" in entry
+          ? qb.orderBy(this.compileScalar(entry.scalar), entry.direction)
+          : qb.orderBy(entry.column, entry.direction);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
     const rows = await qb.execute();
@@ -577,8 +650,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
     if (query.limit !== undefined || query.offset !== undefined) {
       let inner = this.raw.selectFrom(query.table).selectAll();
       inner = this.withConditions(inner, query.conditions);
-      for (const { column, direction } of query.order)
-        inner = inner.orderBy(column, direction);
+      for (const entry of query.order)
+        inner =
+          "scalar" in entry
+            ? inner.orderBy(this.compileScalar(entry.scalar), entry.direction)
+            : inner.orderBy(entry.column, entry.direction);
       if (query.limit !== undefined) inner = inner.limit(query.limit);
       if (query.offset !== undefined) inner = inner.offset(query.offset);
       const row = await this.raw

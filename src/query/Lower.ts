@@ -34,9 +34,11 @@ namespace Lower {
             ? hasExists([c.not])
             : "exists" in c
               ? true
-              : "subquery" in c
-                ? hasExists(c.subquery.conditions)
-                : false,
+              : "scalar" in c
+                ? hasExists(c.scalar.conditions)
+                : "subquery" in c
+                  ? hasExists(c.subquery.conditions)
+                  : false,
     );
 
   const nodeHasExists = (node: Query.IncludeNode): boolean =>
@@ -53,21 +55,58 @@ namespace Lower {
             ? hasNative([c.not])
             : "exists" in c
               ? hasNative(c.exists.conditions)
-              : "subquery" in c
-                ? hasNative(c.subquery.conditions)
-                : "native" in c,
+              : "scalar" in c
+                ? hasNative(c.scalar.conditions)
+                : "subquery" in c
+                  ? hasNative(c.subquery.conditions)
+                  : "native" in c,
     );
 
   const nodeHasNative = (node: Query.IncludeNode): boolean =>
     "conditions" in node &&
     (hasNative(node.conditions) || node.children.some(nodeHasNative));
 
+  const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) =>
+      "or" in c
+        ? hasScalar(c.or)
+        : "and" in c
+          ? hasScalar(c.and)
+          : "not" in c
+            ? hasScalar([c.not])
+            : "exists" in c
+              ? hasScalar(c.exists.conditions)
+              : "scalar" in c
+                ? true
+                : "subquery" in c
+                  ? hasScalar(c.subquery.conditions)
+                  : false,
+    );
+
+  const nodeHasScalar = (node: Query.IncludeNode): boolean =>
+    "conditions" in node &&
+    (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+
+  /** Scalars are the first condition-like IR that appears in ORDER position;
+   * the gates walk order entries as pseudo-conditions so every walker
+   * (exists/native inside a scalar's chain included) covers them. */
+  const orderConditions = (
+    order: readonly Query.OrderEntry[] | undefined,
+  ): readonly Query.Condition[] =>
+    (order ?? []).flatMap((entry) =>
+      "scalar" in entry
+        ? [{ scalar: entry.scalar, op: "isNull", value: null } as Query.Condition]
+        : [],
+    );
+
   const assertCapabilities = (
     adapter: Adapter,
-    conditions: readonly Query.Condition[],
+    statementConditions: readonly Query.Condition[],
     includes?: readonly Query.IncludeNode[],
+    order?: readonly Query.OrderEntry[],
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
+    const conditions = [...statementConditions, ...orderConditions(order)];
     if (
       capabilities.correlatedSubqueries !== true &&
       (hasExists(conditions) || includes?.some(nodeHasExists))
@@ -93,6 +132,19 @@ namespace Lower {
           `meaningful to the adapter it was typed for; execute through that ` +
           `adapter (the kysely adapter declares it), or express the filter ` +
           `portably.`,
+      );
+    if (
+      capabilities.scalarSubqueries !== true &&
+      (hasScalar(conditions) || includes?.some(nodeHasScalar))
+    )
+      throw new Error(
+        `This query carries a scalar subquery (a per-row computed value — ` +
+          `an association aggregate or singular-path column), and neither ` +
+          `the adapter nor a mounted plugin declares the ` +
+          `\`scalarSubqueries\` capability. A scalar's value varies per ` +
+          `outer row, so it cannot be split client-side; execute through a ` +
+          `capable adapter (the kysely adapter is one), or restructure the ` +
+          `query without association scalars.`,
       );
   };
 
@@ -151,6 +203,7 @@ namespace Lower {
         adapter,
         request.query.conditions,
         request.kind === "select" ? request.query.includes : undefined,
+        "order" in request.query ? request.query.order : undefined,
       );
       return chain(request);
     };

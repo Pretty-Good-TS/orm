@@ -1,6 +1,20 @@
 # Association scalars: implementation design
 
-Status: DESIGN, ready to build. Date: 2026-07-09. This doc turns
+Status: **BUILT 2026-07-10** (IR, capability, matcher, kysely +
+FakeAdapter, `every`, aggregate/path surfaces — implementation record:
+implementation-plan.md "Association scalars + `every`"). One deliberate
+deviation from the emission sketch below: the chain is built
+TARGET-ROOTED (`stepLevels`/`buildScalar` in Relation.ts), NOT by
+peeling `existsRef`'s correlated emission — that chain roots at the
+first hop, and an aggregate over join rows would double-count on
+fan-out; the shared-routing refactor was dropped rather than shared
+wrongly. Also: no `prop` field landed on the IR (errors name the
+table); the matcher's scalar-arm outer refs resolve from the CURRENT
+frame (a scalar compares against the scope it sits in); the path depth
+cap is 4; the aggregate fold mirrors FakeAdapter's group fold semantics
+without sharing its code.
+
+Original design (2026-07-09) follows. This doc turns
 [joins.md](joins.md)'s "The primitive: association scalars" sketch — plus
 its two read surfaces (ordering by association values; aggregate filters)
 — into an implementation-ready design against the machinery that now

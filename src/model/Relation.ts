@@ -186,10 +186,14 @@ type Comparable<V> = {
  * another column ref of the same value type — a reference to the ENCLOSING
  * builder's columns builds a correlated condition (exactly one level out;
  * see ExistsRef). `K` carries the column's property name (see refName);
- * positions that don't need it leave the default. */
+ * positions that don't need it leave the default. The optional-`never`
+ * `scalarSym` key is what keeps a ScalarRef (which carries it REQUIRED)
+ * out of every own-column position — structural width alone would let a
+ * scalar ref satisfy this shape. */
 export type ColumnRef<V, K = unknown> = {
   readonly [refValue]?: (value: V) => V;
   readonly [refName]?: K;
+  readonly [scalarSym]?: never;
   eq(value: V | RefOf<V>): WhereExpr;
   neq(value: V | RefOf<V>): WhereExpr;
   in(values: readonly V[]): WhereExpr;
@@ -204,9 +208,43 @@ export type ColumnRef<V, K = unknown> = {
       : {}) &
   (null extends V ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
 
-/** What an `order` pick must return: any column ref (contravariant floor of
- * every ColumnRef — do not use ColumnRef<any>, whose conditionals collapse). */
-export type SomeColumnRef = { eq(value: never): WhereExpr };
+/** What a group/aggregate pick must return: any OWN-column ref
+ * (contravariant floor of every ColumnRef — do not use ColumnRef<any>,
+ * whose conditionals collapse). Scalar refs are excluded by the
+ * optional-`never` key: group keys and aggregate picks are own columns. */
+export type SomeColumnRef = {
+  eq(value: never): WhereExpr;
+  readonly [scalarSym]?: never;
+};
+
+/** What an `order` pick may ALSO return: any association scalar (aggregate
+ * or singular-path column) — the floor of every ScalarRef. */
+export type SomeScalarRef = { readonly [scalarSym]: Query.Scalar };
+
+// Invariance phantom for ScalarRef's value type (the refValue trick).
+declare const scalarValue: unique symbol;
+
+/** A typed association-scalar reference — `m.things.count()`,
+ * `m.things.sum((t) => t.value)`, `m.detail.createdAt` (scalar.md). Usable
+ * in two read positions: comparisons build scalar CONDITIONS, and the ref
+ * itself is a valid `order` pick. Comparison args take `NonNullable`
+ * values (a NULL scalar — empty set, missing row — fails every comparison
+ * as SQL UNKNOWN); null-testing is the explicit `isNull()`/`isNotNull()`
+ * pair, offered exactly when the scalar can be null (`count` never is).
+ * A ref argument compares the scalar against the builder's OWN columns
+ * (`m.things.sum((t) => t.value).gt(m.threshold)`) — from the subquery's
+ * viewpoint that column is an enclosing-scope ref. */
+export type ScalarRef<T> = {
+  readonly [scalarSym]: Query.Scalar;
+  readonly [scalarValue]?: (value: T) => T;
+  eq(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  neq(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  gt(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  gte(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  lt(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  lte(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
+  in(values: readonly NonNullable<T>[]): WhereExpr;
+} & (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
 
 /** Association members in the expression builder: existence filters.
  * `some(...)` — at least one associated row exists, optionally matching a
@@ -220,12 +258,83 @@ export type SomeColumnRef = { eq(value: never): WhereExpr };
 export type ExistsRef<TI> = {
   some(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
   none(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
+  /** Prisma's `every` — NO associated row fails the filter. Sugar over
+   * shipped IR: `none` with the inner filter negated. Vacuous truth: no
+   * associated rows passes (a belongsTo with a NULL fk passes — the
+   * IS NULL arm), and a row where the filter is UNKNOWN (NULL data)
+   * cannot witness against it (3VL). The filter is REQUIRED — `every()`
+   * with none would be vacuously true for every record. */
+  every(filter: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
 };
+
+/** The aggregate family on a PLURAL association member (scalar.md): each
+ * verb builds a per-outer-row scalar subquery over the target. The
+ * optional `filter` is `some`'s — a target scope expression or a nested
+ * builder (correlated refs classify identically). Picks are the house
+ * key-echo selector; `sum`/`avg` constrained numeric, `min`/`max` from the
+ * column's own domain. SQL null semantics: over an empty set `count()` is
+ * 0 and everything else null — hence the `| null`. A plural member's
+ * target COLUMNS stay a type error: no "the value" — which thing's? */
+export type PluralAggregates<TI> = {
+  count(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): ScalarRef<number>;
+  sum(
+    pick: (refs: WhereRefs<TI>) => RefOf<number>,
+    filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
+  ): ScalarRef<number | null>;
+  avg(
+    pick: (refs: WhereRefs<TI>) => RefOf<number>,
+    filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
+  ): ScalarRef<number | null>;
+  min<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+    filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
+  ): ScalarRef<NonNullable<V> | null>;
+  max<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+    filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
+  ): ScalarRef<NonNullable<V> | null>;
+};
+
+type PluralAssociation = {
+  readonly kind: "hasMany" | "hasManyThrough";
+};
+
+/** Singular-path refs (scalar.md): a singular member exposes the target's
+ * columns one proxy level down — each a scalar over the terminal table
+ * with synthesized `exists` hops — and the target's associations,
+ * recursively: further singular steps deepen the path, a plural step ends
+ * it in aggregates. Always `| null`: a missing row on any hop makes the
+ * scalar NULL whatever the column's own nullability. The tuple depth cap
+ * keeps the type space finite (the same discipline as handle chains — the
+ * runtime supports longer paths; past the cap the type stops offering
+ * members). `some`/`none`/`every` deliberately do NOT ride path refs —
+ * nested existence composes through `some`'s nested builder. */
+export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
+  ? {}
+  : {
+      [K in keyof TI as IsColumnValue<TI[K]> extends true ? K : never]: ScalarRef<
+        NonNullable<TI[K]> | null
+      >;
+    } & {
+      [K in keyof TI as [Association.Target<TI[K]>] extends [never]
+        ? never
+        : K]: TI[K] extends PluralAssociation
+        ? PluralAggregates<Association.Target<TI[K]>>
+        : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
+    };
+
+/** One association member's ref surface, by kind: plural members filter
+ * (`some`/`none`/`every`) and aggregate; singular members filter and open
+ * a path. */
+type AssociationWhereRef<V> = V extends PluralAssociation
+  ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
+  : ExistsRef<Association.Target<V>> & PathRefs<Association.Target<V>, readonly []>;
 
 /** The expression-builder callback parameter: a homomorphic column-ref
  * projection (property accesses, never strings — they rename), plus
- * existence filters for the single-target association members (polymorphic
- * members span several tables and are excluded — filter per target model). */
+ * existence filters, aggregates, and path refs for the single-target
+ * association members (polymorphic members span several tables and are
+ * excluded — filter per target model). */
 export type WhereRefs<Inst> = {
   [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: ColumnRef<
     Inst[K],
@@ -234,7 +343,7 @@ export type WhereRefs<Inst> = {
 } & {
   [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
     ? never
-    : K]: ExistsRef<Association.Target<Inst[K]>>;
+    : K]: AssociationWhereRef<Inst[K]>;
 };
 
 export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
@@ -497,8 +606,12 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   includes<I2 extends Includes<Inst>>(
     tree: I2 & Includes<Inst>,
   ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
+  /** Order by an own column — or by an association scalar (an aggregate
+   * over a plural member, a singular path's column): the pick surface is
+   * `where`'s refs. Rows with no scalar value (empty set, missing row)
+   * take the dialect's NULL placement. */
   order(
-    pick: (refs: WhereRefs<Inst>) => SomeColumnRef,
+    pick: (refs: WhereRefs<Inst>) => SomeColumnRef | SomeScalarRef,
     direction?: "asc" | "desc",
   ): Relation<Inst, Scopes, I, N, T>;
   limit(count: number): Relation<Inst, Scopes, I, N, T>;
@@ -610,6 +723,9 @@ export const stateOf = (relation: unknown): State | undefined =>
 const columnSym = Symbol("orm.columnRef");
 const propSym = Symbol("orm.columnRef.prop");
 const scopeSym = Symbol("orm.columnRef.scope");
+// Also the ScalarRef type's REQUIRED brand key (a scalar ref carries the
+// built Query.Scalar under it; own-column positions carry it `?: never`).
+const scalarSym = Symbol("orm.scalarRef");
 
 /** Identity of one expression-builder invocation: which scope a ref came
  * from, and the table outer references to it are qualified with. */
@@ -676,22 +792,35 @@ const existsRef = (
   association: Association.Any,
   scope: RefScope,
 ) => {
-  const some = (filter?: unknown): Query.Condition => {
+  const build = (
+    filter: unknown,
+    negateInner: boolean,
+    verb: string,
+  ): Query.Condition => {
     const ownerName = Reflect_.of(model).name;
     if (association.kind === "polymorphicBelongsTo")
       throw new Error(
-        `"${key}".some on ${ownerName}: a polymorphic member spans several ` +
+        `"${key}".${verb} on ${ownerName}: a polymorphic member spans several ` +
           `tables — existence filters need a single target.`,
       );
     const target = Association.syncTarget(association);
     if (!target)
       throw new Error(
-        `"${key}".some on ${ownerName}: the association's code-split target ` +
+        `"${key}".${verb} on ${ownerName}: the association's code-split target ` +
           `has not resolved yet — await any query touching it once, then ` +
           `filter.`,
       );
     const targetMeta = Reflect_.of(target);
-    const inner = existsFilterConditions(target, filter, scope);
+    const raw = existsFilterConditions(target, filter, scope);
+    // `every` rides through here as none-of-the-negation: a filter that
+    // contributes no conditions matches EVERYTHING, so its negation matches
+    // nothing — the always-false `in []` keeps `every`'s vacuous truth
+    // (`none(false)` holds for every record) without a TRUE literal.
+    const inner: Query.Condition[] = !negateInner
+      ? raw
+      : raw.length === 0
+        ? [{ column: "id", op: "in", value: [] }]
+        : [{ not: raw.length === 1 ? raw[0]! : { and: raw } }];
     const correlated = hasOuterRefs(inner, scope.table);
     // The IR carries no aliases, so a correlated reference to a table that
     // appears again inside the subquery chain would resolve to the INNER
@@ -703,7 +832,7 @@ const existsRef = (
     const refuseShadow = (...joins: readonly any[]) => {
       if (correlated && chainTables(...joins).includes(scope.table))
         throw new Error(
-          `"${key}".some on ${ownerName}: a correlated reference to ` +
+          `"${key}".${verb} on ${ownerName}: a correlated reference to ` +
             `"${scope.table}" would be shadowed — the same table appears ` +
             `inside the subquery, and the IR carries no aliases to ` +
             `disambiguate. Use the native anchor for self-referential ` +
@@ -748,7 +877,7 @@ const existsRef = (
       const hopClasses = Association.syncHops(association);
       if (!hopClasses)
         throw new Error(
-          `"${key}".some on ${ownerName}: a code-split join model on the ` +
+          `"${key}".${verb} on ${ownerName}: a code-split join model on the ` +
             `association's path has not resolved yet — await any query ` +
             `touching the association once, then filter.`,
         );
@@ -764,7 +893,7 @@ const existsRef = (
         const levels = [scope.table, ...hops.map((hop) => hop.table)];
         if (levels.some((table, index) => table === levels[index + 1]))
           throw new Error(
-            `"${key}".some on ${ownerName}: adjacent hops of this path bind ` +
+            `"${key}".${verb} on ${ownerName}: adjacent hops of this path bind ` +
               `the same table, so the entry reference between them would be ` +
               `shadowed — the IR carries no aliases to disambiguate. Use ` +
               `the native anchor for self-referential correlation.`,
@@ -843,7 +972,7 @@ const existsRef = (
     const routing = Reflect_.asRouting(model, association, target);
     if (routing?.via)
       throw new Error(
-        `"${key}".some on ${ownerName}: this association rides a ` +
+        `"${key}".${verb} on ${ownerName}: this association rides a ` +
           `single-column polymorphic layout ("${routing.via.ref.layout}"), ` +
           `whose ref values are computed — not expressible as a semi-join ` +
           `over a raw column.`,
@@ -883,12 +1012,13 @@ const existsRef = (
       },
     };
   };
-  const none = (filter?: unknown): Query.Condition => {
-    const condition = some(filter);
-    // belongsTo: plain NOT would 3VL-drop NULL-fk rows (`NULL IN (...)` is
-    // UNKNOWN in SQL and the matcher alike), but "no associated row"
-    // plainly includes them — the IS NULL arm says so explicitly.
-    return association.kind === "belongsTo"
+  // belongsTo: plain NOT would 3VL-drop NULL-fk rows (`NULL IN (...)` is
+  // UNKNOWN in SQL and the matcher alike), but "no associated row"
+  // plainly includes them — the IS NULL arm says so explicitly. (`every`
+  // negates the same way, which is exactly its vacuous truth: a NULL fk
+  // means no associated row, and no row fails the filter.)
+  const negate = (condition: Query.Condition): Query.Condition =>
+    association.kind === "belongsTo"
       ? {
           or: [
             {
@@ -900,9 +1030,420 @@ const existsRef = (
           ],
         }
       : { not: condition };
+  const some = (filter?: unknown): Query.Condition =>
+    build(filter, false, "some");
+  const none = (filter?: unknown): Query.Condition =>
+    negate(build(filter, false, "none"));
+  // `every(X)` ≡ `none(not X)` — no associated row fails the filter
+  // (joins.md). Sugar over shipped IR, so it runs everywhere `some` does,
+  // client-side lowering included. NULL data passes by 3VL: a row where
+  // the filter is UNKNOWN doesn't satisfy the negation either.
+  const every = (filter?: unknown): Query.Condition => {
+    if (filter === undefined)
+      throw new Error(
+        `"${key}".every on ${Reflect_.of(model).name}: every takes a ` +
+          `target-side filter — every() with no filter would be vacuously ` +
+          `true for every record.`,
+      );
+    return negate(build(filter, true, "every"));
   };
-  return { some, none };
+  return { some, none, every };
 };
+
+// -------------------------- association scalars ---------------------------
+// Emission for Query.Scalar (scalar.md): a per-outer-row subquery over the
+// TARGET-rooted association chain. Deliberately NOT existsRef's correlated
+// emission with the wrapper peeled: that chain roots at the first hop, and
+// an aggregate over join rows would double-count wherever the path fans out
+// — the aggregate must run over TARGET rows, reached through exists levels,
+// so nothing multiplies (through counts are distinct-by-id by construction).
+
+/** One level of a scalar's chain. `thisColumn`/`prevColumn` encode the
+ * equality linking this level to the PREVIOUS one (closer to the root):
+ * `this.thisColumn = previous.prevColumn`. `extra` carries conditions on
+ * this level's own table (`as`-routing type filters). */
+type ScalarLevel = {
+  readonly model: string;
+  readonly table: string;
+  readonly thisColumn: string;
+  readonly prevColumn: string;
+  readonly extra: readonly Query.Condition[];
+};
+
+/** One association step's levels: a singular/plural step is one level; a
+ * through step contributes one level per hop plus the target. Shares
+ * existsRef's refusals (polymorphic, `via` layouts, unsettled code-split
+ * targets) — `what` names the surface for the error. */
+const stepLevels = (
+  source: any,
+  key: string,
+  association: Association.Any,
+  what: string,
+): ScalarLevel[] => {
+  const ownerName = Reflect_.of(source).name;
+  if (association.kind === "polymorphicBelongsTo")
+    throw new Error(
+      `${what}: "${key}" on ${ownerName} is a polymorphic member spanning ` +
+        `several tables — a scalar needs a single target; read or ` +
+        `aggregate per target model.`,
+    );
+  const target = Association.syncTarget(association);
+  if (!target)
+    throw new Error(
+      `${what}: the code-split target of "${key}" on ${ownerName} has not ` +
+        `resolved yet — await any query touching the association once, ` +
+        `then build the scalar.`,
+    );
+  const targetMeta = Reflect_.of(target);
+  if (association.kind === "belongsTo")
+    return [
+      {
+        model: targetMeta.name,
+        table: targetMeta.table,
+        thisColumn: "id",
+        prevColumn: Reflect_.belongsToForeignKey(key, association),
+        extra: [],
+      },
+    ];
+  if (
+    association.kind === "hasManyThrough" ||
+    association.kind === "hasOneThrough"
+  ) {
+    const hopClasses = Association.syncHops(association);
+    if (!hopClasses)
+      throw new Error(
+        `${what}: a code-split join model on the path of "${key}" on ` +
+          `${ownerName} has not resolved yet — await any query touching ` +
+          `the association once, then build the scalar.`,
+      );
+    const hops = Reflect_.throughHops(source, key, association, hopClasses, target);
+    return [
+      ...hops.map((hop, index) => ({
+        model: hop.model,
+        table: hop.table,
+        thisColumn: hop.inFk,
+        prevColumn: index === 0 ? "id" : hops[index - 1]!.outFk,
+        extra: [],
+      })),
+      {
+        model: targetMeta.name,
+        table: targetMeta.table,
+        thisColumn: "id",
+        prevColumn: hops[hops.length - 1]!.outFk,
+        extra: [],
+      },
+    ];
+  }
+  const routing = Reflect_.asRouting(source, association, target);
+  if (routing?.via)
+    throw new Error(
+      `${what}: "${key}" on ${ownerName} rides a single-column polymorphic ` +
+        `layout ("${routing.via.ref.layout}"), whose ref values are ` +
+        `computed — not expressible as a scalar subquery over a raw column.`,
+    );
+  return [
+    {
+      model: targetMeta.name,
+      table: targetMeta.table,
+      thisColumn:
+        routing?.foreignKey ??
+        Reflect_.hasForeignKey(source, key, association, target),
+      prevColumn: "id",
+      extra: routing?.typeCondition === undefined ? [] : [routing.typeCondition],
+    },
+  ];
+};
+
+/** The shadow refusals, scalar edition — a scalar is correlated by
+ * construction, so they apply unconditionally: the owner's table must not
+ * reappear anywhere in the chain (its root reference would resolve to the
+ * inner occurrence — innermost scope wins), and no two ADJACENT levels may
+ * bind one table (each level references its neighbor one scope out). */
+const assertNoShadow = (
+  scope: RefScope,
+  levels: readonly ScalarLevel[],
+  what: string,
+): void => {
+  const tables = levels.map((level) => level.table);
+  if (tables.includes(scope.table))
+    throw new Error(
+      `${what}: a correlated reference to "${scope.table}" would be ` +
+        `shadowed — the same table appears inside the scalar's chain, and ` +
+        `the IR carries no aliases to disambiguate. Use the native anchor ` +
+        `for self-referential scalars.`,
+    );
+  const all = [scope.table, ...tables];
+  if (all.some((table, index) => table === all[index + 1]))
+    throw new Error(
+      `${what}: adjacent levels of this path bind the same table, so the ` +
+        `reference between them would be shadowed — the IR carries no ` +
+        `aliases to disambiguate. Use the native anchor for ` +
+        `self-referential scalars.`,
+    );
+};
+
+/** Assembles the Scalar node: the TERMINAL level is the subquery's table;
+ * every earlier level nests as an `exists`, innermost first, each carrying
+ * (a) the equality to the level above it (an outer ref one scope out) and
+ * (b) — on the innermost level — the root equality, whose ref reaches the
+ * owner's table across every enclosing level (synthesized routing; the
+ * one-level limit binds user-written refs only). */
+const buildScalar = (
+  scope: RefScope,
+  levels: readonly ScalarLevel[],
+  select: Query.Scalar["select"],
+  inner: readonly Query.Condition[],
+): Query.Scalar => {
+  let nested: Query.Condition | undefined;
+  for (let index = 0; index < levels.length - 1; index += 1) {
+    const level = levels[index]!;
+    const above = levels[index + 1]!;
+    const conditions: Query.Condition[] = [
+      {
+        column: above.prevColumn,
+        op: "eq",
+        outerColumn: above.thisColumn,
+        outerTable: above.table,
+      },
+      ...(index === 0
+        ? [
+            {
+              column: level.thisColumn,
+              op: "eq" as const,
+              outerColumn: level.prevColumn,
+              outerTable: scope.table,
+            },
+          ]
+        : []),
+      ...level.extra,
+      ...(nested === undefined ? [] : [nested]),
+    ];
+    nested = {
+      exists: { model: level.model, table: level.table, conditions },
+    };
+  }
+  const terminal = levels[levels.length - 1]!;
+  return {
+    model: terminal.model,
+    table: terminal.table,
+    select,
+    conditions: [
+      ...(levels.length === 1
+        ? [
+            {
+              column: terminal.thisColumn,
+              op: "eq" as const,
+              outerColumn: terminal.prevColumn,
+              outerTable: scope.table,
+            },
+          ]
+        : []),
+      ...terminal.extra,
+      ...inner,
+      ...(nested === undefined ? [] : [nested]),
+    ],
+  };
+};
+
+/** Runtime of ScalarRef: comparison methods build the two scalar condition
+ * arms. A ref argument INVERTS the plain same-token refusal — the
+ * builder's own column is the useful case (from the subquery's viewpoint
+ * it IS an enclosing-scope ref); one level out stays legal; anything else
+ * is refused, and either accepted table gets the shadow check against the
+ * scalar's own chain. */
+const scalarRef = (
+  scope: RefScope,
+  parent: RefScope | undefined,
+  node: Query.Scalar,
+  chainTables: readonly string[],
+): any => {
+  const classifyOuter = (
+    value: unknown,
+  ): { outerColumn: string; outerTable: string } | undefined => {
+    if (value === null || typeof value !== "object") return undefined;
+    if (!(columnSym in value)) return undefined;
+    const refToken = (value as any)[scopeSym];
+    const outerTable =
+      refToken === scope.token
+        ? scope.table
+        : parent !== undefined && refToken === parent.token
+          ? parent.table
+          : undefined;
+    if (outerTable === undefined)
+      throw new Error(
+        `This column ref belongs to another builder scope — a scalar ` +
+          `compares against its own builder's columns, or the immediately ` +
+          `enclosing builder's (one level out).`,
+      );
+    if (chainTables.includes(outerTable))
+      throw new Error(
+        `A reference to "${outerTable}" from this scalar comparison would ` +
+          `be shadowed — the same table appears inside the scalar's chain, ` +
+          `and the IR carries no aliases to disambiguate. Use the native ` +
+          `anchor for self-referential scalars.`,
+      );
+    return { outerColumn: (value as any)[columnSym], outerTable };
+  };
+  const cmp =
+    (op: Query.Op) =>
+    (value: unknown = null): Query.Condition => {
+      const outer = classifyOuter(value);
+      return outer
+        ? { scalar: node, op, ...outer }
+        : { scalar: node, op, value };
+    };
+  return {
+    [scalarSym]: node,
+    eq: cmp("eq"),
+    neq: cmp("neq"),
+    gt: cmp("gt"),
+    gte: cmp("gte"),
+    lt: cmp("lt"),
+    lte: cmp("lte"),
+    in: cmp("in"),
+    isNull: (): Query.Condition => ({ scalar: node, op: "isNull", value: null }),
+    isNotNull: (): Query.Condition => ({
+      not: { scalar: node, op: "isNull", value: null },
+    }),
+  };
+};
+
+type PathStep = {
+  readonly source: any;
+  readonly key: string;
+  readonly association: Association.Any;
+};
+
+/** Runtime of PluralAggregates: the steps end in a plural association; each
+ * verb resolves its pick against the TARGET, folds the optional filter in
+ * (some's machinery — correlated refs classify identically), and wraps the
+ * built Scalar in a comparison/order-ready ref. */
+const pluralAggregates = (
+  steps: readonly PathStep[],
+  scope: RefScope,
+  parent: RefScope | undefined,
+): any => {
+  const owner = Reflect_.of(steps[0]!.source).name;
+  const path = steps.map((step) => step.key).join(".");
+  const last = steps[steps.length - 1]!;
+  const ref = (
+    verb: string,
+    select: Query.Scalar["select"],
+    filter: unknown,
+  ): any => {
+    const what = `"${path}".${verb}(...) on ${owner}`;
+    const levels = steps.flatMap((step) =>
+      stepLevels(step.source, step.key, step.association, what),
+    );
+    assertNoShadow(scope, levels, what);
+    // stepLevels validated the target; through targets resolve the same way.
+    const target = Association.syncTarget(last.association as Association.Targeted)!;
+    const inner = existsFilterConditions(target, filter, scope);
+    return scalarRef(
+      scope,
+      parent,
+      buildScalar(scope, levels, select, inner),
+      levels.map((level) => level.table),
+    );
+  };
+  const pickColumn = (pick: unknown, verb: string): string => {
+    if (typeof pick !== "function")
+      throw new Error(
+        `"${path}".${verb}(...) on ${owner} takes a column pick, got ` +
+          `${JSON.stringify(pick)}.`,
+      );
+    const target = Association.syncTarget(last.association as Association.Targeted);
+    if (!target)
+      throw new Error(
+        `"${path}".${verb}(...) on ${owner}: the code-split target has not ` +
+          `resolved yet — await any query touching the association once, ` +
+          `then build the scalar.`,
+      );
+    const picked = (pick as (refs: any) => any)(whereRefs(target));
+    if (picked === null || typeof picked !== "object" || !(columnSym in picked))
+      throw new Error(
+        `"${path}".${verb}(...) on ${owner} must pick a column reference ` +
+          `on the target (association members cannot aggregate).`,
+      );
+    return (picked as any)[columnSym] as string;
+  };
+  return {
+    count: (filter?: unknown) => ref("count", { agg: "count" }, filter),
+    sum: (pick: unknown, filter?: unknown) =>
+      ref("sum", { agg: "sum", column: pickColumn(pick, "sum") }, filter),
+    avg: (pick: unknown, filter?: unknown) =>
+      ref("avg", { agg: "avg", column: pickColumn(pick, "avg") }, filter),
+    min: (pick: unknown, filter?: unknown) =>
+      ref("min", { agg: "min", column: pickColumn(pick, "min") }, filter),
+    max: (pick: unknown, filter?: unknown) =>
+      ref("max", { agg: "max", column: pickColumn(pick, "max") }, filter),
+  };
+};
+
+/** Runtime of PathRefs: the steps so far are all singular; property access
+ * on the proxy either deepens the path (singular association), ends it in
+ * aggregates (plural association), or reads a terminal column — a scalar
+ * over the terminal table with one synthesized exists hop per step. */
+const pathRef = (
+  steps: readonly PathStep[],
+  scope: RefScope,
+  parent: RefScope | undefined,
+): any =>
+  new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        // Object-protocol names stay object protocol (coercion, inspection);
+        // a real column named like one stays reachable nowhere — the same
+        // trade chainProp makes for handles.
+        if (typeof prop !== "string" || prop in Object.prototype)
+          return undefined;
+        const owner = Reflect_.of(steps[0]!.source).name;
+        const path = steps.map((step) => step.key).join(".");
+        const last = steps[steps.length - 1]!;
+        const target = Association.syncTarget(
+          last.association as Association.Targeted,
+        );
+        if (!target)
+          throw new Error(
+            `path "${path}" on ${owner}: the code-split target has not ` +
+              `resolved yet — await any query touching the association ` +
+              `once, then build the scalar.`,
+          );
+        const association = Reflect_.of(target).associations.get(prop);
+        if (association) {
+          const next = [...steps, { source: target, key: prop, association }];
+          if (
+            association.kind === "hasMany" ||
+            association.kind === "hasManyThrough"
+          )
+            return pluralAggregates(next, scope, parent);
+          if (association.kind === "polymorphicBelongsTo")
+            throw new Error(
+              `path "${path}.${prop}" on ${owner}: a polymorphic member ` +
+                `spans several tables — a scalar needs a single target.`,
+            );
+          return pathRef(next, scope, parent);
+        }
+        const what = `path "${path}.${prop}" on ${owner}`;
+        const levels = steps.flatMap((step) =>
+          stepLevels(step.source, step.key, step.association, what),
+        );
+        assertNoShadow(scope, levels, what);
+        return scalarRef(
+          scope,
+          parent,
+          buildScalar(
+            scope,
+            levels,
+            { column: Reflect_.snakeCase(prop) },
+            [],
+          ),
+          levels.map((level) => level.table),
+        );
+      },
+    },
+  );
 
 const whereRefs = (model: any, parent?: RefScope): any => {
   const token: RefScope["token"] = {};
@@ -916,6 +1457,15 @@ const whereRefs = (model: any, parent?: RefScope): any => {
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
+    // A scalar ref as a comparison VALUE would silently serialize the ref
+    // object into the IR. Comparisons live on the scalar's own methods;
+    // scalar-vs-scalar has no IR form (deferred, scalar.md).
+    if (scalarSym in value)
+      throw new Error(
+        `A scalar ref cannot be a comparison value — write the comparison ` +
+          `on the scalar itself (m.things.count().gte(...)); comparing two ` +
+          `scalars isn't supported.`,
+      );
     if (!(columnSym in value)) return undefined;
     const refToken = (value as any)[scopeSym];
     if (refToken === token)
@@ -941,8 +1491,28 @@ const whereRefs = (model: any, parent?: RefScope): any => {
       get(_target, prop) {
         if (typeof prop !== "string") return undefined;
         const association = Reflect_.of(model).associations.get(prop);
-        if (association)
-          return existsRef(model, prop, association, { token, table });
+        if (association) {
+          const scope: RefScope = { token, table };
+          const exists = existsRef(model, prop, association, scope);
+          const step: PathStep = { source: model, key: prop, association };
+          if (
+            association.kind === "hasMany" ||
+            association.kind === "hasManyThrough"
+          )
+            return { ...exists, ...pluralAggregates([step], scope, parent) };
+          // Polymorphic members keep the bare existence surface (whose
+          // calls refuse with the per-target message) — no single table to
+          // path into.
+          if (association.kind === "polymorphicBelongsTo") return exists;
+          // Singular members: existence filters PLUS the path — scope
+          // calls win nothing here (some/none/every are fixed names), so
+          // plain precedence is safe.
+          const path = pathRef([step], scope, parent);
+          return new Proxy(exists as object, {
+            get: (target, p, receiver) =>
+              p in target ? Reflect.get(target, p, receiver) : path[p],
+          });
+        }
         const column = Reflect_.snakeCase(prop);
         const op =
           (op: Query.Op) =>
@@ -1533,9 +2103,9 @@ const runAll = async (
 };
 
 const invert = (order: readonly Query.OrderEntry[]): Query.OrderEntry[] =>
-  order.map(({ column, direction }) => ({
-    column,
-    direction: direction === "asc" ? "desc" : "asc",
+  order.map((entry) => ({
+    ...entry,
+    direction: entry.direction === "asc" ? "desc" : "asc",
   }));
 
 export const create = (model: any, seed?: Partial<State>): any => {
@@ -1716,13 +2286,24 @@ export const create = (model: any, seed?: Partial<State>): any => {
     narrow: () => relation,
     includes: (tree: unknown) =>
       chain({ includes: mergeIncludes(state.includes, tree) }),
-    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") =>
-      chain({
-        order: [
-          ...state.order,
-          { column: pick(whereRefs(model))[columnSym], direction },
-        ],
-      }),
+    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") => {
+      const picked = pick(whereRefs(model));
+      const entry: Query.OrderEntry =
+        picked !== null && typeof picked === "object" && scalarSym in picked
+          ? { scalar: picked[scalarSym], direction }
+          : picked !== null &&
+              typeof picked === "object" &&
+              columnSym in picked
+            ? { column: picked[columnSym], direction }
+            : (() => {
+                throw new Error(
+                  `order on model ${Reflect_.of(model).name} picks a column ` +
+                    `ref or an association scalar (an aggregate over a ` +
+                    `plural member, or a singular path's column).`,
+                );
+              })();
+      return chain({ order: [...state.order, entry] });
+    },
     limit: (count: number) => chain({ limit: count }),
     offset: (count: number) => chain({ offset: count }),
 

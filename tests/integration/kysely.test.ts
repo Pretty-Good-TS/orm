@@ -1094,6 +1094,140 @@ describe("aggregation on real SQL", () => {
   });
 });
 
+describe("association scalars on real SQL", () => {
+  test("aggregate filters: values, own-column comparisons, empty-set NULLs", async () => {
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .where((pm) => pm.charges.count().gte(2))
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([1]);
+    // scalar vs the builder's own column — compiled as
+    // (SELECT sum(amount) ...) > payment_methods.charges_count
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .where((pm) => pm.charges.sum((c) => c.amount).gt(pm.chargesCount))
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([1, 3]);
+    // SQL's empty-set semantics: NULL sums fail comparisons, isNull probes
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .where((pm) => pm.charges.sum((c) => c.amount).gte(0))
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([1, 3]);
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .where((pm) => pm.charges.sum((c) => c.amount).isNull())
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([2, 4]);
+  });
+
+  test("through counts are distinct by target, scope filters included", async () => {
+    // user 1 holds two memberships to org 1: EXISTS-reached targets never
+    // multiply, so the count is 2 (orgs 1 and 2), not 3
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.organizations.count().gte(2))
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([1]);
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.organizations.count(Organization.scopes.pro).eq(1))
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([1, 2]);
+  });
+
+  test("singular paths flatten; >1 rows raises pg's own error", async () => {
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.profile.bio.isNotNull())
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([1]);
+    expect(
+      (
+        await Charge.on(adapter)
+          .where((c) => c.paymentMethod.user.email.eq("a@x.com"))
+          .all()
+      ).map((c) => c.id),
+    ).toEqual([1, 2, 3]);
+    // user 1 has two notes behind the singular as-routed member — postgres
+    // raises exactly the error the matcher mirrors
+    await expect(
+      User.on(adapter)
+        .where((u) => u.pinnedNote.body.eq("self note"))
+        .all(),
+    ).rejects.toThrow(/more than one row/);
+  });
+
+  test("ordering by scalars: aggregates, path columns, NULL placement", async () => {
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .order((pm) => pm.charges.count(), "desc")
+          .order((pm) => pm.id)
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([1, 3, 2, 4]);
+    // user 2 has no profile: NULL sorts last ascending, first descending
+    // (postgres defaults — the dialect's placement, not the ORM's)
+    expect(
+      (await User.on(adapter).order((u) => u.profile.bio).all()).map(
+        (u) => u.id,
+      ),
+    ).toEqual([1, 2]);
+    expect(
+      (
+        await User.on(adapter)
+          .order((u) => u.profile.bio, "desc")
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([2, 1]);
+  });
+
+  test("every: vacuous truth and scope-expression filters", async () => {
+    expect(
+      (
+        await PaymentMethod.on(adapter)
+          .where((pm) => pm.charges.every((c) => c.amount.gte(50)))
+          .all()
+      ).map((m) => m.id),
+    ).toEqual([1, 2, 4]);
+    expect(
+      (
+        await User.on(adapter)
+          .where((u) => u.organizations.every(Organization.scopes.pro))
+          .all()
+      ).map((u) => u.id),
+    ).toEqual([2]);
+  });
+
+  test("filterAs follows scalar outer refs to the alias", async () => {
+    Orm.configure({ adapter });
+    const scalarFiltered = PaymentMethod.where((pm) =>
+      pm.charges.sum((c) => c.amount).gt(pm.chargesCount),
+    ) as any;
+    const rows = await adapter.db
+      .selectFrom("payment_methods as pm")
+      .selectAll()
+      .where(scalarFiltered.filterAs("pm"))
+      .execute();
+    expect(rows.map((r: any) => r.id).sort()).toEqual([1, 3]);
+  });
+});
+
 class TemporalEvent extends Model.define("TemporalEvent", "temporal_events", {
   id: Column.Number,
   at: Column.Instant, //          timestamptz

@@ -456,7 +456,7 @@ implies, or with an explicit shape (`narrows: { status: "open" }`) checked
 against the body at the definition site — so a body edit that stops implying
 the contract is an error at the scope, not a surprise at the call sites.
 
-### Filtering by associations: `some` / `none`
+### Filtering by associations: `some` / `none` / `every`
 
 Association members appear in the expression builder too, carrying
 **existence filters** — "users WHERE there EXISTS a matching payment
@@ -529,6 +529,52 @@ form yet); and a self-referential chain (the outer table appearing again
 inside the subquery) is rejected because the IR carries no aliases to
 disambiguate — use the native anchor there. Design record:
 [docs/correlated-subqueries.md](docs/correlated-subqueries.md).
+
+**`every`** completes the family — no associated row fails the filter
+(Prisma's semantics: vacuous truth for empty sets and NULL foreign keys,
+NULL data never witnesses against it). It is sugar over `none` with the
+filter negated, so it runs everywhere `some` does:
+
+```ts
+PaymentMethod.where((pm) => pm.charges.every((c) => c.amount.gte(50)));
+User.where((u) => u.organizations.every(Organization.scopes.pro));
+```
+
+### Association scalars: aggregates and paths in `where` / `order`
+
+Beyond existence, association members carry **values**: a plural member
+exposes the aggregate family (a per-row scalar subquery over the target),
+and a singular member exposes the target's columns, chaining through
+further associations — no `joins` verb, ever:
+
+```ts
+// aggregate filters, against values or the builder's OWN columns
+PaymentMethod.where((pm) => pm.charges.count().gte(2));
+PaymentMethod.where((pm) => pm.charges.sum((c) => c.amount).gt(pm.chargesCount));
+User.where((u) => u.organizations.count(Organization.scopes.pro).eq(1));
+
+// singular paths: the target's columns, one proxy level down
+User.where((u) => u.profile.bio.isNotNull());
+Charge.where((c) => c.paymentMethod.user.email.eq("a@x.com"));
+
+// ordering by association values — same refs, no new verb
+PaymentMethod.order((pm) => pm.charges.count(), "desc");
+User.order((u) => u.profile.bio);
+```
+
+SQL's semantics hold in every executor: over an empty set `count()` is 0
+and `sum`/`avg`/`min`/`max` are NULL (a NULL scalar fails every
+comparison — probe it with `isNull()`); a singular path's value is NULL
+when any hop misses, and **more than one row under a singular path is a
+loud error** everywhere, never an arbitrary pick. Through aggregates are
+distinct by target by construction — the aggregate runs over target rows
+reached through `EXISTS`, so join-row fan-out never multiplies. A plural
+member's *columns* stay a type error (which thing's value?), aggregates
+compose with `some`-style filters, and self-referential paths refuse
+toward the native anchor like every shadowing chain. Scalars gate on the
+`scalarSubqueries` capability (kysely declares it); their value varies
+per outer row, so no client-side plan exists. Design:
+[docs/scalar.md](docs/scalar.md).
 
 Nothing executes inside the library. The relation accumulates a plain-data
 query description; terminal methods (`first`, `all`, `count`, …) pass it to

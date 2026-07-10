@@ -3,9 +3,10 @@
 Status: grains 1 and 3 IMPLEMENTED (2026-07-08) — whole-relation verbs,
 `groupBy` buckets, `aggregate`/`having`, the `group` statement, adapter
 `group` methods (kysely + FakeAdapter), narrowed `RecordTuple.Map`
-lookups. Grain 2 (`annotate`) remains DESIGN — it rides joins.md's
-unbuilt Scalar primitive (implementation design drafted 2026-07-09:
-[scalar.md](scalar.md)). Dates: 2026-07-07 (split out of
+lookups. Grain 2 (`annotate`) remains DESIGN — the Scalar primitive it
+rides is now BUILT ([scalar.md](scalar.md), 2026-07-10); what's left is
+the projection-side surface (`Select.computed`, entry codecs at the
+result seam — projection.md). Dates: 2026-07-07 (split out of
 [joins.md](joins.md) as the grouped-output sketch), 2026-07-08 (reframed
 around all three grains; whole-relation form added; `groupBy` alone now
 returns record buckets — `aggregate` is the world switch; grouping

@@ -17,6 +17,7 @@ import type {
   RefOf,
   Relation,
   SomeColumnRef,
+  SomeScalarRef,
   WhereBuild,
   WhereRefs,
 } from "./Relation.js";
@@ -112,7 +113,7 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
   order<This extends Class>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => SomeColumnRef,
+    pick: (refs: WhereRefs<InstanceType<This>>) => SomeColumnRef | SomeScalarRef,
     direction?: "asc" | "desc",
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   limit<This extends Class>(

@@ -1985,3 +1985,65 @@ plugin, and short-circuiting. DX note, accepted: an unmounted incapable
 adapter now fails with ITS OWN error at execution (e.g. the matcher's
 "No in-memory evaluator") instead of core's curated message — loud
 either way; safe-by-default core lowering was the price of the flag.
+
+## Association scalars + `every` (2026-07-10)
+
+The Scalar primitive and its read surfaces, per [scalar.md](../docs/scalar.md)
+(joins.md use-cases 2 and 3), plus `every` as independent sugar.
+
+**IR.** `Query.Scalar` (`model`/`table`/`select`/`conditions` — no
+`distinct` field, no aliases, `select` non-recursive), two condition arms
+(scalar-vs-value, scalar-vs-outer-column), `OrderEntry` becomes a union
+with a scalar arm. `every(X)` ≡ `none(not X)` — zero new IR; an
+empty-condition filter negates to the always-false `in []` so vacuous
+truth survives without a TRUE literal.
+
+**One deliberate deviation from scalar.md.** Emission is NOT "existsRef's
+correlated routing with the exists wrapper peeled": that chain roots at
+the FIRST HOP, and an aggregate over join rows double-counts wherever the
+path fans out. The scalar chain is built TARGET-ROOTED (`stepLevels` →
+`buildScalar` in Relation.ts): the terminal table is the subquery's FROM,
+earlier levels nest as `exists` innermost-first, each level carrying the
+equality to its neighbor one scope out and the innermost carrying the
+root ref (reaching across levels — synthesized routing, the one-level
+limit binds user refs only). Through counts are distinct-by-target BY
+CONSTRUCTION (pinned: duplicate memberships in the fixture). Non-adjacent
+table reuse in a chain is legal (each ref resolves to its nearest
+intended scope); refusals are root-table-in-chain and adjacent-duplicate
+levels, plus the carried-over poly/`via`/code-split set.
+
+**Surfaces.** Plural members gain `count/sum/avg/min/max(pick?, filter?)`
+(filter = `some`'s, correlated refs classify identically); singular
+members open PATH refs (target columns as `ScalarRef<V | null>` —
+missing-row null — plus deeper singular steps and plural-aggregate
+endings; typed depth cap 4, runtime uncapped; `some`/`none` do NOT ride
+paths). `ScalarRef` comparisons take `NonNullable` values with explicit
+`isNull()`/`isNotNull()` (`count` never offers them); a ref argument
+INVERTS the same-token refusal (own column → the second arm;
+parent-token legal; both shadow-checked against the chain). Exclusion
+mechanics: `scalarSym` is a REQUIRED key on `ScalarRef` and an
+optional-`never` key on `ColumnRef`/`SomeColumnRef` — the never-typed
+optional key is what blocks structural assignability into group keys,
+aggregate picks, and comparison-value positions (a brand alone would
+not). `order` picks take `SomeColumnRef | SomeScalarRef` (Relation +
+Define statics).
+
+**Execution.** `scalarSubqueries` GATES (own flag; kysely + FakeAdapter
+declare it). `Lower.assertCapabilities` walks ORDER entries as
+pseudo-conditions (scalars are the first condition-like IR in order
+position) and every walker (exists/native/scalar) descends scalar
+chains; the lower-uncorrelated-subqueries plugin descends them too (an
+uncorrelated `some()` inside an aggregate filter still lowers). Matcher:
+the scalar branch sits BEFORE the outerColumn branch (the second arm
+carries `outerColumn` without `column` — the old branch would read
+`row[undefined]` and silently UNKNOWN); scalar-arm outer refs resolve
+from the CURRENT frame (a scalar compares against the scope it sits in),
+plain outer refs still from one above; singular >1 rows THROWS in every
+executor (pg raises "more than one row returned by a subquery…" — pinned
+in integration); `Instance.scalar(scalar, row, table)` is public and
+FakeAdapter sorts through it (NULLS LAST asc / FIRST desc, pg defaults).
+The aggregate fold mirrors FakeAdapter's group fold semantics but is NOT
+shared code (kept local to each). `filterAs` rewrites both scalar arms'
+`outerTable` AND outer refs inside the chain. Tests:
+tests/runtime/scalar.test.ts, tests/types/scalar.test-d.ts,
+kysely.test.ts "association scalars on real SQL".
