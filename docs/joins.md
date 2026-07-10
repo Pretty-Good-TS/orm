@@ -225,11 +225,12 @@ WHERE some_models.id NOT IN (SELECT some_model_id FROM things
                              WHERE NOT (kind = 'a') AND some_model_id IS NOT NULL)
 ```
 
-On an adapter without `subqueryConditions`, Lower splits it exactly like
-any `some`: the inner select of *failing* owner ids runs as its own round
-trip, and the values splice in as `{ not: { column: "id", op: "in",
-value: [...] } }`. A thing with NULL `kind` satisfies neither `kind =
-'a'` nor its negation, so it never witnesses against `every`.
+On an adapter with the lower-uncorrelated-subqueries plugin mounted (one that can't compile
+subqueries inline), it splits exactly like any `some`: the inner select of
+*failing* owner ids runs as its own round trip, and the values splice in
+as `{ not: { column: "id", op: "in", value: [...] } }`. A thing with NULL
+`kind` satisfies neither `kind = 'a'` nor its negation, so it never
+witnesses against `every`.
 
 **Count filter:**
 

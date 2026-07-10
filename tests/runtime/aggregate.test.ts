@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
 import { Note, PaymentMethod, Profile, User, seed } from "../helpers/models.js";
 
 // aggregation.md, grains 1 and 3. Whole-relation verbs are zero-key
@@ -268,9 +269,9 @@ describe("aggregate — the collapse", () => {
     expect(incapable.calls).toHaveLength(0);
   });
 
-  test("subquery conditions lower client-side for adapters without the flag", async () => {
+  test("the lower-uncorrelated-subqueries plugin splits subquery conditions for group statements", async () => {
     const splitting = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const rows = await User.on(splitting)
       .where((u) => u.paymentMethods.some())

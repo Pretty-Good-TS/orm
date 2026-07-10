@@ -11,6 +11,10 @@
       "types": "./dist/adapters/kysely.d.mts",
       "import": "./dist/adapters/kysely.mjs"
     },
+    "./lower-uncorrelated-subqueries": {
+      "types": "./dist/lower-uncorrelated-subqueries.d.mts",
+      "import": "./dist/lower-uncorrelated-subqueries.mjs"
+    },
     "./babel": {
       "types": "./dist/babel.d.mts",
       "import": "./dist/babel.mjs"

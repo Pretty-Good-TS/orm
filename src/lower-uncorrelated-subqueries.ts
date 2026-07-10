@@ -1,0 +1,167 @@
+import type Adapter from "./query/Adapter.js";
+import type Query from "./query/Query.js";
+
+// The client-side plan for uncorrelated subqueries, as statement middleware
+// (`Adapter.Plugin`). An adapter that cannot compile `Query.Subquery`
+// conditions inline mounts this plugin (`plugins: [lowerUncorrelatedSubqueries()]`); statements
+// then arrive with each subquery already split: the inner select runs as its
+// own round trip — through `context.run`, so it re-enters the full stack and
+// outer plugins observe it — and its projected values (deduped, nulls
+// excluded per the Subquery contract) are spliced in as a literal `in` list.
+// Both plans select identical rows; mounting only trades round trips for
+// SQL. Correlated (`exists`) conditions pass through UNLOWERED — their truth
+// varies per outer row, so there is no literal to splice (they gate on the
+// `correlatedSubqueries` capability instead) — but an uncorrelated subquery
+// nested inside one is still context-free, so the walker descends and lowers
+// it in place.
+
+const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
+  conditions.some((condition) =>
+    "or" in condition
+      ? hasSubquery(condition.or)
+      : "and" in condition
+        ? hasSubquery(condition.and)
+        : "not" in condition
+          ? hasSubquery([condition.not])
+          : "exists" in condition
+            ? hasSubquery(condition.exists.conditions)
+            : "subquery" in condition,
+  );
+
+const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
+  "conditions" in node &&
+  (hasSubquery(node.conditions) || node.children.some(nodeHasSubquery));
+
+/** The inner select of one subquery, as its own round trip. Its conditions
+ * go through `run` UN-lowered — re-entering the stack lowers any nested
+ * subquery recursively (innermost first, by construction). */
+const values = async (
+  run: Adapter.Execute,
+  subquery: Query.Subquery,
+): Promise<readonly unknown[]> => {
+  const rows = await run({
+    kind: "select",
+    query: {
+      type: "select",
+      model: subquery.model,
+      table: subquery.table,
+      conditions: subquery.conditions,
+      order: [],
+      includes: [],
+    },
+  });
+  return [
+    ...new Set(
+      rows
+        .map((row) => row[subquery.select])
+        .filter((value) => value !== null && value !== undefined),
+    ),
+  ];
+};
+
+const condition = async (
+  run: Adapter.Execute,
+  c: Query.Condition,
+): Promise<Query.Condition> => {
+  if ("or" in c) return { or: await conditions(run, c.or) };
+  if ("and" in c) return { and: await conditions(run, c.and) };
+  if ("not" in c) return { not: await condition(run, c.not) };
+  if ("exists" in c)
+    return {
+      exists: {
+        ...c.exists,
+        conditions: await conditions(run, c.exists.conditions),
+      },
+    };
+  if ("subquery" in c)
+    return {
+      column: c.column,
+      op: "in",
+      value: await values(run, c.subquery),
+    };
+  return c;
+};
+
+const conditions = async (
+  run: Adapter.Execute,
+  cs: readonly Query.Condition[],
+): Promise<readonly Query.Condition[]> =>
+  hasSubquery(cs) ? Promise.all(cs.map((c) => condition(run, c))) : cs;
+
+const node = async (
+  run: Adapter.Execute,
+  n: Query.IncludeNode,
+): Promise<Query.IncludeNode> =>
+  "conditions" in n && nodeHasSubquery(n)
+    ? {
+        ...n,
+        conditions: await conditions(run, n.conditions),
+        children: await Promise.all(
+          n.children.map((child) => node(run, child)),
+        ),
+      }
+    : n;
+
+/** A lowered top-level `in []` can match nothing — skip the round trip
+ * (the through fast path: no join rows means no targets). Sound only for
+ * TOP-LEVEL conditions (they AND together), never inside or/not. */
+const knownEmpty = (cs: readonly Query.Condition[]): boolean =>
+  cs.some(
+    (c) =>
+      "column" in c &&
+      !("subquery" in c) &&
+      !("outerColumn" in c) &&
+      c.op === "in" &&
+      Array.isArray(c.value) &&
+      c.value.length === 0,
+  );
+
+const execute = async (
+  request: Adapter.Request,
+  next: (request: Adapter.Request) => Promise<unknown>,
+  run: Adapter.Execute,
+): Promise<unknown> => {
+  if (request.kind === "select") {
+    const query = request.query;
+    if (
+      !hasSubquery(query.conditions) &&
+      !query.includes.some(nodeHasSubquery)
+    )
+      return next(request);
+    const lowered = await conditions(run, query.conditions);
+    if (knownEmpty(lowered)) return [];
+    return next({
+      kind: "select",
+      query: {
+        ...query,
+        conditions: lowered,
+        includes: await Promise.all(query.includes.map((n) => node(run, n))),
+      },
+    });
+  }
+  const query = request.query;
+  if (!hasSubquery(query.conditions)) return next(request);
+  const lowered = await conditions(run, query.conditions);
+  // The known-empty short-circuit skips the round trip — but NEVER for
+  // `group`, whose zero-key contract requires the adapter's single
+  // empty-input row (count 0, nulls); let it run against no rows.
+  if (request.kind !== "group" && knownEmpty(lowered)) return 0;
+  return next({
+    ...request,
+    query: { ...query, conditions: lowered },
+  } as Adapter.Request);
+};
+
+/** Mount on an adapter that cannot compile uncorrelated subqueries inline:
+ * `plugins: [lowerUncorrelatedSubqueries()]`. */
+export const lowerUncorrelatedSubqueries = (): Adapter.Plugin => ({
+  name: "lower-uncorrelated-subqueries",
+  // The internal implementation is written over the Request union; the cast
+  // records that it preserves each request's kind (transform-in-place, never
+  // a kind change), which is what the generic signature promises.
+  execute: ((
+    request: Adapter.Request,
+    next: (request: Adapter.Request) => Promise<unknown>,
+    context: { readonly run: Adapter.Execute },
+  ) => execute(request, next, context.run)) as Adapter.Plugin["execute"],
+});

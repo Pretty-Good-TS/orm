@@ -97,11 +97,13 @@ honest forwarding adapters).
   ordinary builders, so a scalar condition can reach an include node
   through a scoped preload — the walker must cover it, like `hasExists`
   does.
-- **Lower still descends scalar conditions.** An uncorrelated `subquery`
-  nested inside a scalar's conditions (an aggregate's `some()`-style
-  filter on a non-`subqueryConditions` adapter) is context-free and
-  lowers in place, exactly as inside `exists`. The scalar node itself
-  passes through unlowered.
+- **The lower-uncorrelated-subqueries plugin's walkers must descend scalar conditions.** An
+  uncorrelated `subquery` nested inside a scalar's conditions (an
+  aggregate's `some()`-style filter, on an adapter that mounts
+  `@repo/orm/lower-uncorrelated-subqueries`) is context-free and lowers in place, exactly as
+  inside `exists` — `hasSubquery`/`condition` in the plugin gain a
+  scalar-arm branch when this ships. The scalar node itself passes
+  through unlowered.
 - Kysely and FakeAdapter declare the flag; an HTTP forwarder would too.
 - Defined from birth to cover scalars in **every** position: condition,
   order entry, projection entry, `computed` (projection.md already

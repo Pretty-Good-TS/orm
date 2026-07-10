@@ -214,9 +214,9 @@ export type SomeColumnRef = { eq(value: never): WhereExpr };
  * nested builder, `(pm) => pm.status.eq("ok")`); `none(...)` — no such row
  * (for belongsTo, a NULL foreign key counts as none). Compiles to an
  * uncorrelated semi-join (`id IN (subquery)`, see Query.Subquery); through
- * associations nest one subquery per hop. Adapters without the
- * `subqueryConditions` capability get the subquery lowered client-side —
- * see Lower. */
+ * associations nest one subquery per hop. Adapters that can't compile the
+ * subquery inline mount the lower-uncorrelated-subqueries plugin (`@repo/orm/lower-uncorrelated-subqueries`), which
+ * splits it client-side. */
 export type ExistsRef<TI> = {
   some(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
   none(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;

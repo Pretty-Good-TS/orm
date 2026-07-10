@@ -1500,7 +1500,9 @@ subqueryConditions` means "you may receive subquery IR". Without it the
   round trip, and short-circuits a top-level empty `in` (no join rows → no
   target query). Same rows on both plans, pinned by tests. KyselyAdapter
   and FakeAdapter declare it; FakeAdapter takes `{ capabilities }` to
-  exercise the lowered plan.
+  exercise the lowered plan. *(Superseded 2026-07-09: the capability is
+  DELETED and the lowering moved into the `@repo/orm/lower-uncorrelated-subqueries` plugin —
+  see "Adapter plugins" below.)*
 - **Through lazy loads** now emit the subquery form unconditionally (the
   bespoke two-query code is gone); capable adapters do one round trip,
   lowering reproduces the old plan exactly.
@@ -1578,6 +1580,8 @@ docs/correlated-subqueries.md; invariants:
   round trip) with an error naming the capability. First gating flag
   (subqueryConditions remains a plan-picker). Kysely + FakeAdapter declare
   it; Fake takes { correlatedSubqueries: false } for testing the gate.
+  *(2026-07-09: gating is now what a capability IS — see "Adapter
+  plugins" below.)*
 
 ## Through anchors: `.query` on through handles (2026-07-06)
 
@@ -1604,7 +1608,10 @@ synchronous, pure condition — `{ column: "id", op: "in", subquery: {...} }`
   capability. First surface where `.query` works on one native adapter but
   not a hypothetical non-inlining one. Scoped anchors still have no
   `insert`; writes through the anchor scope by the semi-join
-  (`UPDATE ... WHERE id IN (SELECT ...)`).
+  (`UPDATE ... WHERE id IN (SELECT ...)`). *(Superseded 2026-07-09: the
+  check is deleted — accepting the full condition IR inline is `query`'s
+  own contract; an adapter whose native surface can't compile a subquery
+  must not expose one. See "Adapter plugins" below.)*
 
 ## Test program registration: the kysely reference adapter (2026-07-06)
 
@@ -1927,3 +1934,54 @@ the class reference; thunking the model or the whole spec under the
 validated overload does not help), and a `UFunction.Maybe<[], Model>` must
 never be unwrapped at runtime (a class IS `typeof === "function"`;
 `UFunction.unwrap` would invoke the constructor).
+
+## Adapter plugins: statement middleware + capabilities become gates-only (2026-07-09)
+
+**The seam.** `Adapter.plugins?: readonly Adapter.Plugin[]` — statement
+middleware, outermost first, the general home for machinery an adapter
+COMPOSES IN rather than implements (client-side plans, tracing, caching,
+routing). A `Plugin` is `{ name, capabilities?, execute? }`; `execute`
+receives a reified request (`Adapter.Request` — select/count/group/
+update/delete, each with its result type via `Adapter.Result`), a `next`
+continuation, and `context: { adapter, run }` where `run` re-enters the
+FULL stack — a plugin's own inner round trips are first-class requests
+that outer plugins observe. Core (`Lower`) drives every portable
+statement through the stack, so a plugin cannot be applied to `select`
+but forgotten on `update`; the innermost executor is the adapter method
+(where the `group`-absent refusal still lives, so a plugin may intercept
+group first). Gate refusals are REJECTIONS (the stack entry is async),
+matching the old async entry points.
+
+**Capabilities are gates only.** `subqueryConditions` is DELETED — it was
+the one plan-picking flag, and its two roles dissolved: (1) statement
+execution needs no declaration, because every outcome is already correct —
+an adapter compiles subqueries inline, or mounts `@repo/orm/lower-uncorrelated-subqueries`
+(mounting IS the declaration), or must THROW on IR it can't execute (now
+an explicit Adapter contract: execute every condition kind or throw,
+never skip — required anyway as the IR grows); (2) the through-anchor
+check (Record.ts handleQuery) folded into `query`'s own contract —
+exposing the native anchor means accepting the full condition IR inline,
+since native builders run outside statement dispatch where no plugin can
+split for them (an adapter whose native surface can't compile a subquery
+must not expose one). What remains (`correlatedSubqueries`,
+`nativeConditions`, the planned `scalarSubqueries`) all name IR with NO
+client-side plan; gates consult `Adapter.effectiveCapabilities` (adapter
+∪ plugin contributions, ADDITIVE only — a plugin can claim a capability
+it implements, e.g. a future hydrate-and-filter correlated fallback, but
+can never mask the adapter's own).
+
+**The lower-uncorrelated-subqueries plugin** (`src/lower-uncorrelated-subqueries.ts`, subpath export
+`"./lower-uncorrelated-subqueries"`, its own tsdown entry — out of every bundle that doesn't
+mount it): the client-side subquery split relocated from core verbatim —
+walkers descend or/and/not/exists, the inner select goes through
+`context.run` (recursive re-entry lowers nested subqueries innermost-
+first by construction), known-empty top-level `in []` short-circuits per
+statement kind (`[]`/0 — NEVER group, whose zero-key contract needs the
+adapter's one empty-input row). FakeAdapter takes `{ plugins }` and lost
+its `subqueryConditions` option; the lowered-plan tests mount
+`lowerUncorrelatedSubqueries()` instead, and plugins.test.ts pins ordering, run re-entry,
+capability contribution (incl. no-masking), loud failure without the
+plugin, and short-circuiting. DX note, accepted: an unmounted incapable
+adapter now fails with ITS OWN error at execution (e.g. the matcher's
+"No in-memory evaluator") instead of core's curated message — loud
+either way; safe-by-default core lowering was the price of the flag.

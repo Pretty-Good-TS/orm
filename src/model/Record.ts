@@ -32,9 +32,10 @@ type TableOfClass<T> = T extends { readonly table: infer Tb extends string }
  * and is identical on both loadedness branches (the surface never flips).
  * Through handles anchor too: their routing pre-applies as an `id IN
  * (join-table subquery)` condition, which native builders can't plan around
- * (`Lower` never sees them) — so the access demands the adapter's
- * `subqueryConditions` capability at runtime. The anchor's TYPE speaks only
- * the target's table; the join table rides inside the condition. */
+ * (they run outside statement dispatch, so no plugin sees them) — the
+ * adapter compiles it inline by `query`'s own contract. The anchor's TYPE
+ * speaks only the target's table; the join table rides inside the
+ * condition. */
 type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
@@ -846,8 +847,8 @@ const throughCondition = (
  * inside a transaction anchors on the transaction. Polymorphic belongsTo has
  * no single table to anchor and never reaches here. A through handle anchors
  * on the TARGET table with its semi-join condition pre-applied — native
- * builders execute later, outside `Lower`'s plan selection, so the adapter
- * itself must compile subqueries inline (`subqueryConditions`). */
+ * builders execute later, outside statement dispatch (no plugin sees them),
+ * so the adapter compiles subqueries inline by `query`'s own contract. */
 const handleQuery = (
   record: any,
   key: string,
@@ -876,14 +877,10 @@ const handleQuery = (
     targeted.kind === "hasManyThrough" ||
     targeted.kind === "hasOneThrough"
   ) {
-    if (state.adapter.capabilities?.subqueryConditions !== true)
-      throw new Error(
-        `"${key}".query on ${owner}: a through anchor pre-applies an ` +
-          "`id IN (<join table>)` subquery condition, and the record's " +
-          "adapter does not declare the `subqueryConditions` capability — " +
-          `a native builder runs later, so nothing can split the subquery ` +
-          `into round trips for it. Anchor on the join model instead.`,
-      );
+    // The pre-applied `id IN (<join table>)` subquery goes to the native
+    // surface INLINE — a native builder runs later, outside statement
+    // dispatch, so no plugin can split it. That is `query`'s contract:
+    // exposing the anchor means accepting the full condition IR.
     const hopClasses = Association.syncHops(targeted);
     if (!hopClasses)
       throw new Error(
@@ -1085,12 +1082,12 @@ const lazyLoad = (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
     ) {
-      // One statement — `id IN (nested hop subqueries)`: adapters with the
-      // subqueryConditions capability run the semi-join inline (one round
-      // trip); for the rest Lower.select splits it, innermost first, into
-      // one round trip per hop + `id IN (literal fks)`. Identical rows
-      // either way, and DISTINCT by target id by construction (preload
-      // extraction dedupes to agree).
+      // One statement — `id IN (nested hop subqueries)`: adapters run the
+      // semi-join inline (one round trip); one that can't mounts the
+      // lower-uncorrelated-subqueries plugin, which splits it, innermost first, into one round
+      // trip per hop + `id IN (literal fks)`. Identical rows either way,
+      // and DISTINCT by target id by construction (preload extraction
+      // dedupes to agree).
       target = await Association.resolveTarget(association);
       const hopClasses = await Association.resolveHops(association);
       // Validates the chain's scopes before any round trip.

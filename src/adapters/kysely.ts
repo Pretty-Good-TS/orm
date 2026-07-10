@@ -207,12 +207,11 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 export class KyselyAdapter<DB = any> implements Adapter {
   constructor(readonly db: Kysely<DB>) {}
 
-  /** Subqueries compile inline (uncorrelated IN and correlated EXISTS) —
-   * core may send both forms of subquery IR — and forwarded native
-   * predicates are this adapter's own callbacks (compile calls them with an
-   * expression builder and the `sql` tag). */
+  /** Subqueries compile inline — uncorrelated IN by the IR contract (no
+   * lower-uncorrelated-subqueries plugin needed), correlated EXISTS by capability — and forwarded
+   * native predicates are this adapter's own callbacks (compile calls them
+   * with an expression builder and the `sql` tag). */
   readonly capabilities = {
-    subqueryConditions: true,
     correlatedSubqueries: true,
     nativeConditions: true,
   } as const;

@@ -22,10 +22,11 @@ namespace Query {
    * `users.id IN (SELECT user_id FROM payment_methods WHERE ...)`.
    *
    * Uncorrelated on purpose: nothing inside references the outer table, so
-   * alias-qualification (`filterAs`) never has to rewrite it, and an adapter
-   * without the `subqueryConditions` capability never sees one — the ORM
-   * lowers it client-side (executes the inner select, splices the projected
-   * values as a literal `in` list).
+   * alias-qualification (`filterAs`) never has to rewrite it, and a
+   * client-side plan always exists — an adapter that can't compile one
+   * inline mounts the lower-uncorrelated-subqueries plugin (`@repo/orm/lower-uncorrelated-subqueries`), which
+   * executes the inner select as its own round trip and splices the
+   * projected values as a literal `in` list.
    *
    * The projection excludes NULLs, in all three executors (SQL adapters add
    * `select IS NOT NULL`, the matcher and the lowering filter): a null

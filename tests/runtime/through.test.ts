@@ -4,6 +4,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
 import {
   Feature,
   Membership,
@@ -47,9 +48,9 @@ describe("through associations", () => {
     ]);
   });
 
-  test("without the capability, the ORM lowers: split queries, same rows", async () => {
+  test("with the lower-uncorrelated-subqueries plugin mounted: split queries, same rows", async () => {
     const lowered = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const user = (await User.on(lowered).find(1))!;
     lowered.calls = [];
@@ -214,7 +215,6 @@ describe("through associations", () => {
     // SQL round trip lives in the integration suite; this pins the IR.
     const calls: [string, unknown][] = [];
     const anchored = Object.assign(Object.create(adapter), {
-      capabilities: { subqueryConditions: true },
       query: (table: string, conditions?: unknown) => {
         calls.push([table, conditions]);
         return { anchoredAt: table };
@@ -252,25 +252,27 @@ describe("through associations", () => {
     expect(calls[3]).toEqual(["organizations", [routing]]);
   });
 
-  test("a through anchor demands the subqueryConditions capability", async () => {
+  test("the through anchor bypasses plugins: subquery IR goes to `query` inline", async () => {
     // FakeAdapter has no native surface at all — the plain-handle error
     const user = (await User.on(adapter).find(1))!;
     expect(() => (user.organizations as any).query).toThrow(
       /no native query surface/
     );
-    // a native surface WITHOUT inline subqueries cannot serve a through
-    // anchor: the builder runs later, outside Lower's plan selection
-    const incapable = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
-    });
-    const nativeOnly = Object.assign(Object.create(incapable), {
-      query: () => ({}),
+    // A mounted lower-uncorrelated-subqueries plugin does NOT intercept native anchors — they
+    // execute later, outside statement dispatch. The semi-join subquery
+    // reaches the native surface UN-lowered: `query`'s contract is
+    // accepting the full condition IR inline.
+    const calls: unknown[][] = [];
+    const mounted = new FakeAdapter(seed(), { plugins: [lowerUncorrelatedSubqueries()] });
+    const nativeOnly = Object.assign(Object.create(mounted), {
+      query: (table: string, conditions?: unknown) => {
+        calls.push([table, conditions]);
+        return {};
+      },
     });
     const viaNative = (await User.on(nativeOnly).find(1))!;
-    expect(() => (viaNative.paymentMethods as any).query).not.toThrow();
-    expect(() => (viaNative.organizations as any).query).toThrow(
-      /subqueryConditions.*join model/s
-    );
+    void (viaNative.organizations as any).query;
+    expect(JSON.stringify(calls[0])).toContain('"subquery"');
   });
 
   test("a self-referential join table routes by the declared doors", async () => {
@@ -430,9 +432,9 @@ describe("through associations", () => {
     expect((await user.features.stable()).map((f) => f.name)).toEqual(["sso"]);
   });
 
-  test("multi-hop lowers innermost-first on incapable adapters", async () => {
+  test("multi-hop lowers innermost-first through the lower-uncorrelated-subqueries plugin", async () => {
     const lowered = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const user = (await User.on(lowered).find(1))!;
     lowered.calls = [];

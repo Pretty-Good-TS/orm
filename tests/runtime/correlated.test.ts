@@ -3,6 +3,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 
 // Correlated existence filters: a some/none builder referencing the
@@ -130,7 +131,7 @@ describe("correlated existence filters", () => {
     // ...and lowering splits the outer subquery while the exists survives
     // inside the inner select, so incapable adapters agree
     const lowered = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const viaLowering = await User.on(lowered)
       .where((u) =>

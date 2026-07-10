@@ -402,20 +402,21 @@ what it already has; nothing new enters the IR. Two deliberate differences
 from ActiveRecord:
 
 - **Distinct by target id.** Loads fetch `id IN (nested hop subqueries)` —
-  one semi-join statement on capable adapters, split innermost-first into
-  one round trip per hop by the client-side lowering otherwise (see the
-  existence-filters section) — which returns each target once either way,
-  and preload extraction dedupes to agree: duplicate join rows never
-  duplicate targets (AR returns duplicates unless you say `distinct`).
-- **The native `.query` anchor demands inline subqueries.** Through handles
+  one semi-join statement on adapters that compile subqueries inline, split
+  innermost-first into one round trip per hop by the lower-uncorrelated-subqueries plugin
+  otherwise (see the existence-filters section) — which returns each target
+  once either way, and preload extraction dedupes to agree: duplicate join
+  rows never duplicate targets (AR returns duplicates unless you say
+  `distinct`).
+- **The native `.query` anchor gets inline subqueries.** Through handles
   anchor like every other handle — `user.organizations.query.update` is a
   native builder on the *target's* table with the semi-join pre-applied as
   an `id IN (…)` condition. A native builder executes later, in the app's
-  hands, so the client-side lowering can't split the subquery into round
-  trips for it — the record's adapter must declare the
-  `subqueryConditions` capability (the kysely adapter does) or the access
-  throws. The anchor's *type* speaks only the target's table; the hop
-  tables ride inside the condition.
+  hands — outside statement dispatch, so no plugin can split the subquery
+  into round trips for it. Accepting the full condition IR inline is part
+  of `query`'s contract: an adapter whose native surface can't compile a
+  subquery must not expose one. The anchor's *type* speaks only the
+  target's table; the hop tables ride inside the condition.
 
 `hasOne { through }` is the singular form: the first target reached through
 the path, `| undefined` like any hasOne.
@@ -487,12 +488,14 @@ In the IR these compile to an **uncorrelated semi-join subquery** —
 `id IN (SELECT user_id FROM payment_methods WHERE …)`, one nested subquery
 per hop for through associations — which stays plain JSON and composes
 everywhere conditions travel: scopes, `relation.filter` into hand-written
-kysely queries, `count`, `updateAll`/`deleteAll`. Adapters that declare the
-`subqueryConditions` capability (the kysely adapter does) execute it as one
-statement; for any other adapter **the ORM never sends subquery IR** — it
-lowers each subquery client-side, running the inner select as its own round
-trip and splicing the values in as a literal `in` list. Same rows either
-way; the capability only picks the plan. One typing caveat: *scope bodies*
+kysely queries, `count`, `updateAll`/`deleteAll`. Adapters that compile
+subqueries inline (the kysely adapter does) execute it as one statement; an
+adapter that can't mounts the **lower-uncorrelated-subqueries plugin**
+(`import { lowering } from "@repo/orm/lower-uncorrelated-subqueries"` → `plugins: [lowerUncorrelatedSubqueries()]`),
+statement middleware that runs the inner select as its own round trip and
+splices the values in as a literal `in` list before the statement reaches
+the adapter. Same rows either way; mounting only trades round trips for
+SQL. One typing caveat: *scope bodies*
 are typed over columns only (the definition chain runs before the class
 body exists — the same constraint that keeps associations in the body), so
 an existence filter inside a scope definition types its refs parameter
@@ -511,11 +514,12 @@ Student.where((s) => s.courses.some((c) => c.level.lte(s.grade)));
 
 These compile to SQL `EXISTS` with column-vs-column predicates (`filterAs`
 follows outer references to the alias), and — unlike the uncorrelated form
-— **cannot be split client-side**: their truth varies per outer row. So the
-`correlatedSubqueries` capability *gates* rather than picks a plan: an
-adapter that doesn't declare it (kysely does) makes core refuse the query
-up front, before any round trip, with an error naming the capability —
-uncorrelated queries on the same adapter are unaffected. Comparisons
+— **cannot be split client-side**: their truth varies per outer row, so no
+splitting plugin can exist for them. That is exactly what capability flags
+are for: an adapter that doesn't declare `correlatedSubqueries` (kysely
+does) makes core refuse the query up front, before any round trip, with an
+error naming the capability — uncorrelated queries on the same adapter are
+unaffected. Comparisons
 touching NULL are SQL UNKNOWN everywhere — `.eq(null)` in a builder
 normalizes to the IR's dedicated `isNull` op at build time, and executors
 apply no eq-null rewrite of their own. Bounds, all
@@ -779,7 +783,13 @@ An adapter implements a small interface over the query IR —
 `select` / `count` / `update` / `delete`, plus optional `subscribe` (live
 queries) and `transaction` capabilities. Because the IR is plain JSON, an
 HTTP adapter is just `POST`ing it; a wrapper adapter around an existing ORM
-enables incremental adoption.
+enables incremental adoption. The contract: execute every condition kind
+you receive or **throw** — never skip one. An adapter that can't compile
+uncorrelated subqueries inline composes the cure in instead of implementing
+it: `plugins: [lowerUncorrelatedSubqueries()]` (from `@repo/orm/lower-uncorrelated-subqueries`) mounts statement
+middleware that core drives around every statement — the general seam
+(`Adapter.Plugin`) for machinery shared across adapter families, from
+client-side plans to tracing.
 
 Scoping beyond the configured default is always **explicit** — no ambient
 context, so the same code runs in the browser. A transaction is just a scoped

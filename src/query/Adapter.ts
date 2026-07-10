@@ -7,6 +7,15 @@ import type Query from "./Query.js";
 // reduce to "everything is an adapter": a tenant is an adapter instance the
 // app constructs; a transaction is a scoped adapter handed out by
 // `transaction`.
+//
+// The IR contract: an adapter must execute every condition kind it receives
+// or THROW — never silently skip one (a dropped condition mis-selects rows
+// with no error, and the IR grows over time). An adapter that cannot compile
+// uncorrelated subqueries inline mounts the lower-uncorrelated-subqueries plugin
+// (`@repo/orm/lower-uncorrelated-subqueries`) — see `plugins`; the statement then arrives with a
+// literal `in` list where the subquery was. IR kinds with NO client-side
+// plan (correlated exists, forwarded native predicates) are declared via
+// `capabilities` instead, and core refuses up front when they're absent.
 interface Adapter {
   /**
    * Runs a select and returns raw rows keyed by database column name.
@@ -44,38 +53,42 @@ interface Adapter {
    */
   matcher?: Matcher.Extension;
   /**
-   * Capability flags. Two kinds of flag, deliberately different in force:
-   *
-   * `subqueryConditions` — this adapter accepts conditions carrying a
-   * `subquery` operand (Query.Subquery — the uncorrelated semi-join form);
-   * SQL adapters compile them inline; a forwarding adapter (HTTP) that
-   * POSTs IR to a capable server declares it too. WITHOUT the flag the ORM
-   * never sends subquery IR to this adapter: each subquery is lowered
-   * client-side — the inner select runs as its own round trip and the
-   * projected values are spliced in as a literal `in` list — so queries run
-   * everywhere; this flag only PICKS THE PLAN.
+   * Capability flags — GATES, uniformly: each names an IR kind that has no
+   * client-side plan at all, so when the flag is absent (on the adapter and
+   * on every mounted plugin — see `Adapter.effectiveCapabilities`), core
+   * refuses a query carrying that IR up front, before any round trip, with
+   * an error naming the capability — instead of failing somewhere inside
+   * the adapter. IR that CAN run everywhere is never a flag: the cure is a
+   * plugin, and mounting it is the declaration (uncorrelated subqueries →
+   * the lower-uncorrelated-subqueries plugin).
    *
    * `correlatedSubqueries` — this adapter executes `exists` conditions
-   * (Query.Exists), whose truth varies per outer row. No client-side
-   * fallback is possible (there is no literal to splice), so this flag
-   * GATES: without it, the ORM refuses such a query up front — before any
-   * round trip — with an error naming the capability, instead of failing
-   * somewhere inside the adapter.
+   * (Query.Exists), whose truth varies per outer row (there is no literal
+   * to splice, so no lowering exists).
    *
    * `nativeConditions` — this adapter executes forwarded native predicates
    * (`Model.native` — conditions carrying a FUNCTION written against this
-   * adapter's own query builder). Also a GATE, for a stronger reason than
-   * `correlatedSubqueries`: the value is only meaningful to the adapter
-   * whose surface typed it, so no other executor — matcher, lowering,
-   * forwarding — can ever stand in. Declare it only if `query`-style
-   * builders exist to hand the function (the kysely adapter calls it with
-   * an expression builder and its `sql` tag).
+   * adapter's own query builder), for a stronger reason: the value is only
+   * meaningful to the adapter whose surface typed it, so no other executor
+   * — matcher, plugin, forwarding — can ever stand in. Declare it only if
+   * `query`-style builders exist to hand the function (the kysely adapter
+   * calls it with an expression builder and its `sql` tag).
    */
   capabilities?: {
-    readonly subqueryConditions?: boolean;
     readonly correlatedSubqueries?: boolean;
     readonly nativeConditions?: boolean;
   };
+  /**
+   * Statement middleware, outermost first — the general seam for machinery
+   * an adapter composes in rather than implements: client-side plans
+   * (`@repo/orm/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round trips
+   * for adapters that can't compile them inline), observability, caching,
+   * routing. Core drives every portable statement through the stack
+   * (`Lower`), so a plugin cannot be applied to `select` but forgotten on
+   * `update`. Plugins do NOT see the native surfaces (`query`/`filter`) —
+   * those execute later, outside statement dispatch.
+   */
+  plugins?: readonly Adapter.Plugin[];
   /**
    * Native composition (optional capability): the adapter's own query-builder
    * surface anchored at one table — what `Model.query` and `relation.query`
@@ -85,6 +98,13 @@ interface Adapter {
    * adapter returns select/insert/update/delete builders); declare its
    * per-table type map on the phantom `Adapter.queryTypes` key so
    * `Adapter.QueryOf` / `RelationQuery` can project it.
+   *
+   * Contract: exposing `query` means accepting the FULL condition IR
+   * inline, subqueries included — the builders it returns execute later,
+   * outside statement dispatch, so no plugin can split a subquery into
+   * round trips for them (a through anchor pre-applies an
+   * `id IN (<join table>)` condition). An adapter whose native surface
+   * cannot compile a subquery must not expose one.
    */
   query?(table: string, conditions?: readonly Query.Condition[]): unknown;
   /**
@@ -103,6 +123,67 @@ interface Adapter {
 
 namespace Adapter {
   export type Row = { readonly [key: string]: unknown };
+
+  /** One portable statement execution, reified for the plugin seam. `count`
+   * runs a `Query.Select` (its own kind — the result shape differs). */
+  export type Request =
+    | { readonly kind: "select"; readonly query: Query.Select }
+    | { readonly kind: "count"; readonly query: Query.Select }
+    | { readonly kind: "group"; readonly query: Query.Group }
+    | { readonly kind: "update"; readonly query: Query.Update }
+    | { readonly kind: "delete"; readonly query: Query.Delete };
+
+  export type Result<K extends Request["kind"]> = K extends "select" | "group"
+    ? readonly Row[]
+    : number;
+
+  /** Runs one request through a full execution stack (gates, every plugin,
+   * the adapter) — what `context.run` re-enters for a plugin's own inner
+   * round trips, so outer plugins observe them too. */
+  export type Execute = <R extends Request>(
+    request: R,
+  ) => Promise<Result<R["kind"]>>;
+
+  /**
+   * Statement middleware. `execute` may transform the request before
+   * calling `next`, short-circuit (return without calling it — the
+   * lower-uncorrelated-subqueries plugin's known-empty `in []` fast path), observe, or
+   * retry. A plugin
+   * that transforms IR carries the standing parity obligation: identical IR
+   * must select the same rows through it as everywhere else.
+   *
+   * `capabilities` are contributed to the stack's effective set: a plugin
+   * that executes an IR kind the adapter can't declares the flag and
+   * intercepts the statements that carry it (a client-side correlated
+   * fallback would declare `correlatedSubqueries`). Contributions apply to
+   * STATEMENT execution only — surfaces that bypass statements (the native
+   * `query` anchor) are governed by the adapter's own contract.
+   */
+  export type Plugin = {
+    readonly name: string;
+    readonly capabilities?: Adapter["capabilities"];
+    readonly execute?: <R extends Request>(
+      request: R,
+      next: (request: R) => Promise<Result<R["kind"]>>,
+      context: { readonly adapter: Adapter; readonly run: Execute },
+    ) => Promise<Result<R["kind"]>>;
+  };
+
+  /** The stack's capability set: the adapter's own flags plus every mounted
+   * plugin's contributions — what core's statement gates consult.
+   * Contributions are ADDITIVE only (a plugin declares what it handles; it
+   * cannot mask a capability the adapter has). */
+  export const effectiveCapabilities = (
+    adapter: Adapter,
+  ): NonNullable<Adapter["capabilities"]> => {
+    const merged: { [flag: string]: boolean | undefined } = {
+      ...adapter.capabilities,
+    };
+    for (const plugin of adapter.plugins ?? [])
+      for (const [flag, value] of Object.entries(plugin.capabilities ?? {}))
+        if (value === true) merged[flag] = true;
+    return merged;
+  };
 
   /** Phantom key an adapter declares its per-table native query map under:
    * `declare readonly [Adapter.queryTypes]?: { [T in tables]: { model: ...;

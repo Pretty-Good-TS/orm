@@ -3,6 +3,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
 import {
   Note,
   Organization,
@@ -242,9 +243,9 @@ describe("existence filters", () => {
     expect(adapter.tables["users"]!.map((u) => u["id"])).toEqual([2]);
   });
 
-  test("lowering: an incapable adapter gets literal in-lists, same rows", async () => {
+  test("the lower-uncorrelated-subqueries plugin: literal in-lists reach the adapter, same rows", async () => {
     const lowered = new FakeAdapter(seed(), {
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const viaSubquery = await User.on(adapter)
       .where((u) => u.organizations.some(Organization.scopes.pro))
@@ -313,13 +314,14 @@ describe("existence filters", () => {
     expect(mall.shops.stocked().map((s) => s.id)).toEqual([1]);
     expect(served.calls).toHaveLength(0);
 
-    // strip the table hook (and the capability, so execution lowers — the
-    // KyselyAdapter situation: executes subqueries fine but its record-side
-    // matcher can't): the same access silently falls back to a lazy query
-    // (degrade, not a crash mid-property-access) and still answers right
+    // strip the table hook (and mount the lower-uncorrelated-subqueries plugin, so execution
+    // still runs without it — the record-side matcher can't evaluate
+    // subqueries, like KyselyAdapter's): the same access silently falls
+    // back to a lazy query (degrade, not a crash mid-property-access) and
+    // still answers right
     const blind = new FakeAdapter(tables(), {
       matcher: { tables: undefined },
-      capabilities: { subqueryConditions: false },
+      plugins: [lowerUncorrelatedSubqueries()],
     });
     const blindMall = (await Mall.on(blind).includes({ shops: {} }).find(1))!;
     blind.calls = [];

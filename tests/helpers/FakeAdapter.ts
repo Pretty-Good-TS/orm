@@ -23,20 +23,22 @@ export class FakeAdapter implements Adapter {
   tables: { [table: string]: Row[] };
   matcher: Matcher.Extension;
   /** Capable by default (mirrors a real database adapter); construct with
-   * `{ capabilities: { subqueryConditions: false } }` to exercise the
-   * client-side lowering plan, or `{ correlatedSubqueries: false }` to
-   * exercise core's capability gate. */
+   * `{ correlatedSubqueries: false }` to exercise core's capability gate.
+   * Subqueries need no flag — the matcher's `tables` hook executes them
+   * inline; mount `plugins: [lowerUncorrelatedSubqueries()]` to exercise the client-side
+   * splitting plan instead. */
   capabilities: {
-    readonly subqueryConditions: boolean;
     readonly correlatedSubqueries: boolean;
   };
+  plugins?: readonly Adapter.Plugin[];
 
   constructor(
     tables: { [table: string]: Row[] } = {},
     options?: {
       matcher?: Matcher.Extension;
+      /** Statement middleware, forwarded verbatim (`Adapter.plugins`). */
+      plugins?: readonly Adapter.Plugin[];
       capabilities?: {
-        subqueryConditions?: boolean;
         correlatedSubqueries?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
@@ -52,8 +54,8 @@ export class FakeAdapter implements Adapter {
       tables: (table: string) => this.tables[table] ?? [],
       ...options?.matcher,
     };
+    this.plugins = options?.plugins;
     this.capabilities = {
-      subqueryConditions: options?.capabilities?.subqueryConditions ?? true,
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
     };
     if (options?.capabilities?.group === false)

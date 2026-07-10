@@ -89,20 +89,27 @@ native anchor, where kysely aliases fix it).
   the hook only supplies rows. `evaluate/evaluateAll` gained an optional
   root-table argument (all internal callers pass it). `supports()` covers
   the new kinds → preload-serving degrade keeps working unchanged.
-- **Lower**: exists nodes pass through UNLOWERED (their truth varies per
-  outer row — no literal to splice), but the walkers descend into them so
-  a nested uncorrelated subquery still lowers for non-`subqueryConditions`
-  adapters.
-- **`correlatedSubqueries` capability — a GATE, not a plan-picker.** No
-  fallback is possible (see below), so the flag exists purely to
-  communicate the limitation clearly: core (Lower's `assertCapabilities`,
-  on every execution path, statement conditions AND include-node
-  conditions) refuses a query carrying an `exists` up front — before any
-  round trip — with an error naming the capability, instead of failing
-  somewhere inside the adapter. This is the first gating capability
-  (contrast `subqueryConditions`, which only selects a plan). Kysely and
-  FakeAdapter declare it; an HTTP forwarder would too. Uncorrelated
-  queries are unaffected — the gate is per-query.
+- **Lowering**: exists nodes pass through UNLOWERED (their truth varies
+  per outer row — no literal to splice), but the walkers descend into them
+  so a nested uncorrelated subquery still lowers in place. *(Update
+  2026-07-09: lowering moved out of core into the `@repo/orm/lower-uncorrelated-subqueries`
+  PLUGIN — `plugins: [lowerUncorrelatedSubqueries()]`, statement middleware; see
+  [plugins.md](plugins.md). The `subqueryConditions` capability was
+  deleted with it: mounting the plugin IS the declaration, and adapters
+  that compile subqueries inline need no flag.)*
+- **`correlatedSubqueries` capability — a GATE.** No fallback is possible
+  (see below), so the flag exists purely to communicate the limitation
+  clearly: core (Lower's `assertCapabilities`, on every execution path,
+  statement conditions AND include-node conditions) refuses a query
+  carrying an `exists` up front — before any round trip — with an error
+  naming the capability, instead of failing somewhere inside the adapter.
+  *(As written 2026-07-06 this was "the first gating capability", in
+  contrast to plan-picking `subqueryConditions`; since 2026-07-09 gating
+  is what a capability IS — anything with a client-side plan is a plugin,
+  and the gates consult the stack's effective capabilities, adapter ∪
+  plugin contributions.)* Kysely and FakeAdapter declare it; an HTTP
+  forwarder would too. Uncorrelated queries are unaffected — the gate is
+  per-query.
 
 ### Bounds (all refused loudly, at `.where` build time)
 
@@ -148,8 +155,10 @@ already do the evaluation half). Sound for `all()`, but:
 Sizing at the time: ~1.5× the (uncorrelated) exists feature, PLUS those
 permanent semantic caveats. The `correlatedSubqueries` capability now
 exists as a hard GATE (core throws up front when it's absent); if this
-layer is ever built, the fallback would replace the throw as the
-absence behavior (possibly behind a config knob), with the
-pagination/count/write semantics documented loudly. Until then: the gate
-communicates the limitation, and the denormalization rung covers
+layer is ever built, it is a PLUGIN (the delivery mechanism settled
+2026-07-09 — [plugins.md](plugins.md)): it mounts on the limited adapter,
+contributes `correlatedSubqueries` to the stack's effective capabilities
+so the gate passes, and intercepts the statements carrying an exists —
+with the pagination/count/write semantics documented loudly. Until then:
+the gate communicates the limitation, and the denormalization rung covers
 genuinely limited backends.

@@ -124,24 +124,31 @@ keys; adapters quote them when emitting `AS`.
 
 ## Capabilities: force follows from lowerability
 
-Same principle as conditions (`subqueryConditions` PICKS, `exists`
-GATES): capability names enumerate the IR an adapter accepts, and the
-flag's force follows from whether a client-side plan exists.
+*(Reframed 2026-07-09 by [plugins.md](plugins.md): plan-picking flags no
+longer exist — anything with a client-side plan is a PLUGIN, mounting is
+the declaration, and capabilities are uniformly GATES. As originally
+drafted this section had `projection` PICK the way `subqueryConditions`
+did; both dissolve the same way.)*
 
-- **New flag `projection` — PICKS for column entries.** Without it, the
-  ORM strips `projection` from the statement, runs the plain select
-  (`SELECT *`), and finishes client-side: map alias → column, and for
-  `distinct`, dedupe. Semantics identical everywhere; bandwidth is the
-  price. Client-side dedupe compares the encoded raw values structurally
-  with NULLs equal — SQL `DISTINCT` semantics, and the same
-  matcher-parity obligation every operator carries (JSON columns compare
-  structurally, matching pg's `jsonb` distinctness).
+- **Column entries: a plugin, not a flag.** An adapter that cannot
+  project natively mounts the projection plan (its own plugin beside
+  `lower-uncorrelated-subqueries`, or a shared client-side-plans module — decide when
+  built): it strips `projection`
+  from the statement, runs the plain select (`SELECT *`), and finishes
+  client-side — map alias → column, and for `distinct`, dedupe.
+  Semantics identical everywhere; bandwidth is the price. Client-side
+  dedupe compares the encoded raw values structurally with NULLs equal —
+  SQL `DISTINCT` semantics, and the same matcher-parity obligation every
+  operator carries (JSON columns compare structurally, matching pg's
+  `jsonb` distinctness). An adapter with NEITHER native projection nor
+  the plugin must throw on the field it can't execute (the Adapter IR
+  contract), never return unprojected rows.
 - **Scalar entries GATE.** A scalar's value cannot be recomputed from
   the fetched row, so a projection (or `computed`) containing one
-  requires `projection` (where applicable) **and** `scalarSubqueries` —
-  which is defined from birth to cover scalars in every position:
-  condition, order entry, projection entry, `computed`. Refusal happens
-  in `Lower.assertCapabilities`, before any round trip.
+  requires `scalarSubqueries` — which is defined from birth to cover
+  scalars in every position: condition, order entry, projection entry,
+  `computed`. Refusal happens in `Lower.assertCapabilities` (against the
+  stack's effective capabilities), before any round trip.
 
 ## Decode: the entry-codec table
 
@@ -218,10 +225,11 @@ FROM some_models
 Rows materialize as full records; `n` decodes through the fixed integer
 codec and lands as the intersection member.
 
-**Client-side lowering** — an adapter without the `projection` flag
-receives the plain select (no `projection` field), returns full rows,
-and the ORM maps `{ kind, value }` out of each; with `distinct`, it
-dedupes the mapped tuples structurally. Same rows, more bytes.
+**Client-side lowering** — an adapter that can't project natively mounts
+the projection plan (plugin): the statement reaches the adapter as the
+plain select (no `projection` field), full rows come back, and the plugin
+maps `{ kind, value }` out of each; with `distinct`, it dedupes the
+mapped tuples structurally. Same rows, more bytes.
 
 **Refusals, and where they land:**
 
@@ -254,8 +262,8 @@ SomeModel.on(httpAdapter).pluck((m) => m.things.count());
   no includes and never serve as preload sources; `annotate` records
   serve exactly as their un-annotated selves do (the computed member is
   outside the column set, so subset-identity is unchanged).
-- FakeAdapter declares `projection` and maps rows directly; an adapter
-  that doesn't gets the client-side plan.
+- FakeAdapter projects directly (maps rows itself); an adapter that
+  can't mounts the projection plugin for the client-side plan.
 - Live queries (`subscribe`) stay record-world for now — see open
   questions.
 
@@ -275,8 +283,8 @@ SomeModel.on(httpAdapter).pluck((m) => m.things.count());
 
 ## Sequencing
 
-1. **Column projection** — IR field + `projection` flag + kysely compile
-   + client-side lowering + `select`/`pluck`/`ids`/`distinct` surfaces.
+1. **Column projection** — IR field + kysely compile + the client-side
+   plan as a plugin + `select`/`pluck`/`ids`/`distinct` surfaces.
    Independent of the scalar work; the top §4 pain, shippable first.
 2. **Scalar entries + `annotate` + path-pluck** — ride joins.md's
    sequencing items 2–3 (the Scalar primitive and the extended refs).
