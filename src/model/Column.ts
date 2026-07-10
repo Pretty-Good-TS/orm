@@ -1,4 +1,6 @@
-import { Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
+import * as Issue from "effect/SchemaIssue";
+import TemporalValues from "../query/Temporal.js";
 
 // Column definitions. A column IS an effect Schema — the model property type
 // is the schema's decoded Type, and database column names are the
@@ -23,7 +25,6 @@ namespace Column {
   export const Number: typeof Schema.Number = Schema.Number;
   export const String: typeof Schema.String = Schema.String;
   export const Boolean: typeof Schema.Boolean = Schema.Boolean;
-  export const Date: typeof Schema.Date = Schema.Date;
   /** A literal-union column — the ones criteria equality narrows on. */
   export const Literal = <
     const L extends readonly (string | number | boolean)[],
@@ -32,6 +33,140 @@ namespace Column {
   ): Schema.Literals<L> => Schema.Literals(literals);
   export const Nullable = <S extends Schema.Top>(schema: S): Schema.NullOr<S> =>
     Schema.NullOr(schema);
+
+  // --------------------------- temporal columns --------------------------
+  // Time is Temporal, not JS Date — one Temporal type per database column
+  // type, so the model type SAYS what the column stores (an absolute
+  // instant vs. a wall-clock datetime vs. a calendar date vs. a clock
+  // time). Decoding accepts every spelling drivers actually hand back: the
+  // Temporal type itself, the driver's JS Date, or database text (Temporal
+  // parses SQL-style timestamps — space separator, bare-hour offsets —
+  // natively). Encoding to the database is the SQL adapters' job: they bind
+  // Temporal values as canonical ISO text, which Postgres casts.
+  //
+  // Two mappings here contradict what the SQL names suggest, on purpose:
+  //
+  // - `timestamptz` is NOT a ZonedDateTime. Despite the name, "with time
+  //   zone" describes input/output CONVERSION, not storage: Postgres
+  //   normalizes the offset away and stores a bare UTC instant; the offset
+  //   you wrote is discarded, and reads render in the SESSION's TimeZone.
+  //   A zoneless absolute time is exactly Temporal.Instant — decoding to
+  //   ZonedDateTime would stamp every value with a zone the database never
+  //   stored.
+  // - `timestamp` (without time zone) is NOT an Instant. It is wall-clock
+  //   fields with no instant identity — the same value is a different
+  //   absolute time in every zone — which is exactly PlainDateTime.
+  //   Reading it as an Instant means silently assuming a zone (usually
+  //   UTC), the lie Temporal exists to make unrepresentable. If a column
+  //   MEANS an absolute time, fix the schema: make it timestamptz.
+  //
+  // There is deliberately NO Column.ZonedDateTime: no standard SQL type
+  // stores instant + zone. Persist one as TWO columns — a timestamptz
+  // (Column.Instant) plus a text zone name (Column.String) — and rebuild at
+  // the edge: `record.at.toZonedDateTimeISO(record.tz)`. The constructor's
+  // absence is the reminder that a single column cannot hold it.
+
+  /** Swallow-parse: Temporal `from` throws on malformed text; the schema
+   * turns that into its own InvalidType issue. */
+  const parsed = <T>(parse: () => T): T | undefined => {
+    try {
+      return parse();
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** A declared schema over one Temporal type with a driver-tolerant
+   * decoder. Encoding stays identity: the ORM only decodes through column
+   * schemas today. */
+  const temporal = <T>(decode: (input: unknown) => T | undefined) =>
+    Schema.declareConstructor<T>()([], () => (input, ast) => {
+      const decoded = decode(input);
+      return decoded === undefined
+        ? Effect.fail(new Issue.InvalidType(ast, Option.some(input)))
+        : Effect.succeed(decoded);
+    });
+
+  /** An absolute point in time — `timestamptz` (Postgres) / any UTC-stored
+   * datetime. Decodes the driver's Date by epoch, text by ISO/SQL parse.
+   * (Not ZonedDateTime: timestamptz stores NO zone — see the section note.) */
+  export const Instant = temporal<Temporal.Instant>((input) => {
+    if (TemporalValues.kindOf(input) === "Temporal.Instant")
+      return input as Temporal.Instant;
+    if (input instanceof globalThis.Date)
+      return Temporal.Instant.fromEpochMilliseconds(input.getTime());
+    if (typeof input === "string")
+      return parsed(() => Temporal.Instant.from(input));
+    return undefined;
+  });
+
+  /** A wall-clock datetime with no zone — `timestamp` (without time zone).
+   * (Not an Instant: without a zone it has no instant identity — see the
+   * section note.) Drivers that mint a JS Date for these parse the text in
+   * LOCAL time (node-postgres, PGlite alike), so the local components ARE
+   * the wall clock — read them back out. */
+  export const PlainDateTime = temporal<Temporal.PlainDateTime>((input) => {
+    if (TemporalValues.kindOf(input) === "Temporal.PlainDateTime")
+      return input as Temporal.PlainDateTime;
+    if (input instanceof globalThis.Date)
+      return new Temporal.PlainDateTime(
+        input.getFullYear(),
+        input.getMonth() + 1,
+        input.getDate(),
+        input.getHours(),
+        input.getMinutes(),
+        input.getSeconds(),
+        input.getMilliseconds(),
+      );
+    if (typeof input === "string")
+      return parsed(() => Temporal.PlainDateTime.from(input));
+    return undefined;
+  });
+
+  /** A calendar date — `date`. Drivers disagree on how a date becomes a JS
+   * Date: node-postgres mints LOCAL midnight, PGlite UTC midnight. The
+   * fork below is unambiguous: exactly-UTC-midnight reads as UTC, anything
+   * else as local — wherever the two conventions coincide (offset zero)
+   * both readings agree. */
+  export const PlainDate = temporal<Temporal.PlainDate>((input) => {
+    if (TemporalValues.kindOf(input) === "Temporal.PlainDate")
+      return input as Temporal.PlainDate;
+    if (input instanceof globalThis.Date)
+      return input.getUTCHours() === 0 &&
+        input.getUTCMinutes() === 0 &&
+        input.getUTCSeconds() === 0 &&
+        input.getUTCMilliseconds() === 0
+        ? new Temporal.PlainDate(
+            input.getUTCFullYear(),
+            input.getUTCMonth() + 1,
+            input.getUTCDate(),
+          )
+        : new Temporal.PlainDate(
+            input.getFullYear(),
+            input.getMonth() + 1,
+            input.getDate(),
+          );
+    if (typeof input === "string")
+      return parsed(() => Temporal.PlainDate.from(input));
+    return undefined;
+  });
+
+  /** A clock time — `time` (without time zone). Drivers hand these back as
+   * text; a Date input reads its local clock components. */
+  export const PlainTime = temporal<Temporal.PlainTime>((input) => {
+    if (TemporalValues.kindOf(input) === "Temporal.PlainTime")
+      return input as Temporal.PlainTime;
+    if (input instanceof globalThis.Date)
+      return new Temporal.PlainTime(
+        input.getHours(),
+        input.getMinutes(),
+        input.getSeconds(),
+        input.getMilliseconds(),
+      );
+    if (typeof input === "string")
+      return parsed(() => Temporal.PlainTime.from(input));
+    return undefined;
+  });
 
   // ------------------------------ metadata -------------------------------
   // Combinators pipe onto any column and attach one annotation each — they

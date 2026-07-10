@@ -1,3 +1,6 @@
+import { Schema } from "effect";
+import { RecordTuple } from "record-tuple";
+import TemporalValues from "../query/Temporal.js";
 import type Adapter from "../query/Adapter.js";
 import Lower from "../query/Lower.js";
 import type Query from "../query/Query.js";
@@ -157,6 +160,12 @@ export type CriteriaNarrow<Inst, C> = {
 // (not a method) is checked strictly in both directions.
 declare const refValue: unique symbol;
 
+// The column's PROPERTY NAME as a covariant phantom: grouping narrows
+// records by their own key value, and the property name must come from the
+// ref itself — an object pick's alias never supplies it (aliases have no
+// other role: group keys never become result members).
+declare const refName: unique symbol;
+
 /** A column reference of the same base value type, for correlated
  * comparisons (`pm.kind.eq(u.preferredKind)`) — nullability may differ on
  * either side; comparisons touching NULL data are SQL UNKNOWN. */
@@ -176,9 +185,11 @@ type Comparable<V> = {
  * determines its available operator set. Comparison operators also accept
  * another column ref of the same value type — a reference to the ENCLOSING
  * builder's columns builds a correlated condition (exactly one level out;
- * see ExistsRef). */
-export type ColumnRef<V> = {
+ * see ExistsRef). `K` carries the column's property name (see refName);
+ * positions that don't need it leave the default. */
+export type ColumnRef<V, K = unknown> = {
   readonly [refValue]?: (value: V) => V;
+  readonly [refName]?: K;
   eq(value: V | RefOf<V>): WhereExpr;
   neq(value: V | RefOf<V>): WhereExpr;
   in(values: readonly V[]): WhereExpr;
@@ -188,7 +199,7 @@ export type ColumnRef<V> = {
     ? Comparable<NonNullable<V>> & {
         like(pattern: string | RefOf<string>): WhereExpr;
       }
-    : NonNullable<V> extends Date
+    : NonNullable<V> extends Date | TemporalValues.Any
       ? Comparable<NonNullable<V>>
       : {}) &
   (null extends V ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
@@ -217,7 +228,8 @@ export type ExistsRef<TI> = {
  * members span several tables and are excluded — filter per target model). */
 export type WhereRefs<Inst> = {
   [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: ColumnRef<
-    Inst[K]
+    Inst[K],
+    K
   >;
 } & {
   [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
@@ -287,6 +299,184 @@ type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
 
 type Result<Inst, I, N> = Overlay<RecordType<Inst, I>, N>;
 
+// ============================ aggregation ================================
+// aggregation.md: three grains. Whole-relation verbs (sum/avg/min/max) are
+// chain-terminating like count(); groupBy alone returns BUCKETS of records
+// (a client-side reshape — zero new IR); `aggregate` is the world switch to
+// group rows (the `group` statement). Every grouping returns a
+// RecordTuple.Map, structurally keyed via RecordTuple.deep over the pick's
+// shape (bare/tuple/object).
+
+declare const aggValue: unique symbol;
+declare const havingBrand: unique symbol;
+
+/** A self-contained aggregate comparison from a `having` builder (runtime:
+ * an IR GroupHaving). Like WhereExpr, never chainable — one comparison per
+ * builder call. */
+export type HavingExpr = { readonly [havingBrand]: true };
+
+/** A typed aggregate reference: an entry value inside
+ * `aggregate((g) => ({ ... }))`, and — through its comparison methods — a
+ * `having` operand. A null aggregate (empty group's sum) fails every
+ * comparison, matching SQL's UNKNOWN. */
+export type AggRef<T> = {
+  readonly [aggValue]?: (value: T) => T;
+  eq(value: NonNullable<T>): HavingExpr;
+  neq(value: NonNullable<T>): HavingExpr;
+  gt(value: NonNullable<T>): HavingExpr;
+  gte(value: NonNullable<T>): HavingExpr;
+  lt(value: NonNullable<T>): HavingExpr;
+  lte(value: NonNullable<T>): HavingExpr;
+  in(values: readonly NonNullable<T>[]): HavingExpr;
+};
+
+/** The aggregate builder's callback parameter. `sum`/`avg` picks are
+ * constrained numeric; `min`/`max` return values FROM the column's domain
+ * (`| null` for the empty group); `count` alone is never null. */
+export type AggRefs<Inst> = {
+  count(): AggRef<number>;
+  sum(pick: (refs: WhereRefs<Inst>) => RefOf<number>): AggRef<number | null>;
+  avg(pick: (refs: WhereRefs<Inst>) => RefOf<number>): AggRef<number | null>;
+  min<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
+  ): AggRef<NonNullable<V> | null>;
+  max<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
+  ): AggRef<NonNullable<V> | null>;
+};
+
+/** What a groupBy pick may return: one column ref (bare key), a tuple of
+ * refs (positional composite key), or an object of refs (the named form —
+ * same-typed tuple components can transpose silently at a `get` site; the
+ * object pick is for when that matters). */
+export type GroupPick =
+  | SomeColumnRef
+  | readonly SomeColumnRef[]
+  | { readonly [alias: string]: SomeColumnRef };
+
+type RefValueOf<R> = R extends {
+  readonly [refValue]?: (value: infer V) => any;
+}
+  ? V
+  : never;
+type RefNameOf<R> = R extends { readonly [refName]?: infer K } ? K : never;
+
+type UnionToIntersection<U> = (
+  U extends unknown ? (member: U) => void : never
+) extends (member: infer I) => void
+  ? I
+  : never;
+type LastOf<U> =
+  UnionToIntersection<U extends unknown ? () => U : never> extends () => infer L
+    ? L
+    : never;
+
+type NarrowByKey<Inst, K, V> = { [P in K & keyof Inst]: V };
+
+// Buckets distribute a literal key's declared union, pairing each key with
+// records narrowed by their own decoded value — the criteria-narrowing
+// overlay, keyed by the partition instead of a `where`. The same soundness
+// cutoff applies (IsLiteralUnion): non-literal keys collapse to one uniform
+// pair, no narrowing.
+type BareEntries<Inst, I, N, V, K> = IsLiteralUnion<V> extends true
+  ? V extends unknown
+    ? [V, Result<Inst, I, N & NarrowByKey<Inst, K, V>>[]]
+    : never
+  : [V, Result<Inst, I, N>[]];
+
+type TupleEntries<
+  Inst,
+  I,
+  N,
+  R,
+  KeyAcc extends readonly unknown[] = readonly [],
+  NAcc = {},
+> = R extends readonly [infer H, ...infer Rest]
+  ? RefValueOf<H> extends infer V
+    ? IsLiteralUnion<V> extends true
+      ? V extends unknown
+        ? TupleEntries<
+            Inst,
+            I,
+            N,
+            Rest,
+            readonly [...KeyAcc, V],
+            NAcc & NarrowByKey<Inst, RefNameOf<H>, V>
+          >
+        : never
+      : TupleEntries<Inst, I, N, Rest, readonly [...KeyAcc, V], NAcc>
+    : never
+  : [KeyAcc, Result<Inst, I, N & NAcc>[]];
+
+// Object picks distribute one alias at a time (LastOf peels the key union);
+// each literal component contributes its alias to the KEY and its column
+// name (from the ref) to the NARROW.
+type ObjectEntries<Inst, I, N, O, KeyAcc = {}, NAcc = {}> = [
+  keyof O,
+] extends [never]
+  ? [{ [P in keyof KeyAcc]: KeyAcc[P] }, Result<Inst, I, N & NAcc>[]]
+  : LastOf<keyof O> extends infer A extends keyof O
+    ? RefValueOf<O[A]> extends infer V
+      ? IsLiteralUnion<V> extends true
+        ? V extends unknown
+          ? ObjectEntries<
+              Inst,
+              I,
+              N,
+              Omit<O, A>,
+              KeyAcc & { [P in A]: V },
+              NAcc & NarrowByKey<Inst, RefNameOf<O[A]>, V>
+            >
+          : never
+        : ObjectEntries<Inst, I, N, Omit<O, A>, KeyAcc & { [P in A]: V }, NAcc>
+      : never
+    : never;
+
+/** The entry-pair union of the bucket form — what makes
+ * `groups.get("a")` come back NARROWED (the lookup typing is
+ * RecordTuple.Map's own contract; the ORM only constructs the union). */
+export type BucketEntries<Inst, I, N, R> = R extends readonly unknown[]
+  ? TupleEntries<Inst, I, N, R>
+  : R extends SomeColumnRef
+    ? BareEntries<Inst, I, N, RefValueOf<R>, RefNameOf<R>>
+    : ObjectEntries<Inst, I, N, R>;
+
+/** The key type of the AGGREGATE form: one pair, the plain union — group
+ * rows are the same shape for every key, so nothing distributes. */
+export type GroupKeyOf<R> = R extends readonly unknown[]
+  ? { readonly [P in keyof R]: RefValueOf<R[P]> }
+  : R extends SomeColumnRef
+    ? RefValueOf<R>
+    : { [A in keyof R]: RefValueOf<R[A]> };
+
+export type AggValues<A> = {
+  [K in keyof A]: A[K] extends {
+    readonly [aggValue]?: (value: infer T) => any;
+  }
+    ? T
+    : never;
+};
+
+/** `groupBy(pick)` names the intent; what's asked next decides execution.
+ * `.all()` — buckets of full records (the relation's ordinary select runs;
+ * the ORM partitions client-side — zero new IR, includes/annotations
+ * compose). `.aggregate(...)` — the world switch: rows collapse to typed
+ * group rows via the `group` statement; the record verbs are absent because
+ * a group row is not a record. */
+export interface GroupedRelation<Inst, I, N, R> {
+  all(): Promise<RecordTuple.Map<BucketEntries<Inst, I, N, R>>>;
+  aggregate<A extends { readonly [alias: string]: AggRef<any> }>(
+    build: (g: AggRefs<Inst>) => A,
+  ): AggregatedRelation<Inst, GroupKeyOf<R>, AggValues<A>>;
+}
+
+/** The collapsed world: aggregates only. `having` belongs here (never to
+ * the bucket form) and chains; entries AND together. */
+export interface AggregatedRelation<Inst, K, V> {
+  having(build: (g: AggRefs<Inst>) => HavingExpr): AggregatedRelation<Inst, K, V>;
+  all(): Promise<RecordTuple.Map<[K, V]>>;
+}
+
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
   /** A forwarded native predicate (`Model.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. */
@@ -341,6 +531,25 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   last(count: number): Promise<Result<Inst, I, N>[]>;
   all(): Promise<Result<Inst, I, N>[]>;
   count(): Promise<number>;
+  /** Whole-relation aggregates — chain-terminating like `count()`, with
+   * SQL's semantics in every executor: over an empty relation they are null
+   * (`count()` alone stays a plain number), and NULL data never
+   * contributes. `sum`/`avg` picks are constrained numeric; `min`/`max`
+   * return values from the column's own domain. */
+  sum(pick: (refs: WhereRefs<Inst>) => RefOf<number>): Promise<number | null>;
+  avg(pick: (refs: WhereRefs<Inst>) => RefOf<number>): Promise<number | null>;
+  min<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+  max<V extends string | number | Date | TemporalValues.Any | null>(
+    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+  /** Group these — a bare, tuple, or object pick of own columns keys the
+   * result (structurally: RecordTuple.deep). What's asked next decides what
+   * runs: `.all()` keeps records (buckets), `.aggregate(...)` collapses. */
+  groupBy<const R extends GroupPick>(
+    pick: (refs: WhereRefs<Inst>) => R,
+  ): GroupedRelation<Inst, I, N, R>;
   exists(): Promise<boolean>;
   /** Write paths ignore `N`: the filter constrains reads, not writes. */
   updateAll(changes: Partial<ColumnValues<Inst>>): Promise<number>;
@@ -399,6 +608,7 @@ export const stateOf = (relation: unknown): State | undefined =>
   (relation as any)?.[relState];
 
 const columnSym = Symbol("orm.columnRef");
+const propSym = Symbol("orm.columnRef.prop");
 const scopeSym = Symbol("orm.columnRef.scope");
 
 /** Identity of one expression-builder invocation: which scope a ref came
@@ -742,6 +952,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
           };
         return {
           [columnSym]: column,
+          [propSym]: prop,
           [scopeSym]: token,
           // eq/neq with null normalize to the `isNull` op HERE, at build
           // time — SQL `= NULL` is never true, which is never what the
@@ -1095,6 +1306,198 @@ export const resolveIncludes = async (
   return tree;
 };
 
+// --------------------------- aggregation runtime -------------------------
+
+const aggSym = Symbol("orm.aggRef");
+const aggPropSym = Symbol("orm.aggRef.prop");
+const havingSym = Symbol("orm.having");
+
+/** Decodes ONE column value through the column's own schema — group keys
+ * and min/max results come from the column's domain, so they get the
+ * column's codec (never the whole-row decode; only this value was
+ * fetched). */
+const columnDecoder = (model: any, prop: string): ((value: unknown) => unknown) => {
+  const schema = Reflect_.of(model).columns[prop];
+  if (!schema)
+    throw new Error(
+      `Unknown column property "${prop}" on model ${Reflect_.of(model).name}.`,
+    );
+  const decode = Schema.decodeUnknownSync(schema as any);
+  return (value) => decode(value);
+};
+
+/** The entry-codec table for aggregate values (projection.md): `count`
+ * decodes through a fixed integer codec, `sum`/`avg` through a fixed
+ * numeric codec (`number | null` — the domain widens; pg returns numeric
+ * sums as strings), `min`/`max` through the COLUMN's own codec `| null`
+ * (the value comes from the column's domain). Never bolted onto column
+ * schemas. */
+const decodeAggregate = (
+  model: any,
+  agg: Query.GroupAggregate,
+  prop: string | undefined,
+  raw: unknown,
+): unknown => {
+  if (agg.agg === "count") return Number(raw ?? 0);
+  if (raw === null || raw === undefined) return null;
+  if (agg.agg === "sum" || agg.agg === "avg") return Number(raw);
+  return columnDecoder(model, prop!)(raw);
+};
+
+/** Whether the installed record-tuple interns Temporal values (canonical
+ * instances surviving RecordTuple.deep). Probed once against the package
+ * itself, so the gate below lifts automatically the moment a
+ * Temporal-aware record-tuple is installed — no version sniffing. */
+let temporalKeysProbe: boolean | undefined;
+const temporalKeysSupported = (): boolean => {
+  if (temporalKeysProbe === undefined) {
+    const probe = (
+      RecordTuple.deep([Temporal.PlainDate.from("2000-01-01")]) as readonly unknown[]
+    )[0];
+    temporalKeysProbe = TemporalValues.is(probe);
+  }
+  return temporalKeysProbe;
+};
+
+/** RecordTuple.deep interns a PLAIN object by its enumerable entries, and
+ * Dates/Temporal values keep their state in internal slots — entry-wise
+ * interning reads them all as `{}`, so every distinct instant would
+ * silently share one bucket. Temporal keys are allowed exactly when the
+ * installed record-tuple interns them (probed above); Dates are refused
+ * outright — the column vocabulary is Temporal now, and a raw Date has no
+ * structural identity to offer. */
+const assertGroupKeyValue = (value: unknown): unknown => {
+  if (TemporalValues.is(value)) {
+    if (!temporalKeysSupported())
+      throw new Error(
+        `groupBy: this record-tuple version cannot intern Temporal values ` +
+          `structurally (RecordTuple.deep would read them as empty objects, ` +
+          `silently sharing one bucket) — upgrade record-tuple to a release ` +
+          `with Temporal support to group by this key.`,
+      );
+    return value;
+  }
+  if (value instanceof Date)
+    throw new Error(
+      `groupBy: a Date cannot key a group — structural interning ` +
+        `(RecordTuple.deep) sees an empty object, so distinct instants ` +
+        `would silently share a bucket. Declare the column as a Temporal ` +
+        `type (Column.Instant/PlainDate/...), or bucket by a derived value ` +
+        `via the native anchor's date_trunc.`,
+    );
+  if (Array.isArray(value)) value.forEach(assertGroupKeyValue);
+  else if (value !== null && typeof value === "object")
+    Object.values(value).forEach(assertGroupKeyValue);
+  return value;
+};
+
+type ResolvedGroupPick = {
+  readonly shape: "bare" | "tuple" | "object";
+  readonly entries: readonly {
+    readonly alias: string | undefined;
+    readonly prop: string;
+    readonly column: string;
+  }[];
+};
+
+/** Classifies a groupBy pick's runtime shape. The shape is a client-side
+ * reshape concern only — the IR carries the ordered column names and
+ * nothing else. */
+const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPick => {
+  const picked = pick(whereRefs(model));
+  const entry = (ref: any, alias: string | undefined) => {
+    if (ref === null || typeof ref !== "object" || !(columnSym in ref))
+      throw new Error(
+        `groupBy on model ${Reflect_.of(model).name}: group keys are own ` +
+          `column references (association members and computed values ` +
+          `cannot key a group).`,
+      );
+    return { alias, prop: ref[propSym] as string, column: ref[columnSym] as string };
+  };
+  if (Array.isArray(picked)) {
+    if (picked.length === 0)
+      throw new Error(
+        `groupBy on model ${Reflect_.of(model).name}: an empty tuple pick ` +
+          `groups nothing — pick at least one column.`,
+      );
+    return { shape: "tuple", entries: picked.map((ref) => entry(ref, undefined)) };
+  }
+  if (columnSym in picked) return { shape: "bare", entries: [entry(picked, undefined)] };
+  const entries = Object.entries(picked).map(([alias, ref]) => entry(ref, alias));
+  if (entries.length === 0)
+    throw new Error(
+      `groupBy on model ${Reflect_.of(model).name}: an empty object pick ` +
+        `groups nothing — pick at least one column.`,
+    );
+  return { shape: "object", entries };
+};
+
+/** The plain key shape for one group, from the values aligned with the
+ * pick's entries. The container interns it (RecordTuple.Map resolves plain
+ * shapes through RecordTuple.deep), so this never touches record-tuple
+ * directly. */
+const groupKeyOf = (pick: ResolvedGroupPick, values: readonly unknown[]): unknown => {
+  if (pick.shape === "bare") return values[0];
+  if (pick.shape === "tuple") return [...values];
+  return Object.fromEntries(pick.entries.map((e, i) => [e.alias!, values[i]]));
+};
+
+/** Runtime of AggRefs: each verb resolves its pick to a column and returns
+ * an aggregate ref — usable as an `aggregate` entry (aggSym carries the IR
+ * fragment) and as a `having` operand (comparison methods build GroupHaving
+ * conditions). */
+const aggRefsFor = (model: any) => {
+  const refs = whereRefs(model);
+  const make = (agg: Query.GroupAggregate["agg"], column?: string, prop?: string) => {
+    const spec: Query.GroupAggregate =
+      column === undefined ? { agg } : { agg, column };
+    const cmp =
+      (op: Query.Op) =>
+      (value: unknown): unknown => ({ ...spec, op, value, [havingSym]: true });
+    return {
+      [aggSym]: spec,
+      [aggPropSym]: prop,
+      eq: cmp("eq"),
+      neq: cmp("neq"),
+      gt: cmp("gt"),
+      gte: cmp("gte"),
+      lt: cmp("lt"),
+      lte: cmp("lte"),
+      in: cmp("in"),
+    };
+  };
+  const pickColumn = (pick: unknown, verb: string) => {
+    if (typeof pick !== "function")
+      throw new Error(`${verb} takes a column pick, got ${JSON.stringify(pick)}.`);
+    const ref = (pick as (refs: any) => any)(refs);
+    if (ref === null || typeof ref !== "object" || !(columnSym in ref))
+      throw new Error(
+        `${verb} on model ${Reflect_.of(model).name} must pick a column ` +
+          `reference (association members cannot aggregate).`,
+      );
+    return ref;
+  };
+  return {
+    count: () => make("count"),
+    sum: (pick: unknown) => {
+      const ref = pickColumn(pick, "sum");
+      return make("sum", ref[columnSym], ref[propSym]);
+    },
+    avg: (pick: unknown) => {
+      const ref = pickColumn(pick, "avg");
+      return make("avg", ref[columnSym], ref[propSym]);
+    },
+    min: (pick: unknown) => {
+      const ref = pickColumn(pick, "min");
+      return make("min", ref[columnSym], ref[propSym]);
+    },
+    max: (pick: unknown) => {
+      const ref = pickColumn(pick, "max");
+      return make("max", ref[columnSym], ref[propSym]);
+    },
+  };
+};
+
 // ------------------------------ execution -------------------------------
 
 const resolveAdapter = (state: State): Adapter =>
@@ -1164,6 +1567,130 @@ export const create = (model: any, seed?: Partial<State>): any => {
   // key order is the ActiveRecord convention.
   const defaultedOrder = (): readonly Query.OrderEntry[] =>
     state.order.length > 0 ? state.order : [{ column: "id", direction: "asc" }];
+
+  const groupQuery = (
+    keys: readonly string[],
+    aggregates: Query.Group["aggregates"],
+    having: readonly Query.GroupHaving[],
+  ): Query.Group => {
+    const meta = Reflect_.of(model);
+    return {
+      type: "group",
+      model: meta.name,
+      table: meta.table,
+      conditions: state.conditions,
+      keys,
+      aggregates,
+      having,
+    };
+  };
+
+  const wholeAggregate = async (
+    agg: Query.GroupAggregate["agg"],
+    pick: unknown,
+  ): Promise<unknown> => {
+    const ref = (aggRefsFor(model) as any)[agg](pick);
+    const spec: Query.GroupAggregate = ref[aggSym];
+    const rows = await Lower.group(
+      resolveAdapter(state),
+      groupQuery([], { value: spec }, []),
+    );
+    // Zero keys means exactly one row by contract, empty relation included.
+    return decodeAggregate(model, spec, ref[aggPropSym], rows[0]?.["value"]);
+  };
+
+  const grouped = (pick: ResolvedGroupPick) => ({
+    // Buckets: the relation's ordinary select runs (records, preloads and
+    // all) and the partition happens here — exactly the rows the ungrouped
+    // .all() would load, reshaped. SQL GROUP BY never runs for this form.
+    all: async () => {
+      const records = await runAll(state);
+      const map = new RecordTuple.Map<any>();
+      for (const record of records) {
+        const key = groupKeyOf(
+          pick,
+          pick.entries.map((e) => assertGroupKeyValue(record[e.prop])),
+        );
+        const bucket = map.get(key);
+        if (bucket) bucket.push(record);
+        else map.set(key, [record]);
+      }
+      return map;
+    },
+    // The world switch: collapse via the group statement. Group rows are
+    // NOT records — no identity, no handles, never materialized — but they
+    // are typed data, reshaped into the same structurally-keyed container.
+    aggregate: (build: (g: any) => any) => {
+      if (typeof build !== "function")
+        throw new Error(`aggregate takes a builder callback ((g) => ({ ... })).`);
+      const spec = build(aggRefsFor(model));
+      const aggregates: { [alias: string]: Query.GroupAggregate } = {};
+      const aggProps: { [alias: string]: string | undefined } = {};
+      for (const [alias, ref] of Object.entries(spec ?? {})) {
+        if (ref === null || typeof ref !== "object" || !(aggSym in ref))
+          throw new Error(
+            `aggregate entry "${alias}" is not an aggregate ref — build ` +
+              `entries from the callback's builder (g.count(), g.sum(...), ...).`,
+          );
+        // Result rows are flat (key columns by name + aggregates by alias),
+        // so an alias shadowing a key column would be ambiguous. Refuse.
+        if (pick.entries.some((e) => e.column === alias))
+          throw new Error(
+            `aggregate alias "${alias}" collides with group-key column ` +
+              `"${alias}" — result rows carry key columns by name and ` +
+              `aggregates by alias in one flat row; pick another alias.`,
+          );
+        aggregates[alias] = (ref as any)[aggSym];
+        aggProps[alias] = (ref as any)[aggPropSym];
+      }
+      if (Object.keys(aggregates).length === 0)
+        throw new Error(
+          `aggregate needs at least one entry — an empty collapse computes ` +
+            `nothing (use groupBy(...).all() for the buckets themselves).`,
+        );
+      const aggregated = (having: readonly Query.GroupHaving[]): any => ({
+        having: (buildHaving: (g: any) => any) => {
+          const expr = buildHaving(aggRefsFor(model));
+          if (expr === null || typeof expr !== "object" || !(havingSym in expr))
+            throw new Error(
+              `having takes a comparison built from the callback's builder ` +
+                `(e.g. (g) => g.count().gte(2)).`,
+            );
+          const { agg, column, op, value } = expr as any;
+          return aggregated([
+            ...having,
+            { agg, ...(column === undefined ? {} : { column }), op, value },
+          ]);
+        },
+        all: async () => {
+          const rows = await Lower.group(
+            resolveAdapter(state),
+            groupQuery(
+              pick.entries.map((e) => e.column),
+              aggregates,
+              having,
+            ),
+          );
+          const decoders = pick.entries.map((e) => columnDecoder(model, e.prop));
+          const map = new RecordTuple.Map<any>();
+          for (const row of rows) {
+            const key = groupKeyOf(
+              pick,
+              pick.entries.map((e, i) =>
+                assertGroupKeyValue(decoders[i]!(row[e.column])),
+              ),
+            );
+            const value: { [alias: string]: unknown } = {};
+            for (const [alias, aggSpec] of Object.entries(aggregates))
+              value[alias] = decodeAggregate(model, aggSpec, aggProps[alias], row[alias]);
+            map.set(key, value);
+          }
+          return map;
+        },
+      });
+      return aggregated([]);
+    },
+  });
 
   const relation: any = {
     [relState]: state,
@@ -1237,6 +1764,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
     all: () => runAll(state),
     count: () =>
       Lower.count(resolveAdapter(state), buildSelect(state, {}, { order: [] })),
+    // Whole-relation aggregates: a grouping with ZERO keys — SQL returns
+    // exactly one row for an aggregate query without GROUP BY, empty input
+    // included — so this is the group statement at key count 0, the same
+    // adapter method as groupBy().aggregate(). (`count()` above keeps its
+    // dedicated method — it predates this design; see aggregation.md.)
+    sum: (pick: unknown) => wholeAggregate("sum", pick),
+    avg: (pick: unknown) => wholeAggregate("avg", pick),
+    min: (pick: unknown) => wholeAggregate("min", pick),
+    max: (pick: unknown) => wholeAggregate("max", pick),
+    groupBy: (pick: (refs: any) => any) => grouped(resolveGroupPick(model, pick)),
     exists: async () =>
       (
         await Lower.select(

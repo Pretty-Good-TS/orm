@@ -72,7 +72,7 @@ describe("column metadata", () => {
   });
 
   test("metadata applied outermost survives Nullable wrapping", () => {
-    const column = Column.Nullable(Column.Date).pipe(
+    const column = Column.Nullable(Column.Instant).pipe(
       Column.defaultTo(null),
       Column.dbType("timestamptz"),
     );
@@ -82,7 +82,7 @@ describe("column metadata", () => {
     });
     // piped INSIDE the wrapper it is invisible at the top — the documented
     // boundary (annotations read from the top schema node)
-    const buried = Column.Nullable(Column.Date.pipe(Column.dbType("timestamptz")));
+    const buried = Column.Nullable(Column.Instant.pipe(Column.dbType("timestamptz")));
     expect(Column.meta(buried)).toEqual({});
   });
 });

@@ -1,4 +1,5 @@
 import type Adapter from "../query/Adapter.js";
+import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
@@ -6,10 +7,14 @@ import type * as Naming from "./Naming.js";
 import type { Includes, Overlay, RecordType } from "./Record.js";
 import * as Relation_ from "./Relation.js";
 import type {
+  ColumnRef,
   ColumnValues,
   Criteria,
   CriteriaNarrow,
+  GroupPick,
+  GroupedRelation,
   NativeWhereExpr,
+  RefOf,
   Relation,
   SomeColumnRef,
   WhereBuild,
@@ -152,6 +157,26 @@ export type ModelStatics<
   ): Promise<RecordType<InstanceType<This>>[]>;
   all<This extends Class>(this: This): Promise<RecordType<InstanceType<This>>[]>;
   count(): Promise<number>;
+  sum<This extends Class>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => RefOf<number>,
+  ): Promise<number | null>;
+  avg<This extends Class>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => RefOf<number>,
+  ): Promise<number | null>;
+  min<This extends Class, V extends string | number | Date | TemporalValues.Any | null>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+  max<This extends Class, V extends string | number | Date | TemporalValues.Any | null>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+  groupBy<This extends Class, const R extends GroupPick>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => R,
+  ): GroupedRelation<InstanceType<This>, {}, {}, R>;
   exists(): Promise<boolean>;
   updateAll<This extends Class>(
     this: This,
@@ -242,6 +267,11 @@ const relationMethods = [
   "last",
   "all",
   "count",
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "groupBy",
   "exists",
   "updateAll",
   "deleteAll",

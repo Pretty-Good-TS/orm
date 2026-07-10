@@ -1020,3 +1020,138 @@ describe("forwarded native predicates on real SQL", () => {
     expect((await derived).map((pm) => pm.id)).toEqual([1]);
   });
 });
+
+describe("aggregation on real SQL", () => {
+  test("whole-relation verbs decode pg's string aggregates", async () => {
+    // pg returns sum(int) as bigint and avg as numeric — strings on the
+    // wire; the entry codecs land them as numbers.
+    expect(await PaymentMethod.on(adapter).sum((pm) => pm.chargesCount)).toBe(19);
+    expect(await PaymentMethod.on(adapter).avg((pm) => pm.chargesCount)).toBe(4.75);
+    expect(await PaymentMethod.on(adapter).min((pm) => pm.chargesCount)).toBe(0);
+    expect(await PaymentMethod.on(adapter).max((pm) => pm.status)).toBe("ok");
+    expect(await PaymentMethod.on(adapter).cards().sum((pm) => pm.chargesCount)).toBe(
+      10,
+    );
+    // SQL's empty-set semantics come back honestly
+    expect(
+      await PaymentMethod.on(adapter)
+        .where((pm) => pm.chargesCount.gt(100))
+        .sum((pm) => pm.chargesCount),
+    ).toBeNull();
+  });
+
+  test("buckets are a client-side reshape of the ordinary select", async () => {
+    const groups = await PaymentMethod.on(adapter)
+      .ok()
+      .includes({ charges: {} })
+      .groupBy((pm) => pm.kind)
+      .all();
+    expect(groups.get("card")!.map((pm) => pm.id)).toEqual([1]);
+    expect(groups.get("bank")!.map((pm) => pm.id)).toEqual([3]);
+    // records, preloads and all
+    expect(groups.get("card")![0]!.charges.map((c) => c.amount)).toEqual([100, 50]);
+  });
+
+  test("aggregate collapses via GROUP BY, having filters, keys decode", async () => {
+    const rows = await PaymentMethod.on(adapter)
+      .groupBy((pm) => pm.kind)
+      .aggregate((g) => ({
+        n: g.count(),
+        total: g.sum((pm) => pm.chargesCount),
+        top: g.max((pm) => pm.chargesCount),
+      }))
+      .all();
+    expect(rows.get("card")).toEqual({ n: 2, total: 10, top: 10 });
+    expect(rows.get("bank")).toEqual({ n: 2, total: 9, top: 7 });
+    const filtered = await PaymentMethod.on(adapter)
+      .groupBy((pm) => [pm.kind, pm.status])
+      .aggregate((g) => ({ n: g.count() }))
+      .having((g) => g.count().gte(1))
+      .having((g) => g.max((pm) => pm.chargesCount).gte(7))
+      .all();
+    expect([...filtered.keys()].sort()).toEqual([
+      ["bank", "expired"],
+      ["card", "ok"],
+    ]);
+    expect(filtered.get(["card", "ok"])).toEqual({ n: 1 });
+  });
+
+  test("NULL keys group together; semi-join conditions ride the WHERE inline", async () => {
+    const byType = await Note.on(adapter)
+      .groupBy((n) => n.subjectType)
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect(byType.get(null)).toEqual({ n: 1 });
+    expect(byType.get("User")).toEqual({ n: 3 });
+    const withSemiJoin = await User.on(adapter)
+      .where((u) => u.paymentMethods.some(PaymentMethod.scopes.ok))
+      .groupBy((u) => u.role)
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    // only user 1 has an ok payment method — the member group never forms
+    expect(withSemiJoin.get("admin")).toEqual({ n: 1 });
+    expect(withSemiJoin.size).toBe(1);
+  });
+});
+
+class TemporalEvent extends Model.define("TemporalEvent", "temporal_events", {
+  id: Column.Number,
+  at: Column.Instant, //          timestamptz
+  onDay: Column.PlainDate, //     date
+  wall: Column.PlainDateTime, //  timestamp (without time zone)
+  tod: Column.PlainTime, //       time
+}).base() {}
+
+describe("temporal columns on real SQL", () => {
+  beforeAll(async () => {
+    await sql`create table temporal_events (
+      id integer primary key,
+      at timestamptz not null,
+      on_day date not null,
+      wall timestamp not null,
+      tod time not null
+    )`.execute(db);
+    await sql`insert into temporal_events values
+      (1, '2026-01-01T12:30:00.123+05:30', '2026-01-01', '2026-01-01 12:30:00.5', '12:34:56.789'),
+      (2, '2026-02-01T00:00:00Z',          '2026-02-01', '2026-02-01 08:15:00',   '23:59:59')
+    `.execute(db);
+  });
+
+  test("each column type round-trips into its Temporal type", async () => {
+    const [a, b] = await TemporalEvent.on(adapter).order((e) => e.id).all();
+    // timestamptz → Instant: the +05:30 input is the same absolute time
+    expect(a!.at.toString()).toBe("2026-01-01T07:00:00.123Z");
+    // date → PlainDate; timestamp → PlainDateTime (the wall clock survives,
+    // whatever zone the test runs in); time → PlainTime
+    expect(a!.onDay.toString()).toBe("2026-01-01");
+    expect(a!.wall.toString()).toBe("2026-01-01T12:30:00.5");
+    expect(a!.tod.toString()).toBe("12:34:56.789");
+    expect(b!.at.toString()).toBe("2026-02-01T00:00:00Z");
+  });
+
+  test("Temporal condition values bind as ISO text and filter in SQL", async () => {
+    const later = await TemporalEvent.on(adapter)
+      .where((e) => e.at.gt(Temporal.Instant.from("2026-01-15T00:00:00Z")))
+      .all();
+    expect(later.map((e) => e.id)).toEqual([2]);
+    const day = await TemporalEvent.on(adapter)
+      .where((e) => e.onDay.eq(Temporal.PlainDate.from("2026-01-01")))
+      .all();
+    expect(day.map((e) => e.id)).toEqual([1]);
+    const morning = await TemporalEvent.on(adapter)
+      .where((e) => e.tod.lt(Temporal.PlainTime.from("13:00")))
+      .all();
+    expect(morning.map((e) => e.id)).toEqual([1]);
+  });
+
+  test("aggregates and writes speak Temporal too", async () => {
+    const newest = await TemporalEvent.on(adapter).max((e) => e.at);
+    expect(newest!.toString()).toBe("2026-02-01T00:00:00Z");
+    const affected = await TemporalEvent.on(adapter)
+      .where({ id: 2 })
+      .updateAll({ at: Temporal.Instant.from("2026-03-01T00:00:00Z") });
+    expect(affected).toBe(1);
+    const updated = (await TemporalEvent.on(adapter).findBy({ id: 2 }))!;
+    expect(updated.at.toString()).toBe("2026-03-01T00:00:00Z");
+  });
+});

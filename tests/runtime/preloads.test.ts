@@ -467,4 +467,21 @@ describe("preloads", () => {
     // user 2 has no profile: loaded-but-absent hasOne is undefined
     expect(await profile).toBeUndefined();
   });
+
+  test("Preload.fn attaches the spec by reference", () => {
+    const spec = Model.Preload.spec(User, { profile: {} });
+    const card = Model.Preload.fn(spec, (user) => user.profile?.bio);
+    expect(card.preloadSpec).toBe(spec);
+  });
+
+  test("Preload.fn: loading the attached spec serves the call synchronously", async () => {
+    const card = Model.Preload.fn(
+      Model.Preload.spec(User, { profile: {} }),
+      (user, prefix: string) => `${prefix}:${user.profile?.bio ?? "none"}`,
+    );
+    const user = await User.on(adapter).includes(card.preloadSpec).find(1);
+    adapter.calls = [];
+    expect(card(user!, "bio")).toBe("bio:hi");
+    expect(adapter.calls).toHaveLength(0);
+  });
 });

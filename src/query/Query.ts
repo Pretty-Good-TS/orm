@@ -197,6 +197,45 @@ namespace Query {
     readonly includes: readonly IncludeNode[];
   };
 
+  /** One aggregate value to compute per group: `count` without a column is
+   * `COUNT(*)`; with one, the column-counting form (non-NULL values). NULL
+   * data never contributes to any aggregate, in every executor. */
+  export type GroupAggregate = {
+    readonly agg: "count" | "sum" | "avg" | "min" | "max";
+    readonly column?: string;
+  };
+
+  /** A HAVING entry: an aggregate compared to a literal value. Entries AND
+   * together; NULL aggregate values compare UNKNOWN (SQL semantics), so a
+   * group whose `sum` is null fails every comparison. */
+  export type GroupHaving = GroupAggregate & {
+    readonly op: Op;
+    readonly value: unknown;
+  };
+
+  /**
+   * The aggregation statement (aggregation.md): one result row per group —
+   * key columns by NAME plus aggregate values by ALIAS, flat. `conditions`
+   * is the relation's accumulated WHERE (scopes compose before grouping).
+   * `keys` is an ordered list of own COLUMN NAMES; the caller's pick shape
+   * (bare/tuple/object) is a client-side reshape concern that never reaches
+   * the IR, so there are no key aliases — which is why an aggregate alias
+   * colliding with a key column is refused at build time. NULL keys group
+   * together (SQL GROUP BY semantics).
+   *
+   * `keys: []` is the whole-relation form: exactly ONE row comes back,
+   * empty input included (`count` 0, every other aggregate null).
+   */
+  export type Group = {
+    readonly type: "group";
+    readonly model: string;
+    readonly table: string;
+    readonly conditions: readonly Condition[];
+    readonly keys: readonly string[];
+    readonly aggregates: { readonly [alias: string]: GroupAggregate };
+    readonly having: readonly GroupHaving[];
+  };
+
   export type Update = {
     readonly type: "update";
     readonly model: string;

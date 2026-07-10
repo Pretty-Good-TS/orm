@@ -19,11 +19,11 @@ files), and `.with` CHECKS the requirement instead of merging it:
 ```ts
 // concerns/SoftDelete.ts
 export const SoftDelete = Model.concern("SoftDelete", {
-  deletedAt: Column.Nullable(Column.Date),   // required of every host
+  deletedAt: Column.Nullable(Column.Instant),   // required of every host
 })
   .scope({
     active: (q) => q.where({ deletedAt: null }),
-    deletedSince: (q) => (since: Date) => q.where((r) => r.deletedAt.gte(since)),
+    deletedSince: (q) => (since: Temporal.Instant) => q.where((r) => r.deletedAt.gte(since)),
   })
   .members((Base) => class extends Base {
     isDeleted() {
@@ -43,7 +43,7 @@ export const Taggable = Model.concern("Taggable").members((Base) =>
 class Photo extends Model.define("Photo", "photos", {
   id: Column.Number,
   url: Column.String,
-  deletedAt: Column.Nullable(Column.Date),   // ← listed explicitly: SoftDelete's requirement
+  deletedAt: Column.Nullable(Column.Instant),   // ← listed explicitly: SoftDelete's requirement
 })
   .with(SoftDelete, Taggable)
   .scope({

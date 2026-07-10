@@ -25,15 +25,29 @@ import Reflect_ from "../model/Reflect.js";
 import Adapter from "../query/Adapter.js";
 import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
+import TemporalValues from "../query/Temporal.js";
 
 // A plain-object condition value means JSON semantic equality (a jsonb
 // column): serialize it — Postgres infers the parameter's type from the
-// compared column and parses the text as jsonb.
+// compared column and parses the text as jsonb. Temporal values are NOT
+// json objects — they bind as their canonical ISO text (encodeValue), which
+// Postgres casts to the column's temporal type.
 const isJsonObject = (value: unknown): value is object =>
   typeof value === "object" &&
   value !== null &&
   !Array.isArray(value) &&
-  !(value instanceof Date);
+  !(value instanceof Date) &&
+  !TemporalValues.is(value);
+
+/** One value crossing into the driver: Temporal → ISO text (drivers would
+ * otherwise JSON.stringify the object into a quoted string), plain objects
+ * → jsonb text, everything else raw. */
+const encodeValue = (value: unknown): unknown =>
+  TemporalValues.is(value)
+    ? TemporalValues.encode(value)
+    : isJsonObject(value)
+      ? JSON.stringify(value)
+      : value;
 
 /** IR ops with a direct kysely binary operator — the shared spine of the
  * value and outer-ref arms of `compile`. `in` and `isNull` stay
@@ -372,15 +386,11 @@ export class KyselyAdapter<DB = any> implements Adapter {
     if (op === "in")
       return (value as readonly unknown[]).length === 0
         ? eb.lit(false)
-        : eb(column, "in", value as readonly unknown[]);
+        : eb(column, "in", (value as readonly unknown[]).map(encodeValue));
     const operator = OPERATORS[op];
     if (!operator)
       throw new Error(`KyselyAdapter: unsupported operator "${String(op)}".`);
-    return eb(
-      column,
-      operator,
-      isJsonObject(value) ? JSON.stringify(value) : value
-    );
+    return eb(column, operator, encodeValue(value));
   }
 
   private withConditions<QB extends { where: any }>(
@@ -521,6 +531,47 @@ export class KyselyAdapter<DB = any> implements Adapter {
     return rows;
   }
 
+  /** The aggregation statement: WHERE from the relation, GROUP BY the key
+   * columns (none for a whole-relation aggregate — SQL then returns exactly
+   * one row, empty input included), one select expression per aggregate
+   * alias, HAVING re-emitting the aggregate expression (portable across
+   * engines that don't allow alias references there). Raw driver values
+   * (pg returns count/sum as strings) decode client-side through the entry
+   * codecs — this method returns rows verbatim. */
+  async group(query: Query.Group): Promise<readonly Adapter.Row[]> {
+    const aggExpr = (
+      eb: ExpressionBuilder<any, any>,
+      agg: { readonly agg: string; readonly column?: string },
+    ) =>
+      agg.column === undefined
+        ? eb.fn.countAll()
+        : (eb.fn as any)[agg.agg](agg.column);
+    let qb = this.raw.selectFrom(query.table).select((eb) => [
+      ...query.keys,
+      ...Object.entries(query.aggregates).map(([alias, agg]) =>
+        aggExpr(eb, agg).as(alias),
+      ),
+    ]);
+    qb = this.withConditions(qb, query.conditions);
+    if (query.keys.length > 0) qb = qb.groupBy([...query.keys]);
+    for (const having of query.having)
+      qb = qb.having((eb) => {
+        const expr = aggExpr(eb, having);
+        if (having.op === "isNull") return eb(expr, "is", null);
+        if (having.op === "in")
+          return (having.value as readonly unknown[]).length === 0
+            ? eb.lit(false)
+            : eb(expr, "in", (having.value as readonly unknown[]).map(encodeValue));
+        const operator = OPERATORS[having.op as keyof typeof OPERATORS];
+        if (!operator)
+          throw new Error(
+            `KyselyAdapter: unsupported having operator "${String(having.op)}".`,
+          );
+        return eb(expr, operator, encodeValue(having.value));
+      });
+    return qb.execute();
+  }
+
   async count(query: Query.Select): Promise<number> {
     // limit/offset in the IR bound the counted set (count the page, not the
     // table) — that needs a subquery.
@@ -546,7 +597,15 @@ export class KyselyAdapter<DB = any> implements Adapter {
   }
 
   async update(query: Query.Update): Promise<number> {
-    let qb = this.raw.updateTable(query.table).set(query.changes);
+    // Temporal change values bind as ISO text like condition values do;
+    // plain objects stay raw (kysely/pg already serialize json columns).
+    const changes = Object.fromEntries(
+      Object.entries(query.changes).map(([column, value]) => [
+        column,
+        TemporalValues.is(value) ? TemporalValues.encode(value) : value,
+      ]),
+    );
+    let qb = this.raw.updateTable(query.table).set(changes);
     qb = this.withConditions(qb, query.conditions);
     const result = await qb.executeTakeFirst();
     return Number(result?.numUpdatedRows ?? 0n);

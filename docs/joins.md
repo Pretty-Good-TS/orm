@@ -4,7 +4,9 @@ Status: DESIGN, not implemented. Date: 2026-07-07. Answers the question
 left open in [gaps.md](gaps.md) §4 — AR's `joins(:x).where(x: {...})` and
 everything users reach for it for — and folds in three residuals recorded
 there: Prisma's `every`, aggregate relation filters, and "ordering by
-association columns."
+association columns." *(Update 2026-07-09: the Scalar primitive and its
+read surfaces now have an implementation-ready design —
+[scalar.md](scalar.md).)*
 
 Examples use a generic cast: `SomeModel` (table `some_models`, columns
 `kind`/`value`/`threshold`) with `things = hasMany(Thing)` (table

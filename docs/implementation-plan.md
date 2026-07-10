@@ -1875,3 +1875,55 @@ spelling; its tests now spell the public form (`import { Model,
 Association } from "@repo/orm"`). Scope tagging (`Model.scope`) and the
 expression combinators were deliberately NOT moved: they are cross-domain
 behavior (where-exprs + preload-spec exprs), not a definition vocabulary.
+
+## Preload.fn + the deferred spec form (2026-07-09)
+
+**`Model.Preload.fn(spec, body)`** bundles a record-consuming function with
+the preload spec it demands — the packaged form of the composable-spec
+idiom. `body`'s first parameter is the record, typed
+`Preload.Resolved<spec>` (every call site is checked against the demand;
+extra parameters flow through), and the spec rides on the returned
+function as `.preloadSpec`, so callers compose the demand by reference
+(`Preload.spec(User, {...}, card.preloadSpec)`) and load it back with
+`includes(card.preloadSpec)`. Decorators were the requested ergonomics and
+are impossible here: TypeScript decorators are type-transparent by design
+(a decorator cannot change a member's type or add a property to it), so
+the spec type would die at the decorator boundary — `fn` is the
+expression-position equivalent with the types intact. The spec argument
+may itself be a thunk (`UFunction.Maybe<[], S>`, unwrapped at runtime) —
+unambiguous because a spec tree is never callable.
+
+**The deferred spec overload.** `Preload.spec(() => Widget, tree)` — model
+as thunk — exists so `Preload.fn` values can be defined ON the model as
+class members. The validated overload's `Includes<InstanceType<M>>`
+constraint resolves the class's members; inside the class's own body those
+are still being inferred, which is a TS7022 cycle (probed: the cycle is
+the CONSTRAINT, not the class reference — thunking the model under the
+validated overload still fails, as does thunking the whole spec in `fn`).
+The thunk therefore selects an overload with NO tree constraint: the tree
+is captured raw and validated at use sites — `includes(spec)` rejects
+all-bogus trees (weak-type check), `Preload.Resolved` never materializes
+bogus keys, and query execution throws `Unknown association` on anything
+typing let through (a MIXED valid+bogus tree passes the weak check; the
+runtime is the deferred form's real validator). The model argument stays a
+phantom at runtime in both forms — the runtime never calls the thunk, and
+must never try: a class IS `typeof === "function"`, so a
+`UFunction.unwrap` on a Maybe-model would invoke the constructor
+(TypeError). Direct form at module level (definition-site validation),
+thunk form for members; both documented in README, pinned in
+tests/types/preload-fn.test-d.ts (the Widget member is itself the TS7022
+pin) and tests/runtime/preloads.test.ts.
+
+**REMOVED (same day).** The deferred overload is out — not worth it. What
+it bought (defining `Preload.fn` values as class members) cost the thing
+specs are for: definition-site validation. A mixed valid+bogus tree passed
+the type checker (weak-object check) and surfaced only at query time, the
+model-thunk spelling is a second form to learn, and module-level placement
+(`serializers/` beside the model) loses nothing else. `Preload.fn` itself
+stays, validated-spec only; `spec` is back to a single validated overload
+with a plain `model: M`. Keep the probe findings — they are the durable
+part: the TS7022 cycle is the `Includes<InstanceType<M>>` CONSTRAINT (not
+the class reference; thunking the model or the whole spec under the
+validated overload does not help), and a `UFunction.Maybe<[], Model>` must
+never be unwrapped at runtime (a class IS `typeof === "function"`;
+`UFunction.unwrap` would invoke the constructor).

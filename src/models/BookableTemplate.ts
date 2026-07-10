@@ -1,0 +1,11 @@
+import Model from "../Model.js";
+import Association from "../model/Association.js";
+import Bookable from "./Bookable.js";
+
+export default class BookableTemplate extends Model.define(
+  "BookableTemplate",
+  "bookable_templates",
+  {}
+).base() {
+  bookables = Association.hasMany(Bookable);
+}

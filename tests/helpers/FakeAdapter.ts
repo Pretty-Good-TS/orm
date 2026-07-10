@@ -2,6 +2,7 @@ import type Adapter from "../../src/query/Adapter.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
 import type Query from "../../src/query/Query.js";
+import TemporalValues from "../../src/query/Temporal.js";
 
 type Row = { [column: string]: unknown };
 
@@ -14,6 +15,7 @@ export class FakeAdapter implements Adapter {
   calls: (
     | { method: "select"; query: Query.Select }
     | { method: "count"; query: Query.Select }
+    | { method: "group"; query: Query.Group }
     | { method: "update"; query: Query.Update }
     | { method: "delete"; query: Query.Delete }
     | { method: "transaction"; query: null }
@@ -36,6 +38,9 @@ export class FakeAdapter implements Adapter {
       capabilities?: {
         subqueryConditions?: boolean;
         correlatedSubqueries?: boolean;
+        /** Aggregation is capability-by-CONSTRUCTION (method presence);
+         * `group: false` hides the method to exercise core's refusal. */
+        group?: boolean;
       };
     },
   ) {
@@ -51,6 +56,8 @@ export class FakeAdapter implements Adapter {
       subqueryConditions: options?.capabilities?.subqueryConditions ?? true,
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
     };
+    if (options?.capabilities?.group === false)
+      Object.defineProperty(this, "group", { value: undefined });
   }
 
   private evaluator() {
@@ -64,11 +71,14 @@ export class FakeAdapter implements Adapter {
     );
     for (const { column, direction } of [...query.order].reverse())
       rows = [...rows].sort((a, b) => {
-        // ORDER BY over untyped row values: JS's polymorphic `<` coercion is
-        // the deliberate stand-in for SQL comparison on the seeded fixtures.
+        // ORDER BY over untyped row values: Temporal values through their
+        // own total order (their valueOf throws by design); otherwise JS's
+        // polymorphic `<` coercion is the deliberate stand-in for SQL
+        // comparison on the seeded fixtures.
         const l = a[column] as any;
         const r = b[column] as any;
-        const cmp = l < r ? -1 : l > r ? 1 : 0;
+        const cmp =
+          TemporalValues.compare(l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
         return direction === "asc" ? cmp : -cmp;
       });
     if (query.offset !== undefined) rows = rows.slice(query.offset);
@@ -142,6 +152,87 @@ export class FakeAdapter implements Adapter {
     this.calls.push({ method: "count", query });
     // limit/offset bound the counted set — same semantics as KyselyAdapter.
     return this.rowsFor(query).length;
+  }
+
+  /** Full matcher parity by construction: same-table grouping over the
+   * seeded rows — WHERE through the Matcher, partition by the key columns'
+   * SEMANTIC identity (JSON keys group structurally, like jsonb GROUP BY;
+   * NULL keys group together), SQL aggregate semantics (NULL data never
+   * contributes; empty input → count 0, others null), HAVING through the
+   * default operator evaluators (3VL: a null aggregate compares UNKNOWN). */
+  async group(query: Query.Group) {
+    this.calls.push({ method: "group", query });
+    const matcher = this.evaluator();
+    const rows = (this.tables[query.table] ?? []).filter((row) =>
+      matcher.evaluateAll(query.conditions, row, query.table),
+    );
+    // Canonical form for grouping keys: sorted object keys (jsonb ignores
+    // property order), Dates by instant, Temporal values by kind + ISO text.
+    const normalize = (value: unknown): unknown =>
+      value instanceof Date
+        ? { $date: value.getTime() }
+        : TemporalValues.is(value)
+          ? { $temporal: `${TemporalValues.kindOf(value)}:${value.toString()}` }
+          : Array.isArray(value)
+            ? value.map(normalize)
+            : value !== null && typeof value === "object"
+              ? Object.fromEntries(
+                  Object.keys(value)
+                    .sort()
+                    .map((key) => [key, normalize((value as Row)[key])]),
+                )
+              : value;
+    const groups = new Map<string, Row[]>();
+    if (query.keys.length === 0)
+      // The whole-relation form: exactly one group, empty input included.
+      groups.set("", rows);
+    else
+      for (const row of rows) {
+        const key = JSON.stringify(query.keys.map((k) => normalize(row[k]) ?? null));
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+      }
+    const aggregate = (
+      agg: { readonly agg: string; readonly column?: string },
+      groupRows: Row[],
+    ): unknown => {
+      if (agg.agg === "count" && agg.column === undefined) return groupRows.length;
+      const values = groupRows
+        .map((row) => row[agg.column!])
+        .filter((value) => value !== null && value !== undefined);
+      if (agg.agg === "count") return values.length;
+      if (values.length === 0) return null;
+      if (agg.agg === "sum")
+        return values.reduce((a: any, b: any) => a + b, 0);
+      if (agg.agg === "avg")
+        return (
+          (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
+        );
+      const comparable = (value: unknown) =>
+        value instanceof Date ? value.getTime() : (value as any);
+      const before = (x: unknown, y: unknown) => {
+        const t = TemporalValues.compare(x, y);
+        return t !== undefined ? t < 0 : comparable(x) < comparable(y);
+      };
+      return values.reduce((a, b) =>
+        agg.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
+      );
+    };
+    const out: Row[] = [];
+    for (const groupRows of groups.values()) {
+      const passes = query.having.every((having) => {
+        const evaluator = Matcher.defaults[having.op]!;
+        return evaluator(aggregate(having, groupRows), having.value) === true;
+      });
+      if (!passes) continue;
+      const row: Row = {};
+      for (const key of query.keys) row[key] = groupRows[0]?.[key] ?? null;
+      for (const [alias, agg] of Object.entries(query.aggregates))
+        row[alias] = aggregate(agg, groupRows);
+      out.push(row);
+    }
+    return out;
   }
 
   async update(query: Query.Update) {

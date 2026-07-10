@@ -223,6 +223,32 @@ namespace Lower {
     return adapter.count({ ...query, conditions: lowered });
   };
 
+  export const group = async (
+    adapter: Adapter,
+    query: Query.Group,
+  ): Promise<readonly Adapter.Row[]> => {
+    // Capability by construction: no method, no plan — refuse before any
+    // round trip (a client-side stand-in would load every row, which is
+    // exactly what an aggregate exists to avoid; asking for records is the
+    // bucket form's job).
+    if (!adapter.group)
+      throw new Error(
+        `This query aggregates (a \`group\` statement), and the adapter ` +
+          `implements no \`group\` method. Aggregation has no client-side ` +
+          `fallback; execute through a capable adapter (the kysely adapter ` +
+          `is one), or load records and reduce in app code.`,
+      );
+    assertCapabilities(adapter, query.conditions);
+    if (capable(adapter)) return adapter.group(query);
+    // No knownEmpty short-circuit here: with zero keys the single
+    // empty-input row (count 0, nulls) must still be produced, and the
+    // adapter is the one that knows how — let it run against no rows.
+    return adapter.group({
+      ...query,
+      conditions: await conditions(adapter, query.conditions),
+    });
+  };
+
   export const update = async (
     adapter: Adapter,
     query: Query.Update,

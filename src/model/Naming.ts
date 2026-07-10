@@ -1,4 +1,5 @@
 import type Case from "../utils/Case.mts";
+import type TemporalValues from "../query/Temporal.js";
 
 // Model ↔ schema naming at the type level: the runtime speaks
 // `Reflect_.snakeCase`; this module is its type-space twin plus what's built
@@ -45,9 +46,27 @@ export type MissingColumns<Cols, Row> = {
     ? never
     : K]: SnakeCase<K & string>;
 };
+/** Whether one model column's type is compatible with the DB's read type.
+ * Plain rule: the model type must extend the DB type. Temporal columns get
+ * the one extra arm: they DECODE from the driver's read representation, so
+ * a Temporal-typed model column accepts a `Date`- or text-typed DB column
+ * (what drivers actually hand back for timestamptz/timestamp/date/time) —
+ * nullability still has to line up. */
+type ColumnCompatible<M, D> = [M] extends [D]
+  ? true
+  : [NonNullable<M>] extends [TemporalValues.Any]
+    ? [NonNullable<D>] extends [Date | string]
+      ? null extends M
+        ? null extends D
+          ? true
+          : false
+        : true
+      : false
+    : false;
+
 export type MismatchedColumns<Cols, Row> = {
   [K in keyof Cols as SnakeCase<K & string> extends keyof Row
-    ? Cols[K] extends Row[SnakeCase<K & string> & keyof Row]
+    ? ColumnCompatible<Cols[K], Row[SnakeCase<K & string> & keyof Row]> extends true
       ? never
       : K
     : never]: {

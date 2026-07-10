@@ -10,3 +10,8 @@ export { default as Polymorphic } from "./query/Polymorphic.js";
 // A value export (not just a type): adapter authors need `Adapter.queryTypes`.
 export { default as Adapter } from "./query/Adapter.js";
 export type { default as Query } from "./query/Query.js";
+// Importing the library installs the Temporal GLOBAL (via temporal-polyfill
+// until the minimum Node version reaches 26 — see query/Temporal.ts); apps
+// just use `Temporal`, exactly as they will once it is native. Matcher
+// comparison is toStringTag-based, so values from any implementation work.
+import "./query/Temporal.js";

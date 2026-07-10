@@ -20,6 +20,17 @@ interface Adapter {
   update(query: Query.Update): Promise<number>;
   /** Returns the number of affected rows. */
   delete(query: Query.Delete): Promise<number>;
+  /**
+   * Aggregation (Query.Group): one row per group — key columns by NAME plus
+   * aggregate values by ALIAS, flat. With `keys: []` (a whole-relation
+   * aggregate) exactly ONE row comes back, empty input included (SQL
+   * semantics: `count` 0, every other aggregate null). NULL data never
+   * contributes to an aggregate; NULL keys group together. Optional
+   * capability BY CONSTRUCTION: an adapter that cannot aggregate simply
+   * lacks the method, and core refuses the statement up front — there is no
+   * client-side fallback that wouldn't load every row.
+   */
+  group?(query: Query.Group): Promise<readonly Adapter.Row[]>;
   /** Live queries (ElectricSQL/PGlite). Optional capability. */
   subscribe?(
     query: Query.Select,

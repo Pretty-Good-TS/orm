@@ -1,11 +1,17 @@
 # Aggregation (plan)
 
-Status: DESIGN sketch, not implemented. Dates: 2026-07-07 (split out of
+Status: grains 1 and 3 IMPLEMENTED (2026-07-08) — whole-relation verbs,
+`groupBy` buckets, `aggregate`/`having`, the `group` statement, adapter
+`group` methods (kysely + FakeAdapter), narrowed `RecordTuple.Map`
+lookups. Grain 2 (`annotate`) remains DESIGN — it rides joins.md's
+unbuilt Scalar primitive (implementation design drafted 2026-07-09:
+[scalar.md](scalar.md)). Dates: 2026-07-07 (split out of
 [joins.md](joins.md) as the grouped-output sketch), 2026-07-08 (reframed
 around all three grains; whole-relation form added; `groupBy` alone now
 returns record buckets — `aggregate` is the world switch; grouping
 results unified on record-tuple's `RecordTuple.Map`, structurally keyed
-via `RecordTuple.deep` over bare/tuple/object picks).
+via `RecordTuple.deep` over bare/tuple/object picks; implemented later
+the same day).
 
 An aggregate value can be asked for at three grains, and each is its own
 form with its own result shape:
@@ -130,7 +136,16 @@ non-primitive key VALUES, like a JSON column used as a group key —
 interns deeply, which makes the Map's key equality agree with the IR's
 jsonb semantic equality by construction (`Record` ignores property
 order exactly as the matcher's deep-compare does). Nullable keys need
-no special case: `null` is an honest Map key. Tuple and object picks
+no special case: `null` is an honest Map key. One value class IS
+special-cased *(implementation note, 2026-07-08)*: values whose state
+lives in internal slots — `RecordTuple.deep` interns an object by its
+enumerable entries, and these have none, so distinct instants would
+silently share one bucket. A **JS Date key is refused outright** (the
+column vocabulary is Temporal now); a **Temporal key is gated on the
+installed record-tuple actually interning Temporal values** — probed at
+runtime against the package itself, so the gate lifts automatically
+when a Temporal-aware record-tuple release is installed, with no
+version sniffing in the ORM. Tuple and object picks
 are both supported on purpose — same-typed tuple keys can transpose
 silently at a `get` site, and the object pick is the named form for
 when that matters; key names have no other role, since group keys
@@ -194,7 +209,10 @@ belongs to aggregate-space and chains after it.
   (bare/tuple/object) is a client-side reshape concern that never
   reaches the IR, so the IR carries no key aliases — `aggregates` name
   `{ agg, column? }` per alias, and `having` compares aggregate refs
-  to values. Plain JSON throughout.
+  to values. Plain JSON throughout. *(Implementation note, 2026-07-08:
+  result rows come back FLAT — key columns by name, aggregates by
+  alias — so an aggregate alias equal to a key column name is refused
+  at build time.)*
 - **Adapter surface**: a new optional method (`group?`), so it is a
   capability by construction — absent method, refused loudly.
 - **Matcher parity**: full — same-table grouping needs no `tables` hook,

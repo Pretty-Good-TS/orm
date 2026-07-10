@@ -157,9 +157,39 @@ rewritten.
 A column **is** an [effect Schema](https://effect.website) — the record's
 property type is the schema's decoded `Type`, and the database column name is
 the snake_cased property name. `Column` provides the common constructors
-(`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Date`,
-`Column.Literal(...)`, `Column.Nullable(...)`), but any effect schema works;
-hydration decodes rows through it.
+(`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Literal(...)`,
+`Column.Nullable(...)`), but any effect schema works; hydration decodes rows
+through it.
+
+Time is [Temporal](https://tc39.es/proposal-temporal/docs/), not JS `Date` —
+one constructor per database column type, so the model type says what the
+column stores: `Column.Instant` (`timestamptz` — an absolute point in time),
+`Column.PlainDateTime` (`timestamp` — a wall-clock datetime), `Column.PlainDate`
+(`date`), `Column.PlainTime` (`time`). Decoding accepts whatever the driver
+hands back (a JS `Date`, database text, or a Temporal value); SQL adapters
+bind Temporal condition values as canonical ISO text. Importing the library
+installs the `Temporal` global (via `temporal-polyfill` — the dependency and
+the install go away when the minimum Node version reaches 26); code just
+uses `Temporal`, exactly as it will once it is native.
+
+Two mappings contradict what the SQL names suggest — deliberately, because
+the names lie:
+
+- **`timestamptz` is an `Instant`, not a `ZonedDateTime`.** Postgres's
+  "with time zone" means input/output *conversion*, not storage: the offset
+  you write is normalized away and a bare UTC instant is stored; reads
+  render in the *session's* `TimeZone`. Decoding to `ZonedDateTime` would
+  stamp every value with a zone the database never stored.
+- **`timestamp` is a `PlainDateTime`, not an `Instant`.** Without a zone it
+  has no instant identity — the same value is a different absolute time in
+  every zone. Reading it as an instant silently assumes UTC, which is
+  exactly the class of bug Temporal makes unrepresentable. If the column
+  *means* an absolute time, make it `timestamptz`.
+
+There is no `Column.ZonedDateTime` because no standard SQL type stores
+instant + zone. Persist one as two columns — `Column.Instant` plus a
+`Column.String` zone name — and rebuild at the edge:
+`record.at.toZonedDateTimeISO(record.tz)`.
 
 Beyond the value schema, columns carry declarative **metadata** through
 pipe-able combinators. They stack, and they are identity at the type level —
@@ -170,7 +200,7 @@ class SomeModel extends Model.define("SomeModel", "some_models", {
   id: Column.Number.pipe(Column.primaryKey, Column.generated),
   kind: Column.Literal("a", "b").pipe(Column.defaultTo("a")),
   externalRef: Column.String.pipe(Column.dbType("uuid")),
-  deletedAt: Column.Nullable(Column.Date),
+  deletedAt: Column.Nullable(Column.Instant),
 }).base() {}
 ```
 
@@ -600,34 +630,49 @@ and preload-agnostic code can still `await record.assoc` uniformly.
 
 ### Composing preload demands
 
-The recommended pattern: **every function that consumes records exports its
-preload spec next to it**, and callers compose specs by reference — a caller
-never needs to know what its callees demand, only *that* they demand:
+The recommended pattern: **every function that consumes records carries its
+preload spec with it** — `Model.Preload.fn(spec, body)` bundles the two into
+one value — and callers compose specs by reference; a caller never needs to
+know what its callees demand, only *that* they demand:
 
 ```ts
 // card.ts — owns its demand
-export const cardSpec = Model.Preload.spec(User, { profile: {} });
-export const card = (user: Model.Preload.Resolved<typeof cardSpec>) => ({
-  bio: user.profile?.bio ?? null,
-});
+export const card = Model.Preload.fn(
+  Model.Preload.spec(User, { profile: {} }),
+  (user) => ({ bio: user.profile?.bio ?? null }),
+);
 
 // page.ts — composes the callee's spec without knowing its contents
-import { card, cardSpec } from "./card.js";
+import { card } from "./card.js";
 
-export const pageSpec = Model.Preload.spec(
-  User,
-  { paymentMethods: { charges: {} } },
-  cardSpec,
+export const page = Model.Preload.fn(
+  Model.Preload.spec(
+    User,
+    { paymentMethods: { charges: {} } },
+    card.preloadSpec,
+  ),
+  (user) => ({
+    card: card(user), // ✓ page's spec ⊇ card's — no extra plumbing
+    totals: user.paymentMethods.map((m) => m.charges.length),
+  }),
 );
-export const page = (user: Model.Preload.Resolved<typeof pageSpec>) => ({
-  card: card(user), // ✓ pageSpec ⊇ cardSpec — no extra plumbing
-  totals: user.paymentMethods.map((m) => m.charges.length),
-});
 
 // route.ts — one query loads everything the whole tree demands
-const user = (await User.includes(pageSpec).first())!;
+const user = (await User.includes(page.preloadSpec).first())!;
 page(user);
 ```
+
+`Preload.fn` types the body's record argument by the spec (so every call
+site is checked against the demand) and attaches the spec to the function
+as `.preloadSpec`. The unbundled form — a spec constant plus a plain
+function taking `Model.Preload.Resolved<typeof spec>` — works identically
+when the extra flexibility is wanted. One placement rule: these values
+live **beside** their model at module level (e.g. a `serializers/`
+sibling), never as class members — a member initializer that names its own
+class (`Model.Preload.spec(User, ...)` inside `User`'s body) is a TS7022
+inference cycle the compiler rejects, because validating the tree against
+the model's associations resolves the class's members while they are still
+being inferred.
 
 Given several specs, `Model.Preload.spec` **deep-merges** them — merging is
 additive everywhere: overlapping branches merge their children (the query

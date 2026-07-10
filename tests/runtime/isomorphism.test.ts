@@ -61,7 +61,21 @@ describe("core isomorphism", () => {
         /^(kysely|@babel\/)/
       );
     }
-    // the only intended external dependency of the core:
-    expect([...externals.keys()]).toEqual(["effect"]);
+    // the intended external dependencies of the core, and no others:
+    // effect (a dependency), record-tuple (a REQUIRED peer — grouping
+    // results are RecordTuple.Maps; see aggregation.md's dependency shape),
+    // and temporal-polyfill (a dependency until the minimum Node version
+    // reaches 26 — see src/query/Temporal.ts). All are isomorphic packages.
+    // Compared at PACKAGE granularity (subpath imports like
+    // effect/SchemaIssue are the same dependency).
+    const packageOf = (specifier: string) =>
+      specifier.startsWith("@")
+        ? specifier.split("/").slice(0, 2).join("/")
+        : specifier.split("/")[0]!;
+    expect([...new Set([...externals.keys()].map(packageOf))].sort()).toEqual([
+      "effect",
+      "record-tuple",
+      "temporal-polyfill",
+    ]);
   });
 });

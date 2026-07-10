@@ -65,9 +65,9 @@ namespace Model {
       : { or: parts };
   }
 
-  export function and<Es extends readonly [Scope_.AnyExpr, ...Scope_.AnyExpr[]]>(
-    ...exprs: Es
-  ): Scope_.And<Es>;
+  export function and<
+    Es extends readonly [Scope_.AnyExpr, ...Scope_.AnyExpr[]]
+  >(...exprs: Es): Scope_.And<Es>;
   export function and(
     ...conditions: readonly Relation_.WhereExpr[]
   ): Relation_.WhereExpr;
@@ -78,7 +78,7 @@ namespace Model {
   }
 
   export const not = (condition: Relation_.WhereExpr): Relation_.WhereExpr =>
-    ({ not: condition }) as any;
+    ({ not: condition } as any);
 
   // --------------------------- escape hatch -------------------------------
 
@@ -102,7 +102,7 @@ namespace Model {
    * shrink the else branch; this guard is the precise form. */
   export const is = <T extends Class>(
     record: unknown,
-    model: T,
+    model: T
   ): record is Record_.RecordType<InstanceType<T>> => record instanceof model;
 
   // ------------------------------- types ---------------------------------
@@ -112,13 +112,12 @@ namespace Model {
     Scopes extends Scope_.AnyScopes,
     I = {},
     N = {},
-    Table extends string = string,
+    Table extends string = string
   > = Relation_.Relation<Inst, Scopes, I, N, Table>;
 
   export type RecordType<Inst, I = {}> = Record_.RecordType<Inst, I>;
 
   export type Includes<Inst> = Record_.Includes<Inst>;
-
 
   /**
    * Preload specs as values. `spec` takes one or more trees/specs: one
@@ -143,22 +142,24 @@ namespace Model {
     // Left fold of the runtime reduce, so the declared type IS the merge the
     // value performs.
     type MergeAll<Specs extends readonly unknown[]> = Specs extends readonly [
-      infer H,
+      infer H
     ]
       ? H
       : Specs extends readonly [infer H, infer H2, ...infer T]
-        ? MergeAll<[Record_.MergeIncludes<H, H2>, ...T]>
-        : {};
+      ? MergeAll<[Record_.MergeIncludes<H, H2>, ...T]>
+      : {};
 
     export function spec<
       M extends Class,
       const Specs extends readonly [
         Record_.Includes<InstanceType<M>>,
-        ...Record_.Includes<InstanceType<M>>[],
-      ],
+        ...Record_.Includes<InstanceType<M>>[]
+      ]
     >(
       model: M,
-      ...specs: { [K in keyof Specs]: Specs[K] & Record_.Includes<InstanceType<M>> }
+      ...specs: {
+        [K in keyof Specs]: Specs[K] & Record_.Includes<InstanceType<M>>;
+      }
     ): Spec<M, MergeAll<Specs>>;
     export function spec(_model: Class, ...specs: unknown[]): any {
       return specs.length === 1
@@ -166,16 +167,48 @@ namespace Model {
         : specs.reduce((acc, spec) => mergeIncludes(acc, spec), {});
     }
 
+    /** Bundle a function with the preload spec it demands. The record is a
+     * plain argument, typed by the spec — `const card = Preload.fn(spec,
+     * (user) => ...)` accepts only records whose loadedness serves the
+     * spec — and the spec rides on the function as `.preloadSpec`, so
+     * callers fold the demand into their own specs by reference
+     * (`Preload.spec(User, {...}, card.preloadSpec)`) and load it back
+     * with `User.includes(card.preloadSpec)`. Note the value lives BESIDE
+     * its class at module level, not as a class member: a member
+     * initializer naming its own class is a TS7022 inference cycle (the
+     * `Includes<InstanceType<M>>` validation resolves the class's members
+     * while they are still being inferred). A deferred, use-site-validated
+     * escape was built and REMOVED — not worth the validation loss; see
+     * docs/implementation-plan.md. */
+    export function fn<
+      S extends Spec<Class, unknown>,
+      Args extends readonly unknown[],
+      R
+    >(
+      spec: S,
+      body: (record: Resolved<S>, ...args: Args) => R
+    ): ((record: Resolved<S>, ...args: Args) => R) & {
+      readonly preloadSpec: S;
+    };
+    export function fn(
+      spec: unknown,
+      body: (...args: never[]) => unknown
+    ): any {
+      return Object.assign(body, { preloadSpec: spec });
+    }
+
     // The demand gate shared by both Resolved forms. Scope args in a demand
     // must be literals: a dynamic argument is an independent runtime value
     // on each side, so nothing could be guaranteed loaded — such demands are
     // rejected wholesale rather than accepted vacuously.
-    type ResolvedRecord<M extends Class, I> =
-      Record_.SpecArgsLiteral<I> extends true
-        ? Record_.RecordType<InstanceType<M>, I>
-        : {
-            "a demand requires literal scope args — a dynamic argument cannot be guaranteed loaded": I;
-          };
+    type ResolvedRecord<
+      M extends Class,
+      I
+    > = Record_.SpecArgsLiteral<I> extends true
+      ? Record_.RecordType<InstanceType<M>, I>
+      : {
+          "a demand requires literal scope args — a dynamic argument cannot be guaranteed loaded": I;
+        };
 
     /** "A record with this preload spec resolved" — the serializer-facing
      * alias (associations are `Promise`s until preloading resolves them; this
@@ -188,19 +221,19 @@ namespace Model {
       MOrSpec,
       I extends [MOrSpec] extends [Class]
         ? Record_.Includes<InstanceType<Extract<MOrSpec, Class>>>
-        : never = never,
+        : never = never
     > = [I] extends [never]
       ? MOrSpec extends Class
         ? {
             "Resolved needs a spec: Preload.Resolved<typeof User, typeof spec> — or derive both from a Preload.spec(...) value: Preload.Resolved<typeof spec>": MOrSpec;
           }
         : MOrSpec extends { readonly [Record_.specKey]?: infer M }
-          ? M extends Class
-            ? ResolvedRecord<M, MOrSpec>
-            : {
-                "this spec names no model — build it with Model.Preload.spec(User, ...), or pass the model explicitly: Preload.Resolved<typeof User, typeof spec>": MOrSpec;
-              }
-          : never
+        ? M extends Class
+          ? ResolvedRecord<M, MOrSpec>
+          : {
+              "this spec names no model — build it with Model.Preload.spec(User, ...), or pass the model explicitly: Preload.Resolved<typeof User, typeof spec>": MOrSpec;
+            }
+        : never
       : ResolvedRecord<Extract<MOrSpec, Class>, I>;
   }
 

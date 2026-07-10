@@ -1,4 +1,4 @@
-import { describe, test } from "vitest";
+import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 
@@ -9,7 +9,7 @@ import Column from "../../src/model/Column.js";
 class Gadget extends Model.define("Gadget", "gadgets", {
   id: Column.Number.pipe(Column.primaryKey, Column.generated),
   kind: Column.Literal("widget", "gizmo").pipe(Column.defaultTo("widget")),
-  retiredAt: Column.Nullable(Column.Date).pipe(Column.dbType("timestamptz")),
+  retiredAt: Column.Nullable(Column.Instant).pipe(Column.dbType("timestamptz")),
 })
   .scope({
     widgets: Model.scope((q) => q.where({ kind: "widget" }), {
@@ -23,7 +23,7 @@ describe("column metadata types", () => {
     const gadget = (await Gadget.first())!;
     const id: number = gadget.id;
     const kind: "widget" | "gizmo" = gadget.kind;
-    const retiredAt: Date | null = gadget.retiredAt;
+    const retiredAt: Temporal.Instant | null = gadget.retiredAt;
     void id;
     void kind;
     void retiredAt;
@@ -48,6 +48,22 @@ describe("column metadata types", () => {
     void Gadget.where({ kind: "sprocket" });
     // @ts-expect-error — id is a number
     void Gadget.where({ id: "1" });
+  });
+
+  test("temporal columns carry comparisons and aggregate types", () => {
+    // Comparable arm: Temporal columns compare like numbers/strings do
+    void Gadget.where((g) => g.retiredAt.gte(Temporal.Instant.from("2026-01-01T00:00:00Z")));
+    void Gadget.where((g) => g.retiredAt.isNull());
+    // @ts-expect-error — like is a string operator
+    void Gadget.where((g) => g.retiredAt.like("2026%"));
+    // @ts-expect-error — a PlainDate is not an Instant
+    void Gadget.where((g) => g.retiredAt.gte(Temporal.PlainDate.from("2026-01-01")));
+    // min/max return the column's own domain, nullable
+    expectTypeOf(Gadget.max((g) => g.retiredAt)).toEqualTypeOf<
+      Promise<Temporal.Instant | null>
+    >();
+    // @ts-expect-error — sum stays numeric; an Instant column cannot sum
+    void Gadget.sum((g) => g.retiredAt);
   });
 
   test("Model.columns carries the ColumnInfo shape", () => {

@@ -159,7 +159,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   alone returns buckets of records (a client-side reshape, zero IR);
   `.aggregate` collapses to typed group rows (a new statement kind whose
   results are deliberately not records); all ride the
-  [projection design](projection.md).*
+  [projection design](projection.md).* *Update 2026-07-08 (later): grains
+  1 and 3 BUILT — `sum`/`avg`/`min`/`max`, `groupBy` buckets with narrowed
+  lookups, and `aggregate`/`having` via the `group` statement and the
+  adapters' `group` method; grain 2 (`annotate`) still waits on joins.md's
+  Scalar primitive.*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
   *Fit: natural (keyset pagination over `id`).*
@@ -252,11 +256,17 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Sequelize `logging`, Drizzle logger. We have no way to observe a query.
   *Fit: natural and cheap: one wrapper seam where relations hand IR to
   adapters (`Orm.configure({ onQuery })`), plus adapter-level timing.*
+  *Update 2026-07-08: the durable form is designed — [effect.md](effect.md)
+  §5 (`Effect.withSpan` around adapter calls, serving both consumption
+  styles); a plain `onQuery` hook may still ship earlier.*
 - **Error taxonomy** — `RecordNotFound` (we return `undefined` — a
   legitimate choice, but there is no `findOrFail`/`sole` for the
   throwing style), unique-violation mapping, typed constraint errors,
   stale-object errors. Prerequisite for `findOrCreateBy` and optimistic
-  locking.
+  locking. *Update 2026-07-08: designed — [effect.md](effect.md) §3
+  (closed wire-codable `DbError` union, per-verb `ReadError`/`WriteError`,
+  adapter `classifyError` hook; buildable standalone in the promise world
+  before the Effect rework lands).*
 - **Multiple databases / replicas** — per-model `adapter` override and
   `.on(adapter)` cover manual routing well (arguably cleaner than AR
   `connects_to`), but there is no automatic read/write splitting, role

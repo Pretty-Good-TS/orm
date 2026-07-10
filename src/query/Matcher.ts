@@ -1,4 +1,5 @@
 import Query from "./Query.js";
+import TemporalValues from "./Temporal.js";
 
 // In-memory evaluation of IR Conditions against already-loaded rows. Used to
 // serve a narrower preload demand from a broader loaded set (and later, live
@@ -67,12 +68,32 @@ namespace Matcher {
   const comparable = (value: unknown): unknown =>
     value instanceof Date ? value.getTime() : value;
 
+  // Temporal values compare through their type's own total order (same
+  // kind only — a PlainDate never equals an Instant). ONE cross-type
+  // coercion: a raw driver Date against a Temporal.Instant compares by
+  // epoch — that pairing is unambiguous (both are absolute times), and it
+  // is exactly what a `tables`-hook matcher sees when undecoded timestamptz
+  // rows meet an Instant condition value. Other Date/Temporal pairings stay
+  // UNKNOWN (a Date has no honest wall-clock/date reading here).
+  const temporalCompare = (a: unknown, b: unknown): number | undefined => {
+    const coerce = (value: unknown, other: unknown): unknown =>
+      value instanceof Date && TemporalValues.kindOf(other) === "Temporal.Instant"
+        ? Temporal.Instant.fromEpochMilliseconds(value.getTime())
+        : value;
+    return TemporalValues.compare(coerce(a, b), coerce(b, a));
+  };
+
   // JSON values (plain objects/arrays — polymorphic refs under the json
   // layout, json columns generally) equality-compare SEMANTICALLY, matching
   // jsonb `=`: key order is irrelevant, numbers by value. A json value never
-  // equals a non-json value.
+  // equals a non-json value. Dates and Temporal values are NOT json
+  // composites — they carry their state in internal slots, so entry-wise
+  // comparison would read them all as `{}`.
   const isJsonComposite = (value: unknown): boolean =>
-    typeof value === "object" && value !== null && !(value instanceof Date);
+    typeof value === "object" &&
+    value !== null &&
+    !(value instanceof Date) &&
+    !TemporalValues.is(value);
 
   const jsonEqual = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) {
@@ -97,12 +118,17 @@ namespace Matcher {
     return a === b;
   };
 
-  const equal = (a: unknown, b: unknown): boolean =>
-    isJsonComposite(a) || isJsonComposite(b)
+  const equal = (a: unknown, b: unknown): boolean => {
+    if (TemporalValues.is(a) || TemporalValues.is(b))
+      return temporalCompare(a, b) === 0;
+    return isJsonComposite(a) || isJsonComposite(b)
       ? jsonEqual(a, b)
       : comparable(a) === comparable(b);
+  };
 
   const compare = (a: unknown, b: unknown): number | undefined => {
+    if (TemporalValues.is(a) || TemporalValues.is(b))
+      return temporalCompare(a, b);
     const ca = comparable(a);
     const cb = comparable(b);
     if (isNullish(ca) || isNullish(cb)) return undefined;

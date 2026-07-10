@@ -9,3 +9,4 @@ export default class Bookable extends Model.define(
 ).base() {
   bookings = Association.hasMany(Booking);
 }
+// The asJson serializer lives in ./serializers/bookable.ts.
