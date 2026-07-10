@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { codeSplit } from "../helpers/codeSplit.js";
@@ -42,7 +43,7 @@ describe("preloads", () => {
       .all();
     const node = adapter.lastSelect().includes[0]!;
     expect(node.key).toBe("paymentMethods");
-    if (node.kind === "polymorphicBelongsTo")
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate")
       throw new Error("wrong node kind");
     expect(node.kind).toBe("hasMany");
     expect(node.table).toBe("payment_methods");
@@ -64,7 +65,7 @@ describe("preloads", () => {
     ]);
     expect(node.children).toHaveLength(1);
     const child = node.children[0]!;
-    if (child.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (child.kind === "polymorphicBelongsTo" || child.kind === "aggregate") throw new Error("wrong kind");
     expect(child.key).toBe("charges");
     expect(child.foreignKey).toBe("payment_method_id");
   });
@@ -186,13 +187,13 @@ describe("preloads", () => {
     expect((await bare!.books).map((b) => b.id)).toEqual([1, 2]);
   });
 
-  test("Model.Preload.spec composes specs by deep merge, loading in one round trip", async () => {
-    const a = Model.Preload.spec(User, { paymentMethods: { charges: {} } });
-    const b = Model.Preload.spec(User, {
+  test("Preload.spec composes specs by deep merge, loading in one round trip", async () => {
+    const a = Preload.spec(User, { paymentMethods: { charges: {} } });
+    const b = Preload.spec(User, {
       paymentMethods: { user: {} },
       profile: {},
     });
-    const both = Model.Preload.spec(User, a, b);
+    const both = Preload.spec(User, a, b);
     const user = await User.on(adapter).includes(both).find(1);
     expect(adapter.selects()).toHaveLength(1);
     adapter.calls = [];
@@ -205,28 +206,28 @@ describe("preloads", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
-  test("Model.Preload.spec folds scoped and plain entries", () => {
-    const scoped = Model.Preload.spec(User, {
+  test("Preload.spec folds scoped and plain entries", () => {
+    const scoped = Preload.spec(User, {
       paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
     });
     // plain wins (it is the broader set); the scoped entry's children fold in
-    const widened = Model.Preload.spec(User, scoped, { paymentMethods: {} });
+    const widened = Preload.spec(User, scoped, { paymentMethods: {} });
     expect(widened).toEqual({ paymentMethods: { charges: {} } });
   });
 
   test("scoped entries for one association OR together and serve both components", async () => {
-    const cards = Model.Preload.spec(User, {
+    const cards = Preload.spec(User, {
       paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
     });
-    const ok = Model.Preload.spec(User, {
+    const ok = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.ok,
     });
-    const both = Model.Preload.spec(User, cards, ok);
+    const both = Preload.spec(User, cards, ok);
     const user = await User.on(adapter).includes(both).find(1);
     expect(adapter.selects()).toHaveLength(1);
     // the include node fetched the UNION with a serialized or-expression
     const node = adapter.lastSelect().includes[0]!;
-    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
     expect(node.scope).toEqual({
       or: [
         { name: "cards", args: [] },
@@ -256,12 +257,12 @@ describe("preloads", () => {
   });
 
   test("diamond composition dedupes identical branches", () => {
-    const cards = Model.Preload.spec(User, {
+    const cards = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.cards,
     });
-    const merged = Model.Preload.spec(
+    const merged = Preload.spec(
       User,
-      Model.Preload.spec(User, { profile: {} }, cards),
+      Preload.spec(User, { profile: {} }, cards),
       cards
     );
     // still a single "cards" branch, not or(cards, cards)
@@ -469,14 +470,14 @@ describe("preloads", () => {
   });
 
   test("Preload.fn attaches the spec by reference", () => {
-    const spec = Model.Preload.spec(User, { profile: {} });
-    const card = Model.Preload.fn(spec, (user) => user.profile?.bio);
+    const spec = Preload.spec(User, { profile: {} });
+    const card = Preload.fn(spec, (user) => user.profile?.bio);
     expect(card.preloadSpec).toBe(spec);
   });
 
   test("Preload.fn: loading the attached spec serves the call synchronously", async () => {
-    const card = Model.Preload.fn(
-      Model.Preload.spec(User, { profile: {} }),
+    const card = Preload.fn(
+      Preload.spec(User, { profile: {} }),
       (user, prefix: string) => `${prefix}:${user.profile?.bio ?? "none"}`,
     );
     const user = await User.on(adapter).includes(card.preloadSpec).find(1);

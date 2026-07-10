@@ -1,3 +1,4 @@
+import Preload from "../../src/model/Preload.js";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,11 +104,11 @@ describe("rename propagation", () => {
       "{ books: { author: {} } }",
       "books"
     );
-    // a Model.Preload spec literal (the composable-spec pattern)
+    // a Preload spec literal (the composable-spec pattern)
     expectSite(
       targets,
       fixture("usage.ts"),
-      "Model.Preload.spec(Author, { books: {} }, spec)",
+      "Preload.spec(Author, { books: {} }, spec)",
       "books"
     );
     // an existence filter in the expression builder (WhereRefs projection)

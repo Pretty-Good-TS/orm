@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { Note, PaymentMethod, User } from "../helpers/models.js";
@@ -64,7 +65,7 @@ describe("polymorphic associations", () => {
   });
 
   test("Preloaded demands work on polymorphic branches", async () => {
-    const wantsSubject = (note: Model.Preload.Resolved<typeof Note, { subject: {} }>) =>
+    const wantsSubject = (note: Preload.Resolved<typeof Note, { subject: {} }>) =>
       note;
     const loaded = (await Note.includes({ subject: {} }).first())!;
     const bare = (await Note.first())!;

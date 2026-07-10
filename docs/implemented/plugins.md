@@ -47,8 +47,8 @@ The organizing principle after this change:
 
 - **A capability names IR with NO client-side plan** (`exists` — truth
   varies per outer row; `native` — a function for one adapter's builder;
-  the planned scalar). Absent, core refuses up front with an error naming
-  the flag. Nothing else is a flag.
+  `scalar` — value varies per outer row). Absent, core refuses up front
+  with an error naming the flag. Nothing else is a flag.
 - **Anything with a client-side plan is a plugin**, and mounting it IS
   the declaration — there is no boolean to keep in sync. Hence
   `subqueryConditions` is DELETED, not relocated: an adapter compiles
@@ -100,6 +100,52 @@ bundle that doesn't mount it. Behavior relocated from core verbatim
   trip and returns the statement's empty value (`[]` / 0) — NEVER for
   `group`, whose zero-key contract requires the adapter's single
   empty-input row.
+
+## Planned plugins (sized 2026-07-10, unbuilt)
+
+The cures for the two per-outer-row gates, recorded so the fallback is
+NOT built monolithically when a limited backend materializes — the two
+flags have different best plans. A shared constraint first: capability
+contributions are BOOLEAN and gates are per-flag, so contributing a flag
+opens the gate for EVERY shape it covers — a partial cure must intercept
+the shapes it cannot execute and THROW its own loud error (the Adapter IR
+contract: execute or throw, never skip), or they reach an adapter that
+gated them away for a reason. Per-statement-kind policy (e.g. refuse
+`updateAll` rather than accept a race) is likewise plugin configuration,
+not an interface split: `Adapter.Request` already reifies the kind.
+
+- **lower-scalar-aggregates** — the DECORRELATION plan for
+  `Query.Scalar`, and the reason the scalar cure is a separate plugin
+  from the correlated fallback: unlike general `exists`, a scalar's
+  routing predicate is an equality on the association key BY
+  CONSTRUCTION (Query.Scalar's contract), so the common aggregate shape
+  has a plan with none of hydrate-and-filter's caveats. One `group`
+  round trip on the target table keyed by the routing FK (the inner
+  `some()`-style filters are ordinary conditions), evaluate the
+  comparison per group client-side, splice the qualifying outer ids as a
+  literal `in` list — the outer statement then executes NATIVELY, count
+  and updateAll/deleteAll included (no fetch-and-count, no two-phase
+  write race). Contributes `scalarSubqueries`; requires the adapter to
+  have `group`. Edges it must own: absent groups (an outer row with no
+  target rows gets no group row — synthesize SQL's empty-set value,
+  `count` 0 / others NULL, before comparing); comparisons touching a
+  NULL scalar are UNKNOWN (never in the spliced list); the
+  scalar-vs-OUTER-COLUMN arm has no per-group constant to compare
+  against — refuse loudly (or defer to the hydrate fallback when both
+  are mounted); multi-hop chains (an `exists` per level inside
+  conditions) need nested grouping or refusal; ORDER-position scalars
+  have no in-list form — per-outer-id values can sort client-side with
+  the hydrate plan's limit/offset caveat, or refuse.
+- **hydrate-and-filter correlated fallback** — the general cure for
+  `exists` (and for the scalar shapes decorrelation refuses), fully
+  sized in [correlated-subqueries.md](correlated-subqueries.md)
+  "Compatibility layer: NOT built" (~1.5× the exists feature, permanent
+  limit/offset, fetch-and-count, and two-phase-write caveats).
+  Contributes `correlatedSubqueries`. Note the fetch-and-count caveat
+  is a property of the PLAN, not the backend: a native count only
+  counts what native filters can select, and the correlated predicate
+  is exactly what the backend cannot filter — no count-capability
+  split recovers it; only decorrelation does, where it applies.
 
 ## Explicitly not building
 

@@ -1,12 +1,13 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import { User } from "../helpers/models.js";
 
 // Preload.fn staples a function to the spec it demands: the record argument
 // is typed by the spec, and the spec rides along as `.preloadSpec` so
 // callers compose the demand by reference.
-const cardSpec = Model.Preload.spec(User, { profile: {} });
-const card = Model.Preload.fn(cardSpec, (user) => user.profile?.bio);
+const cardSpec = Preload.spec(User, { profile: {} });
+const card = Preload.fn(cardSpec, (user) => user.profile?.bio);
 
 describe("Preload.fn", () => {
   test("the record argument is typed by the spec", async () => {
@@ -22,12 +23,12 @@ describe("Preload.fn", () => {
   });
 
   test("callers compose the demand by reference and load it back", async () => {
-    const pageSpec = Model.Preload.spec(
+    const pageSpec = Preload.spec(
       User,
       { paymentMethods: {} },
       card.preloadSpec,
     );
-    const page = Model.Preload.fn(pageSpec, (user) => ({
+    const page = Preload.fn(pageSpec, (user) => ({
       bio: card(user), // pageSpec ⊇ card's demand
       count: user.paymentMethods.length,
     }));
@@ -40,7 +41,7 @@ describe("Preload.fn", () => {
   });
 
   test("extra parameters flow through", async () => {
-    const label = Model.Preload.fn(
+    const label = Preload.fn(
       cardSpec,
       (user, prefix: string) => `${prefix}: ${user.profile?.bio}`,
     );
@@ -52,6 +53,6 @@ describe("Preload.fn", () => {
 
   test("an unbranded tree is rejected at the argument", () => {
     // @ts-expect-error — fn takes a spec built by Preload.spec, not a raw tree
-    void Model.Preload.fn({ profile: {} }, (user) => void user);
+    void Preload.fn({ profile: {} }, (user) => void user);
   });
 });

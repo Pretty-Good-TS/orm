@@ -107,7 +107,7 @@ export type ModelStatics<
     CriteriaNarrow<InstanceType<This>, C>,
     Table
   >;
-  includes<This extends Class, I extends Includes<InstanceType<This>>>(
+  includes<This extends Class, const I extends Includes<InstanceType<This>>>(
     this: This,
     tree: I & Includes<InstanceType<This>>,
   ): Relation<InstanceType<This>, Scopes, I, {}, Table>;

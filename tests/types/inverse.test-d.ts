@@ -4,7 +4,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 
 // Inverse selectors: property accesses on the has side, belongsTo-only,
-// wrong-kind picks error at the definition. See docs/inverse-associations.md.
+// wrong-kind picks error at the definition. See docs/implemented/inverse-associations.md.
 describe("inverse declarations", () => {
   test("valid inverses: mutual and chained references across models", () => {
     class A extends Model.define("A", "as", { id: Column.Number }).base() {

@@ -1,6 +1,7 @@
-import Model from "../Model.js";
-import Association from "../model/Association.js";
-import Column from "../model/Column.ts";
+import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.ts";
 import Organization from "./Organization.ts";
 import User from "./User.ts";
 
@@ -18,8 +19,8 @@ export default StaffProfile;
 
 namespace StaffProfile {
   export class Serializer {
-    static asJson = Model.Preload.fn(
-      Model.Preload.spec(StaffProfile, {
+    static asJson = Preload.fn(
+      Preload.spec(StaffProfile, {
         user: User.Serializer.asJson.preloadSpec,
         organization: {},
       }),

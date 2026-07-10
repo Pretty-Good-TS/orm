@@ -1,6 +1,6 @@
-import Model from "../Model.js";
-import Association from "../model/Association.js";
-import Column from "../model/Column.ts";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.ts";
 import Bookable from "./Bookable.js";
 import CustomerProfile from "./CustomerProfile.js";
 

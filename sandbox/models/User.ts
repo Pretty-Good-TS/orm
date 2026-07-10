@@ -1,6 +1,7 @@
-import Model from "../Model.js";
-import Association from "../model/Association.js";
-import Column from "../model/Column.js";
+import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
 import CustomerProfile from "./CustomerProfile.js";
 import PaymentMethod from "./PaymentMethod.js";
 import StaffProfile from "./StaffProfile.ts";
@@ -32,8 +33,8 @@ export default User;
 
 namespace User {
   export class Serializer {
-    static asJson = Model.Preload.fn(
-      Model.Preload.spec(User, {
+    static asJson = Preload.fn(
+      Preload.spec(User, {
         config: {},
       }),
       (user) => ({

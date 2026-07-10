@@ -7,11 +7,14 @@ import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
 import {
+  aggKey,
   materialize,
+  recordsKey,
   type Includes,
   type MergeIncludes,
   type Overlay,
   type RecordType,
+  type ResolvedAggregate,
   type ResolvedTree,
 } from "./Record.js";
 import type { ColumnsMatch } from "./Naming.js";
@@ -220,6 +223,17 @@ export type SomeColumnRef = {
 /** What an `order` pick may ALSO return: any association scalar (aggregate
  * or singular-path column) — the floor of every ScalarRef. */
 export type SomeScalarRef = { readonly [scalarSym]: Query.Scalar };
+
+/** The pick floor a SERVED aggregate-preload overload declares (Record.ts's
+ * AggApi): any own-column ref whose refName phantom is K — how a handle
+ * verb's pick selects the concrete Loaded overload for exactly the column
+ * that was preloaded, with every other pick falling through to the lazy
+ * signature. */
+export type ColumnPick<K> = {
+  readonly [refName]?: K;
+  readonly [scalarSym]?: never;
+  eq(value: never): WhereExpr;
+};
 
 // Invariance phantom for ScalarRef's value type (the refValue trick).
 declare const scalarValue: unique symbol;
@@ -603,7 +617,9 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
     N & N2,
     T
   >;
-  includes<I2 extends Includes<Inst>>(
+  // `const` keeps ARRAY demand values as tuples — a widened element-union
+  // array would normalize to nothing at the type level.
+  includes<const I2 extends Includes<Inst>>(
     tree: I2 & Includes<Inst>,
   ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
   /** Order by an own column — or by an association scalar (an aggregate
@@ -1588,6 +1604,100 @@ const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
   return conditions;
 };
 
+// ---------------------- aggregate preloads (runtime) ----------------------
+// aggregate-preloads.md. Aggregate demands ride include values under
+// Record.ts's aggKey (entry arrays: { agg, pick?, expr? }), with a combined
+// value's record branch under recordsKey. These helpers are shared with the
+// record side: pick resolution (markers and handle verbs alike), the
+// serving identity, and the in-memory fold a loaded record branch serves
+// aggregate demands with.
+
+const aggEntriesOfValue = (value: any): readonly any[] =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  aggKey in value
+    ? (value[aggKey] as readonly any[])
+    : [];
+
+const recordPartOfValue = (value: any): unknown =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  aggKey in value
+    ? value[recordsKey]
+    : value;
+
+/** Two aggregate entries are the same demand when verb, pick (by FUNCTION
+ * identity — the same marker folded in along two paths, the diamond), and
+ * scope expression agree. Identical demands authored separately slip
+ * through (picks are functions; structural identity stops here) and
+ * collapse at resolve time by serveKey instead. */
+const sameAggEntry = (a: any, b: any): boolean =>
+  a.agg === b.agg &&
+  a.pick === b.pick &&
+  (a.expr == null) === (b.expr == null) &&
+  (a.expr == null || Scope.exprEqual(a.expr, b.expr));
+
+/** Resolves an aggregate pick against the target's refs to its column and
+ * property names — the runtime identity of a sum/avg/min/max demand. */
+export const resolveAggregatePick = (
+  target: any,
+  pick: unknown,
+  what: string,
+): { column: string; prop: string } => {
+  if (typeof pick !== "function")
+    throw new Error(`${what} takes a column pick, got ${JSON.stringify(pick)}.`);
+  const picked = (pick as (refs: any) => any)(whereRefs(target));
+  if (picked === null || typeof picked !== "object" || !(columnSym in picked))
+    throw new Error(
+      `${what} must pick a column reference on the target (association ` +
+        `members cannot aggregate).`,
+    );
+  return {
+    column: (picked as any)[columnSym] as string,
+    prop: (picked as any)[propSym] as string,
+  };
+};
+
+/** The serving identity of one aggregate demand: verb, column, and the
+ * order-free scope SET (a stored entry's single and-set / an access
+ * chain). Exact identity is the whole rule — an aggregate is ONE value
+ * over ONE row set, so the record side's subset matching has no analogue
+ * (there are no rows to re-filter). */
+export const aggregateServeKey = (
+  agg: string,
+  column: string | undefined,
+  set: readonly Scope.RuntimeEntry[],
+): string => `${agg}(${column ?? ""})|${Scope.setKey(set)}`;
+
+/** SQL aggregate semantics over ALREADY-MATERIALIZED records (decoded
+ * property values) — how a loaded record branch serves an aggregate
+ * demand. NULL data never contributes; the empty set is count 0 and null
+ * for every other verb; min/max order Temporal values by their own total
+ * order (decoded values — a raw driver Date never appears here). */
+export const foldAggregate = (
+  agg: "count" | "sum" | "avg" | "min" | "max",
+  records: readonly any[],
+  prop: string | undefined,
+): unknown => {
+  if (agg === "count") return records.length;
+  const values = records
+    .map((record) => record[prop!])
+    .filter((value) => value !== null && value !== undefined);
+  if (values.length === 0) return null;
+  if (agg === "sum") return values.reduce((a: any, b: any) => a + b, 0);
+  if (agg === "avg")
+    return (
+      (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
+    );
+  const before = (x: unknown, y: unknown) => {
+    const order = TemporalValues.compare(x, y);
+    return order !== undefined ? order < 0 : (x as any) < (y as any);
+  };
+  return values.reduce((a, b) =>
+    agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
+  );
+};
+
 const isScopedValue = (value: unknown): boolean =>
   Scope.isExpr(value) ||
   (typeof value === "object" && value !== null && Scope.scopedKey in value);
@@ -1602,44 +1712,85 @@ const scopedChildren = (value: any): object => {
 const exprOf = (value: any): any =>
   Scope.isExpr(value) ? value : value[Scope.scopedKey];
 
+/** One key's RECORD values merged (today's forms: expr, scoped, children). */
+const mergeValues = (previous: any, next: any): any => {
+  const previousScoped = isScopedValue(previous);
+  const nextScoped = isScopedValue(next);
+  if (previousScoped && nextScoped) {
+    // Scoped + scoped: OR the branches — the union loads once and serves
+    // both components (the same set semantics as an authored Model.or).
+    // Identical expressions dedupe, so diamond composition (one spec
+    // folded in along two paths) stays a single branch.
+    const previousExpr = exprOf(previous);
+    const nextExpr = exprOf(next);
+    const expr = Scope.exprEqual(previousExpr, nextExpr)
+      ? previousExpr
+      : { [Scope.exprBrand]: { kind: "or", exprs: [previousExpr, nextExpr] } };
+    const children = mergeIncludes(
+      scopedChildren(previous),
+      scopedChildren(next),
+    );
+    return Object.keys(children).length === 0
+      ? expr
+      : { [Scope.scopedKey]: expr, ...children };
+  }
+  if (previousScoped || nextScoped) {
+    // Full-set + scoped: the full set serves every subset, so keep the
+    // plain (broader) entry and fold the scoped entry's children in.
+    const scoped = previousScoped ? previous : next;
+    const plain = previousScoped ? next : previous;
+    return mergeIncludes(plain, scopedChildren(scoped));
+  }
+  return mergeIncludes(previous, next);
+};
+
+/** One key's values merged — the full rule (aggregates + records).
+ * Aggregate entries accumulate as a SET — never OR (each entry is one
+ * value over one row set; an OR-merged scope would compute a union
+ * aggregate serving neither component). Record parts merge by the record
+ * rules and ride under recordsKey when both worlds are present. */
+const mergeTop = (previous: any, next: any): any => {
+  const previousAggs = aggEntriesOfValue(previous);
+  const nextAggs = aggEntriesOfValue(next);
+  if (previousAggs.length > 0 || nextAggs.length > 0) {
+    const entries = [...previousAggs];
+    for (const entry of nextAggs)
+      if (!entries.some((existing) => sameAggEntry(existing, entry)))
+        entries.push(entry);
+    const previousRecords = recordPartOfValue(previous);
+    const nextRecords = recordPartOfValue(next);
+    const records =
+      previousRecords === undefined
+        ? nextRecords
+        : nextRecords === undefined
+          ? previousRecords
+          : mergeValues(previousRecords, nextRecords);
+    return records === undefined
+      ? { [aggKey]: entries }
+      : { [recordsKey]: records, [aggKey]: entries };
+  }
+  return mergeValues(previous, next);
+};
+
+/** An ARRAY include value is an inline merge — the single-literal spelling
+ * of what chained includes calls do, folded left. (The type twin is
+ * Record.ts's NormalizeValue.) */
+export const normalizeIncludeValue = (value: unknown): unknown => {
+  if (!Array.isArray(value)) return value;
+  if (value.length === 0)
+    throw new Error(
+      `An empty include-demand array loads nothing — remove the entry or ` +
+        `add a demand.`,
+    );
+  return value.reduce((merged, demand) => mergeTop(merged, demand));
+};
+
 export const mergeIncludes = (base: any, extra: any): any => {
   const merged: any = { ...base };
   for (const key of Object.keys(extra ?? {})) {
     const previous = merged[key];
-    const next = extra[key];
-    if (previous === undefined) {
-      merged[key] = next;
-      continue;
-    }
-    const previousScoped = isScopedValue(previous);
-    const nextScoped = isScopedValue(next);
-    if (previousScoped && nextScoped) {
-      // Scoped + scoped: OR the branches — the union loads once and serves
-      // both components (the same set semantics as an authored Model.or).
-      // Identical expressions dedupe, so diamond composition (one spec
-      // folded in along two paths) stays a single branch.
-      const previousExpr = exprOf(previous);
-      const nextExpr = exprOf(next);
-      const expr = Scope.exprEqual(previousExpr, nextExpr)
-        ? previousExpr
-        : { [Scope.exprBrand]: { kind: "or", exprs: [previousExpr, nextExpr] } };
-      const children = mergeIncludes(
-        scopedChildren(previous),
-        scopedChildren(next),
-      );
-      merged[key] =
-        Object.keys(children).length === 0
-          ? expr
-          : { [Scope.scopedKey]: expr, ...children };
-      continue;
-    }
-    if (previousScoped || nextScoped) {
-      // Full-set + scoped: the full set serves every subset, so keep the
-      // plain (broader) entry and fold the scoped entry's children in.
-      const scoped = previousScoped ? previous : next;
-      const plain = previousScoped ? next : previous;
-      merged[key] = mergeIncludes(plain, scopedChildren(scoped));
-    } else merged[key] = mergeIncludes(previous, next);
+    const next = normalizeIncludeValue(extra[key]);
+    merged[key] = previous === undefined ? next : mergeTop(previous, next);
   }
   return merged;
 };
@@ -1691,6 +1842,75 @@ const dnfCondition = (
 
 // --------------------------- include resolve ----------------------------
 
+/** Resolves one branch's aggregate entries: pick → column, scope expression
+ * → a SINGLE and-set (an OR expression is refused — handle access paths
+ * are AND-chains of scope calls, so the loaded value would have no access
+ * path), and the correlated scalar rooted at the parent table — the SAME
+ * emission as the where-side verbs (stepLevels/buildScalar), so the
+ * refusal matrix (polymorphic members, `via` layouts, self-referential
+ * shadowing, unsettled code-split targets) is inherited, not invented.
+ * Entries deduplicate by serveKey (merge can only dedupe by pick identity;
+ * separately-authored identical demands collapse here). */
+const resolveAggregates = (
+  model: any,
+  key: string,
+  association: Association.Any,
+  target: any,
+  entries: readonly any[],
+): ResolvedAggregate[] => {
+  const meta = Reflect_.of(model);
+  const resolved = new Map<string, ResolvedAggregate>();
+  for (const entry of entries) {
+    const what = `preloaded ${entry.agg} on "${key}" of ${meta.name}`;
+    const picked =
+      entry.agg === "count"
+        ? undefined
+        : resolveAggregatePick(target, entry.pick, what);
+    let set: readonly Scope.RuntimeEntry[] = [];
+    let inner: Query.Condition[] = [];
+    if (entry.expr != null) {
+      const dnf = Scope.dnfOf(entry.expr);
+      if (dnf.length !== 1)
+        throw new Error(
+          `${what}: an OR scope expression cannot key an aggregate preload ` +
+            `— handle access paths are AND-chains of scope calls, so the ` +
+            `loaded value would have no access path. Load each branch as ` +
+            `its own aggregate.`,
+        );
+      set = dnf[0]!;
+      inner = set.flatMap((call) => [...scopeCallConditions(target, call)]);
+    }
+    const scope: RefScope = { token: {}, table: meta.table };
+    const levels = stepLevels(model, key, association, what);
+    assertNoShadow(scope, levels, what);
+    const select: Query.Scalar["select"] =
+      entry.agg === "count"
+        ? { agg: "count" }
+        : { agg: entry.agg, column: picked!.column };
+    const scalar = buildScalar(scope, levels, select, inner);
+    const serveKey = aggregateServeKey(entry.agg, picked?.column, set);
+    if (resolved.has(serveKey)) continue;
+    // Indexed, not serveKey-based: the alias is a SQL identifier (Postgres
+    // silently truncates those at 63 bytes, which would break the value
+    // lookup) and only needs uniqueness within this resolve.
+    const alias = `$agg:${key}:${resolved.size}`;
+    const spec: Query.GroupAggregate =
+      picked === undefined
+        ? { agg: entry.agg }
+        : { agg: entry.agg, column: picked.column };
+    resolved.set(serveKey, {
+      agg: entry.agg,
+      ...(picked === undefined ? {} : { column: picked.column }),
+      serveKey,
+      alias,
+      node: { key, kind: "aggregate", alias, parentTable: meta.table, scalar },
+      decode: (rawValue) =>
+        decodeAggregate(target, spec, picked?.prop, rawValue),
+    });
+  }
+  return [...resolved.values()];
+};
+
 // The async resolve pass: awaits all (possibly code-split) association
 // targets up front so IR construction itself stays synchronous.
 export const resolveIncludes = async (
@@ -1699,15 +1919,28 @@ export const resolveIncludes = async (
 ): Promise<ResolvedTree> => {
   const meta = Reflect_.of(model);
   const tree: { [key: string]: any } = {};
-  for (const [key, raw] of Object.entries(
+  for (const [key, rawValue] of Object.entries(
     (includes ?? {}) as { [key: string]: unknown },
   )) {
+    // Array values fold to their merge here too — nested branches reach
+    // this recursion without passing through mergeIncludes.
+    const raw = normalizeIncludeValue(rawValue);
     const association = meta.associations.get(key);
     if (!association)
       throw new Error(
         `Unknown association "${key}" on model ${meta.name} in includes(...).`,
       );
+    // Aggregate entries split off before the record forms: the record part
+    // of a combined value rides under recordsKey (absent for a bare marker).
+    const aggEntries = aggEntriesOfValue(raw);
+    const recordRaw = aggEntries.length > 0 ? recordPartOfValue(raw) : raw;
     if (association.kind === "polymorphicBelongsTo") {
+      if (aggEntries.length > 0)
+        throw new Error(
+          `Polymorphic association "${key}" on model ${meta.name} cannot ` +
+            `carry an aggregate preload: a scalar needs a single target — ` +
+            `aggregate per target model.`,
+        );
       // Whole-branch loads only: a scope belongs to exactly one model, and a
       // child key would have to exist on every target — both rejected at the
       // type level; this is the same rule for dynamic (untyped) specs.
@@ -1744,12 +1977,40 @@ export const resolveIncludes = async (
       continue;
     }
     const target = await Association.resolveTarget(association);
-    const expr = Scope.isExpr(raw)
-      ? raw
-      : typeof raw === "object" && raw !== null && Scope.scopedKey in raw
-        ? (raw as any)[Scope.scopedKey]
+    if (
+      aggEntries.length > 0 &&
+      association.kind !== "hasMany" &&
+      association.kind !== "hasManyThrough"
+    )
+      throw new Error(
+        `Association "${key}" on model ${meta.name} is singular — aggregate ` +
+          `preloads (count/sum/avg/min/max) apply to plural associations.`,
+      );
+    const aggregates =
+      aggEntries.length > 0
+        ? resolveAggregates(model, key, association, target, aggEntries)
+        : undefined;
+    if (recordRaw === undefined) {
+      // Aggregate-only branch: no record node; the values ride the PARENT's
+      // rows under their aliases and the store never materializes targets.
+      tree[key] = {
+        association,
+        target,
+        dnf: null,
+        children: {},
+        raw,
+        aggregates,
+      };
+      continue;
+    }
+    const expr = Scope.isExpr(recordRaw)
+      ? recordRaw
+      : typeof recordRaw === "object" &&
+          recordRaw !== null &&
+          Scope.scopedKey in recordRaw
+        ? (recordRaw as any)[Scope.scopedKey]
         : null;
-    const childrenRaw = expr === null ? raw : scopedChildren(raw);
+    const childrenRaw = expr === null ? recordRaw : scopedChildren(recordRaw);
     const children = await resolveIncludes(target, childrenRaw);
     const dnf = expr === null ? null : Scope.dnfOf(expr);
     const scopeCondition = dnf === null ? undefined : dnfCondition(target, dnf);
@@ -1789,7 +2050,10 @@ export const resolveIncludes = async (
         foreignKey: last.outFk,
         scope: expr === null ? null : Scope.toScopeExpr(expr),
         conditions: scopeCondition === undefined ? [] : [scopeCondition],
-        children: Object.values(children).map((c: any) => c.node),
+        children: Object.values(children).flatMap((c: any) => [
+          ...(c.node === undefined ? [] : [c.node]),
+          ...(c.aggregates ?? []).map((aggregate: any) => aggregate.node),
+        ]),
       };
       const path: string[] = [last.outKey];
       for (let index = hops.length - 2; index >= 0; index -= 1) {
@@ -1841,6 +2105,7 @@ export const resolveIncludes = async (
         node,
         raw,
         through: { path },
+        ...(aggregates === undefined ? {} : { aggregates }),
       };
       continue;
     }
@@ -1868,10 +2133,21 @@ export const resolveIncludes = async (
         ...(scopeCondition === undefined ? [] : [scopeCondition]),
         ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
       ],
-      children: Object.values(children).map((child: any) => child.node),
+      children: Object.values(children).flatMap((child: any) => [
+        ...(child.node === undefined ? [] : [child.node]),
+        ...(child.aggregates ?? []).map((aggregate: any) => aggregate.node),
+      ]),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
     };
-    tree[key] = { association, target, dnf, children, node, raw };
+    tree[key] = {
+      association,
+      target,
+      dnf,
+      children,
+      node,
+      raw,
+      ...(aggregates === undefined ? {} : { aggregates }),
+    };
   }
   return tree;
 };
@@ -1902,7 +2178,7 @@ const columnDecoder = (model: any, prop: string): ((value: unknown) => unknown) 
  * sums as strings), `min`/`max` through the COLUMN's own codec `| null`
  * (the value comes from the column's domain). Never bolted onto column
  * schemas. */
-const decodeAggregate = (
+export const decodeAggregate = (
   model: any,
   agg: Query.GroupAggregate,
   prop: string | undefined,
@@ -2088,7 +2364,12 @@ const buildSelect = (
     order: overrides?.order ?? state.order,
     ...(limit === undefined ? {} : { limit }),
     ...(state.offset === undefined ? {} : { offset: state.offset }),
-    includes: Object.values(tree).map((entry) => entry.node),
+    // A branch contributes its record node (absent for aggregate-only
+    // branches) plus one aggregate node per resolved entry.
+    includes: Object.values(tree).flatMap((entry) => [
+      ...(entry.node === undefined ? [] : [entry.node]),
+      ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
+    ]),
   };
 };
 

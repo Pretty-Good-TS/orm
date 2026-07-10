@@ -1,4 +1,5 @@
 import Model from "../../../src/Model.js";
+import Preload from "../../../src/model/Preload.js";
 import Author from "./Author.js";
 import Book from "./Book.js";
 
@@ -17,7 +18,7 @@ export const loadAuthors = () => Author.includes(spec).all();
 export const plainInclude = () =>
   Author.includes({ books: { author: {} } }).all();
 
-export type AuthorWithBooks = Model.Preload.Resolved<typeof Author, typeof spec>;
+export type AuthorWithBooks = Preload.Resolved<typeof Author, typeof spec>;
 
 export const query = () =>
   Book.where({ title: "t", genre: "fiction" })
@@ -25,7 +26,7 @@ export const query = () =>
     .all();
 
 export const serialize = (
-  author: Model.Preload.Resolved<typeof Author, { books: {} }>,
+  author: Preload.Resolved<typeof Author, { books: {} }>,
 ) => author;
 
 export const polymorphicInclude = () => Book.includes({ owner: {} }).all();
@@ -49,8 +50,8 @@ export const selfTitledAuthors = () =>
 export const titleRef = Book.cols.title;
 export const aliasedNameRef = Author.alias("a").cols.fullName;
 
-// The composable-spec pattern: specs built and merged by Model.Preload.
-export const composedSpec = Model.Preload.spec(Author, { books: {} }, spec);
+// The composable-spec pattern: specs built and merged by Preload.
+export const composedSpec = Preload.spec(Author, { books: {} }, spec);
 export const serializeComposed = (
-  author: Model.Preload.Resolved<typeof composedSpec>,
+  author: Preload.Resolved<typeof composedSpec>,
 ) => author;

@@ -5,7 +5,7 @@ import type Class from "./Class.js";
 // lazily and independently — that is what lets inline inverse selectors
 // reference sibling models (any topology, including mutual) without the
 // TS7022 circular-inference errors that killed every const-based encoding.
-// See docs/inverse-associations.md for the design record and invariants.
+// See docs/implemented/inverse-associations.md for the design record and invariants.
 namespace Association {
   export type Kind =
     | "hasMany"

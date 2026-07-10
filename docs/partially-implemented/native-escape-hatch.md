@@ -2,7 +2,7 @@
 
 Status: rung 3 BUILT (2026-07-07, see "What was built" below); rungs 1–2 and
 the type-level opacity brand remain design. Date: 2026-07-06. Resolves the
-"raw SQL escape hatch" tension flagged in [gaps.md](gaps.md) §4, and records
+"raw SQL escape hatch" tension flagged in [gaps.md](../gaps.md) §4, and records
 the serving/opacity semantics worked out alongside the semi-join plan and
 the matcher `enabled` setting (the setting has its own section below; the
 final section sequences all three, which share infrastructure).
@@ -300,7 +300,7 @@ is per-test swappable).
 
 - No raw SQL in ORDER BY / projections / includes — conditions only.
   (Order/projection escape hatches belong to the gaps.md §4 projection
-  work — designed 2026-07-08: [projection.md](projection.md) — not here.)
+  work — designed 2026-07-08: [projection.md](../designing/projection.md) — not here.)
 - No auto-parsing of fragments to recover evaluability. Opaque means
   opaque.
 - No implicit client-side fallback that *evaluates* something else — the

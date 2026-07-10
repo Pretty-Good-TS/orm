@@ -12,16 +12,19 @@ wrongly. Also: no `prop` field landed on the IR (errors name the
 table); the matcher's scalar-arm outer refs resolve from the CURRENT
 frame (a scalar compares against the scope it sits in); the path depth
 cap is 4; the aggregate fold mirrors FakeAdapter's group fold semantics
-without sharing its code.
+without sharing its code. Follow-on shipped the same day: [aggregate
+preloads](aggregate-preloads.md) reuse this emission verbatim as
+`aggregate` include nodes (a scalar correlated to the parent table,
+batched per level).
 
 Original design (2026-07-09) follows. This doc turns
-[joins.md](joins.md)'s "The primitive: association scalars" sketch — plus
+[joins.md](../partially-implemented/joins.md)'s "The primitive: association scalars" sketch — plus
 its two read surfaces (ordering by association values; aggregate filters)
 — into an implementation-ready design against the machinery that now
 exists: the `whereRefs` scope-token discipline and `existsRef` routing
 (correlated-subqueries.md, shipped 2026-07-06), the matcher's scope-stack
 evaluation, `Lower`'s gate-vs-pick capability split, and
-[projection.md](projection.md)'s entry-codec table. First principles,
+[projection.md](../designing/projection.md)'s entry-codec table. First principles,
 worked examples, and the "no joins verb" rationale live in joins.md and
 are not restated; where this doc decides something joins.md left open,
 it says so.
@@ -122,6 +125,15 @@ honest forwarding adapters).
 - Defined from birth to cover scalars in **every** position: condition,
   order entry, projection entry, `computed` (projection.md already
   states this; recorded here as the flag's contract).
+- *(Update 2026-07-10: "no client-side plan" is now nuanced. The
+  eq-routed aggregate shape DOES have one — decorrelate via one `group`
+  round trip keyed by the routing FK and splice the qualifying outer ids
+  as a literal `in` list; the outer statement, count and writes
+  included, then runs natively. That cure is a planned PLUGIN
+  (lower-scalar-aggregates), deliberately separate from the
+  hydrate-and-filter correlated fallback — same gate, different plan;
+  edges and sizing in [plugins.md](plugins.md) "Planned plugins". The
+  gate itself is unchanged: absent both flag and plugin, core refuses.)*
 
 ## Surface: the extended refs
 

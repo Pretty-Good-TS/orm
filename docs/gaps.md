@@ -126,8 +126,13 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Still missing or refused:
   - Prisma's **`every`** (all associated rows match) and aggregate
     relation filters (count comparisons) — unbuilt. *Update 2026-07-07:
-    designed — [joins.md](joins.md) (`every` as sugar over shipped IR;
-    aggregate filters via association scalars).*
+    designed — [joins.md](partially-implemented/joins.md) (`every` as sugar over shipped IR;
+    aggregate filters via association scalars).* *Update 2026-07-10:
+    BUILT — `every` plus the Scalar primitive ([scalar.md](implemented/scalar.md)):
+    aggregate filters, singular-path columns, scalar ordering; and the
+    same scalars power [aggregate preloads](implemented/aggregate-preloads.md)
+    (`Preload.aggregate(Target, (p) => p.someScope().count())` demands,
+    `Aggregate.Loaded<T>` serving, handle aggregate verbs).*
   - **Polymorphic members** — multi-target belongsTo is refused
     (existence filters need a single target), and associations riding a
     single-column polymorphic layout are refused (ref values are
@@ -139,31 +144,39 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     refused toward the native anchor, because the IR carries no aliases.
   - The **hydrate-and-filter compat layer** for adapters without
     `correlatedSubqueries` is deliberately unbuilt
-    (see correlated-subqueries.md).
+    (see correlated-subqueries.md). *Update 2026-07-10: the scalar cure
+    is a SEPARATE planned plugin (lower-scalar-aggregates, decorrelation
+    via one `group` round trip — keeps count/writes native), never one
+    monolithic fallback — plugins.md "Planned plugins".*
 - **Projection** — `select`/`pluck`/`distinct`/`ids`. Adapters always
   `SELECT *`; there is no way to fetch two columns or a distinct set.
   *Fit: natural (IR field + typed pick), with one wrinkle: partially
   selected records must be typed as partial or be a different value shape
   (AR's half-loaded records are a known footgun; Prisma's `select` narrows
   the return type — ours should too).* *Update 2026-07-08: designed —
-  [projection.md](projection.md) (records are all-or-nothing: `select`
+  [projection.md](designing/projection.md) (records are all-or-nothing: `select`
   leaves the record world for plain typed rows, `annotate` keeps records
   and adds computed scalars, `distinct` exists only in the projected
   world, and per-entry codecs own the aggregate decode).*
 - **Aggregation** — only `count()`. No `sum`/`avg`/`min`/`max`, no
   `groupBy`/`having` (AR `group`+`calculate`, Prisma `aggregate`/
   `groupBy`). *Fit: natural IR extension.* *Update 2026-07-08: sketched
-  in [aggregation.md](aggregation.md) at all three grains —
+  in [aggregation.md](partially-implemented/aggregation.md) at all three grains —
   whole-relation verbs (a zero-key grouping), per-record aggregates as
   projected association scalars, and single-model grouping — `groupBy`
   alone returns buckets of records (a client-side reshape, zero IR);
   `.aggregate` collapses to typed group rows (a new statement kind whose
   results are deliberately not records); all ride the
-  [projection design](projection.md).* *Update 2026-07-08 (later): grains
+  [projection design](designing/projection.md).* *Update 2026-07-08 (later): grains
   1 and 3 BUILT — `sum`/`avg`/`min`/`max`, `groupBy` buckets with narrowed
   lookups, and `aggregate`/`having` via the `group` statement and the
   adapters' `group` method; grain 2 (`annotate`) still waits on joins.md's
-  Scalar primitive.*
+  Scalar primitive.* *Update 2026-07-10: the Scalar primitive is built,
+  and per-record aggregates now exist in two forms short of `annotate`:
+  where-side association scalars ([scalar.md](implemented/scalar.md)) and
+  [aggregate preloads](implemented/aggregate-preloads.md) (handle verbs +
+  `Preload.aggregate(...)` demands); `annotate` (typed members) remains
+  the projection-world residual.*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
   *Fit: natural (keyset pagination over `id`).*
@@ -182,7 +195,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   evaluators for custom kinds), but no adapter exposes a way in yet — and
   a documented story here is what makes "the IR is closed" livable.
   *Update 2026-07-06: that story is now designed —
-  [native-escape-hatch.md](native-escape-hatch.md) (named custom kinds,
+  [native-escape-hatch.md](partially-implemented/native-escape-hatch.md) (named custom kinds,
   raw SQL fragments, forwarded native predicates, and the opacity
   semantics that keep both invariants restatable).*
   *Update 2026-07-07: forwarded native predicates are BUILT
@@ -193,7 +206,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
   paginator gems. Composes from `where`+`order`+`limit` today, by hand.
 - **Ordering by association columns** — *designed 2026-07-07:
-  [joins.md](joins.md) (per-row association scalars in `OrderEntry`;
+  [joins.md](partially-implemented/joins.md) (per-row association scalars in `OrderEntry`;
   singular paths expose columns, plural paths aggregates only)* — and
   `NULLS FIRST/LAST`, which stays its own small `OrderEntry` flag.
 - **Composite / custom primary keys** — `id` is hardcoded in `find`,
@@ -238,7 +251,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
   gems). Blocked on default-scope semantics; plugin territory. *Update
   2026-07-06: the plugin mechanism itself is designed —
-  [concerns.md](concerns.md) (requirement-checked columns, scopes,
+  [concerns.md](designing/concerns.md) (requirement-checked columns, scopes,
   members) — but not implemented.*
 - **`readonly` records / freezing**, **`dup`/`clone`** semantics.
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
@@ -256,14 +269,14 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Sequelize `logging`, Drizzle logger. We have no way to observe a query.
   *Fit: natural and cheap: one wrapper seam where relations hand IR to
   adapters (`Orm.configure({ onQuery })`), plus adapter-level timing.*
-  *Update 2026-07-08: the durable form is designed — [effect.md](effect.md)
+  *Update 2026-07-08: the durable form is designed — [effect.md](designing/effect.md)
   §5 (`Effect.withSpan` around adapter calls, serving both consumption
   styles); a plain `onQuery` hook may still ship earlier.*
 - **Error taxonomy** — `RecordNotFound` (we return `undefined` — a
   legitimate choice, but there is no `findOrFail`/`sole` for the
   throwing style), unique-violation mapping, typed constraint errors,
   stale-object errors. Prerequisite for `findOrCreateBy` and optimistic
-  locking. *Update 2026-07-08: designed — [effect.md](effect.md) §3
+  locking. *Update 2026-07-08: designed — [effect.md](designing/effect.md) §3
   (closed wire-codable `DbError` union, per-verb `ReadError`/`WriteError`,
   adapter `classifyError` hook; buildable standalone in the promise world
   before the Effect rework lands).*

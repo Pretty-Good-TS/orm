@@ -341,6 +341,26 @@ namespace Scope {
       : Served<R, Chain>
     : false;
 
+  /** EXACT set identity between a stored scope expression and an access
+   * chain — the aggregate-preload serving rule (subset matching is unsound
+   * there: an aggregate is one value over one row set, not rows that can be
+   * re-filtered). `null` (unscoped) matches only the empty chain; an
+   * expression matches when its DNF is a SINGLE and-set equal to the chain
+   * as a set (names + literal args, order-free). An OR expression never
+   * matches — chains are AND-only, so such a branch has no access path
+   * (the runtime refuses it at resolve). */
+  export type ChainMatches<E, Chain extends readonly unknown[]> = [E] extends [
+    null,
+  ]
+    ? Chain extends readonly []
+      ? true
+      : false
+    : DNF<E> extends readonly [infer S extends readonly unknown[]]
+      ? AndSetIn<S, Chain> extends true
+        ? AndSetIn<Chain, S>
+        : false
+      : false;
+
   // ===================== DNF + subset-match (runtime) ====================
 
   export type RuntimeEntry = {
@@ -414,6 +434,16 @@ namespace Scope {
 
   export const chainKey = (chain: readonly RuntimeEntry[]): string =>
     chain.map((e) => `${JSON.stringify(e.name)}(${stable(e.args)})`).join(".");
+
+  /** Order-insensitive identity of one AND-set (sorted, deduped) — the
+   * runtime twin of `ChainMatches`: a stored aggregate's scope set and an
+   * access chain serve each other exactly when their `setKey`s are equal. */
+  export const setKey = (entries: readonly RuntimeEntry[]): string =>
+    [
+      ...new Set(entries.map((e) => `${JSON.stringify(e.name)}(${stable(e.args)})`)),
+    ]
+      .sort()
+      .join("&");
 }
 
 export default Scope;

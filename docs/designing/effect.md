@@ -1,7 +1,7 @@
 # Effect-first execution (plan)
 
 Status: DESIGN, not implemented. Date: 2026-07-08. Scheduled AFTER the
-remaining feature work ([gaps.md](gaps.md) — writes, projection/annotate,
+remaining feature work ([gaps.md](../gaps.md) — writes, projection/annotate,
 scalars): this reworks the machinery *under* every surface, so it lands
 once the surfaces stop moving. One piece (the error taxonomy, §3) may need
 to land earlier — `findOrCreateBy` and optimistic locking depend on it —

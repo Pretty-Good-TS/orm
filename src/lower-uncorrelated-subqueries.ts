@@ -31,8 +31,10 @@ const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
   );
 
 const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
-  "conditions" in node &&
-  (hasSubquery(node.conditions) || node.children.some(nodeHasSubquery));
+  node.kind === "aggregate"
+    ? hasSubquery(node.scalar.conditions)
+    : "conditions" in node &&
+      (hasSubquery(node.conditions) || node.children.some(nodeHasSubquery));
 
 /** The inner select of one subquery, as its own round trip. Its conditions
  * go through `run` UN-lowered — re-entering the stack lowers any nested
@@ -106,15 +108,25 @@ const node = async (
   run: Adapter.Execute,
   n: Query.IncludeNode,
 ): Promise<Query.IncludeNode> =>
-  "conditions" in n && nodeHasSubquery(n)
-    ? {
-        ...n,
-        conditions: await conditions(run, n.conditions),
-        children: await Promise.all(
-          n.children.map((child) => node(run, child)),
-        ),
-      }
-    : n;
+  n.kind === "aggregate"
+    ? nodeHasSubquery(n)
+      ? {
+          ...n,
+          scalar: {
+            ...n.scalar,
+            conditions: await conditions(run, n.scalar.conditions),
+          },
+        }
+      : n
+    : "conditions" in n && nodeHasSubquery(n)
+      ? {
+          ...n,
+          conditions: await conditions(run, n.conditions),
+          children: await Promise.all(
+            n.children.map((child) => node(run, child)),
+          ),
+        }
+      : n;
 
 /** A lowered top-level `in []` can match nothing — skip the round trip
  * (the through fast path: no join rows means no targets). Sound only for

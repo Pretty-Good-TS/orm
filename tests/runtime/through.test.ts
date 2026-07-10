@@ -105,14 +105,14 @@ describe("through associations", () => {
       .find(1))!;
     // the IR: a hasMany over the join table, one belongsTo child (the source)
     const node = adapter.lastSelect().includes[0]!;
-    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
     expect(node.key).toBe("organizations");
     expect(node.kind).toBe("hasMany");
     expect(node.table).toBe("memberships");
     expect(node.foreignKey).toBe("user_id");
     expect(node.children).toHaveLength(1);
     const source = node.children[0]!;
-    if (source.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (source.kind === "polymorphicBelongsTo" || source.kind === "aggregate") throw new Error("wrong kind");
     expect(source.kind).toBe("belongsTo");
     expect(source.key).toBe("organization");
     expect(source.table).toBe("organizations");
@@ -142,12 +142,12 @@ describe("through associations", () => {
       .includes({ organizations: Organization.scopes.pro })
       .find(1))!;
     const node = adapter.lastSelect().includes[0]!;
-    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
     // scope expression and conditions ride the SOURCE node (target-space)
     expect(node.scope).toBeNull();
     expect(node.conditions).toEqual([]);
     const source = node.children[0]!;
-    if (source.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (source.kind === "polymorphicBelongsTo" || source.kind === "aggregate") throw new Error("wrong kind");
     expect(source.scope).toEqual({ name: "pro", args: [] });
     expect(source.conditions).toEqual([
       { column: "plan", op: "eq", value: "pro" },
@@ -454,7 +454,7 @@ describe("through associations", () => {
     const user = (await User.on(adapter).includes({ features: {} }).find(1))!;
     // hop 1: memberships entered by user_id
     const node = adapter.lastSelect().includes[0]!;
-    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
     expect([node.key, node.table, node.foreignKey]).toEqual([
       "features",
       "memberships",
@@ -462,7 +462,7 @@ describe("through associations", () => {
     ]);
     // shared class: organization rows, carrying hop 2's join rows
     const shared = node.children[0]!;
-    if (shared.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (shared.kind === "polymorphicBelongsTo" || shared.kind === "aggregate") throw new Error("wrong kind");
     expect([shared.key, shared.kind, shared.table, shared.foreignKey]).toEqual([
       "organization",
       "belongsTo",
@@ -470,14 +470,14 @@ describe("through associations", () => {
       "organization_id",
     ]);
     const hop2 = shared.children[0]!;
-    if (hop2.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (hop2.kind === "polymorphicBelongsTo" || hop2.kind === "aggregate") throw new Error("wrong kind");
     expect([hop2.key, hop2.kind, hop2.foreignKey]).toEqual([
       "organization_features",
       "hasMany",
       "organization_id",
     ]);
     const target = hop2.children[0]!;
-    if (target.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (target.kind === "polymorphicBelongsTo" || target.kind === "aggregate") throw new Error("wrong kind");
     expect([target.key, target.kind, target.table, target.foreignKey]).toEqual([
       "feature",
       "belongsTo",

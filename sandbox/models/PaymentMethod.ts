@@ -1,5 +1,5 @@
-import Model from "../Model.js";
-import Association from "../model/Association.js";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
 import User from "./User.js";
 
 export default class PaymentMethod extends Model.define(

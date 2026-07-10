@@ -492,6 +492,36 @@ export class KyselyAdapter<DB = any> implements Adapter {
   ): Promise<Record<string, unknown>[]> {
     if (rows.length === 0 || nodes.length === 0) return rows;
     for (const node of nodes) {
+      if (node.kind === "aggregate") {
+        // One batched round trip per aggregate node: the scalar — the same
+        // expression a where-side aggregate compiles to — selected beside
+        // the id over exactly these parent rows. Its outer references name
+        // `parentTable`, which the enclosing FROM binds.
+        const ids = [
+          ...new Set(
+            rows
+              .map((row) => row["id"])
+              .filter((id) => id !== null && id !== undefined)
+          ),
+        ];
+        const values = new Map<unknown, unknown>();
+        if (ids.length > 0) {
+          const fetched = await this.raw
+            .selectFrom(node.parentTable)
+            .select("id")
+            // compileScalar returns the scalar's select builder (typed as an
+            // Expression for its comparison/order call sites); aliasing it
+            // into a projection is kysely's aliased-subquery form.
+            .select(() => [
+              (this.compileScalar(node.scalar) as any).as(node.alias),
+            ])
+            .where("id", "in", ids)
+            .execute();
+          for (const row of fetched) values.set(row["id"], row[node.alias]);
+        }
+        for (const row of rows) row[node.alias] = values.get(row["id"]);
+        continue;
+      }
       if (node.kind === "polymorphicBelongsTo") {
         // One id-lookup per declared target table, each over the parent rows
         // whose ref names it. Rows with an absent ref (or a type no target

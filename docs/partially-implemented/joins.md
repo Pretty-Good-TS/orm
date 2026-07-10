@@ -1,16 +1,16 @@
 # Joins: what we build instead (plan)
 
 Status: use-cases 1–3 SHIPPED, 4–5 as designed. Date: 2026-07-07.
-Answers the question left open in [gaps.md](gaps.md) §4 — AR's
+Answers the question left open in [gaps.md](../gaps.md) §4 — AR's
 `joins(:x).where(x: {...})` and everything users reach for it for — and
 folds in three residuals recorded there: Prisma's `every`, aggregate
 relation filters, and "ordering by association columns." *(Update
 2026-07-09: the Scalar primitive and its read surfaces got an
-implementation-ready design — [scalar.md](scalar.md). Update 2026-07-10:
+implementation-ready design — [scalar.md](../implemented/scalar.md). Update 2026-07-10:
 BUILT — the Scalar IR, `every`, aggregate filters, and ordering by
 association values all shipped; see scalar.md's status note for the one
 emission deviation. Projection positions still ride
-[projection.md](projection.md).)*
+[projection.md](../designing/projection.md).)*
 
 Examples use a generic cast: `SomeModel` (table `some_models`, columns
 `kind`/`value`/`threshold`) with `things = hasMany(Thing)` (table
@@ -37,7 +37,7 @@ join; they want one of five things a join happens to compute:
 4. **Project** related columns — served by typed includes (nested
    records, the shape we actually materialize); path-pluck falls out of
    the primitive below once §4 projection lands (designed 2026-07-08:
-   [projection.md](projection.md)). Flat multi-table rows are a
+   [projection.md](../designing/projection.md)). Flat multi-table rows are a
    non-goal.
 5. **Arbitrary graph shapes** — self-joins, aliased rejoins, lateral
    tricks — a permanent non-goal for the IR; the native anchor
@@ -433,13 +433,13 @@ Recorded so they don't get "fixed":
    the surfaces.
 4. Path-pluck and aggregation ([aggregation.md](aggregation.md)) ride
    the §4 projection design — now drafted:
-   [projection.md](projection.md) (they share its "result isn't plain
+   [projection.md](../designing/projection.md) (they share its "result isn't plain
    columns" problem, resolved there by per-entry codecs); `NULLS
    FIRST/LAST` stays its own small gap.
 
 Open questions: whether `avg`'s numeric widening needs a decode step at
 the type level (column type vs `number`) — *update 2026-07-08: resolved
-by [projection.md](projection.md)'s entry codecs: `sum`/`avg` decode
+by [projection.md](../designing/projection.md)'s entry codecs: `sum`/`avg` decode
 through a fixed numeric codec as `number | null`, `min`/`max` reuse the
 column's own codec*; whether scalar-vs-scalar
 comparison (two paths) is worth an IR form or waits for demand; whether

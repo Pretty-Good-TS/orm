@@ -1,19 +1,20 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import { PaymentMethod, User } from "../helpers/models.js";
 
 // The recommended pattern: each function exports its preload spec; callers
 // compose specs by reference — never by knowing their contents — and derive
 // their demand type from the composed spec alone.
-const cardSpec = Model.Preload.spec(User, { profile: {} });
-const card = (user: Model.Preload.Resolved<typeof cardSpec>) => user.profile?.bio;
+const cardSpec = Preload.spec(User, { profile: {} });
+const card = (user: Preload.Resolved<typeof cardSpec>) => user.profile?.bio;
 
-const pageSpec = Model.Preload.spec(
+const pageSpec = Preload.spec(
   User,
   { paymentMethods: { charges: {} } },
   cardSpec,
 );
-const page = (user: Model.Preload.Resolved<typeof pageSpec>) => ({
+const page = (user: Preload.Resolved<typeof pageSpec>) => ({
   bio: card(user), // pageSpec ⊇ cardSpec, so this typechecks
   amounts: user.paymentMethods.flatMap((m) => m.charges.map((c) => c.amount)),
 });
@@ -37,9 +38,9 @@ describe("composable preload specs", () => {
   });
 
   test("merging is deep: same association, different children", async () => {
-    const a = Model.Preload.spec(User, { paymentMethods: { charges: {} } });
-    const b = Model.Preload.spec(User, { paymentMethods: { user: {} } });
-    const both = Model.Preload.spec(User, a, b);
+    const a = Preload.spec(User, { paymentMethods: { charges: {} } });
+    const b = Preload.spec(User, { paymentMethods: { user: {} } });
+    const both = Preload.spec(User, a, b);
     const user = (await User.includes(both).first())!;
     // both children came along on the one branch
     void user.paymentMethods[0]!.charges[0];
@@ -48,53 +49,53 @@ describe("composable preload specs", () => {
 
   test("specs validate against the model, keys and scopes", () => {
     // @ts-expect-error — unknown association
-    void Model.Preload.spec(User, { nope: {} });
-    const methodSpec = Model.Preload.spec(PaymentMethod, { charges: {} });
+    void Preload.spec(User, { nope: {} });
+    const methodSpec = Preload.spec(PaymentMethod, { charges: {} });
     // @ts-expect-error — a PaymentMethod spec cannot fold into a User spec
-    void Model.Preload.spec(User, { profile: {} }, methodSpec);
+    void Preload.spec(User, { profile: {} }, methodSpec);
     // @ts-expect-error — scope expressions are model-checked
-    void Model.Preload.spec(User, { paymentMethods: User.scopes.admins });
+    void Preload.spec(User, { paymentMethods: User.scopes.admins });
   });
 
   test("two scoped entries for one association OR together", async () => {
-    const cards = Model.Preload.spec(User, {
+    const cards = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.cards,
     });
-    const ok = Model.Preload.spec(User, {
+    const ok = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.ok,
     });
-    const both = Model.Preload.spec(User, cards, ok);
+    const both = Preload.spec(User, cards, ok);
     const user = (await User.includes(both).first())!;
     // the union loads once and serves BOTH components synchronously
     void user.paymentMethods.cards()[0];
     void user.paymentMethods.ok()[0];
     // …and satisfies both component demands
-    const wantsCards = (u: Model.Preload.Resolved<typeof cards>) => u;
-    const wantsOk = (u: Model.Preload.Resolved<typeof ok>) => u;
+    const wantsCards = (u: Preload.Resolved<typeof cards>) => u;
+    const wantsOk = (u: Preload.Resolved<typeof ok>) => u;
     wantsCards(user);
     wantsOk(user);
     // the bare member is still a LARGER set than the union — stays lazy
     // @ts-expect-error — full set never loaded
     void user.paymentMethods[0];
     // widening with the full set is fine (plain wins, children fold)
-    void Model.Preload.spec(User, cards, { paymentMethods: {} });
+    void Preload.spec(User, cards, { paymentMethods: {} });
   });
 
   test("diamond composition dedupes: the same spec folded in twice", async () => {
-    const cards = Model.Preload.spec(User, {
+    const cards = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.cards,
     });
-    const viaA = Model.Preload.spec(User, { profile: {} }, cards);
-    const viaB = Model.Preload.spec(User, cards);
-    const merged = Model.Preload.spec(User, viaA, viaB);
+    const viaA = Preload.spec(User, { profile: {} }, cards);
+    const viaB = Preload.spec(User, cards);
+    const merged = Preload.spec(User, viaA, viaB);
     const user = (await User.includes(merged).first())!;
     void user.paymentMethods.cards()[0];
-    const wantsCards = (u: Model.Preload.Resolved<typeof cards>) => u;
+    const wantsCards = (u: Preload.Resolved<typeof cards>) => u;
     wantsCards(user);
   });
 
   test("spec is properly variadic — five specs, one merge", async () => {
-    const merged = Model.Preload.spec(
+    const merged = Preload.spec(
       User,
       { profile: {} },
       { paymentMethods: { charges: {} } },
@@ -111,10 +112,10 @@ describe("composable preload specs", () => {
   });
 
   test("scoped specs stay demandable and composable", async () => {
-    const spec = Model.Preload.spec(User, {
+    const spec = Preload.spec(User, {
       paymentMethods: Model.scoped(PaymentMethod.scopes.cards, { charges: {} }),
     });
-    const wants = (user: Model.Preload.Resolved<typeof spec>) =>
+    const wants = (user: Preload.Resolved<typeof spec>) =>
       user.paymentMethods.cards()[0]?.charges[0];
     const user = (await User.includes(spec).first())!;
     void wants(user);
@@ -122,25 +123,25 @@ describe("composable preload specs", () => {
 
   test("dynamic scope args still poison the demand", () => {
     const kind: "card" | "bank" = Math.random() > 0.5 ? "card" : "bank";
-    const spec = Model.Preload.spec(User, {
+    const spec = Preload.spec(User, {
       paymentMethods: PaymentMethod.scopes.byKind(kind),
     });
-    const bogus = null! as Model.Preload.Resolved<typeof spec>;
+    const bogus = null! as Preload.Resolved<typeof spec>;
     // @ts-expect-error — the demand resolves to an explanatory error type
     void bogus.paymentMethods;
   });
 
   test("Preloaded misuse gets explanatory error types", () => {
     // a class with no spec
-    const missing = null! as Model.Preload.Resolved<typeof User>;
+    const missing = null! as Preload.Resolved<typeof User>;
     // @ts-expect-error — error object, not a record
     void missing.profile;
     // an unbranded literal in the one-arg form
-    const unbranded = null! as Model.Preload.Resolved<{ profile: {} }>;
+    const unbranded = null! as Preload.Resolved<{ profile: {} }>;
     // @ts-expect-error — error object, not a record
     void unbranded.profile;
     // the two-arg form still works with hand-written trees
-    const manual = null! as Model.Preload.Resolved<typeof User, { profile: {} }>;
+    const manual = null! as Preload.Resolved<typeof User, { profile: {} }>;
     void manual.profile;
   });
 });

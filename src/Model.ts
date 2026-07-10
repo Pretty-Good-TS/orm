@@ -1,7 +1,9 @@
 import type Class from "./model/Class.js";
 import * as Define_ from "./model/Define.js";
-import type * as Record_ from "./model/Record.js";
-import { mergeIncludes, native as native_ } from "./model/Relation.js";
+// A value import (aggKey — the aggregate-demand symbol, for scoped's
+// rows-only guard); safe: Record.ts never imports back into Model.ts.
+import * as Record_ from "./model/Record.js";
+import { native as native_ } from "./model/Relation.js";
 import type * as Relation_ from "./model/Relation.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
@@ -9,7 +11,7 @@ import Scope_ from "./model/Scope.js";
 // The behavior namespace. Models are class declarations whose heritage
 // clause carries the fluent definition chain (columns, scopes) and whose
 // members carry associations — see src/model/Association.ts and
-// docs/inverse-associations.md for why. The DEFINITION vocabularies are
+// docs/implemented/inverse-associations.md for why. The DEFINITION vocabularies are
 // their own public namespaces, used directly rather than forwarded from
 // here: `Column` (column schemas + metadata) and `Association`
 // (hasMany/hasOne/belongsTo/via + member types).
@@ -35,8 +37,29 @@ namespace Model {
    * name, database column name, and declared Column metadata. */
   export const columns: typeof Reflect_.columns = Reflect_.columns;
 
-  /** Attach a nested include tree to a scoped preload branch. */
-  export const scoped: typeof Scope_.scoped = Scope_.scoped;
+  /** Attach a nested include tree to a scoped preload branch. RECORD
+   * branches only — `Model.scoped(expr, X)` always means rows. An
+   * aggregate demand carries its own scope in its chain instead
+   * (`Preload.aggregate(Target, (p) => p.someScope().count())`), so
+   * nothing scope-shaped in a spec is ambiguous about whether it loads
+   * records. */
+  export function scoped<E extends Scope_.AnyExpr, const C extends object = {}>(
+    expr: E,
+    children?: C & { readonly [Record_.aggKey]?: never },
+  ): Scope_.Scoped<E, C>;
+  export function scoped(expr: any, children?: any): any {
+    if (
+      children !== null &&
+      (typeof children === "object" || typeof children === "function") &&
+      Record_.aggKey in children
+    )
+      throw new Error(
+        `Model.scoped scopes RECORD branches — it always means rows. Scope ` +
+          `an aggregate demand in its own chain instead: ` +
+          `Preload.aggregate(Target, (p) => p.someScope().count()).`,
+      );
+    return Scope_.scoped(expr, children);
+  }
 
   export type Scoped<E extends Scope_.AnyExpr, Children = {}> = Scope_.Scoped<
     E,
@@ -119,123 +142,20 @@ namespace Model {
 
   export type Includes<Inst> = Record_.Includes<Inst>;
 
-  /**
-   * Preload specs as values. `spec` takes one or more trees/specs: one
-   * validates it and brands it with its model (so demands derive from the
-   * spec alone: `Preload.Resolved<typeof spec>`); more DEEP-MERGE — a caller
-   * folds its callees' demands in by REFERENCE, never by knowing their
-   * contents: `Model.Preload.spec(User, { paymentMethods: {} }, cardSpec)`.
-   * Children of overlapping branches merge, a plain entry absorbs a scoped
-   * one (the full set serves every subset), and two scoped entries for one
-   * association OR together — the union loads once and serves both
-   * components (identical branches dedupe, so diamond composition is free).
-   * Merging is monotone, so the result satisfies every component's demand.
-   * (The model is an explicit argument, like `Model.scopes(User)` — statics
-   * only see the derived class through `this` parameters, which a nested
-   * namespace property cannot carry.)
-   */
-  export namespace Preload {
-    /** A spec built by `Preload.spec`: the include tree, phantom-branded
-     * with its model so `Preload.Resolved<typeof spec>` can derive the demand. */
-    export type Spec<M extends Class, I> = Record_.PreloadSpec<M, I>;
-
-    // Left fold of the runtime reduce, so the declared type IS the merge the
-    // value performs.
-    type MergeAll<Specs extends readonly unknown[]> = Specs extends readonly [
-      infer H
-    ]
-      ? H
-      : Specs extends readonly [infer H, infer H2, ...infer T]
-      ? MergeAll<[Record_.MergeIncludes<H, H2>, ...T]>
-      : {};
-
-    export function spec<
-      M extends Class,
-      const Specs extends readonly [
-        Record_.Includes<InstanceType<M>>,
-        ...Record_.Includes<InstanceType<M>>[]
-      ]
-    >(
-      model: M,
-      ...specs: {
-        [K in keyof Specs]: Specs[K] & Record_.Includes<InstanceType<M>>;
-      }
-    ): Spec<M, MergeAll<Specs>>;
-    export function spec(_model: Class, ...specs: unknown[]): any {
-      return specs.length === 1
-        ? specs[0]
-        : specs.reduce((acc, spec) => mergeIncludes(acc, spec), {});
-    }
-
-    /** Bundle a function with the preload spec it demands. The record is a
-     * plain argument, typed by the spec — `const card = Preload.fn(spec,
-     * (user) => ...)` accepts only records whose loadedness serves the
-     * spec — and the spec rides on the function as `.preloadSpec`, so
-     * callers fold the demand into their own specs by reference
-     * (`Preload.spec(User, {...}, card.preloadSpec)`) and load it back
-     * with `User.includes(card.preloadSpec)`. Note the value lives BESIDE
-     * its class at module level, not as a class member: a member
-     * initializer naming its own class is a TS7022 inference cycle (the
-     * `Includes<InstanceType<M>>` validation resolves the class's members
-     * while they are still being inferred). A deferred, use-site-validated
-     * escape was built and REMOVED — not worth the validation loss; see
-     * docs/implementation-plan.md. */
-    export function fn<
-      S extends Spec<Class, unknown>,
-      Args extends readonly unknown[],
-      R
-    >(
-      spec: S,
-      body: (record: Resolved<S>, ...args: Args) => R
-    ): ((record: Resolved<S>, ...args: Args) => R) & {
-      readonly preloadSpec: S;
-    };
-    export function fn(
-      spec: unknown,
-      body: (...args: never[]) => unknown
-    ): any {
-      return Object.assign(body, { preloadSpec: spec });
-    }
-
-    // The demand gate shared by both Resolved forms. Scope args in a demand
-    // must be literals: a dynamic argument is an independent runtime value
-    // on each side, so nothing could be guaranteed loaded — such demands are
-    // rejected wholesale rather than accepted vacuously.
-    type ResolvedRecord<
-      M extends Class,
-      I
-    > = Record_.SpecArgsLiteral<I> extends true
-      ? Record_.RecordType<InstanceType<M>, I>
-      : {
-          "a demand requires literal scope args — a dynamic argument cannot be guaranteed loaded": I;
-        };
-
-    /** "A record with this preload spec resolved" — the serializer-facing
-     * alias (associations are `Promise`s until preloading resolves them; this
-     * names the after state, like `Awaited`). The recommended form derives
-     * everything from a `Preload.spec` value:
-     * `Preload.Resolved<typeof spec>`. Demands can also be written by hand
-     * in the same tree language as `includes(...)`:
-     * `Preload.Resolved<typeof User, { books: {} }>`. */
-    export type Resolved<
-      MOrSpec,
-      I extends [MOrSpec] extends [Class]
-        ? Record_.Includes<InstanceType<Extract<MOrSpec, Class>>>
-        : never = never
-    > = [I] extends [never]
-      ? MOrSpec extends Class
-        ? {
-            "Resolved needs a spec: Preload.Resolved<typeof User, typeof spec> — or derive both from a Preload.spec(...) value: Preload.Resolved<typeof spec>": MOrSpec;
-          }
-        : MOrSpec extends { readonly [Record_.specKey]?: infer M }
-        ? M extends Class
-          ? ResolvedRecord<M, MOrSpec>
-          : {
-              "this spec names no model — build it with Model.Preload.spec(User, ...), or pass the model explicitly: Preload.Resolved<typeof User, typeof spec>": MOrSpec;
-            }
-        : never
-      : ResolvedRecord<Extract<MOrSpec, Class>, I>;
+  /** The aggregate preload vocabulary — namespaced so the name says what
+   * it covers: `Model.Aggregate.Loaded` is for AGGREGATE demands (the
+   * count/sum/avg/min/max verbs) only; loaded records and collections keep
+   * their direct value∩Promise intersections. */
+  export namespace Aggregate {
+    /** A served aggregate preload: awaiting yields the bare value;
+     * `.value` is the sync door, typed exactly when preloaded. */
+    export type Loaded<T> = Record_.Aggregate.Loaded<T>;
   }
+
+  // Preload (specs, fn, aggregate demands, Resolved) is its OWN public
+  // namespace — `import { Preload } from "@repo/orm"` — like Column and
+  // Association: a definition vocabulary, used directly, never forwarded
+  // from here. See src/model/Preload.ts.
 
   export type WhereExpr = Relation_.WhereExpr;
   export type Criteria<Inst> = Relation_.Criteria<Inst>;

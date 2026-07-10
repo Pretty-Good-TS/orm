@@ -4,11 +4,13 @@ import { codeSplit } from "../helpers/codeSplit.js";
 import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
 import {
   Charge,
+  Feature,
   Note,
   Organization,
   PaymentMethod,
@@ -1225,6 +1227,62 @@ describe("association scalars on real SQL", () => {
       .where(scalarFiltered.filterAs("pm"))
       .execute();
     expect(rows.map((r: any) => r.id).sort()).toEqual([1, 3]);
+  });
+});
+
+describe("aggregate preloads on real SQL", () => {
+  test("counts batch per level and serve synchronously", async () => {
+    const users = await User.on(adapter)
+      .includes({
+        paymentMethods: Preload.aggregate(PaymentMethod, (p) => [
+          p.count(),
+          p.cards().count(),
+        ]),
+      })
+      .order((u) => u.id)
+      .all();
+    expect(users.map((u) => u.paymentMethods.count().value)).toEqual([3, 1]);
+    expect(
+      users.map((u) => u.paymentMethods.cards().count().value),
+    ).toEqual([2, 0]);
+    // Awaiting a served aggregate is the same value, no round trip.
+    expect(await users[0]!.paymentMethods.count()).toBe(3);
+  });
+
+  test("through aggregates never multiply across join-row fan-out", async () => {
+    // User 1 holds TWO memberships to organization 1: counts and sums are
+    // over distinct targets — the case the scalar's EXISTS emission exists
+    // for.
+    const user = (await User.on(adapter)
+      .includes({
+        organizations: Preload.aggregate(Organization, (o) => [
+          o.count(),
+          o.sum((x) => x.id),
+        ]),
+      })
+      .includes({
+        features: Preload.aggregate(Feature, (f) => f.count()),
+      })
+      .find(1))!;
+    expect(user.organizations.count().value).toBe(2);
+    expect(user.organizations.sum((o) => o.id).value).toBe(3); // 1 + 2, once
+    expect(user.features.count().value).toBe(2); // multi-hop, distinct
+  });
+
+  test("aggregates nest under record branches; empty sets follow SQL", async () => {
+    const user = (await User.on(adapter)
+      .includes({
+        paymentMethods: {
+          charges: Preload.aggregate(Charge, (c) =>
+            c.sum((x) => x.amount),
+          ),
+        },
+      })
+      .find(1))!;
+    const sums = [...user.paymentMethods]
+      .sort((a, b) => a.id - b.id)
+      .map((pm) => pm.charges.sum((c) => c.amount).value);
+    expect(sums).toEqual([150, null, 25]); // pm 2 has no charges → null
   });
 });
 

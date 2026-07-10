@@ -78,7 +78,7 @@ compiled against real src with repo flags:
    dangerous cycle is: concern declares `hasMany(Tagging, { as: ... })` →
    `Tagging.taggable = belongsTo([Photo, Post])` enumerates the hosts → the
    hosts apply the concern. Const-based association encodings died on
-   exactly this class of cycle (docs/inverse-associations.md). Probed
+   exactly this class of cycle (docs/implemented/inverse-associations.md). Probed
    CLEAN in both application shapes, because the members live in a **class
    expression** — classes keep member names bind-time and member types
    lazy, even as expressions, even reached through a const concern value

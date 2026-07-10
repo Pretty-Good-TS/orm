@@ -162,3 +162,18 @@ so the gate passes, and intercepts the statements carrying an exists —
 with the pagination/count/write semantics documented loudly. Until then:
 the gate communicates the limitation, and the denormalization rung covers
 genuinely limited backends.
+
+*(Update 2026-07-10 — two refinements, recorded with the planned-plugin
+entries in [plugins.md](plugins.md) "Planned plugins". First, the
+fetch-and-count caveat is a property of this PLAN, not the backend: a
+native count only counts what native filters can select, and the
+correlated predicate is exactly what the backend cannot filter — so no
+count-capability split recovers it. Second, scalar subqueries must NOT
+be absorbed into this fallback monolithically: `Query.Scalar`'s routing
+predicate is an association-key equality by construction, so the common
+aggregate shape has a strictly better cure — decorrelation via one
+`group` round trip and a literal `in` splice, which keeps the outer
+statement fully native (count and single-statement writes included).
+That is its own planned plugin (lower-scalar-aggregates); this hydrate
+plan remains the general cure for `exists` and for the scalar shapes
+decorrelation refuses.)*

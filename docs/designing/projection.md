@@ -2,7 +2,7 @@
 
 Status: DESIGN, not implemented. Date: 2026-07-08. Fills the gaps.md §4
 "Projection" entry — `select` / `pluck` / `distinct` / `ids` — and owns
-the problem [joins.md](joins.md) and [aggregation.md](aggregation.md)
+the problem [joins.md](../partially-implemented/joins.md) and [aggregation.md](../partially-implemented/aggregation.md)
 both defer here: **results that aren't full decoded records** — which
 values come back, what shape they take, and how values that aren't plain
 columns decode.
@@ -124,7 +124,7 @@ keys; adapters quote them when emitting `AS`.
 
 ## Capabilities: force follows from lowerability
 
-*(Reframed 2026-07-09 by [plugins.md](plugins.md): plan-picking flags no
+*(Reframed 2026-07-09 by [plugins.md](../implemented/plugins.md): plan-picking flags no
 longer exist — anything with a client-side plan is a PLUGIN, mounting is
 the declaration, and capabilities are uniformly GATES. As originally
 drafted this section had `projection` PICK the way `subqueryConditions`

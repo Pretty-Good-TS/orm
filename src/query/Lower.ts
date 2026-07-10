@@ -42,8 +42,10 @@ namespace Lower {
     );
 
   const nodeHasExists = (node: Query.IncludeNode): boolean =>
-    "conditions" in node &&
-    (hasExists(node.conditions) || node.children.some(nodeHasExists));
+    node.kind === "aggregate"
+      ? hasExists(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasExists(node.conditions) || node.children.some(nodeHasExists));
 
   const hasNative = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) =>
@@ -63,8 +65,10 @@ namespace Lower {
     );
 
   const nodeHasNative = (node: Query.IncludeNode): boolean =>
-    "conditions" in node &&
-    (hasNative(node.conditions) || node.children.some(nodeHasNative));
+    node.kind === "aggregate"
+      ? hasNative(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasNative(node.conditions) || node.children.some(nodeHasNative));
 
   const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) =>
@@ -84,8 +88,10 @@ namespace Lower {
     );
 
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
-    "conditions" in node &&
-    (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+    node.kind === "aggregate"
+      ? true // the node IS a scalar, whatever its conditions carry
+      : "conditions" in node &&
+        (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
 
   /** Scalars are the first condition-like IR that appears in ORDER position;
    * the gates walk order entries as pseudo-conditions so every walker

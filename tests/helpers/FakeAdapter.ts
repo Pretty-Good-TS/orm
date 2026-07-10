@@ -111,6 +111,13 @@ export class FakeAdapter implements Adapter {
     return rows.map((row) => {
       const out: Row = { ...row };
       for (const node of nodes) {
+        if (node.kind === "aggregate") {
+          // The scalar's VALUE for this parent row, through the same
+          // matcher fold that evaluates scalar conditions and order
+          // entries — full SQL-semantics parity by construction.
+          out[node.alias] = matcher.scalar(node.scalar, row, node.parentTable);
+          continue;
+        }
         if (node.kind === "polymorphicBelongsTo") {
           const parsed = Polymorphic.read(node.ref, row);
           const branch =

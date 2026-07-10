@@ -1,6 +1,7 @@
-import Model from "../Model.js";
-import Association from "../model/Association.js";
-import Column from "../model/Column.ts";
+import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.ts";
 import Booking from "./Booking.js";
 import Organization from "./Organization.ts";
 import StaffProfile from "./StaffProfile.ts";
@@ -21,12 +22,9 @@ export default Bookable;
 
 namespace Bookable {
   export class Serializer {
-    static asJson = Model.Preload.fn(
-      Model.Preload.spec(Bookable, {
-        bookings: Model.scoped(
-          Model.or(Booking.scopes.active, Booking.scopes.active),
-          {}
-        ),
+    static asJson = Preload.fn(
+      Preload.spec(Bookable, {
+        bookings: Preload.aggregate(Booking, (b) => b.active().count()),
         organization: {},
         staffProfile: {},
       }),
@@ -35,7 +33,8 @@ namespace Bookable {
         startAt: bookable.startAt,
         endAt: bookable.endAt,
         capacity: bookable.capacity,
-        availablility: bookable.capacity - bookable.bookings.active().length,
+        availablility:
+          bookable.capacity - bookable.bookings.active().count().value,
         organizationId: bookable.organization.publicId,
         staffProfileId: bookable.staffProfile.publicId,
       })

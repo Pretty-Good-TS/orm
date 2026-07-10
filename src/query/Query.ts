@@ -226,6 +226,27 @@ namespace Query {
         };
       }
     | {
+        /** Association member name on the parent model (diagnostics; adapters
+         * key the value by `alias`). */
+        readonly key: string;
+        /** An aggregate preload (aggregate-preloads.md): one VALUE computed
+         * per parent row — the `scalar` correlated to `parentTable`, exactly
+         * the node a `where`-side association aggregate builds. Adapters
+         * batch it per level (`SELECT id, (scalar) AS alias FROM parentTable
+         * WHERE id IN (…)`) or evaluate the scalar per row (the matcher's
+         * `scalar`), and attach the raw value under `alias` on each parent
+         * row. No children, no conditions of its own — the filter rides
+         * inside the scalar. Gates on `scalarSubqueries` like every scalar
+         * position. */
+        readonly kind: "aggregate";
+        /** Row key the computed value comes back under on the PARENT's rows
+         * (derived from agg/column/scope, collision-free with column names). */
+        readonly alias: string;
+        /** The table the scalar's outer references name — the batch anchor. */
+        readonly parentTable: string;
+        readonly scalar: Scalar;
+      }
+    | {
         readonly key: string;
         /** A polymorphic belongsTo: the parent row names its target, so the
          * branch fans out per declared target. No scope/conditions/children

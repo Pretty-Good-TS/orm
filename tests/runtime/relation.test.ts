@@ -97,7 +97,7 @@ describe("relation IR building", () => {
     const post = await Post.on(local).includes({ notes: {} }).find(9);
     expect(post!.notes.map((n) => n.id)).toEqual([1]);
     const node = local.lastSelect().includes[0]!;
-    if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+    if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
     expect(node.foreignKey).toBe("post_id");
     const author = await Author.on(local).find(1);
     expect((await author!.notes).map((n) => n.id)).toEqual([1, 2]);

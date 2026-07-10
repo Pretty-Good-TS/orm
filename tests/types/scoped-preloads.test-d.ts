@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { PaymentMethod, Profile, User } from "../helpers/models.js";
@@ -101,10 +102,10 @@ describe("scoped preloads (subset semantics)", () => {
     const literalSpec = {
       paymentMethods: PaymentMethod.scopes.byKind("card"),
     };
-    const subset = null! as Model.Preload.Resolved<typeof User, typeof literalSpec>;
+    const subset = null! as Preload.Resolved<typeof User, typeof literalSpec>;
     void subset.paymentMethods;
     // a dynamic-arg demand guarantees nothing — rejected wholesale
-    const bogus = null! as Model.Preload.Resolved<typeof User, typeof dynamicSpec>;
+    const bogus = null! as Preload.Resolved<typeof User, typeof dynamicSpec>;
     // @ts-expect-error — the demand resolves to an explanatory error type
     void bogus.paymentMethods;
   });
@@ -160,10 +161,10 @@ describe("scoped preloads (subset semantics)", () => {
     }).first())!;
     const bare = (await User.relation().first())!;
 
-    const wantsSubset = (user: Model.Preload.Resolved<typeof User, typeof withMethods>) =>
+    const wantsSubset = (user: Preload.Resolved<typeof User, typeof withMethods>) =>
       user;
     const wantsFull = (
-      user: Model.Preload.Resolved<typeof User, { paymentMethods: {} }>,
+      user: Preload.Resolved<typeof User, { paymentMethods: {} }>,
     ) => user;
 
     wantsSubset(subset); // exact
@@ -204,11 +205,11 @@ describe("scoped preloads (subset semantics)", () => {
       ),
     }).first())!;
 
-    type ComponentDemand = Model.Preload.Resolved<
+    type ComponentDemand = Preload.Resolved<
       typeof User,
       { paymentMethods: typeof PaymentMethod.scopes.cards }
     >;
-    type OrDemand = Model.Preload.Resolved<
+    type OrDemand = Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.Or<
@@ -216,7 +217,7 @@ describe("scoped preloads (subset semantics)", () => {
         >;
       }
     >;
-    type AndDemand = Model.Preload.Resolved<
+    type AndDemand = Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.And<
@@ -257,7 +258,7 @@ describe("scoped preloads (subset semantics)", () => {
   });
 
   test("hand-written demands use the type twins", async () => {
-    type Demand = Model.Preload.Resolved<
+    type Demand = Preload.Resolved<
       typeof User,
       {
         paymentMethods: Model.Scoped<

@@ -2,7 +2,7 @@
 
 Status: **implemented — 2026-07-04** (all phases; see "As built" at the end
 for the deviations discovered during implementation). Companion to
-`docs/inverse-associations.md`, which records the type-level constraints this
+`docs/implemented/inverse-associations.md`, which records the type-level constraints this
 plan must not violate.
 
 ## Goals
@@ -27,7 +27,7 @@ plan must not violate.
 
 ## Non-negotiable constraints (carry into every phase)
 
-From `docs/inverse-associations.md` — violating any of these silently breaks
+From `docs/implemented/inverse-associations.md` — violating any of these silently breaks
 rename propagation or reintroduces TS7022:
 
 - All mapped types in model plumbing stay **homomorphic** (`[K in keyof X]`);
@@ -1537,7 +1537,7 @@ none(filter?)` where filter is a target-space scope expression (or/and
   Runtime reflection makes it work regardless.
 - **Correlated subqueries**: deliberately NOT built. Design, sizing, and
   the no-client-side-fallback stance recorded in
-  docs/correlated-subqueries.md — read that before extending the subquery
+  docs/implemented/correlated-subqueries.md — read that before extending the subquery
   machinery (trigger: parent-column refs in some/none builders).
 
 ## Correlated existence filters (2026-07-06, same day — minimal form)
@@ -1545,7 +1545,7 @@ none(filter?)` where filter is a target-space scope expression (or/and
 `pm.charges.some((c) => c.amount.gt(pm.chargesCount))` — the inner builder
 closes over the enclosing builder's refs. Full record (incl. the DELIBERATELY
 unbuilt hydrate-and-filter compatibility layer) in
-docs/correlated-subqueries.md; invariants:
+docs/implemented/correlated-subqueries.md; invariants:
 
 - IR: `{ exists: { model, table, conditions } }` + outer-ref scalar
   `{ column, op, outerColumn, outerTable }` (per-CONDITION outerTable —
@@ -1719,7 +1719,7 @@ in, out }` + phantom door classes). `HasManyThrough<T>`/`HasOneThrough<T>`
 
 ## Forwarded native predicates: `Model.native` (2026-07-07)
 
-The query-passthrough escape hatch — rung 3 of docs/native-escape-hatch.md,
+The query-passthrough escape hatch — rung 3 of docs/partially-implemented/native-escape-hatch.md,
 built ALONE by decision: no `Model.sql` core IR kind (raw SQL is the
 ADAPTER's concept — the kysely adapter passes its `sql` tag as the
 callback's second parameter, so raw SQL exists exactly when the registered
@@ -1988,7 +1988,7 @@ either way; safe-by-default core lowering was the price of the flag.
 
 ## Association scalars + `every` (2026-07-10)
 
-The Scalar primitive and its read surfaces, per [scalar.md](../docs/scalar.md)
+The Scalar primitive and its read surfaces, per [scalar.md](implemented/scalar.md)
 (joins.md use-cases 2 and 3), plus `every` as independent sugar.
 
 **IR.** `Query.Scalar` (`model`/`table`/`select`/`conditions` — no
@@ -2047,3 +2047,130 @@ shared code (kept local to each). `filterAs` rewrites both scalar arms'
 `outerTable` AND outer refs inside the chain. Tests:
 tests/runtime/scalar.test.ts, tests/types/scalar.test-d.ts,
 kysely.test.ts "association scalars on real SQL".
+
+## Aggregate preloads (2026-07-10)
+
+Aggregates as preloadable demands, per
+[aggregate-preloads.md](implemented/aggregate-preloads.md) — built the same day
+as the decision flow that locked its four choices (reserved verbs, marker
+spec form with `Model.scoped` as the only scoping door, the nominal
+`Loaded<T>` interface, exact-identity serving). One mechanism for every
+case: an aggregate include node carries a `Query.Scalar` correlated to the
+parent table — the where-side emission reused verbatim — so through paths,
+sum-over-through, and scoped filters inherit distinctness and the refusal
+matrix instead of reinventing them.
+
+**IR + gates.** `IncludeNode` gains `{ kind: "aggregate", key, alias,
+parentTable, scalar }` (no children/conditions; the filter rides the
+scalar). `alias` is INDEXED (`$agg:<key>:<n>`), never serveKey-derived —
+it is a SQL identifier and Postgres truncates those at 63 bytes silently.
+`nodeHasScalar` is true for the variant; the exists/native walkers and the
+lower-uncorrelated-subqueries plugin descend `scalar.conditions`.
+
+**Spec side.** Markers (`Preload.count()`, `Preload.sum(Post, pick)` —
+model-anchored picks, no filter param) ride include values under
+Record.ts's `aggKey` as entry arrays; `Model.scoped(expr, marker)` folds
+the expression INTO the entries (double scoping ANDs). Merging accumulates
+entries as a SET — never OR (an OR-merged count is the union's count,
+serving neither component); a combined value's record part moves under
+`recordsKey` (a bare `{}` means whole-load, so spreading would collide
+with a bare marker). Resolution (`resolveAggregates`) rejects OR
+expressions (chains are AND-only — the value would be unreachable),
+singular/polymorphic members, and dedupes by serveKey; decode closures
+(`decodeAggregate` + column codecs) live on `ResolvedInclude.aggregates`,
+never in the IR. `ResolvedInclude.node` became OPTIONAL (aggregate-only
+branches); every consumer flatMaps record + aggregate nodes.
+
+**Record side.** `state.aggregates` stores DECODED values keyed
+`aggregateServeKey(agg, column, set)` (order-free `Scope.setKey`);
+`state.rawIncludes` replaced `PreloadBranch.raw` (aggregate-only branches
+have no PreloadBranch, and `record.include` must round-trip them). Serving
+order in `aggregateCall`: exact store hit → record-branch fold
+(`foldAggregate` over decoded records, matcher-filtered subsets via
+`resolveServed`) → lazy statement (`count` via `Lower.count`, picked verbs
+as zero-key `group`; not memoized — verbs are explicit calls). The
+`Loaded<T>` runtime is an ORM thenable with the decoded value as `.value`;
+the lazy twin's `.value` getter throws the backstop.
+
+**Type side.** `interface Loaded<T> extends Promise<T> { value: T }`,
+namespaced `Aggregate.Loaded` (public: `Model.Aggregate.Loaded<T>`) so the name
+itself scopes it to scalar demands — nominal (hovers + the future
+Effect-Yieldable seam); records deliberately KEEP direct intersections
+(`LoadedMany`) — the box is for primitives only.
+Entries ride `IV[aggKey]` as a UNION; `HasManyHandle` splits
+`RecordPartOfValue`/`AggsOfValue` before the branch fork and threads `G`
+through `ManyScopeCalls`/`ManySubHandle`. THE trick: served picked-verb
+signatures are synthesized as CONCRETE overloads (one per matching entry,
+`ServedPickSigs`, selected by the pick's `refName` phantom) intersected
+ahead of the generic lazy form — a return type conditional on the inferred
+pick `K` would make handle subsumption compare deferred conditionals that
+never settle (the serves-phantom lesson); concrete overloads keep
+`Preload.fn` demand-checking decidable, over-loading included. `count()`
+stays a plain conditional (no pick, settles concretely). Chain matching is
+`Scope.ChainMatches` — exact both-way set identity, null expr ≡ empty
+chain, literal args only. `Includes` gates markers to plural members via
+`IncludeValue<TI, Plural>`; the record arm carries optional-`never`
+`aggKey`/`recordsKey` so a symbol-keys-only marker can't satisfy it
+structurally.
+
+**Adapters.** Kysely: one batched `SELECT id, (compileScalar) AS alias
+FROM parentTable WHERE id IN (…)` per node, per level (attachIncludes
+recursion covers nesting). FakeAdapter: `matcher.scalar` per row. Tests:
+tests/runtime/aggregate-preloads.test.ts,
+tests/types/aggregate-preloads.test-d.ts, kysely.test.ts "aggregate
+preloads on real SQL" (fan-out distinctness pinned on real Postgres).
+
+## Aggregate preload authoring v2: the demand mirrors the read (2026-07-10, hours after v1)
+
+The v1 authoring surface (marker values `Preload.count()`/`Preload.sum(
+Post, pick)` + a generalized `Model.scoped(expr, marker)`) was replaced the
+same day, before any call sites existed. The user's objection: `Model.
+scoped(expr, X)` was visually ambiguous about whether rows load — the
+answer lived in `X`'s type, not in the sentence. The replacement makes the
+grammar the disambiguation:
+
+- **`Preload.aggregate(Model, (p) => p.published().count())`** — a
+  target-anchored builder; scope calls CHAIN (the chain is the serving
+  identity, folded to an AND expression on the entry — `chainExpr`), the
+  aggregate verbs TERMINATE, arrays return several demands. An OR-scoped
+  aggregate is now UNWRITABLE (the resolve refusal stays as a backstop for
+  hand-built IR); a verbless chain is a type error (`SomeAggregateDemand`
+  floor) and a runtime refusal. Type side: `AggregateBuilder<T, Chain>` in
+  Record.ts maps the target's `scopes` static (rename-propagating),
+  accumulating `Scope.Call` tuple types under the handle chain-depth cap;
+  the runtime is a ~20-line proxy in Model.ts. Entries, store, serving,
+  IR: UNCHANGED — this was an authoring-layer swap only.
+- **`Model.scoped` reverted to rows-only** (type: optional-`never` aggKey
+  on its children param; runtime: explanatory throw). Markers and the
+  scoped-marker overload (FoldAggExpr) are DELETED — one way to say it.
+- **Array include values = the single-literal merge**: a non-empty array
+  of demands per association means exactly what chained `.includes(...)`
+  calls mean (records OR, aggregates accumulate, identical demands dedupe
+  — counts now dedupe even authored separately, identity being (verb,
+  scope expr) with no pick). Runtime: `normalizeIncludeValue` (left fold
+  through the factored `mergeTop`), applied in mergeIncludes AND at
+  resolveIncludes' loop (nested branches reach the recursion without
+  passing through merge); empty arrays throw. Type: `NormalizeValue`/
+  `FoldValues` applied at the handle heads (HasManyHandle/SingularHandle);
+  `IncludeValue` gained the non-empty-tuple arm; `includes`/`include`
+  gained `const` type params — REQUIRED, a widened element-union array
+  normalizes to nothing (tuple inference is load-bearing).
+
+Tests migrated wholesale (aggregate-preloads runtime/types + kysely
+integration; new pins: verbless-chain refusal, Model.scoped-demand
+refusal, empty-array refusal, hand-built-OR backstop, single-literal
+array serving both worlds, multi-demand builder returns).
+
+## Preload becomes its own public namespace (2026-07-10)
+
+`Preload` moved out of `Model` into `src/model/Preload.ts`, exported from
+the index like the other definition vocabularies:
+`import { Model, Association, Column, Preload } from "@repo/orm"` —
+`Preload.spec/fn/aggregate/Spec/Resolved`, no `Model.Preload` forwarding
+(the same no-forwarding rule as the 2026-07-07 Column/Association move).
+`Model.Aggregate.Loaded` STAYS on Model (it types record surfaces, not
+specs). Historical records above spell `Model.Preload.…` as written at the
+time. Same day the demo models moved out of `src/` into `sandbox/`
+(user reorganization; `sandbox` added to the tsconfig include, imports
+repointed at `../../src/…`, the `_usage.ts` type playground moved with
+them — nothing in `src/` imports a model anymore).

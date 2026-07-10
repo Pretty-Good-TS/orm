@@ -1,5 +1,5 @@
-import Bookable from "../Bookable.ts";
-import Organization from "../Organization.ts";
+import Bookable from "../models/Bookable.ts";
+import Organization from "../models/Organization.ts";
 
 const orgId = "";
 

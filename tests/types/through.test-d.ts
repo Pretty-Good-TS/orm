@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import type { ScopedTableQuery } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import {
@@ -93,7 +94,7 @@ describe("through association types", () => {
 
   test("preload demands can require through branches", async () => {
     const serialize = (
-      user: Model.Preload.Resolved<typeof User, { organizations: {} }>,
+      user: Preload.Resolved<typeof User, { organizations: {} }>,
     ) => user.organizations.map((o) => o.name);
     const loaded = (await User.includes({ organizations: {} }).first())!;
     void serialize(loaded);

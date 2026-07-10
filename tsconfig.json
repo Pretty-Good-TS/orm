@@ -25,6 +25,10 @@
   // their own Registry states (an augmentation merges program-wide — the
   // MAIN program's registration lives in tests/helpers/registry.ts), so each
   // compiles as its own program (see tests/registry/registry.test.ts).
-  "include": ["src", "tests", "vitest.config.ts"],
-  "exclude": ["src/utils", "tests/registry/fixture", "tests/registry/unregistered"]
+  "include": ["src", "tests", "vitest.config.ts", "sandbox"],
+  "exclude": [
+    "src/utils",
+    "tests/registry/fixture",
+    "tests/registry/unregistered"
+  ]
 }

@@ -3,6 +3,7 @@ import Lower from "../query/Lower.js";
 import Matcher from "../query/Matcher.js";
 import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
+import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
 import Association from "./Association.js";
@@ -12,10 +13,18 @@ import Scope from "./Scope.js";
 // lazy handles compile scope chains through it). Safe: neither module touches
 // the other's bindings at module-evaluation time.
 import {
+  aggregateServeKey,
+  decodeAggregate,
+  foldAggregate,
   mergeIncludes,
+  resolveAggregatePick,
   resolveIncludes,
   scopeChainConditions,
+  type ColumnPick,
+  type ColumnRef,
+  type RefOf,
   type RelationQuery,
+  type WhereRefs,
 } from "./Relation.js";
 
 // ============================== types ====================================
@@ -44,6 +53,29 @@ type HandleQuery<T> = {
  * intersection makes a more-preloaded record a subtype of a less-preloaded
  * one, and lets preload-agnostic code `await record.assoc` uniformly. */
 export type LoadedMany<R> = R[] & Promise<R[]>;
+
+/** The AGGREGATE preload vocabulary — namespaced so the name says what it
+ * covers: `Aggregate.Loaded` is for aggregate demands (the count/sum/avg/
+ * min/max verbs) ONLY; loaded records and collections keep their direct
+ * value∩Promise intersections (LoadedMany, the loaded singular shapes).
+ * ("Aggregate" is the public word — it names the operation; the IR keeps
+ * "scalar" (Query.Scalar, scalarSubqueries), the SQL term for the shape
+ * adapter authors work with.) */
+export namespace Aggregate {
+  /** A served aggregate preload (aggregate-preloads.md): awaiting yields
+   * the bare value, the same expression as the lazy path, and `.value` is
+   * the type-gated sync door. Records and arrays intersect with their
+   * Promise directly (strictly more ergonomic); primitives can't, hence
+   * the box. A NOMINAL interface, not an intersection alias: hovers read
+   * `Aggregate.Loaded<number>`, and the named type is the seam where the
+   * Effect-first rework's Yieldable dual attaches. Runtime: an ORM
+   * thenable (handles are hand-rolled thenables too); `.value` on an
+   * unserved result — reachable only through `any` — throws an
+   * explanatory backstop. */
+  export interface Loaded<T> extends Promise<T> {
+    readonly value: T;
+  }
+}
 
 /** Homomorphic narrowing overlay (query narrowing rides on records this way;
  * a bare intersection would wreck hovers and rename). */
@@ -84,6 +116,210 @@ type ChainAtCap<Chain> = Chain extends readonly [
   ? true
   : false;
 
+// ---------------------- aggregate preloads (demands) ----------------------
+// aggregate-preloads.md. Aggregate demands ride include values under
+// `aggKey`: an authored marker is `{ [aggKey]: entry }` (`Preload.count()`,
+// `Preload.sum(Post, pick)`; `Model.scoped` folds a scope expression into
+// the entry), and merging accumulates a UNION of entries — each keeps its
+// own scope identity, because an aggregate is ONE value over ONE row set
+// (OR-ing two scoped counts, the record-branch merge move, would compute a
+// union count that serves neither component). When a merged value carries
+// BOTH aggregates and a record branch, the record part moves under
+// `recordsKey`: a bare `{}` already means "load the records whole", so a
+// spread-together combined form would be structurally identical to a bare
+// marker.
+export const aggKey = Symbol("orm.preload.aggregates");
+export const recordsKey = Symbol("orm.preload.records");
+
+/** One authored aggregate demand (a builder verb's result — see
+ * AggregateBuilder): the verb; the picked column's PROPERTY name (`null`
+ * for count) — the type-level demand identity, supplied by the pick's
+ * refName phantom; the served value type; the scope expression the
+ * builder's chain accumulated (`null` for an unscoped demand); and a
+ * contravariant model anchor — `Preload.aggregate(Post, …)` is only valid
+ * under an association targeting Post (Scope.Call's trick). */
+export type AggMarker<A extends string, K, V, E, Inst> = {
+  readonly [aggKey]: {
+    readonly agg: A;
+    readonly name: K;
+    readonly value: V;
+    readonly expr: E;
+    readonly inst: (inst: Inst) => void;
+  };
+};
+
+/** The authored floor of one aggregate demand — what `Preload.aggregate`'s
+ * builder callback must return (a builder left mid-chain, with no verb
+ * called, has no `aggKey` and is refused here). */
+export type SomeAggregateDemand = { readonly [aggKey]: unknown };
+
+/** The entry union an authored demand (or non-empty tuple of demands)
+ * contributes to the include value. */
+export type AggregateDemandEntries<R> = R extends readonly unknown[]
+  ? R[number] extends { readonly [aggKey]: infer G }
+    ? G
+    : never
+  : R extends { readonly [aggKey]: infer G }
+    ? G
+    : never;
+
+// The scope expression a builder chain denotes — what the produced entries
+// carry as their serving identity (Scope.ChainMatches reads its DNF back:
+// an AND of calls is exactly one and-set, and the builder cannot spell OR,
+// so the unreachable-value shape is unwritable rather than refused).
+type ChainToExpr<Chain extends readonly Scope.AnyExpr[]> =
+  Chain extends readonly []
+    ? null
+    : Chain extends readonly [infer C]
+      ? C
+      : Scope.And<Chain>;
+
+type BuilderVerbs<T extends Class, E> = {
+  count(): AggMarker<"count", null, number, E, InstanceType<T>>;
+  sum<V extends number | null, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  ): AggMarker<"sum", K, number | null, E, InstanceType<T>>;
+  avg<V extends number | null, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  ): AggMarker<"avg", K, number | null, E, InstanceType<T>>;
+  min<V extends MinMaxDomain, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  ): AggMarker<"min", K, NonNullable<V> | null, E, InstanceType<T>>;
+  max<V extends MinMaxDomain, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  ): AggMarker<"max", K, NonNullable<V> | null, E, InstanceType<T>>;
+};
+
+/** The demand-builder parameter of `Preload.aggregate(Model, (p) => …)`:
+ * the demand reads exactly like the access site — scope calls chain
+ * (accumulating the same (name, args) identity the handle chain carries),
+ * the aggregate verbs terminate. Keyed off the target's `scopes` static
+ * (homomorphic — scope renames propagate to demands), capped at the same
+ * chain depth as handles (the type space must stay finite; the runtime
+ * chain is uncapped). */
+export type AggregateBuilder<
+  T extends Class,
+  Chain extends readonly Scope.AnyExpr[] = readonly [],
+> = BuilderVerbs<T, ChainToExpr<Chain>> &
+  (ChainAtCap<Chain> extends true
+    ? {}
+    : {
+        [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
+          ...args: infer P extends readonly unknown[]
+        ) => { readonly [Scope.exprBrand]: any }
+          ? <const A extends P>(
+              ...args: A
+            ) => AggregateBuilder<
+              T,
+              readonly [...Chain, Scope.Call<InstanceType<T>, S, A, unknown>]
+            >
+          : never;
+      });
+
+type AggsOfValue<V> = V extends { readonly [aggKey]: infer G } ? G : never;
+type RecordPartOfValue<V> = V extends { readonly [aggKey]: any }
+  ? V extends { readonly [recordsKey]: infer R }
+    ? R
+    : never
+  : V;
+
+// An ARRAY include value is an inline merge — the same additive fold as
+// chained includes calls, left to right. Normalization happens where a
+// value meets a handle (and its runtime twin in Relation.mergeIncludes /
+// resolveIncludes), so every consumer below sees single-value forms.
+type NormalizeValue<IV> = IV extends readonly unknown[] ? FoldValues<IV> : IV;
+type FoldValues<Vs extends readonly unknown[]> = Vs extends readonly [infer H]
+  ? H
+  : Vs extends readonly [infer H, infer H2, ...infer Rest]
+    ? FoldValues<readonly [MergeValueTop<H, H2>, ...Rest]>
+    : never;
+
+/** The entries of `G` a chain access hits: same verb, and the entry's scope
+ * expression is set-IDENTICAL to the chain (Scope.ChainMatches — subset
+ * matching is unsound for aggregates; there are no rows to re-filter). */
+type ServedAggEntries<G, A, Chain extends readonly unknown[]> = G extends {
+  readonly agg: A;
+  readonly expr: infer E;
+}
+  ? Scope.ChainMatches<E, Chain> extends true
+    ? G
+    : never
+  : never;
+
+/** Served picked-verb signatures: one CONCRETE overload per matching entry,
+ * intersected AHEAD of the generic lazy form — the pick's refName phantom
+ * selects its overload exactly when the column identity matches, and any
+ * other pick falls through to the Promise signature. Concrete overloads
+ * (rather than a return type conditional on the pick's inferred K) keep
+ * handle-to-handle assignability decidable: relating two handles would
+ * otherwise compare deferred conditionals over an abstract K, which can
+ * never settle — the serves-phantom lesson. */
+type ServedPickSigs<
+  TI,
+  Verb extends PropertyKey,
+  A,
+  G,
+  Chain extends readonly unknown[],
+> = UnionToIntersection<
+  ServedAggEntries<G, A, Chain> extends infer E
+    ? E extends { readonly name: infer K; readonly value: infer V }
+      ? {
+          readonly [P in Verb]: (
+            pick: (refs: WhereRefs<TI>) => ColumnPick<K>,
+          ) => Aggregate.Loaded<V>;
+        }
+      : never
+    : never
+>;
+
+type MinMaxDomain = string | number | Date | TemporalValues.Any | null;
+
+/** The lazy aggregate verbs — PluralAggregates' shapes minus the filter
+ * argument (handles scope by CHAINING scope calls; a callback filter has no
+ * serializable identity, so it could never be served). */
+type LazyAggSigs<TI> = {
+  sum(pick: (refs: WhereRefs<TI>) => RefOf<number>): Promise<number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => RefOf<number>): Promise<number | null>;
+  min<V extends MinMaxDomain>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+  max<V extends MinMaxDomain>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+  ): Promise<NonNullable<V> | null>;
+};
+
+/** When the chain's RECORDS are loaded, the in-memory fold serves every
+ * aggregate on it — the generic forms themselves go Loaded. */
+type FoldedAggSigs<TI> = {
+  sum(pick: (refs: WhereRefs<TI>) => RefOf<number>): Aggregate.Loaded<number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => RefOf<number>): Aggregate.Loaded<number | null>;
+  min<V extends MinMaxDomain>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+  ): Aggregate.Loaded<NonNullable<V> | null>;
+  max<V extends MinMaxDomain>(
+    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+  ): Aggregate.Loaded<NonNullable<V> | null>;
+};
+
+/** The aggregate verb surface of one plural handle at one chain depth:
+ * count's servedness is a plain conditional (no pick, so it settles
+ * concretely); the picked verbs are served overloads ahead of the generic
+ * form; a record-branch load (ChainServed) flips the generic forms to
+ * Loaded — the fold. */
+type AggApi<T extends Class, B, Chain extends readonly unknown[], G> = {
+  count(): [ServedAggEntries<G, "count", Chain>] extends [never]
+    ? ChainServed<B, Chain> extends true
+      ? Aggregate.Loaded<number>
+      : Promise<number>
+    : Aggregate.Loaded<number>;
+} & ServedPickSigs<InstanceType<T>, "sum", "sum", G, Chain> &
+  ServedPickSigs<InstanceType<T>, "avg", "avg", G, Chain> &
+  ServedPickSigs<InstanceType<T>, "min", "min", G, Chain> &
+  ServedPickSigs<InstanceType<T>, "max", "max", G, Chain> &
+  (ChainServed<B, Chain> extends true
+    ? FoldedAggSigs<InstanceType<T>>
+    : LazyAggSigs<InstanceType<T>>);
+
 // Scope-call surface of an association handle. Keyed off the target class's
 // `scopes` static (homomorphic over it, so scope renames propagate to access
 // sites). Each call appends to the AND-chain; the sub-handle is independently
@@ -94,6 +330,7 @@ type ManyScopeCalls<
   Chain extends readonly unknown[],
   Children,
   NAcc,
+  G,
 > = ChainAtCap<Chain> extends true
   ? {}
   : {
@@ -102,7 +339,7 @@ type ManyScopeCalls<
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN } }
     ? <const A extends P>(
         ...args: A
-      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN>
+      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN, G>
     : never;
 };
 
@@ -112,8 +349,10 @@ type ManySubHandle<
   Chain extends readonly unknown[],
   Children,
   NAcc,
-> = ManyScopeCalls<T, B, Chain, Children, NAcc> &
+  G,
+> = ManyScopeCalls<T, B, Chain, Children, NAcc, G> &
   HandleQuery<T> &
+  AggApi<T, B, Chain, G> &
   (ChainServed<B, Chain> extends true
     ? LoadedMany<Overlay<RecordType<InstanceType<T>, Children>, NAcc>>
     : Promise<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
@@ -217,26 +456,44 @@ type ChildrenPhantom<T extends Class, Children> = {
   readonly [childrenKey]?: RecordType<InstanceType<T>, Children>;
 };
 
-export type HasManyHandle<T extends Class, IV> = [IV] extends [never]
+// The include value normalizes (array values fold to their merge), then
+// splits into its record part and its aggregate entries (RecordPartOfValue
+// / AggsOfValue) before the record-branch fork — an aggregate-only value
+// leaves the records unloaded while the verbs serve.
+export type HasManyHandle<T extends Class, IV> = HasManyValue<
+  T,
+  NormalizeValue<IV>
+>;
+type HasManyValue<T extends Class, IV> = HasManyBranch<
+  T,
+  RecordPartOfValue<IV>,
+  AggsOfValue<IV>
+>;
+
+type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
   ? Promise<RecordType<InstanceType<T>>[]> &
-      ManyScopeCalls<T, "none", [], {}, {}> &
+      ManyScopeCalls<T, "none", [], {}, {}, G> &
+      AggApi<T, "none", [], G> &
       HandleQuery<T> &
       ServesPhantom<never> &
       ChildrenPhantom<T, {}>
   : IV extends { readonly [Scope.exprBrand]: any }
     ? Promise<RecordType<InstanceType<T>>[]> &
-        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, G> &
+        AggApi<T, Scope.DNF<IV>, [], G> &
         HandleQuery<T> &
         ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? Promise<RecordType<InstanceType<T>>[]> &
-          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, G> &
+          AggApi<T, Scope.DNF<E>, [], G> &
           HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<E>>> &
           ChildrenPhantom<T, ChildrenOf<IV>>
       : LoadedMany<RecordType<InstanceType<T>, IV>> &
-          ManyScopeCalls<T, "all", [], IV, {}> &
+          ManyScopeCalls<T, "all", [], IV, {}, G> &
+          AggApi<T, "all", [], G> &
           HandleQuery<T> &
           ServesPhantom<unknown> &
           ChildrenPhantom<T, IV>;
@@ -254,7 +511,15 @@ type MaybeHandle<Kind extends SingularKind, H> = Kind extends "hasOne"
   ? H | undefined
   : H;
 
+// Array values normalize here too (two scoped singular branches OR-merge,
+// exactly as chained includes would).
 export type SingularHandle<
+  T extends Class,
+  IV,
+  Kind extends SingularKind,
+> = SingularBranch<T, NormalizeValue<IV>, Kind>;
+
+type SingularBranch<
   T extends Class,
   IV,
   Kind extends SingularKind,
@@ -375,10 +640,11 @@ export type RecordType<Inst, I = {}> = {
               : Inst[K];
 } & {
   // `I2 & Includes<Inst>` (not bare `I2`) carries the concrete contextual
-  // type into the object literal so association keys rename. The result type
-  // is the computed MERGE — monotone: scoped branches OR together, so
-  // loadedness only ever grows.
-  include<I2 extends Includes<Inst>>(
+  // type into the object literal so association keys rename; `const` keeps
+  // ARRAY values as tuples (a widened element-union array would normalize
+  // to nothing). The result type is the computed MERGE — monotone: scoped
+  // branches OR together, so loadedness only ever grows.
+  include<const I2 extends Includes<Inst>>(
     includes: I2 & Includes<Inst>,
   ): Promise<RecordType<Inst, MergeIncludes<I, I2>>>;
 };
@@ -393,23 +659,67 @@ export type Includes<Inst> = {
     ? never
     : K]?: Inst[K] extends { readonly kind: "polymorphicBelongsTo" }
     ? PolymorphicIncludeValue
-    : IncludeValue<Association.Target<Inst[K]>>;
+    : IncludeValue<
+        Association.Target<Inst[K]>,
+        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" }
+          ? true
+          : false
+      >;
 };
 
 /** A polymorphic branch loads whole or not at all: no scope expressions (a
- * scope belongs to one model) and no children (a child key would have to
- * exist on every target). Only `{}` is assignable. */
+ * scope belongs to one model), no children (a child key would have to
+ * exist on every target), and no aggregates (a scalar needs a single
+ * target). Only `{}` is assignable. */
 export type PolymorphicIncludeValue = {
   readonly [Scope.exprBrand]?: never;
   readonly [Scope.scopedKey]?: never;
+  readonly [aggKey]?: never;
+  readonly [recordsKey]?: never;
   readonly [key: string]: never;
 };
 
-/** A branch: a plain child tree, a bare scope expression, or
- * `Model.scoped(expr, children)`. */
-export type IncludeValue<TI> =
+/** The gate an authored marker's entries pass at the include site: the
+ * entry's model anchor must accept the association's target (contravariant
+ * `inst`, like Scope.Call), and its scope expression must be the target's. */
+type AggEntryFor<TI> = {
+  readonly agg: "count" | "sum" | "avg" | "min" | "max";
+  readonly name: PropertyKey | null;
+  readonly value: unknown;
+  readonly expr: Scope.ExprFor<TI> | null;
+  readonly inst: (inst: TI) => void;
+};
+
+/** A record branch: a plain child tree, a bare scope expression, or
+ * `Model.scoped(expr, children)`. The optional-`never` aggregate keys keep
+ * markers out of SINGULAR includes (a bare marker carries only symbol keys,
+ * so it would otherwise satisfy the child-tree arm structurally). */
+type RecordIncludeValue<TI> =
   | Scope.ExprFor<TI>
-  | ({ readonly [Scope.scopedKey]?: Scope.ExprFor<TI> } & Includes<TI>);
+  | ({
+      readonly [Scope.scopedKey]?: Scope.ExprFor<TI>;
+      readonly [aggKey]?: never;
+      readonly [recordsKey]?: never;
+    } & Includes<TI>);
+
+/** One demand. Plural members additionally take aggregate demands —
+ * `Preload.aggregate(Target, (p) => p.someScope().count())` — or the
+ * merged combined form carrying a record branch under `recordsKey`. */
+type SingleIncludeValue<TI, Plural extends boolean> =
+  | RecordIncludeValue<TI>
+  | (Plural extends true
+      ? {
+          readonly [aggKey]: AggEntryFor<TI>;
+          readonly [recordsKey]?: RecordIncludeValue<TI>;
+        }
+      : never);
+
+/** A branch value: one demand, or a non-empty ARRAY of demands — the
+ * single-literal spelling of what chained includes calls merge (record
+ * branches OR together, aggregate entries accumulate). */
+export type IncludeValue<TI, Plural extends boolean = boolean> =
+  | SingleIncludeValue<TI, Plural>
+  | readonly [SingleIncludeValue<TI, Plural>, ...SingleIncludeValue<TI, Plural>[]];
 
 // Type-level twin of the runtime merge (Relation.mergeIncludes) — merging is
 // ADDITIVE everywhere: children of overlapping branches merge, a plain entry
@@ -453,17 +763,39 @@ type MergeValue<A, B> = A extends Scopedish
     ? MergeIncludes<A, ChildrenOfValue<B>> // plain A absorbs scoped B
     : MergeIncludes<A, B>;
 
+// Aggregate entries merge by UNION (never OR — each entry is its own value
+// over its own row set), record parts by the record rules above; a combined
+// result carries the record part under recordsKey. Identical entries dedupe
+// as identical union members.
+type MergeRecordParts<RA, RB> = [RA] extends [never]
+  ? RB
+  : [RB] extends [never]
+    ? RA
+    : MergeValue<RA, RB>;
+type ComposeValue<R, G> = [R] extends [never]
+  ? { readonly [aggKey]: G }
+  : { readonly [recordsKey]: R; readonly [aggKey]: G };
+type MergeValueTop<A, B> = [AggsOfValue<A> | AggsOfValue<B>] extends [never]
+  ? MergeValue<A, B>
+  : ComposeValue<
+      MergeRecordParts<RecordPartOfValue<A>, RecordPartOfValue<B>>,
+      AggsOfValue<A> | AggsOfValue<B>
+    >;
+
 export type MergeIncludes<A, B> = {
   [K in Exclude<keyof A | keyof B, typeof specKey>]: K extends keyof A
     ? K extends keyof B
-      ? MergeValue<NonNullable<A[K]>, NonNullable<B[K]>>
+      ? MergeValueTop<
+          NormalizeValue<NonNullable<A[K]>>,
+          NormalizeValue<NonNullable<B[K]>>
+        >
       : A[K]
     : K extends keyof B
       ? B[K]
       : never;
 };
 
-// Specs built by `Model.preload` carry their model as a phantom, so the
+// Specs built by `Preload.spec` carry their model as a phantom, so the
 // demand side can be derived from the spec alone (`Preloaded<typeof spec>`).
 // The key is optional and value-less at runtime — every consumer of a spec
 // (merge, RecordType lookups, includes) ignores it structurally; only
@@ -472,19 +804,39 @@ export const specKey = Symbol("orm.preload.model");
 export type PreloadSpec<M, I> = I & { readonly [specKey]?: M };
 
 // Every scope arg in a spec is a literal. This is the demand-side gate for
-// `Model.Preloaded`: the serves-phantom encodes non-literal SOURCE branches
+// `Preload.Resolved`: the serves-phantom encodes non-literal SOURCE branches
 // as unsatisfiable, but a non-literal DEMAND entry (`never`-typed) would be
 // accepted by any same-named source even though the runtime args are
 // independent values — so demands with dynamic args are rejected wholesale.
-type IncludeValueArgsLiteral<V> = V extends {
-  readonly [Scope.exprBrand]: any;
-}
-  ? Scope.DNFArgsLiteral<Scope.DNF<V>>
-  : V extends { readonly [Scope.scopedKey]: infer E }
-    ? Scope.DNFArgsLiteral<Scope.DNF<E>> extends true
-      ? SpecArgsLiteral<ChildrenOf<V>>
-      : false
-    : SpecArgsLiteral<V>;
+type AggEntryArgsLiteral<G> = G extends { readonly expr: infer E }
+  ? [E] extends [null]
+    ? true
+    : Scope.DNFArgsLiteral<Scope.DNF<E>>
+  : false;
+
+type IncludeValuesArgsLiteral<Vs> = Vs extends readonly [infer H, ...infer R]
+  ? IncludeValueArgsLiteral<H> extends true
+    ? IncludeValuesArgsLiteral<R>
+    : false
+  : true;
+
+type IncludeValueArgsLiteral<V> = V extends readonly unknown[]
+  ? IncludeValuesArgsLiteral<V>
+  : V extends { readonly [aggKey]: infer G }
+    ? false extends AggEntryArgsLiteral<G> // distributes over the entry union
+      ? false
+      : V extends { readonly [recordsKey]: infer R }
+        ? IncludeValueArgsLiteral<R>
+        : true
+    : V extends {
+          readonly [Scope.exprBrand]: any;
+        }
+      ? Scope.DNFArgsLiteral<Scope.DNF<V>>
+      : V extends { readonly [Scope.scopedKey]: infer E }
+        ? Scope.DNFArgsLiteral<Scope.DNF<E>> extends true
+          ? SpecArgsLiteral<ChildrenOf<V>>
+          : false
+        : SpecArgsLiteral<V>;
 
 export type SpecArgsLiteral<I> = [keyof I] extends [never]
   ? true
@@ -500,6 +852,21 @@ export type SpecArgsLiteral<I> = [keyof I] extends [never]
 
 export const $state = Symbol("orm.record.state");
 
+/** One resolved aggregate demand of a branch: its include node (the batched
+ * scalar), the serving identity handle verbs look up, the row key the
+ * adapter attached the raw value under, and the decoder (count → number,
+ * sum/avg → number|null, min/max through the column's own codec). */
+export type ResolvedAggregate = {
+  readonly agg: "count" | "sum" | "avg" | "min" | "max";
+  /** Target-table column the aggregate reads (absent for count). */
+  readonly column?: string;
+  /** Normalized (verb, column, scope-set) identity — see aggregateServeKey. */
+  readonly serveKey: string;
+  readonly alias: string;
+  readonly node: Query.IncludeNode;
+  readonly decode: (raw: unknown) => unknown;
+};
+
 export type ResolvedInclude = {
   readonly association: Association.Any;
   /** Single target class; undefined for a polymorphic branch. */
@@ -508,7 +875,8 @@ export type ResolvedInclude = {
   readonly targetsByType?: ReadonlyMap<string, any>;
   readonly dnf: Scope.RuntimeDNF | null;
   readonly children: ResolvedTree;
-  readonly node: Query.IncludeNode;
+  /** The record branch's node — absent for an aggregate-only include. */
+  readonly node?: Query.IncludeNode;
   /** The raw spec value this entry resolved from — kept so record.include can
    * merge new demands with what is already loaded. */
   readonly raw: unknown;
@@ -517,6 +885,8 @@ export type ResolvedInclude = {
    * time). Alternating steps: even indexes are belongsTo hops (pluck one),
    * odd indexes are hasMany hops (flatten arrays). */
   readonly through?: { readonly path: readonly string[] };
+  /** Aggregate demands riding this branch (aggregate-preloads.md). */
+  readonly aggregates?: readonly ResolvedAggregate[];
 };
 export type ResolvedTree = { readonly [key: string]: ResolvedInclude };
 
@@ -524,7 +894,6 @@ type PreloadBranch = {
   readonly dnf: Scope.RuntimeDNF | "all";
   readonly target: any;
   readonly children: ResolvedTree;
-  readonly raw: unknown;
   /** Materialized target records: array for hasMany, record|null otherwise. */
   readonly value: unknown;
 };
@@ -534,6 +903,15 @@ type RecordState = {
   readonly adapter: Adapter;
   readonly row: Adapter.Row;
   readonly preloads: Map<string, PreloadBranch>;
+  /** Preloaded aggregate values, per association then per serveKey (the
+   * normalized (verb, column, scope-set) identity) — DECODED at store time.
+   * Serving is exact-identity only: there are no rows to re-filter, so the
+   * subset rule that powers record serving has no analogue here. */
+  readonly aggregates: Map<string, Map<string, unknown>>;
+  /** The raw spec value each stored branch resolved from — what
+   * record.include merges new demands against (covers aggregate-only
+   * branches, which store no PreloadBranch). */
+  readonly rawIncludes: Map<string, unknown>;
   /** Memoized handles, per association then per scope chain (two-level so
    * keys never need a delimiter and a branch refresh is one delete) —
    * identity stability. */
@@ -569,6 +947,8 @@ export const materialize = (
     adapter,
     row,
     preloads: new Map(),
+    aggregates: new Map(),
+    rawIncludes: new Map(),
     chains: new Map(),
     lazy: new Map(),
   };
@@ -599,7 +979,9 @@ const polymorphicTargetOf = (
   parentRow: Adapter.Row,
   parentName: string,
 ): any => {
-  const node = entry.node as Extract<
+  // Polymorphic branches always carry their node (they cannot be
+  // aggregate-only — resolveIncludes refuses markers there).
+  const node = entry.node! as Extract<
     Query.IncludeNode,
     { kind: "polymorphicBelongsTo" }
   >;
@@ -656,6 +1038,20 @@ const storePreload = (
   row: Adapter.Row,
 ) => {
   const state = stateOf(record);
+  state.rawIncludes.set(key, entry.raw);
+  if (entry.aggregates !== undefined) {
+    const values = new Map<string, unknown>();
+    for (const aggregate of entry.aggregates)
+      values.set(aggregate.serveKey, aggregate.decode(row[aggregate.alias]));
+    state.aggregates.set(key, values);
+  }
+  if (entry.node === undefined) {
+    // Aggregate-only branch: no record rows to store. Handles derived from a
+    // previous branch of this association still refresh.
+    state.chains.delete(key);
+    state.lazy.delete(key);
+    return;
+  }
   const raw = row[key];
   const value = entry.through
     ? (() => {
@@ -686,7 +1082,6 @@ const storePreload = (
     dnf: entry.dnf ?? "all",
     target: entry.target,
     children: entry.children,
-    raw: entry.raw,
     value,
   });
   // Refresh anything derived from the previous branch of this association.
@@ -942,6 +1337,147 @@ const promiseMethods = (make: () => Promise<unknown>) => ({
   finally: (onFinally?: any) => make().finally(onFinally),
 });
 
+// ----------------------- aggregate verbs (runtime) ------------------------
+
+const AGGREGATE_VERBS = ["count", "sum", "avg", "min", "max"] as const;
+type AggregateVerb = (typeof AGGREGATE_VERBS)[number];
+
+/** The Aggregate.Loaded<T> runtime: an ORM thenable whose sync door is the
+ * stored, decoded value; awaiting resolves the same value. */
+const loadedValue = (value: unknown) => ({
+  ...promiseMethods(() => Promise.resolve(value)),
+  value,
+});
+
+/** The lazy twin: a thenable over the (memoized, lazily started) query.
+ * `.value` is reachable only through `any` — the types gate it — so it
+ * throws the explanatory backstop instead of returning undefined. */
+const lazyValue = (run: () => Promise<unknown>) => {
+  let started: Promise<unknown> | undefined;
+  const methods = promiseMethods(() => (started ??= run()));
+  return {
+    then: methods.then,
+    catch: methods.catch,
+    finally: methods.finally,
+    get value(): unknown {
+      throw new Error(
+        `.value is only available when this aggregate was preloaded — add ` +
+          `it to the includes (Preload.count() / Preload.sum(Target, pick), ` +
+          `scoped via Model.scoped(expr, marker)), or await the call.`,
+      );
+    },
+  };
+};
+
+/** The lazy aggregate statement: the handle's routing conditions plus the
+ * chain, collapsed by the adapter — `count` through the dedicated count
+ * method, everything else as a zero-key `group` (exactly one row by
+ * contract, empty relation included), decoded through the entry codecs. */
+const lazyAggregate = async (
+  record: any,
+  key: string,
+  association: Association.Any,
+  chain: readonly Scope.RuntimeEntry[],
+  agg: AggregateVerb,
+  pick: unknown,
+  what: string,
+): Promise<unknown> => {
+  const state = stateOf(record);
+  const target = await Association.resolveTarget(
+    association as Association.Targeted,
+  );
+  const picked =
+    agg === "count" ? undefined : resolveAggregatePick(target, pick, what);
+  const conditions: Query.Condition[] = [];
+  if (
+    association.kind === "hasManyThrough" ||
+    association.kind === "hasOneThrough"
+  ) {
+    const hopClasses = await Association.resolveHops(association);
+    // Validates the chain's scopes before any round trip.
+    const chainConditions = scopeChainConditions(target, chain);
+    const id = record.id;
+    if (id === undefined)
+      throw new Error(
+        `Cannot aggregate "${key}" on ${Reflect_.of(state.cls).name}: the ` +
+          `record has no "id" column value.`,
+      );
+    conditions.push(
+      throughCondition(state.cls, key, association, hopClasses, target, id),
+      ...chainConditions,
+    );
+  } else
+    conditions.push(
+      ...handleConditions(
+        record,
+        key,
+        association as Exclude<Association.Targeted, Association.Through>,
+        target,
+        chain,
+        "aggregate",
+      ),
+    );
+  const targetMeta = Reflect_.of(target);
+  if (agg === "count")
+    return Lower.count(state.adapter, {
+      type: "select",
+      model: targetMeta.name,
+      table: targetMeta.table,
+      conditions,
+      order: [],
+      includes: [],
+    });
+  const spec: Query.GroupAggregate = { agg, column: picked!.column };
+  const rows = await Lower.group(state.adapter, {
+    type: "group",
+    model: targetMeta.name,
+    table: targetMeta.table,
+    conditions,
+    keys: [],
+    aggregates: { value: spec },
+    having: [],
+  });
+  return decodeAggregate(target, spec, picked!.prop, rows[0]?.["value"]);
+};
+
+/** One aggregate verb call on a plural handle. Serving order: the aggregate
+ * store (exact (verb, column, scope-set) identity, decoded at preload
+ * time), then the record branch (the in-memory fold over the served rows —
+ * matcher-filtered for derived subsets by resolveServed), then the lazy
+ * statement. Picks resolve against the target's refs like the where-side
+ * verbs; a code-split target still in flight cannot have been preloaded
+ * (resolveIncludes awaits targets), so it goes straight to the lazy path,
+ * which awaits it. */
+const aggregateCall =
+  (
+    record: any,
+    key: string,
+    association: Association.Any,
+    chain: readonly Scope.RuntimeEntry[],
+    agg: AggregateVerb,
+  ) =>
+  (pick?: unknown) => {
+    const state = stateOf(record);
+    const what = `"${key}".${agg}(...) on ${Reflect_.of(state.cls).name}`;
+    const target = Association.syncTarget(association as Association.Targeted);
+    if (target) {
+      const picked =
+        agg === "count" ? undefined : resolveAggregatePick(target, pick, what);
+      const serveKey = aggregateServeKey(agg, picked?.column, chain);
+      const served = state.aggregates.get(key);
+      if (served !== undefined && served.has(serveKey))
+        return loadedValue(served.get(serveKey));
+      const branch = resolveServed(record, key, association, chain);
+      if (branch.served)
+        return loadedValue(
+          foldAggregate(agg, branch.value as readonly any[], picked?.prop),
+        );
+    }
+    return lazyValue(() =>
+      lazyAggregate(record, key, association, chain, agg, pick, what),
+    );
+  };
+
 const manyHandle = (
   record: any,
   key: string,
@@ -963,6 +1499,13 @@ const manyHandle = (
         // meaning must not flip with preload state.
         if (prop === "query")
           return handleQuery(record, key, association, chain);
+        // The aggregate verbs are RESERVED names (Model.define refuses
+        // colliding scope names), so this never shadows a chain.
+        if (
+          typeof prop === "string" &&
+          (AGGREGATE_VERBS as readonly string[]).includes(prop)
+        )
+          return aggregateCall(record, key, association, chain, prop as AggregateVerb);
         // Scope calls win over same-named Array members — the surface must
         // not flip with preload state (a scope named `filter` chains whether
         // or not the set is loaded; the array method stays reachable via
@@ -984,6 +1527,11 @@ const manyHandle = (
           return methods[prop];
         if (prop === "query")
           return handleQuery(record, key, association, chain);
+        if (
+          typeof prop === "string" &&
+          (AGGREGATE_VERBS as readonly string[]).includes(prop)
+        )
+          return aggregateCall(record, key, association, chain, prop as AggregateVerb);
         const chained = chainProp(record, key, association, chain, prop);
         if (chained) return chained;
         // Fall through to Object.prototype so String(handle),
@@ -1143,7 +1691,7 @@ const lazyLoad = (
  * (the type contract is `I & I2` — a plain replace could downgrade a branch
  * out from under a binding whose type still says it is loaded). The merge is
  * Relation.mergeIncludes — the SAME one relation.includes chaining and
- * Model.Preload.spec use: additive, same-key scoped branches OR together. */
+ * Preload.spec use: additive, same-key scoped branches OR together. */
 const includeInto = async (record: any, includes: unknown): Promise<any> => {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);
@@ -1153,7 +1701,7 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
       `Cannot include(...) on a ${meta.name} record with no "id" column value.`,
     );
   const loaded: { [key: string]: unknown } = {};
-  for (const [key, branch] of state.preloads) loaded[key] = branch.raw;
+  for (const [key, raw] of state.rawIncludes) loaded[key] = raw;
   const tree = await resolveIncludes(state.cls, mergeIncludes(loaded, includes));
   const rows = await Lower.select(state.adapter, {
     type: "select",
@@ -1162,7 +1710,10 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     conditions: [{ column: "id", op: "eq", value: id }],
     order: [],
     limit: 1,
-    includes: Object.values(tree).map((entry) => entry.node),
+    includes: Object.values(tree).flatMap((entry) => [
+      ...(entry.node === undefined ? [] : [entry.node]),
+      ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
+    ]),
   });
   const row = rows[0];
   if (!row)

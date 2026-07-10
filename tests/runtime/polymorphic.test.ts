@@ -144,7 +144,7 @@ describe("polymorphic associations", () => {
     test("preloads carry the type filter in the include node", async () => {
       const user = (await User.on(adapter).includes({ notes: {} }).find(1))!;
       const node = adapter.lastSelect().includes[0]!;
-      if (node.kind === "polymorphicBelongsTo") throw new Error("wrong kind");
+      if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
       expect(node.foreignKey).toBe("subject_id");
       expect(node.conditions).toEqual([
         { column: "subject_type", op: "eq", value: "User" },

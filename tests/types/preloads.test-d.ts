@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { Charge, PaymentMethod, Profile, User } from "../helpers/models.js";
@@ -40,7 +41,7 @@ describe("typed preloads", () => {
   });
 
   test("serializer demands: exact, over-, and under-preloaded", async () => {
-    type Demand = Model.Preload.Resolved<
+    type Demand = Preload.Resolved<
       typeof User,
       { paymentMethods: { charges: {} } }
     >;
@@ -106,7 +107,7 @@ describe("typed preloads", () => {
       id: Column.Number,
     }).base() {}
 
-    type Deep = Model.Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
+    type Deep = Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
     const wantsDeep = (shelf: Deep): void => void shelf;
 
     wantsDeep((await Shelf.includes({ items: { label: {} } }).first())!);

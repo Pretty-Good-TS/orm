@@ -27,7 +27,7 @@ on the server and in the browser.
 | Area | State |
 |---|---|
 | Model definition (columns, scopes, statics, methods) | ✅ working |
-| Associations with type-encoded inverses, rename-safe | ✅ working ([design record](docs/inverse-associations.md)) |
+| Associations with type-encoded inverses, rename-safe | ✅ working ([design record](docs/implemented/inverse-associations.md)) |
 | Query IR + adapter interface | ✅ working ([plan](docs/implementation-plan.md)) |
 | Kysely adapter (PGlite-tested) | ✅ working |
 | Typed preloads (`includes` / `Preload.Resolved`), scoped + composable specs | ✅ working |
@@ -110,7 +110,7 @@ statics, so they lose nothing by living on the instance side.
 | associations & methods | other models / instances | records | the body — lazy, cycle-proof references |
 
 The full design record — including everything that breaks if you move either
-one — is in [docs/inverse-associations.md](docs/inverse-associations.md).
+one — is in [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md).
 
 Inverses are declared on the **belongsTo side**, as property selectors — not
 strings — so they rename with the association and autocomplete as you type:
@@ -130,7 +130,7 @@ Selecting a member that isn't a has-side association is an immediate type error
 at the definition (`invalidInverse: "email"`). Mutual and chained references
 across model files just work — no annotations, no registry file, no
 `ReturnType` tricks. Why classes, and why belongsTo-only: see
-[docs/inverse-associations.md](docs/inverse-associations.md).
+[docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md).
 
 Association targets are **the class itself** — no thunk wrapper. Field
 initializers only run at (lazy) instantiation, so direct references are safe
@@ -230,10 +230,10 @@ Model.columns(SomeModel);
 ```
 
 Note the import shape: everything is a named export —
-`import { Model, Association, Column } from "@repo/orm"`. `Model` carries
-behavior (defining, querying, combinators); the definition vocabularies
-`Column` and `Association` are their own namespaces, not forwarded through
-it.
+`import { Model, Association, Column, Preload } from "@repo/orm"`. `Model`
+carries behavior (defining, querying, combinators); the definition
+vocabularies `Column`, `Association`, and `Preload` (specs, `fn`, aggregate
+demands, `Resolved`) are their own namespaces, not forwarded through it.
 
 ### Polymorphic associations
 
@@ -528,7 +528,7 @@ one level out; two columns of the *same* builder can't be compared (no IR
 form yet); and a self-referential chain (the outer table appearing again
 inside the subquery) is rejected because the IR carries no aliases to
 disambiguate — use the native anchor there. Design record:
-[docs/correlated-subqueries.md](docs/correlated-subqueries.md).
+[docs/implemented/correlated-subqueries.md](docs/implemented/correlated-subqueries.md).
 
 **`every`** completes the family — no associated row fails the filter
 (Prisma's semantics: vacuous truth for empty sets and NULL foreign keys,
@@ -574,7 +574,7 @@ compose with `some`-style filters, and self-referential paths refuse
 toward the native anchor like every shadowing chain. Scalars gate on the
 `scalarSubqueries` capability (kysely declares it); their value varies
 per outer row, so no client-side plan exists. Design:
-[docs/scalar.md](docs/scalar.md).
+[docs/implemented/scalar.md](docs/implemented/scalar.md).
 
 Nothing executes inside the library. The relation accumulates a plain-data
 query description; terminal methods (`first`, `all`, `count`, …) pass it to
@@ -605,10 +605,10 @@ bare association:
 
 ```ts
 // One spec constant, shared by the query and the serializer demand. Build it
-// with `Model.Preload.spec`: that validates the tree, links its keys to the
+// with `Preload.spec`: that validates the tree, links its keys to the
 // association declarations for rename, and brands it with the model so the
 // demand type derives from the spec alone.
-const withBookings = Model.Preload.spec(User, {
+const withBookings = Preload.spec(User, {
   customerProfiles: {
     bookings: Model.scoped(
       Model.or(Booking.scopes.upcoming, Booking.scopes.overdue),
@@ -624,7 +624,7 @@ profile.bookings.upcoming(); // ✓ loaded — the union was fetched once
 profile.bookings.overdue();  // ✓ loaded — filtered from the same union
 await profile.bookings;      // still lazy — the full set was never loaded
 
-function serializeUser(user: Model.Preload.Resolved<typeof withBookings>) { ... }
+function serializeUser(user: Preload.Resolved<typeof withBookings>) { ... }
 ```
 
 ActiveRecord reaches this only through a separately defined scoped
@@ -654,12 +654,12 @@ Preloads carry **no ordering guarantee** — ordering doesn't change which rows
 a subset contains, and a loaded array can always be sorted in memory, so a
 scope's `order` clause applies to normal queries but not to preloads.
 
-The payoff is at function boundaries. `Model.Preload.Resolved<M, Tree>` names "a
+The payoff is at function boundaries. `Preload.Resolved<M, Tree>` names "a
 record with these associations loaded":
 
 ```ts
 function serializeUser(
-  user: Model.Preload.Resolved<typeof User, { customerProfiles: { bookings: {} } }>
+  user: Preload.Resolved<typeof User, { customerProfiles: { bookings: {} } }>
 ) { ... }
 
 serializeUser(await User.first());
@@ -681,22 +681,22 @@ and preload-agnostic code can still `await record.assoc` uniformly.
 ### Composing preload demands
 
 The recommended pattern: **every function that consumes records carries its
-preload spec with it** — `Model.Preload.fn(spec, body)` bundles the two into
+preload spec with it** — `Preload.fn(spec, body)` bundles the two into
 one value — and callers compose specs by reference; a caller never needs to
 know what its callees demand, only *that* they demand:
 
 ```ts
 // card.ts — owns its demand
-export const card = Model.Preload.fn(
-  Model.Preload.spec(User, { profile: {} }),
+export const card = Preload.fn(
+  Preload.spec(User, { profile: {} }),
   (user) => ({ bio: user.profile?.bio ?? null }),
 );
 
 // page.ts — composes the callee's spec without knowing its contents
 import { card } from "./card.js";
 
-export const page = Model.Preload.fn(
-  Model.Preload.spec(
+export const page = Preload.fn(
+  Preload.spec(
     User,
     { paymentMethods: { charges: {} } },
     card.preloadSpec,
@@ -715,16 +715,16 @@ page(user);
 `Preload.fn` types the body's record argument by the spec (so every call
 site is checked against the demand) and attaches the spec to the function
 as `.preloadSpec`. The unbundled form — a spec constant plus a plain
-function taking `Model.Preload.Resolved<typeof spec>` — works identically
+function taking `Preload.Resolved<typeof spec>` — works identically
 when the extra flexibility is wanted. One placement rule: these values
 live **beside** their model at module level (e.g. a `serializers/`
 sibling), never as class members — a member initializer that names its own
-class (`Model.Preload.spec(User, ...)` inside `User`'s body) is a TS7022
+class (`Preload.spec(User, ...)` inside `User`'s body) is a TS7022
 inference cycle the compiler rejects, because validating the tree against
 the model's associations resolves the class's members while they are still
 being inferred.
 
-Given several specs, `Model.Preload.spec` **deep-merges** them — merging is
+Given several specs, `Preload.spec` **deep-merges** them — merging is
 additive everywhere: overlapping branches merge their children (the query
 still fetches each branch once), a plain entry absorbs a scoped one (the
 full set serves every subset), and two *scoped* entries for the same
@@ -743,10 +743,69 @@ constant. (`satisfies Model.Includes<User>` on a bare literal still works and
 rename-links the same way; `Preload.spec` supersedes it because it also
 brands the spec with its model.) Demands can also be hand-written as type
 literals (with the `Model.Scoped`/`Model.Or` type twins) via the two-argument
-form `Model.Preload.Resolved<typeof User, { ... }>`; those typecheck the same but
+form `Preload.Resolved<typeof User, { ... }>`; those typecheck the same but
 sit outside the rename group — after a rename they fail loudly at the demand
 site rather than updating in place, one more reason the shared-spec idiom is
 the recommended one.
+
+### Aggregate preloads
+
+Plural association handles carry the aggregate verbs — `count()`,
+`sum(pick)`, `avg(pick)`, `min(pick)`, `max(pick)` — with SQL's semantics
+(empty set: `count` 0, everything else `null`). Unpreloaded they cost one
+aggregate statement each; the classic N+1 (a count per row of a list) is
+cured by demanding the aggregate in the include tree. A demand is written
+**exactly like its access site** — the same scope chain, the same verb:
+
+```ts
+const users = await User.includes({
+  paymentMethods: Preload.aggregate(PaymentMethod, (p) => [
+    p.count(),
+    p.cards().sum((pm) => pm.chargesCount),
+  ]),
+}).all();
+
+users[0].paymentMethods.count().value;        // sync — typed only when served
+await users[0].paymentMethods.count();        // same value, same expression
+users[0].paymentMethods.cards()
+  .sum((pm) => pm.chargesCount).value;        // the scoped demand
+users[0].paymentMethods.busy().count();       // Promise<number> — stays lazy
+```
+
+Adapters batch each aggregate as a correlated scalar over the parent rows —
+one round trip per demand, at any include depth, through associations
+included (counts and sums are distinct-by-target by construction; join-row
+fan-out cannot multiply them). A served demand types as
+`Model.Aggregate.Loaded<T>` — `await` yields the bare value exactly like
+the lazy path, and `.value` is the sync door that exists only when the type
+can prove the demand was loaded. The proof is exact identity: verb, picked
+column (by property name, so renames propagate), and the chain's scope set.
+Loading the *records* serves every aggregate on that chain too — the fold
+runs in memory over the loaded rows.
+
+The builder is anchored to the target model (the callback is fully typed —
+scope names, scope args, and picks all check against `PaymentMethod`), and
+its grammar is the guarantee: scope calls chain, verbs terminate, so a
+demand can't be misread as loading rows and an OR-scoped aggregate (which
+no access chain could ever read back) is unwritable rather than refused.
+`Model.scoped(expr, …)` correspondingly always means **rows** — scoping an
+aggregate happens only inside its own chain.
+
+To load records *and* aggregates for one association in a single literal,
+the value takes an array — the inline spelling of what chained
+`.includes(...)` calls merge (record branches OR together, aggregate
+demands accumulate as a set; identical demands dedupe):
+
+```ts
+await User.includes({
+  paymentMethods: [
+    Model.scoped(PaymentMethod.scopes.cards, {}),  // rows: the cards
+    Preload.aggregate(PaymentMethod, (p) =>
+      p.byKind("bank").count(),                    // one number
+    ),
+  ],
+}).first();
+```
 
 ## Scopes are values, not method sugar
 
@@ -1091,14 +1150,14 @@ nothing pretends otherwise:
 
 Anything used more than once should graduate to a named custom condition kind
 (portable, matcher-extensible) — that rung of the ladder is designed but not
-built; see [docs/native-escape-hatch.md](docs/native-escape-hatch.md).
+built; see [docs/partially-implemented/native-escape-hatch.md](docs/partially-implemented/native-escape-hatch.md).
 
 ## Development notes
 
 - The type-level plumbing obeys strict invariants (homomorphic mapped types,
   contextual intersections, no string keys, belongsTo-only inverses). They are
   easy to break silently — **read
-  [docs/inverse-associations.md](docs/inverse-associations.md) before touching
+  [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md) before touching
   `src/model/`**, and run the rename regression checks, not just `tsc`.
 - Core modules must never import a model (runtime import-cycle TDZ).
 - The test program registers the **kysely adapter as the reference
