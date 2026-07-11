@@ -90,14 +90,19 @@ interface Adapter {
     readonly scalarSubqueries?: boolean;
   };
   /**
-   * Statement middleware, outermost first — the general seam for machinery
-   * an adapter composes in rather than implements: client-side plans
-   * (`@repo/orm/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round trips
-   * for adapters that can't compile them inline), observability, caching,
-   * routing. Core drives every portable statement through the stack
-   * (`Lower`), so a plugin cannot be applied to `select` but forgotten on
-   * `update`. Plugins do NOT see the native surfaces (`query`/`filter`) —
-   * those execute later, outside statement dispatch.
+   * The plugin stack, outermost first — THE extension entrypoint, for
+   * statement middleware and declarative contributions alike: client-side
+   * plans (`@repo/orm/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round
+   * trips for adapters that can't compile them inline), observability,
+   * caching, routing, capability contributions, custom-condition bindings
+   * (`Plugin.conditions`). Core drives every portable statement through the
+   * stack (`Lower`), so a plugin cannot be applied to `select` but
+   * forgotten on `update`. Plugins do NOT see the native surfaces
+   * (`query`/`filter`) — those execute later, outside statement dispatch.
+   * `Adapter.Base` adapters compose the stack at CONSTRUCTION: plugins the
+   * consumer mounts (the `plugins` option) wrap outermost, around the
+   * implementation's own default set (or, in the option's function form,
+   * compute the whole stack from it).
    */
   plugins?: readonly Adapter.Plugin[];
   /**
@@ -156,8 +161,9 @@ namespace Adapter {
   ) => Promise<Result<R["kind"]>>;
 
   /**
-   * Statement middleware. `execute` may transform the request before
-   * calling `next`, short-circuit (return without calling it — the
+   * One plugin: statement middleware and/or declarative contributions.
+   * `execute` may transform the request before calling `next`,
+   * short-circuit (return without calling it — the
    * lower-uncorrelated-subqueries plugin's known-empty `in []` fast path), observe, or
    * retry. A plugin
    * that transforms IR carries the standing parity obligation: identical IR
@@ -169,10 +175,21 @@ namespace Adapter {
    * fallback would declare `correlatedSubqueries`). Contributions apply to
    * STATEMENT execution only — surfaces that bypass statements (the native
    * `query` anchor) are governed by the adapter's own contract.
+   *
+   * `conditions` are custom-condition bindings (`Conditions.Binding` —
+   * definition + compiler pairs from the adapter's binder), the second
+   * declarative facet: mounting the plugin IS the mount, `Adapter.Base`
+   * collects them at construction. A plugin may carry bindings alone — a
+   * distributable condition package's adapter subpath exports exactly such
+   * a plugin. `P` is the mounting adapter's native-predicate form; it
+   * defaults to `any` so plain middleware (`Adapter.Plugin`) mounts on any
+   * adapter, while a binding compiled for one adapter's builder is refused
+   * where a constructor typed to a DIFFERENT `P` meets it.
    */
-  export type Plugin = {
+  export type Plugin<P = any> = {
     readonly name: string;
     readonly capabilities?: Adapter["capabilities"];
+    readonly conditions?: readonly Conditions.Binding<P>[];
     readonly execute?: <R extends Request>(
       request: R,
       next: (request: R) => Promise<Result<R["kind"]>>,
@@ -198,21 +215,19 @@ namespace Adapter {
 
   /** The custom-condition mounting vocabulary shared by every adapter that
    * COMPILES custom conditions (`Condition.custom`) — the common half the
-   * user-facing design promises: one binding shape, one options entry, one
-   * set of mount/resolve semantics. `P` is the only adapter-specific piece:
-   * the adapter's own native-predicate form (kysely: `(eb, sql) =>
-   * Expression<SqlBool>`), which is also what `Condition.native` callbacks
-   * are — a binding turns args into a rung-3 predicate. */
+   * user-facing design promises: one binding shape, one plugin facet
+   * (`Plugin.conditions`), one set of mount/resolve semantics. `P` is the
+   * only adapter-specific piece: the adapter's own native-predicate form
+   * (kysely: `(eb, sql) => Expression<SqlBool>`), which is also what
+   * `Condition.native` callbacks are — a binding turns args into a rung-3
+   * predicate. */
   export namespace Conditions {
     /** One mounted binding: a definition paired with its compiler for this
-     * adapter — args in, the adapter's native predicate out. */
+     * adapter — args in, the adapter's native predicate out. Rides a
+     * plugin's `conditions` entry. */
     export type Binding<P = unknown> = {
       readonly definition: CustomCondition.Definition<any>;
       readonly compile: (args: any) => P;
-    };
-
-    export type Options<P> = {
-      readonly custom?: readonly Binding<P>[];
     };
 
     /** What an adapter's `Condition` static holds — see `binder`. */
@@ -246,16 +261,18 @@ namespace Adapter {
    * required execution contract as abstract members (so a concrete adapter
    * writes `extends Adapter.Base<P>` and nothing else; the `Adapter`
    * interface stays the structural CONSUMER contract, still satisfiable by
-   * shape for test doubles and delegating wrappers) and carries the common
-   * custom-condition machinery: the `conditions` options entry, mount-time
-   * validation, and resolution.
+   * shape for test doubles and delegating wrappers) and carries the plugin
+   * machinery: the `plugins` constructor option, stack composition against
+   * the implementation's default set, and custom-condition mounting
+   * (`Plugin.conditions`) with mount-time validation and resolution.
    *
    * Mount semantics (identical for every adapter): two DIFFERENT
-   * definitions under one wire name are refused at construction; the same
-   * binding twice dedupes. Resolution is identity-first (the definition
-   * riding the condition), wire-name fallback only for conditions
-   * rehydrated from JSON; an impostor definition meeting a mounted name is
-   * refused at compile. Errors are prefixed with the concrete class name.
+   * definitions under one wire name are refused at construction — across
+   * plugins too, and the error names both; the same binding twice dedupes.
+   * Resolution is identity-first (the definition riding the condition),
+   * wire-name fallback only for conditions rehydrated from JSON; an
+   * impostor definition meeting a mounted name is refused at compile.
+   * Errors are prefixed with the concrete class name.
    */
   export abstract class Base<P> implements Adapter {
     abstract select(query: Query.Select): Promise<readonly Row[]>;
@@ -263,31 +280,54 @@ namespace Adapter {
     abstract update(query: Query.Update): Promise<number>;
     abstract delete(query: Query.Delete): Promise<number>;
 
+    /** The composed stack (`Adapter.plugins`): consumer-mounted plugins
+     * (the `plugins` option) OUTERMOST, then the implementation's default
+     * set (the subclass's second `super` argument) — observability a
+     * consumer adds wraps around the cures an adapter ships with. The
+     * array option is append-only — defaults are part of the adapter's
+     * contract; surgery on them takes the option's FUNCTION form, which
+     * receives the defaults and returns the whole stack. */
+    readonly plugins: readonly Plugin<P>[];
+
     /** Mounted custom-condition bindings, by definition identity and by
-     * wire name (the rehydration fallback). */
+     * wire name (the rehydration fallback; the plugin name rides along for
+     * collision errors). */
     private readonly customConditions = new Map<
       CustomCondition.Definition<any>,
       Conditions.Binding<P>
     >();
     private readonly customConditionsByName = new Map<
       string,
-      Conditions.Binding<P>
+      { readonly binding: Conditions.Binding<P>; readonly plugin: string }
     >();
 
-    constructor(protected readonly options?: Base.Options<P>) {
-      for (const binding of options?.conditions?.custom ?? []) {
-        const name = binding.definition.name;
-        const existing = this.customConditionsByName.get(name);
-        if (existing && existing.definition !== binding.definition)
-          throw new Error(
-            `${this.constructor.name}: two different custom conditions are ` +
-              `mounted under the wire name "${name}". Wire names must be ` +
-              `unique per adapter — package-prefix them (e.g. ` +
-              `"geo.withinRadius").`,
-          );
-        this.customConditions.set(binding.definition, binding);
-        this.customConditionsByName.set(name, binding);
-      }
+    constructor(
+      protected readonly options?: Base.Options<P>,
+      defaults?: readonly Plugin<P>[],
+    ) {
+      const given = options?.plugins;
+      this.plugins =
+        typeof given === "function"
+          ? given(defaults ?? [])
+          : [...(given ?? []), ...(defaults ?? [])];
+      for (const plugin of this.plugins)
+        for (const binding of plugin.conditions ?? []) {
+          const name = binding.definition.name;
+          const existing = this.customConditionsByName.get(name);
+          if (existing && existing.binding.definition !== binding.definition)
+            throw new Error(
+              `${this.constructor.name}: two different custom conditions ` +
+                `are mounted under the wire name "${name}" (plugins ` +
+                `"${existing.plugin}" and "${plugin.name}"). Wire names ` +
+                `must be unique per adapter — package-prefix them (e.g. ` +
+                `"geo.withinRadius").`,
+            );
+          this.customConditions.set(binding.definition, binding);
+          this.customConditionsByName.set(name, {
+            binding,
+            plugin: plugin.name,
+          });
+        }
     }
 
     /** Resolve a custom condition to its predicate in this adapter's form
@@ -312,13 +352,14 @@ namespace Adapter {
         );
       const binding = definition
         ? this.customConditions.get(definition)
-        : byName;
+        : byName?.binding;
       if (!binding)
         throw new Error(
           `${this.constructor.name}: no binding mounted for the custom ` +
-            `condition "${condition.custom}". Mount one at construction — ` +
-            `{ conditions: { custom: [YourAdapter.Condition.custom(` +
-            `theCondition, (args) => ...)] } }.`,
+            `condition "${condition.custom}". Mount a plugin carrying it ` +
+            `at construction — { plugins: [{ name: "app.conditions", ` +
+            `conditions: [YourAdapter.Condition.custom(theCondition, ` +
+            `(args) => ...)] }] }.`,
         );
       return binding.compile(condition.args);
     }
@@ -328,7 +369,16 @@ namespace Adapter {
     /** The common constructor-options shape `Adapter.Base` accepts — the
      * mounting entrypoint every subclass shares. */
     export type Options<P> = {
-      readonly conditions?: Conditions.Options<P>;
+      /** Consumer-mounted plugins — THE extension entry, for statement
+       * middleware and declarative contributions (capabilities,
+       * custom-condition bindings) alike. The ARRAY form is append-only:
+       * it wraps OUTERMOST, around the implementation's default set. The
+       * FUNCTION form receives the defaults and returns the ENTIRE stack —
+       * the one door for dropping, reordering, or wrapping a default,
+       * deliberately explicit about taking that responsibility. */
+      readonly plugins?:
+        | readonly Plugin<P>[]
+        | ((defaults: readonly Plugin<P>[]) => readonly Plugin<P>[]);
     };
   }
 

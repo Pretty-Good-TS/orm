@@ -24,12 +24,21 @@ Two observations forced the shape:
 So the seam is **statement middleware on the adapter**:
 
 ```ts
-class SimpleRestAdapter implements Adapter {
-  readonly plugins = [lowerUncorrelatedSubqueries()];   // from "@repo/orm/lower-uncorrelated-subqueries"
+class SimpleRestAdapter extends Adapter.Base<never> {
+  constructor(options?: Adapter.Base.Options<never>) {
+    super(options, [lowerUncorrelatedSubqueries()]); // the DEFAULT set
+  }
 }
+
+// consumers compose at construction — outermost, wrapping the defaults:
+new SimpleRestAdapter({ plugins: [tracing()] });
 ```
 
-`Adapter.Plugin = { name, capabilities?, execute? }`. `execute(request,
+(As designed 2026-07-09 the stack was a bare `readonly plugins` member;
+construction-time composition — defaults + the consumer's `plugins`
+option — arrived 2026-07-11, section below.)
+
+`Adapter.Plugin = { name, capabilities?, conditions?, execute? }`. `execute(request,
 next, context)` receives a reified `Adapter.Request` (select / count /
 group / update / delete, results typed per kind), may transform the
 request, short-circuit (return without calling `next`), observe, or
@@ -82,6 +91,48 @@ not be conflated:
   can't compile a subquery must not expose one. (Pinned in
   through.test.ts: a mounted lower-uncorrelated-subqueries plugin does not intercept the
   anchor.)
+
+## Construction-time composition & the conditions facet (2026-07-11)
+
+Two revisions, one principle: **the plugin is the single extension
+primitive**, and the constructor's `plugins` option is its single mount
+point.
+
+- **An implementation's plugins are just the DEFAULT set.** `Adapter.Base`
+  takes them as the second `super` argument; the consumer's `plugins`
+  option (array form) mounts OUTERMOST, wrapping them — observability an
+  app adds sees everything (original statements and, via `context.run`
+  re-entry, every inner round trip), while the cures an adapter ships
+  with stay closest to it. The array form is APPEND-ONLY: defaults are
+  part of the adapter's contract (a REST adapter without its lowering
+  plugin is broken, not configured). Surgery takes the option's FUNCTION
+  form — `plugins: (defaults) => [...]` receives the default set and
+  returns the ENTIRE stack (drop, reorder, wrap) — deliberately explicit
+  about taking over that contract; binding collection and capability
+  contributions follow whatever it returns.
+- **Custom-condition bindings are a plugin facet** (`Plugin.conditions`),
+  the second declarative facet after `capabilities`: mounting the plugin
+  IS the mount; `Adapter.Base` collects bindings from the composed stack
+  at construction with the same validation as before (cross-plugin
+  wire-name collisions are refused naming BOTH plugins; identical bindings
+  dedupe, plugin-spanning too). The former `conditions: { custom: [...] }`
+  constructor entry is DELETED — a distributable condition package's
+  adapter subpath now exports a plugin
+  (`{ name: "geo", conditions: [binding, ...] }`), and an app's mount list
+  reads uniformly: middleware, cures, capability claims, and bindings all
+  arrive through one entry.
+- **`Plugin<P = any>`**: the type is generic over the adapter's
+  native-predicate form only for the `conditions` entry. The `any` default
+  keeps plain middleware (`Adapter.Plugin`, e.g.
+  `lowerUncorrelatedSubqueries()`) mountable on any adapter, while a
+  binding compiled for one adapter's builder is refused where a
+  constructor typed to a different `P` meets it (both sides concrete →
+  structural mismatch). Type safety for bindings themselves lives at the
+  binder (`YourAdapter.Condition.custom`), as before.
+- Bindings on a plugin mounted on a NON-compiling adapter are inert by
+  construction (there is nothing to compile to — FakeAdapter evaluates
+  custom conditions through their definitions' `matches` instead); the
+  facet is consumed by `Adapter.Base`'s mount walk.
 
 ## The lower-uncorrelated-subqueries plugin (worked v1)
 
@@ -158,9 +209,11 @@ tuple-typed `plugins` member) — is its own design:
   concrete consumer may earn a specific seam later; the general
   mechanism stays statements-only.
 - **App-level plugin config** (`Orm.configure({ plugins })`) — plugins
-  are adapter composition, and the adapter instance is where they mount;
-  an app wraps or subclasses an adapter it wants to instrument. Revisit
-  only if instrumenting third-party adapters becomes a real want.
+  are adapter composition, and the adapter instance is where they mount:
+  since 2026-07-11 an app mounts its own at construction (the `plugins`
+  option). A GLOBAL channel that instruments every adapter regardless of
+  construction site remains unbuilt; revisit only if instrumenting
+  adapters the app doesn't construct becomes a real want.
 - **Duplicate-hook arbitration** — plugins compose; order is the
   mounting adapter's to choose and outermost-first is the whole
   semantic. No registries, no priorities.

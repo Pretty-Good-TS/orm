@@ -500,6 +500,13 @@ describe("scope discipline and refusals", () => {
         pm.chargesCount.gt(pm.charges.count()),
       ),
     ).toThrow(/on the scalar itself/);
+    // ...nor the value of ANOTHER scalar's comparison (scalar-vs-scalar is
+    // deferred): refused, never silently serialized into the IR
+    expect(() =>
+      User.on(adapter).where((u: any) =>
+        u.paymentMethods.count().gt(u.organizations.count()),
+      ),
+    ).toThrow(/Comparing two scalars/);
   });
 
   test("scalar refs cannot key a group", () => {

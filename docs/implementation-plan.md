@@ -2351,3 +2351,45 @@ tests/runtime/matcher-enabled.test.ts (derived → database, bare/exact stay
 served, deeper-chain-off-exact lazy, explicit uses ungoverned),
 tests/registry/settings (third Registry fixture program: flipped
 loadedness + the configure coherence refusal). Typecheck time unchanged.
+
+## Plugins become the single adapter extension entry (2026-07-11)
+
+Two revisions to the 2026-07-09 plugin seam and the 2026-07-10 mounting
+surface, folding the latter into the former
+([implemented/plugins.md](implemented/plugins.md) "Construction-time
+composition & the conditions facet"):
+
+- **Construction-time composition**: an implementation's plugins are just
+  the DEFAULT set — `Adapter.Base` takes them as the second `super`
+  argument; the consumer's `plugins` constructor option in its ARRAY form
+  mounts OUTERMOST, wrapping them (added observability sees everything,
+  shipped cures stay closest to the adapter). The array form is
+  append-only — defaults are the adapter's contract; surgery takes the
+  option's FUNCTION form (added the same day): `plugins: (defaults) =>
+  [...]` receives the default set and returns the ENTIRE stack, with
+  binding collection and capability contributions following its return.
+  KyselyAdapter thereby gained middleware mounting (it previously had no
+  `plugins` at all); FakeAdapter keeps its own structural `plugins`
+  option unchanged (it implements the interface by shape, not via Base).
+- **Custom-condition bindings became a plugin facet**
+  (`Plugin.conditions`), the second declarative facet after
+  `capabilities`: `Adapter.Base` collects bindings from the composed
+  stack at construction — same refusals, now naming BOTH plugins on a
+  cross-plugin wire-name collision; identical bindings dedupe across
+  plugins. `Adapter.Conditions.Options` and the `conditions: { custom:
+  [...] }` constructor entry are DELETED: a condition package's adapter
+  subpath exports a plugin, and every extension a library ships is
+  mounted the same way. `Plugin<P = any>` — generic only for the
+  bindings' predicate form; the `any` default keeps plain middleware
+  mountable anywhere while concretely-typed foreign bindings are refused
+  at a concretely-typed constructor (pinned in
+  tests/types/custom-conditions.test-d.ts).
+- typed-capabilities.md gained a note: the capability fold's source moves
+  to the construction site (a constructor generic over the plugins tuple)
+  when that design lands.
+
+Tests: construction-composition describe in tests/runtime/plugins.test.ts
+(consumer-outside-default order, default-set-alone, default capability
+contribution, binding mounts across both sets, cross-plugin collision
+naming both); integration mounting spells migrated + a both-facets pin
+(middleware observes while bindings compile). 505 tests, typecheck clean.

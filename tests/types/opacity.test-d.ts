@@ -54,6 +54,24 @@ class OMethod extends Model.define("OMethod", "payment_methods", {
       ),
     // transparent: matches travels with the definition
     clear: (q) => q.where(clearCond({ min: 3 })),
+    // parameterized opaque: exact identity is name + LITERAL args
+    weirdAtLeast: (q) => (min: number) => q.where(opaqueCond({ min })),
+    // the documented `(refs: any) =>` body pattern — `any` must degrade
+    // TRANSPARENT (the first cut's opaque overload matched it and spuriously
+    // marked every such scope; the conditional distributes instead)
+    viaAny: (q) => q.where((m: any) => m.chargesCount.gt(1)),
+    // opacity is never gated on tagging (soundness cannot be opt-in): a
+    // narrows-tagged scope with an opaque body marks like an untagged one
+    tagged: Model.scope(
+      (q) =>
+        q.where({ kind: "card" }).where(
+          Condition.native(
+            "payment_methods",
+            (_eb, sql) => sql<SqlBool>`charges_count > ${5}`,
+          ),
+        ),
+      { narrows: { kind: "card" } },
+    ),
   })
   // composition chains EARLIER-block scopes; opacity rides along
   .scope({
@@ -88,9 +106,19 @@ describe("condition-level opacity brands", () => {
     expectTypeOf(
       Model.or(clearCond({ min: 1 }), opaqueCond({ min: 2 })),
     ).toMatchTypeOf<OpaqueWhereExpr>();
+    expectTypeOf(
+      Model.and(clearCond({ min: 1 }), opaqueCond({ min: 2 })),
+    ).toMatchTypeOf<OpaqueWhereExpr>();
     expectTypeOf(Model.not(opaqueCond({ min: 1 }))).toMatchTypeOf<OpaqueWhereExpr>();
+    // the brand survives explicit grouping — nesting keeps it
+    expectTypeOf(
+      Model.not(Model.or(clearCond({ min: 1 }), opaqueCond({ min: 2 }))),
+    ).toMatchTypeOf<OpaqueWhereExpr>();
     expectTypeOf(
       Model.or(clearCond({ min: 1 }), clearCond({ min: 2 })),
+    ).not.toMatchTypeOf<OpaqueWhereExpr>();
+    expectTypeOf(
+      Model.and(clearCond({ min: 1 }), clearCond({ min: 2 })),
     ).not.toMatchTypeOf<OpaqueWhereExpr>();
     expectTypeOf(Model.not(clearCond({ min: 1 }))).not.toMatchTypeOf<OpaqueWhereExpr>();
   });
@@ -104,6 +132,20 @@ describe("condition-level opacity brands", () => {
       // an opaque scope expression as the filter carries its own flag
       const viaExpr = u.methods.none(OMethod.scopes.weird);
       expectTypeOf(viaExpr).toMatchTypeOf<OpaqueWhereExpr>();
+      // a transparent one stays clean
+      const clearExpr = u.methods.some(OMethod.scopes.cards);
+      expectTypeOf(clearExpr).not.toMatchTypeOf<OpaqueWhereExpr>();
+      // a combinator EXPRESSION filter is walked through its DNF — an opaque
+      // call in either arm flags the whole existence condition
+      const combined = u.methods.some(
+        Model.or(OMethod.scopes.weird, OMethod.scopes.cards),
+      );
+      expectTypeOf(combined).toMatchTypeOf<OpaqueWhereExpr>();
+      // `every` gates both filter forms the same way
+      const viaEvery = u.methods.every(() => opaqueCond({ min: 1 }));
+      expectTypeOf(viaEvery).toMatchTypeOf<OpaqueWhereExpr>();
+      const viaEveryClear = u.methods.every((m) => m.kind.eq("card"));
+      expectTypeOf(viaEveryClear).not.toMatchTypeOf<OpaqueWhereExpr>();
       return viaClear;
     });
   });
@@ -154,6 +196,56 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
     void u.methods.heavy().cards()[0];
     // @ts-expect-error — a different chain was never loaded
     void u.methods.cards()[0];
+  });
+
+  test("`any`-typed builder bodies degrade transparent; tagging changes nothing", async () => {
+    const u = (await OUser.includes({ methods: {} }).first())!;
+    // R = any distributes BuildOpaqueN to a union whose key set drops the
+    // mark — never spuriously opaque; the runtime probe stays authoritative
+    void u.methods.viaAny()[0];
+    // @ts-expect-error — a narrows-TAGGED scope with an opaque body still marks
+    void u.methods.tagged()[0];
+    // ...while its declared narrowing is intact on the lazy result
+    expectTypeOf((await u.methods.tagged())[0]!.kind).toEqualTypeOf<"card">();
+  });
+
+  test("exact identity is scope name + LITERAL args", async () => {
+    const u = (await OUser.includes({
+      methods: OMethod.scopes.weirdAtLeast(5),
+    }).first())!;
+    void u.methods.weirdAtLeast(5)[0];
+    // @ts-expect-error — different args are a different set, and the opaque
+    // chain has no derived arm
+    void u.methods.weirdAtLeast(6)[0];
+  });
+
+  test("an and-loaded opaque branch serves its set-equal chain, order-free", async () => {
+    const u = (await OUser.includes({
+      methods: Model.and(OMethod.scopes.weird, OMethod.scopes.cards),
+    }).first())!;
+    void u.methods.weird().cards()[0];
+    void u.methods.cards().weird()[0]; // set semantics: either call order
+    // the aggregate fold rides the exact arm too
+    expectTypeOf(u.methods.cards().weird().count()).toEqualTypeOf<
+      Model.Aggregate.Loaded<number>
+    >();
+    // @ts-expect-error — a bare prefix is a LARGER set; the opaque entry
+    // poisons the derived path that could otherwise re-filter
+    void u.methods.weird()[0];
+    // @ts-expect-error — extending past the set is derived again
+    void u.methods.weird().cards().banks()[0];
+  });
+
+  test("an OR-loaded branch has no exact arm; transparent chains still derive", async () => {
+    const u = (await OUser.includes({
+      methods: Model.or(OMethod.scopes.weird, OMethod.scopes.cards),
+    }).first())!;
+    // the union contains every `cards` row and the chain is transparent, so
+    // the matcher filters them out of the stored rows
+    void u.methods.cards()[0];
+    // @ts-expect-error — the union is not `weird` (no exact arm), and the
+    // opaque chain has no derived arm
+    void u.methods.weird()[0];
   });
 
   test("singular handles gate the same way", async () => {
@@ -222,5 +314,32 @@ describe("record-level demands (the serves phantom's exact channel)", () => {
     // @ts-expect-error — serving [weird ∧ cards] from [weird] rows means
     // evaluating the demand's full conditions — opaque, only identity serves
     demandsWeirdAndCards(weirdLoaded);
+  });
+
+  test("an and-set demand is served by the identical load — order-free", async () => {
+    const andLoaded = (await OUser.includes({
+      methods: Model.and(OMethod.scopes.weird, OMethod.scopes.cards),
+    }).first())!;
+    demandsWeirdAndCards(andLoaded);
+    // SET equality, not tuple equality: the flipped demand serves too (the
+    // exact channel's alias is parameterized by the folded branch + size,
+    // never the raw and-set tuple — a tuple parameter made this positional)
+    const demandsCardsAndWeird = (
+      _u: Model.RecordType<
+        OUser,
+        {
+          methods: Model.And<
+            [typeof OMethod.scopes.cards, typeof OMethod.scopes.weird]
+          >;
+        }
+      >,
+    ) => {};
+    demandsCardsAndWeird(andLoaded);
+
+    const orLoaded = (await OUser.includes({
+      methods: Model.or(OMethod.scopes.weird, OMethod.scopes.cards),
+    }).first())!;
+    // @ts-expect-error — an OR-load holds the union; it has no exact arm
+    demandsWeird(orLoaded);
   });
 });

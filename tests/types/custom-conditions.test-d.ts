@@ -2,6 +2,8 @@ import type { Expression, ExpressionBuilder, Sql, SqlBool } from "kysely";
 import { describe, expectTypeOf, test } from "vitest";
 import Condition from "../../src/model/Condition.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Adapter from "../../src/query/Adapter.js";
+import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
 import type { CustomWhereExpr } from "../../src/model/Relation.js";
 import { PaymentMethod } from "../helpers/models.js";
 
@@ -74,7 +76,7 @@ describe("Condition.custom types", () => {
     );
   });
 
-  test("the mount option (from Adapter.Base) takes bindings, not bare definitions", () => {
+  test("the mount entry (Adapter.Base plugins) takes bindings, not bare definitions", () => {
     type Options = NonNullable<
       ConstructorParameters<typeof KyselyAdapter>[1]
     >;
@@ -83,13 +85,51 @@ describe("Condition.custom types", () => {
       (args) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count > ${args.min}`
     );
     expectTypeOf({
-      conditions: { custom: [binding] },
+      plugins: [{ name: "geo", conditions: [binding] }],
     } as const).toExtend<Options>();
     const bad: Options = {
-      // @ts-expect-error — mount the BINDING (KyselyAdapter.Condition.custom
-      // output), never the bare definition
-      conditions: { custom: [chargesAbove] },
+      plugins: [
+        {
+          name: "geo",
+          // @ts-expect-error — mount the BINDING
+          // (KyselyAdapter.Condition.custom output), never the bare
+          // definition
+          conditions: [chargesAbove],
+        },
+      ],
     };
     void bad;
+  });
+
+  test("plain middleware mounts anywhere; a foreign-adapter binding is refused", () => {
+    type Options = NonNullable<
+      ConstructorParameters<typeof KyselyAdapter>[1]
+    >;
+    // A P-free plugin (statement middleware, capability contributions) is
+    // Plugin<any> — mountable on any adapter.
+    expectTypeOf({
+      plugins: [lowerUncorrelatedSubqueries()],
+    }).toExtend<Options>();
+    // The function form: defaults in, the whole stack out.
+    expectTypeOf({
+      plugins: (defaults: readonly Adapter.Plugin[]) => defaults,
+    }).toExtend<Options>();
+    // A binding compiled for ANOTHER adapter's predicate form does not fit
+    // this adapter's constructor.
+    const foreign = Adapter.Conditions.binder<string>().custom(
+      chargesAbove,
+      ({ min }) => `charges_count > ${min}`
+    );
+    const alien: Options = {
+      plugins: [
+        {
+          name: "alien",
+          // @ts-expect-error — the binding's predicate form is another
+          // adapter's, not this one's
+          conditions: [foreign],
+        },
+      ],
+    };
+    void alien;
   });
 });

@@ -112,6 +112,17 @@ describe("custom conditions (definition-site semantics)", () => {
     );
     // With matches, the same probe passes — the definition IS the support.
     expect(matcher.supports([chargesAbove({ min: 1 }) as any])).toBe(true);
+    // The probe walks combinator values: one opaque arm poisons the group,
+    // transparent groupings stay supported.
+    expect(
+      matcher.supports([Model.or(chargesAbove({ min: 1 }), opaque({})) as any])
+    ).toBe(false);
+    expect(matcher.supports([Model.not(opaque({})) as any])).toBe(false);
+    expect(
+      matcher.supports([
+        Model.or(chargesAbove({ min: 1 }), chargesAbove({ min: 2 })) as any,
+      ])
+    ).toBe(true);
   });
 
   test("a configured override wins over the definition's matches", () => {
@@ -152,6 +163,20 @@ describe("custom conditions (definition-site semantics)", () => {
     expect(Array.isArray(above)).toBe(true);
     expect((above as any[]).map((pm) => pm.id)).toEqual([1]);
     expect(fake.calls.length).toBe(before);
+  });
+
+  test("one opaque entry poisons a mixed derived chain", async () => {
+    const fake = new FakeAdapter(seed());
+    const [user] = await CustomUser.on(fake)
+      .where({ id: 1 })
+      .includes({ paymentMethods: {} })
+      .all();
+    // `above` alone derives through its matches (previous test); adding the
+    // matches-less `weird` poisons the whole chain — the runtime filters by
+    // the chain's FULL conditions, so the access degrades to a lazy query.
+    const mixed = user!.paymentMethods.above().weird();
+    expect(Array.isArray(mixed)).toBe(false);
+    await expect(mixed as any).rejects.toThrow(/no in-memory semantics/);
   });
 
   test("derived serving degrades to a lazy query without matches", async () => {

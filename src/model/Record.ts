@@ -486,16 +486,23 @@ type ServesSpace<D> = D extends readonly unknown[] ? BranchSpace<D[number]> : ne
 // Transparent demands under the default setting contribute `never` and are
 // governed by the demand channel alone, which is why this is exactly
 // today's behavior until an opaque scope or the setting enters.
-type ExactBranch<S extends readonly unknown[]> = {
-  readonly branch: BranchObject<S>;
-  readonly size: S["length"];
+// The alias is parameterized by the FOLDED forms, never the raw and-set
+// tuple: two instantiations of one alias compare by inferred variance on
+// the type ARGUMENTS, and a tuple parameter would make set equality
+// order-SENSITIVE (`[weird, cards]` vs `[cards, weird]` fails positionally
+// before the order-free intersection is ever expanded). The intersection
+// and the size literal are already order-normalized, so the fast path and
+// the intended set semantics agree.
+type ExactBranch<B, Size> = {
+  readonly branch: B;
+  readonly size: Size;
 };
 type ExactSpace<D> = D extends readonly [infer S extends readonly unknown[]]
   ? [Orm.MatcherServingEnabled] extends [true]
     ? Scope.AnyOpaque<S> extends true
-      ? ExactBranch<S>
+      ? ExactBranch<BranchObject<S>, S["length"]>
       : never
-    : ExactBranch<S>
+    : ExactBranch<BranchObject<S>, S["length"]>
   : never;
 
 // Children ride COVARIANTLY (the contravariant `serves` parameter points the

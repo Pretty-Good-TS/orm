@@ -86,6 +86,16 @@ that field is runtime-read as the adapter's OWN execution ability, and
 claiming a flag it can't execute sends statements past the gate to die
 inside the adapter.
 
+(2026-07-11 note: mounting moved to CONSTRUCTION — `Adapter.Base`
+composes the stack from the consumer's `plugins` option plus the
+implementation's default set, so on Base-derived adapters the `plugins`
+member is plain-typed and nothing folds from it. When this design lands,
+the fold source is the construction site: a constructor generic over the
+options' plugins tuple, capturing it into the INSTANCE type — the
+registered adapter type is the instantiated one, so the widened stack
+type still arrives without annotation. Default-set contributions can fold
+from the subclass's `super` argument the same way.)
+
 ### Policy: the Registry `settings` channel, mirroring `matcher.enabled`
 
 The second consumer of the settings channel (after

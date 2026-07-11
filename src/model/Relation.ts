@@ -1367,6 +1367,15 @@ const scalarRef = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
+    // Same silent-serialization hazard as outerRef's guard: a second
+    // scalar ref would otherwise ride into the IR as a literal `value`.
+    // Scalar-vs-scalar has no IR form (deferred, scalar.md).
+    if (scalarSym in value)
+      throw new Error(
+        `Comparing two scalars isn't supported — compare a scalar against ` +
+          `a value or one of the builder's own columns, or use the native ` +
+          `anchor.`,
+      );
     if (!(columnSym in value)) return undefined;
     const refToken = (value as any)[scopeSym];
     const outerTable =

@@ -1176,24 +1176,31 @@ preload serving, FakeAdapter tests, subset filtering all just work. Omit it
 and the condition is opaque — derived serving degrades to a lazy query,
 exactly like a native predicate.
 
-The dialect-bound half — the compiler — mounts on the adapter (a package
-ships it as an adapter subpath, e.g. `geo-conditions/kysely`):
+The dialect-bound half — the compiler — mounts on the adapter as a
+**plugin** carrying bindings (a package ships it as an adapter subpath,
+e.g. `geo-conditions/kysely`):
 
 ```ts
-const geo = [
-  KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
-    sql<SqlBool>`earth_distance(ll_to_earth(${lat}, ${lng}),
-                                ll_to_earth(lat, lng)) < ${km * 1000}`),
-];
+const geo = {
+  name: "geo-conditions",
+  conditions: [
+    KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
+      sql<SqlBool>`earth_distance(ll_to_earth(${lat}, ${lng}),
+                                  ll_to_earth(lat, lng)) < ${km * 1000}`),
+  ],
+};
 
-new KyselyAdapter<Database>(db, { conditions: { custom: geo } });
+new KyselyAdapter<Database>(db, { plugins: [geo] });
 ```
 
 A binding is curried — args in, one of the adapter's **native predicates**
 out (the same shape a `Condition.native` callback has): a custom condition
-is a named, portable layer over the anonymous escape hatch. The whole
-adapter side is inherited machinery: `KyselyAdapter extends Adapter.Base`,
-which owns the `conditions:` option, mount-time collision refusal, and
+is a named, portable layer over the anonymous escape hatch. Bindings ride
+the same `plugins` entry as statement middleware — one mount list for
+everything an adapter composes in — and the whole adapter side is
+inherited machinery: `KyselyAdapter extends Adapter.Base`, which owns the
+`plugins` option (consumer plugins wrap outermost, around the
+implementation's default set), mount-time collision refusal, and
 resolution — an adapter author writes one `extends` clause and one static
 line (`Adapter.Conditions.binder<ItsPredicate>()`) and gets identical
 semantics.

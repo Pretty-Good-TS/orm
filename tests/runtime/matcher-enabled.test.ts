@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import Model from "../../src/Model.js";
+import Condition from "../../src/model/Condition.js";
 import Orm from "../../src/Orm.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
@@ -61,9 +63,91 @@ describe("matcher: { enabled } (derived serving switch)", () => {
     expect((await okCards).every((pm) => pm.status === "ok")).toBe(true);
   });
 
+  test("exact identity is scope name + LITERAL args", async () => {
+    const user = (await User.on(adapter)
+      .includes({ paymentMethods: PaymentMethod.scopes.byKind("card") })
+      .find(1))!;
+    adapter.calls = [];
+    const cards = user.paymentMethods.byKind("card");
+    expect(Array.isArray(cards)).toBe(true);
+    expect(cards.map((pm) => pm.id)).toEqual([1, 2]);
+    expect(adapter.calls).toHaveLength(0);
+    // different args are a different set: derived is off → back to the db
+    const banks = user.paymentMethods.byKind("bank");
+    expect(Array.isArray(banks)).toBe(false);
+    expect((await banks).map((pm) => pm.id)).toEqual([3]);
+    expect(adapter.calls.length).toBeGreaterThan(0);
+  });
+
+  test("an and-loaded branch serves its set-equal chain in either order", async () => {
+    const user = (await User.on(adapter)
+      .includes({
+        paymentMethods: Model.and(
+          PaymentMethod.scopes.cards,
+          PaymentMethod.scopes.ok,
+        ),
+      })
+      .find(1))!;
+    adapter.calls = [];
+    expect(user.paymentMethods.cards().ok().map((pm) => pm.id)).toEqual([1]);
+    expect(user.paymentMethods.ok().cards().map((pm) => pm.id)).toEqual([1]);
+    expect(adapter.calls).toHaveLength(0);
+    // a bare prefix of the and-set is a LARGER set: derived, off → re-query
+    const cards = user.paymentMethods.cards();
+    expect(Array.isArray(cards)).toBe(false);
+    expect((await cards).map((pm) => pm.id).sort()).toEqual([1, 2]);
+  });
+
+  test("aggregate folds ride the same gate", async () => {
+    const user = (await User.on(adapter)
+      .includes({ paymentMethods: {} })
+      .find(1))!;
+    adapter.calls = [];
+    // a derived fold would matcher-filter the stored rows first: lazy now
+    const derived = user.paymentMethods.cards().count();
+    expect(() => (derived as any).value).toThrow(/preloaded/);
+    expect(await derived).toBe(2);
+    expect(adapter.calls.length).toBeGreaterThan(0);
+
+    // the exact-identity fold never used the matcher: still in memory
+    const exact = (await User.on(adapter)
+      .includes({ paymentMethods: PaymentMethod.scopes.cards })
+      .find(1))!;
+    adapter.calls = [];
+    expect(exact.paymentMethods.cards().count().value).toBe(2);
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  test("singular derived chains go lazy the same way", async () => {
+    const user = (await User.on(adapter).includes({ profile: {} }).find(1))!;
+    adapter.calls = [];
+    void user.profile?.id; // full load: synchronous
+    expect(adapter.calls).toHaveLength(0);
+    const withBio = user.profile?.withBio();
+    expect(typeof (withBio as any)?.then).toBe("function");
+    expect((await withBio)?.bio).toBe("hi");
+    expect(adapter.calls.length).toBeGreaterThan(0);
+  });
+
   test("explicit matcher uses are ungoverned: query evaluation still filters", async () => {
     const cards = await PaymentMethod.on(adapter).where({ kind: "card" }).all();
     expect(cards.length).toBeGreaterThan(0);
     expect(cards.every((pm) => pm.kind === "card")).toBe(true);
+  });
+
+  test("the flag rides beside matcher extensions without disabling them", async () => {
+    // `enabled` gates core's implicit serving use only: an in-memory
+    // adapter's own explicit evaluation still resolves extensions — its own
+    // channel here, and the definition's `matches` alike.
+    const vip = Condition.custom("flag.vip")<Record<string, never>>();
+    const extended = new FakeAdapter(seed(), {
+      matcher: {
+        conditions: {
+          custom: { "flag.vip": (row) => Number(row.charges_count) > 5 },
+        },
+      },
+    });
+    const rows = await PaymentMethod.on(extended).where(vip({})).all();
+    expect(rows.map((pm) => pm.id).sort()).toEqual([1, 4]);
   });
 });

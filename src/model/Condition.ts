@@ -58,12 +58,14 @@ namespace Condition {
    * (snake_case columns, decoded values), the same seam the compilers live
    * on; three-valued: `undefined` = SQL UNKNOWN.
    *
-   * The dialect-BOUND half — the compiler — mounts on the adapter:
-   * `KyselyAdapter.Condition.custom(withinRadius, (eb, sql, args) => ...)`
-   * via `new KyselyAdapter(db, { conditions: { custom: [...] } })`. An
-   * adapter without a mounted binding refuses the condition loudly. On the
-   * wire the condition is plain JSON — `{ custom: name, args }` — with the
-   * definition riding in-process under a JSON-invisible symbol.
+   * The dialect-BOUND half — the compiler — mounts on the adapter as a
+   * PLUGIN carrying bindings: `new KyselyAdapter(db, { plugins: [{ name:
+   * "geo", conditions: [KyselyAdapter.Condition.custom(withinRadius,
+   * (args) => ...)] }] })` — a condition package's adapter subpath exports
+   * exactly such a plugin. An adapter without a mounted binding refuses the
+   * condition loudly. On the wire the condition is plain JSON —
+   * `{ custom: name, args }` — with the definition riding in-process under
+   * a JSON-invisible symbol.
    */
   export function custom<N extends string>(name: N) {
     if (name === "")

@@ -105,15 +105,19 @@ Store.where(withinRadius({ lat: 37.7, lng: -122.4, km: 5 }));
 // bind — the package's adapter subpath (e.g. geo-conditions/kysely).
 // CURRIED (revised at build, same day): args in, one of the adapter's
 // NATIVE PREDICATES out — a custom condition is a named, portable layer
-// over rung 3's anonymous form.
-export const geo = [
-  KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
-    sql`earth_distance(ll_to_earth(${lat}, ${lng}), ll_to_earth(lat, lng))
-        < ${km * 1000}`),
-];
+// over rung 3's anonymous form. The subpath exports a PLUGIN carrying the
+// bindings (revised 2026-07-11 — bindings became a plugin facet):
+export const geo = {
+  name: "geo-conditions",
+  conditions: [
+    KyselyAdapter.Condition.custom(withinRadius, ({ lat, lng, km }) => (eb, sql) =>
+      sql`earth_distance(ll_to_earth(${lat}, ${lng}), ll_to_earth(lat, lng))
+          < ${km * 1000}`),
+  ],
+};
 
-// mount — the consumer's one line
-new KyselyAdapter<AppDatabase>(db, { conditions: { custom: geo } });
+// mount — the consumer's one line, through the one extension entry
+new KyselyAdapter<AppDatabase>(db, { plugins: [geo] });
 ```
 
 - **IR**: `{ custom: "geo.withinRadius", args }` — plain JSON, so the
@@ -146,11 +150,13 @@ new KyselyAdapter<AppDatabase>(db, { conditions: { custom: geo } });
 - **The naming rule that shaped every surface**: "custom" is an adjective
   and appears bare only where context supplies the noun —
   `Condition.custom`, and the `{ custom: ... }` arm inside a Condition.
-  Everywhere else it nests under the noun (`KyselyAdapter.Condition.custom`,
-  `conditions: { custom }`), by namespace nesting, never camelCase
-  compounds (`customCondition` was considered and rejected). The nesting
-  also makes the connective string greppable: `Condition.custom` appears
-  at declaration and binding sites alike.
+  Everywhere else it nests under the noun
+  (`KyselyAdapter.Condition.custom`; a plugin's binding list is plainly
+  `conditions:` — since 2026-07-11 the noun needs no adjective at all
+  there), by namespace nesting, never camelCase compounds
+  (`customCondition` was considered and rejected). The nesting also makes
+  the connective string greppable: `Condition.custom` appears at
+  declaration and binding sites alike.
 
 **Built with one addition the design hadn't named — `CustomWhereExpr`**
 (model/Relation.ts): the constructor returns a BRANDED WhereExpr, and
@@ -172,8 +178,11 @@ boundary.
 namespace lasted hours): every adapter hand-rolling its own
 `X.Condition.{Custom,custom}`, options entry, maps, and refusal logic was
 the wrong distribution of labor. The common half now lives in core as a
-base class the adapter EXTENDS: `Adapter.Base<P>` carries the
-`conditions:` constructor option, mount-time validation, and
+base class the adapter EXTENDS: `Adapter.Base<P>` carries the mounting
+constructor option (originally `conditions:`; since 2026-07-11 bindings
+ride the `plugins` option as a plugin facet —
+[plugins.md](plugins.md) "Construction-time composition"), mount-time
+validation, and
 `customPredicate()` resolution (errors prefixed with the concrete class
 name), and declares the required execution members abstract — so a
 concrete adapter writes `extends Adapter.Base<ItsPredicate>` with no
@@ -246,6 +255,16 @@ matcher setting") was built as written; deviations and discoveries:
   record comparison it tripped TS's recursion limiter, which assumes true
   and caches — the exact silent-unsoundness failure mode this doc warned
   about, caught because the width-poisoning type test refused to fail.
+  Discovered 2026-07-11 (adding the order-free demand pin): the alias must
+  be parameterized by the FOLDED forms (`ExactBranch<BranchObject<S>,
+  S["length"]>`), never the raw and-set tuple — TS compares two
+  instantiations of one alias by inferred variance on the type ARGUMENTS,
+  so a tuple parameter made set equality order-SENSITIVE (`and(weird,
+  cards)` refused a `Model.And<[cards, weird]>` demand positionally, before
+  the order-free intersection was ever expanded; runtime `setEqual` and the
+  chain-level `ExactServed` were always order-free). Spurious-refusal
+  direction, so it degraded sound — but it contradicted the set semantics
+  the runtime pins promise.
 - **Custom conditions**: `Condition.Custom<Args, Opaque extends boolean =
   false>`; the declaring function is OVERLOADED on the presence of
   `matches` (a conditional over an inferred definition type cannot work —
@@ -446,8 +465,9 @@ reason exact-match serving of opaque scopes is sound, so pin it in tests.
   conditions); an unmounted custom condition keeps the loud unknown error.
   (`native` shipped 2026-07-07; a separate `sql` case was declined with
   `Model.sql`.) Registration surface settled 2026-07-10:
-  `KyselyAdapter.Condition.custom(def, fn)` bindings mounted via the
-  `conditions: { custom: [...] }` constructor option.
+  `KyselyAdapter.Condition.custom(def, fn)` bindings, mounted at
+  construction (since 2026-07-11 through the `plugins` option, as a
+  plugin's `conditions` facet).
 - **FakeAdapter / matcher-backed adapters**: custom conditions work iff
   the definition carries `matches` (tests should pin derived serving
   restored by it, and degrade-to-lazy without it). `native` throws

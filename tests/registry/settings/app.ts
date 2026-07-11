@@ -47,6 +47,47 @@ void exact.paymentMethods.cards()[0];
 void exact.paymentMethods.cards().ok()[0];
 // @ts-expect-error — the bare member is a larger set (existing rule)
 void exact.paymentMethods[0];
+// ...and the aggregate fold over the exact branch still folds in memory
+const exactCount: Model.Aggregate.Loaded<number> = exact.paymentMethods
+  .cards()
+  .count();
+void exactCount;
+
+// exact identity is scope name + LITERAL args
+const cardBranch = PaymentMethod.scopes.byKind("card");
+declare const byKindLoaded: Model.RecordType<
+  User,
+  { paymentMethods: typeof cardBranch }
+>;
+void byKindLoaded.paymentMethods.byKind("card")[0];
+// @ts-expect-error — different args are a different set: derived, off
+void byKindLoaded.paymentMethods.byKind("bank")[0];
+
+// an and-loaded branch serves its set-equal chain in either order...
+const andBranch = Model.and(PaymentMethod.scopes.cards, PaymentMethod.scopes.ok);
+declare const andLoaded: Model.RecordType<
+  User,
+  { paymentMethods: typeof andBranch }
+>;
+void andLoaded.paymentMethods.cards().ok()[0];
+void andLoaded.paymentMethods.ok().cards()[0];
+// @ts-expect-error — ...but a bare prefix is a larger set: derived, off
+void andLoaded.paymentMethods.cards()[0];
+
+// an OR-load holds the union — it has no exact arm, so nothing serves
+const orBranch = Model.or(PaymentMethod.scopes.cards, PaymentMethod.scopes.ok);
+declare const orLoaded: Model.RecordType<
+  User,
+  { paymentMethods: typeof orBranch }
+>;
+// @ts-expect-error — matching one arm of the union is still derived
+void orLoaded.paymentMethods.cards()[0];
+
+// singular handles gate the same way
+declare const withProfile: Model.RecordType<User, { profile: {} }>;
+void withProfile.profile?.id; // full load: synchronous
+// @ts-expect-error — a derived chain on a singular types as lazy now
+void withProfile.profile?.withBio()?.id;
 
 // ---- record-level demands (the serves phantom's exact channel) -----------
 
@@ -59,5 +100,20 @@ demandsCards(exact);
 // @ts-expect-error — with derived serving off, a full set no longer serves
 // a scoped demand: only the identical branch does
 demandsCards(full);
+
+// an and-set demand: the identical load serves — as a SET (order-free)...
+const demandsOkAndCards = (
+  _u: Model.RecordType<
+    User,
+    {
+      paymentMethods: Model.And<
+        [typeof PaymentMethod.scopes.ok, typeof PaymentMethod.scopes.cards]
+      >;
+    }
+  >,
+) => {};
+demandsOkAndCards(andLoaded);
+// @ts-expect-error — ...and a single-scope load is a broader set: derived, off
+demandsOkAndCards(exact);
 
 export {};

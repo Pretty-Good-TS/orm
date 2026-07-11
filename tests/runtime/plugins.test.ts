@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
-import type Adapter from "../../src/query/Adapter.js";
+import Adapter from "../../src/query/Adapter.js";
+import Condition from "../../src/model/Condition.js";
+import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 
@@ -9,6 +11,8 @@ import { PaymentMethod, User, seed } from "../helpers/models.js";
 // adapter composes in rather than implements (the lower-uncorrelated-subqueries plugin is the
 // first). Native surfaces (`query`/`filter`) execute outside the stack and
 // are deliberately NOT covered here — see through.test.ts's anchor test.
+// Construction-time composition (defaults + the consumer's `plugins`
+// option, `Adapter.Base`) is pinned in its own describe below.
 
 /** An observing plugin: records each request kind it sees, touches nothing. */
 const observer = (
@@ -137,5 +141,182 @@ describe("adapter plugins", () => {
     expect(stacked.calls).toHaveLength(0);
     // other kinds pass through untouched
     expect(await User.on(stacked).count()).toBe(2);
+  });
+});
+
+// A minimal `Adapter.Base` subclass, delegating execution to a FakeAdapter.
+// Real adapters hard-code their default set in the `super` call; the test
+// subclass forwards it as a parameter so each pin can choose one. `P` is
+// `string` — a legible stand-in for a native-predicate form, so binding
+// resolution asserts on plain values.
+class RestishAdapter extends Adapter.Base<string> {
+  constructor(
+    private readonly fake: FakeAdapter,
+    options?: Adapter.Base.Options<string>,
+    defaults?: readonly Adapter.Plugin<string>[],
+  ) {
+    super(options, defaults);
+  }
+  select(query: Query.Select) {
+    return this.fake.select(query);
+  }
+  count(query: Query.Select) {
+    return this.fake.count(query);
+  }
+  update(query: Query.Update) {
+    return this.fake.update(query);
+  }
+  delete(query: Query.Delete) {
+    return this.fake.delete(query);
+  }
+  /** The protected resolution surface, exposed for the mounting pins. */
+  resolve(condition: { custom: string; args: unknown }) {
+    return this.customPredicate(condition);
+  }
+}
+
+describe("construction-time composition (Adapter.Base)", () => {
+  test("consumer plugins wrap OUTSIDE the implementation's default set", async () => {
+    const log: string[] = [];
+    const composed = new RestishAdapter(
+      new FakeAdapter(seed()),
+      { plugins: [observer("consumer", log)] },
+      [observer("default", log)],
+    );
+    await User.on(composed).all();
+    // Observability a consumer adds sees everything; the cures an adapter
+    // ships with stay closest to it.
+    expect(log).toEqual(["consumer:select:users", "default:select:users"]);
+    expect(composed.plugins.map((p) => p.name)).toEqual([
+      "consumer",
+      "default",
+    ]);
+  });
+
+  test("the default set alone runs without any options", async () => {
+    const log: string[] = [];
+    const composed = new RestishAdapter(new FakeAdapter(seed()), undefined, [
+      observer("default", log),
+    ]);
+    await User.on(composed).all();
+    expect(log).toEqual(["default:select:users"]);
+  });
+
+  test("the function form receives the defaults and returns the WHOLE stack", async () => {
+    const log: string[] = [];
+    const composed = new RestishAdapter(
+      new FakeAdapter(seed()),
+      {
+        // Full control — drop one default, keep the other, sandwich it.
+        plugins: (defaults) => [
+          observer("outer", log),
+          ...defaults.filter((p) => p.name !== "unwanted"),
+          observer("inner", log),
+        ],
+      },
+      [observer("default", log), observer("unwanted", log)],
+    );
+    expect(composed.plugins.map((p) => p.name)).toEqual([
+      "outer",
+      "default",
+      "inner",
+    ]);
+    await User.on(composed).all();
+    expect(log).toEqual([
+      "outer:select:users",
+      "default:select:users",
+      "inner:select:users",
+    ]);
+  });
+
+  test("the function form governs binding collection too — a dropped default unmounts", () => {
+    const nearby = Condition.custom("test.fn.nearby")<{ km: number }>();
+    const binder = Adapter.Conditions.binder<string>();
+    const geo = {
+      name: "geo",
+      conditions: [binder.custom(nearby, ({ km }) => `distance < ${km}`)],
+    };
+    const kept = new RestishAdapter(
+      new FakeAdapter(seed()),
+      { plugins: (defaults) => defaults },
+      [geo],
+    );
+    expect(kept.resolve({ custom: "test.fn.nearby", args: { km: 5 } })).toBe(
+      "distance < 5",
+    );
+    const dropped = new RestishAdapter(
+      new FakeAdapter(seed()),
+      { plugins: () => [] },
+      [geo],
+    );
+    expect(() =>
+      dropped.resolve({ custom: "test.fn.nearby", args: { km: 5 } }),
+    ).toThrow(/no binding mounted/);
+  });
+
+  test("a default plugin's capabilities contribute to the effective set", () => {
+    const composed = new RestishAdapter(new FakeAdapter(seed()), undefined, [
+      { name: "cure", capabilities: { correlatedSubqueries: true } },
+    ]);
+    expect(Adapter.effectiveCapabilities(composed).correlatedSubqueries).toBe(
+      true,
+    );
+  });
+
+  test("condition bindings mount through plugins — consumer and default sets alike", () => {
+    const inRegion = Condition.custom("test.inRegion")<{ region: string }>();
+    const nearby = Condition.custom("test.nearby")<{ km: number }>();
+    const binder = Adapter.Conditions.binder<string>();
+    const composed = new RestishAdapter(
+      new FakeAdapter(seed()),
+      {
+        plugins: [
+          {
+            name: "regions",
+            conditions: [
+              binder.custom(inRegion, ({ region }) => `region = ${region}`),
+            ],
+          },
+        ],
+      },
+      [
+        {
+          name: "geo",
+          conditions: [binder.custom(nearby, ({ km }) => `distance < ${km}`)],
+        },
+      ],
+    );
+    // Identity path (the definition rides the constructed condition) and
+    // the rehydrated wire-name path resolve to the mounted compilers.
+    expect(composed.resolve(inRegion({ region: "us" }) as any)).toBe(
+      "region = us",
+    );
+    expect(composed.resolve({ custom: "test.nearby", args: { km: 5 } })).toBe(
+      "distance < 5",
+    );
+    // Unmounted stays a loud refusal, pointing at the plugin entry.
+    expect(() =>
+      composed.resolve({ custom: "test.unmounted", args: {} }),
+    ).toThrow(/no binding mounted.*plugins/s);
+  });
+
+  test("a wire-name collision across plugins is refused, naming both", () => {
+    const a = Condition.custom("test.dup")<{ v: number }>();
+    const b = Condition.custom("test.dup")<{ v: number }>();
+    const binder = Adapter.Conditions.binder<string>();
+    expect(
+      () =>
+        new RestishAdapter(
+          new FakeAdapter(seed()),
+          {
+            plugins: [
+              { name: "first", conditions: [binder.custom(a, ({ v }) => `a ${v}`)] },
+            ],
+          },
+          [
+            { name: "second", conditions: [binder.custom(b, ({ v }) => `b ${v}`)] },
+          ],
+        ),
+    ).toThrow(/"test\.dup" \(plugins "first" and "second"\)/);
   });
 });

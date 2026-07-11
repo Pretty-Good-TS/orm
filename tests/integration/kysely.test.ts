@@ -906,6 +906,12 @@ describe("kysely + PGlite integration", () => {
   });
 });
 
+// A matches-less custom condition: opaque to the matcher (statically and at
+// the runtime probe), yet fully compilable once its binding is mounted. Its
+// scope lives on FtsPaymentMethod below; the binding sits with the other
+// custom-condition fixtures further down.
+const vip = Condition.custom("test.vip")<Record<string, never>>();
+
 // A private model pair over the shared tables, so SCOPES can carry forwarded
 // native predicates without teaching the shared models (which the isolated
 // registry programs — no kysely registration — must keep typechecking) about
@@ -937,6 +943,9 @@ class FtsPaymentMethod extends Model.define(
         )
       ),
     cards: (q) => q.where({ kind: "card" }),
+    // a matches-less CUSTOM condition: opaque like a native, but compilable
+    // through a mounted binding — the serving-matrix test below
+    vip: (q) => q.where(vip({})),
   })
   .base() {
   user = Association.belongsTo(NativeOwner, { inverse: (u) => u.paymentMethods });
@@ -1025,9 +1034,10 @@ describe("forwarded native predicates on real SQL", () => {
 });
 
 // A custom condition's dialect-independent half (declared once, adapter-free)
-// and its kysely binding (the dialect-bound compiler, mounted at
-// construction). The declaration would live in a distributable package; the
-// binding in that package's kysely subpath.
+// and its kysely binding (the dialect-bound compiler). The declaration would
+// live in a distributable package; the binding in that package's kysely
+// subpath, exported as a PLUGIN carrying it — bindings mount through the one
+// extension entry, `plugins`.
 const chargesAtLeast = Condition.custom("test.chargesAtLeast")<{
   floor: number;
 }>({
@@ -1039,10 +1049,21 @@ const chargesAtLeastKysely = KyselyAdapter.Condition.custom(
   ({ floor }) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count >= ${floor}`
 );
 
+const vipKysely = KyselyAdapter.Condition.custom(
+  vip,
+  () => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count > 5`
+);
+
+const chargesConditions = {
+  name: "test.charges-conditions",
+  conditions: [chargesAtLeastKysely],
+};
+const vipConditions = { name: "test.vip-conditions", conditions: [vipKysely] };
+
 describe("custom conditions on real SQL", () => {
   test("a mounted binding compiles and filters in the database", async () => {
     const mounted = new KyselyAdapter(db, {
-      conditions: { custom: [chargesAtLeastKysely] },
+      plugins: [chargesConditions],
     });
     const rows = await PaymentMethod.on(mounted)
       .where(chargesAtLeast({ floor: 7 }))
@@ -1053,7 +1074,7 @@ describe("custom conditions on real SQL", () => {
 
   test("composes with portable predicates through Model.or", async () => {
     const mounted = new KyselyAdapter(db, {
-      conditions: { custom: [chargesAtLeastKysely] },
+      plugins: [chargesConditions],
     });
     const rows = await PaymentMethod.on(mounted)
       .where((pm) => Model.or(pm.kind.eq("bank"), chargesAtLeast({ floor: 10 })))
@@ -1072,7 +1093,7 @@ describe("custom conditions on real SQL", () => {
 
   test("mounts ride into transactions", async () => {
     const mounted = new KyselyAdapter(db, {
-      conditions: { custom: [chargesAtLeastKysely] },
+      plugins: [chargesConditions],
     });
     await mounted.transaction(async (tx) => {
       const rows = await PaymentMethod.on(tx)
@@ -1083,29 +1104,85 @@ describe("custom conditions on real SQL", () => {
     });
   });
 
+  test("a matches-less custom is opaque yet compilable: exact serves, derived degrades", async () => {
+    const mounted = new KyselyAdapter(db, {
+      plugins: [vipConditions],
+    });
+    const owner = (await NativeOwner.on(mounted)
+      .includes({ paymentMethods: FtsPaymentMethod.scopes.vip })
+      .findBy({ id: 1 }))!;
+    // Exact-identity access serves by scope identity — no matcher involved,
+    // so the missing `matches` costs nothing here.
+    const exact = owner.paymentMethods.vip();
+    expect(Array.isArray(exact)).toBe(true);
+    expect(exact.map((pm) => pm.id)).toEqual([1]);
+    // A derived subset would need the matcher to filter the stored rows;
+    // without `matches` the access DEGRADES to a lazy query, which the
+    // mounted binding compiles back into SQL.
+    const derived = owner.paymentMethods.vip().cards();
+    expect(Array.isArray(derived)).toBe(false);
+    expect((await derived).map((pm) => pm.id)).toEqual([1]);
+  });
+
   test("refuses two different definitions under one wire name at mount", () => {
     const impostor = Condition.custom("test.chargesAtLeast")<{ floor: number }>();
     const impostorBinding = KyselyAdapter.Condition.custom(
       impostor,
       ({ floor }) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count < ${floor}`
     );
+    // Across plugins too — the refusal names both mounts.
     expect(
       () =>
         new KyselyAdapter(db, {
-          conditions: { custom: [chargesAtLeastKysely, impostorBinding] },
+          plugins: [
+            chargesConditions,
+            { name: "test.impostor", conditions: [impostorBinding] },
+          ],
         })
-    ).toThrow(/two different custom conditions.*"test\.chargesAtLeast"/s);
-    // The same binding twice is a no-op, not a collision.
+    ).toThrow(
+      /two different custom conditions.*"test\.chargesAtLeast".*"test\.charges-conditions" and "test\.impostor"/s
+    );
+    // The same binding twice is a no-op, not a collision — across plugins too.
     const deduped = new KyselyAdapter(db, {
-      conditions: { custom: [chargesAtLeastKysely, chargesAtLeastKysely] },
+      plugins: [
+        chargesConditions,
+        { name: "test.again", conditions: [chargesAtLeastKysely] },
+      ],
     });
     expect(deduped).toBeInstanceOf(KyselyAdapter);
+  });
+
+  test("one entry, both facets: middleware observes while bindings compile", async () => {
+    // KyselyAdapter itself gained plugin mounting with the construction
+    // option — statement middleware and condition bindings ride the SAME
+    // stack, and the middleware sees the real statements.
+    const log: string[] = [];
+    const observed = new KyselyAdapter(db, {
+      plugins: [
+        {
+          name: "test.trace",
+          execute: (request, next) => {
+            log.push(
+              `${request.kind}:${(request.query as { table: string }).table}`
+            );
+            return next(request);
+          },
+        },
+        chargesConditions,
+      ],
+    });
+    const rows = await PaymentMethod.on(observed)
+      .where(chargesAtLeast({ floor: 7 }))
+      .order((pm) => pm.id)
+      .all();
+    expect(rows.map((pm) => pm.id)).toEqual([1, 4]);
+    expect(log).toEqual(["select:payment_methods"]);
   });
 
   test("refuses an impostor definition meeting the mount at compile", async () => {
     const impostor = Condition.custom("test.chargesAtLeast")<{ floor: number }>();
     const mounted = new KyselyAdapter(db, {
-      conditions: { custom: [chargesAtLeastKysely] },
+      plugins: [chargesConditions],
     });
     await expect(
       PaymentMethod.on(mounted).where(impostor({ floor: 7 })).all()
