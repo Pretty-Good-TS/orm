@@ -29,6 +29,7 @@
   "exclude": [
     "src/utils",
     "tests/registry/fixture",
+    "tests/registry/settings",
     "tests/registry/unregistered"
   ]
 }

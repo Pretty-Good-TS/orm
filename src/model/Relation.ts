@@ -39,16 +39,50 @@ declare const condBrand: unique symbol;
  * chainable methods, so grouping is always explicit. */
 export type WhereExpr = { readonly [condBrand]: true };
 
+declare const opaqueCondKey: unique symbol;
+/** The condition-level OPACITY brand: the matcher cannot evaluate this
+ * value, so any scope whose body uses it loses DERIVED preload serving
+ * (degrade to a lazy query — never approximate). `Condition.native` always
+ * carries it; a `Condition.custom` without `matches` carries it statically.
+ * The key is REQUIRED (phantom only — nothing at runtime) so a transparent
+ * expression never satisfies an opaque overload; `where`'s opaque overloads
+ * translate it into `Scope.OpaqueN` on the relation. Combinator values and
+ * nested scope-expression filters can erase it — the same degrade-to-loose
+ * as the native table phantom — and the runtime probe (`Matcher.supports`)
+ * stays the source of truth. */
+export type OpaqueWhereExpr = { readonly [opaqueCondKey]: true };
+
+/** Combinator result (`Model.or`/`and`/`not` over condition VALUES): plain
+ * WhereExpr, opaque-branded when any literal argument is — so opacity
+ * survives explicit grouping. A spread of a widened array infers no tuple
+ * and degrades to transparent (loose), like the native table phantom. */
+export type CombinedWhere<Cs extends readonly unknown[]> = WhereExpr &
+  (AnyOpaqueExpr<Cs> extends true ? OpaqueWhereExpr : {});
+type AnyOpaqueExpr<Cs> = Cs extends readonly [infer H, ...infer R]
+  ? H extends OpaqueWhereExpr
+    ? true
+    : AnyOpaqueExpr<R>
+  : false;
+
+/** What a builder's return contributes to the relation's N: the opacity
+ * mark exactly when the build provably returns an opaque expression. For an
+ * `any` return the conditional takes BOTH arms — the union's key set drops
+ * the mark, so `any` reads as transparent (the runtime probe remains the
+ * source of truth). */
+export type BuildOpaqueN<R> = R extends OpaqueWhereExpr ? Scope.OpaqueN : {};
+
 declare const nativeTableKey: unique symbol;
 /** What `Condition.native` returns: a WhereExpr carrying the table it was
  * written against as a covariant phantom, so `where` can check it against
  * the relation's table (a literal mismatch fails; a generic `string`-table
  * context accepts any — the same degrade-to-loose as composed filters). The
  * phantom is REQUIRED so a plain WhereExpr never satisfies the native
- * `where` overload — the runtime dispatches on the value's brand. */
-export type NativeWhereExpr<T extends string> = WhereExpr & {
-  readonly [nativeTableKey]: T;
-};
+ * `where` overload — the runtime dispatches on the value's brand. Always
+ * opaque: nothing can evaluate a forwarded predicate in memory. */
+export type NativeWhereExpr<T extends string> = WhereExpr &
+  OpaqueWhereExpr & {
+    readonly [nativeTableKey]: T;
+  };
 
 /** Runtime brand distinguishing a `Condition.native` value from a criteria
  * object at the `where` argument (symbol-keyed, so no column name can
@@ -280,16 +314,33 @@ export type ScalarRef<T> = {
  * associations nest one subquery per hop. Adapters that can't compile the
  * subquery inline mount the lower-uncorrelated-subqueries plugin (`@repo/orm/lower-uncorrelated-subqueries`), which
  * splits it client-side. */
+/** An opaque exists filter makes the whole existence condition opaque —
+ * the subquery's conditions contain it, so the matcher cannot evaluate the
+ * exists either. Both filter forms flow it as CONDITIONALS on generic
+ * parameters (never overload choice): a scope expression whose brand
+ * carries the flag, or a nested builder provably returning an opaque
+ * expression — `any` distributes both arms and reads transparent, and an
+ * opaque call nested inside a combinator EXPRESSION erases the flag
+ * (degrade-to-loose; the runtime probe still degrades serving). */
+type ExprWhere<E> = WhereExpr &
+  (Scope.ExprOpaque<E> extends true ? OpaqueWhereExpr : {});
+type BuildWhere<R> = WhereExpr & (R extends OpaqueWhereExpr ? OpaqueWhereExpr : {});
+
 export type ExistsRef<TI> = {
-  some(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
-  none(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
+  some<E extends Scope.ExprFor<TI>>(filter: E): ExprWhere<E>;
+  some<R extends WhereExpr>(filter: (refs: WhereRefs<TI>) => R): BuildWhere<R>;
+  some(): WhereExpr;
+  none<E extends Scope.ExprFor<TI>>(filter: E): ExprWhere<E>;
+  none<R extends WhereExpr>(filter: (refs: WhereRefs<TI>) => R): BuildWhere<R>;
+  none(): WhereExpr;
   /** Prisma's `every` — NO associated row fails the filter. Sugar over
    * shipped IR: `none` with the inner filter negated. Vacuous truth: no
    * associated rows passes (a belongsTo with a NULL fk passes — the
    * IS NULL arm), and a row where the filter is UNKNOWN (NULL data)
    * cannot witness against it (3VL). The filter is REQUIRED — `every()`
    * with none would be vacuously true for every record. */
-  every(filter: Scope.ExprFor<TI> | WhereBuild<TI>): WhereExpr;
+  every<E extends Scope.ExprFor<TI>>(filter: E): ExprWhere<E>;
+  every<R extends WhereExpr>(filter: (refs: WhereRefs<TI>) => R): BuildWhere<R>;
 };
 
 /** The aggregate family on a PLURAL association member (scalar.md): each
@@ -613,12 +664,30 @@ export interface AggregatedRelation<Inst, K, V> {
 
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
   /** A forwarded native predicate (`Condition.native`), checked against this
-   * relation's table. Never narrows — its meaning is the adapter's. */
-  where(expr: NativeWhereExpr<T>): Relation<Inst, Scopes, I, N, T>;
+   * relation's table. Never narrows — its meaning is the adapter's. Marks
+   * the relation OPAQUE (`Scope.OpaqueN` rides `N`), so a scope with this
+   * body loses derived preload serving at the type level too. */
+  where(
+    expr: NativeWhereExpr<T>,
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
+  /** An OPAQUE custom condition — declared without `matches`, so the
+   * matcher cannot evaluate it: marks the relation like `native` does. */
+  where(
+    expr: CustomWhereExpr & OpaqueWhereExpr,
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
   /** A custom condition (`Condition.custom`) as a value. Never narrows —
    * its meaning lives in its definition and the adapter's binding. */
   where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T>;
-  where(build: WhereBuild<Inst>): Relation<Inst, Scopes, I, N, T>;
+  /** The builder form, generic over its RETURN so opacity rides a
+   * conditional rather than overload choice: a build returning an opaque
+   * expression (a native or opaque custom, possibly through
+   * `Model.or`/`and`/`not` or an exists filter) marks the relation; an
+   * `any`-typed body (the documented scope-body pattern annotates refs
+   * `any`) distributes the conditional to a union whose intersection drops
+   * the mark — degrade to TRANSPARENT, never spuriously opaque. */
+  where<R extends WhereExpr>(
+    build: (refs: WhereRefs<Inst>) => R,
+  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst>,
   ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
@@ -708,7 +777,14 @@ export type Relation<
 > = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
   [K in keyof Scopes]: (
     ...args: Scope.Params<Scopes[K]>
-  ) => Relation<Inst, Scopes, I, N & Scope.NarrowsOf<Scopes[K]>, T>;
+  ) => Relation<
+    Inst,
+    Scopes,
+    I,
+    // Composition carries opacity: a body calling an opaque scope is opaque.
+    N & Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
+    T
+  >;
 } & RelationBase<Inst, Scopes, I, N, T>;
 
 /** The relation's table name as a type-level literal (from the phantom) —

@@ -10,7 +10,7 @@ import type * as Relation_ from "./Relation.js";
  * so what lives here are the doors OUT of that grammar: `custom` (named,
  * package-distributable conditions with per-adapter compilers) and `native`
  * (an anonymous predicate forwarded to the registered adapter) — see
- * docs/partially-implemented/native-escape-hatch.md.
+ * docs/implemented/native-escape-hatch.md.
  */
 namespace Condition {
   // The re-export carries an explicit `typeof` annotation so declaration
@@ -51,7 +51,10 @@ namespace Condition {
    * travels WITH the definition — the matcher follows it with no
    * registration step, so derived preload serving just works; without it
    * the condition is opaque (derived serving degrades to a lazy query;
-   * exact-identity serving is unaffected). Its `row` is in DB space
+   * exact-identity serving is unaffected) — and STATICALLY so: the
+   * declaration's shape decides it, so a `matches`-less definition returns
+   * opaque-branded expressions (`Custom<Args, true>`) and scopes using them
+   * type their derived chains as lazy. Its `row` is in DB space
    * (snake_case columns, decoded values), the same seam the compilers live
    * on; three-valued: `undefined` = SQL UNKNOWN.
    *
@@ -68,9 +71,21 @@ namespace Condition {
         `Condition.custom needs a wire name — package-prefixed by ` +
           `convention, e.g. "geo.withinRadius".`,
       );
-    return <Args extends object = Record<string, never>>(definition?: {
+    // Overloads, not a conditional over an inferred definition type: the
+    // documented call supplies Args explicitly (`custom("x")<Args>({...})`),
+    // and explicit type arguments turn off inference for the rest — a
+    // second inferred parameter would silently take its default.
+    function declare<Args extends object = Record<string, never>>(definition: {
+      readonly matches: CustomCondition.Evaluator<Args>;
+    }): Custom<Args>;
+    function declare<Args extends object = Record<string, never>>(
+      definition?: {
+        readonly matches?: undefined;
+      },
+    ): Custom<Args, true>;
+    function declare<Args extends object>(definition?: {
       readonly matches?: CustomCondition.Evaluator<Args>;
-    }): Custom<Args> => {
+    }): unknown {
       const shared: CustomCondition.Definition<Args> = {
         name,
         ...(definition?.matches ? { matches: definition.matches } : {}),
@@ -83,16 +98,22 @@ namespace Condition {
         }) as unknown as Relation_.CustomWhereExpr;
       return Object.assign(construct, {
         [CustomCondition.ref]: shared,
-      }) as Custom<Args>;
-    };
+      });
+    }
+    return declare;
   }
 
   /** What `Condition.custom` returns: the typed constructor — calling it
    * with args yields a WhereExpr usable anywhere one goes (`where`, scope
    * bodies, `Model.or`/`and`/`not`). It carries its definition (the
-   * identity adapters bind against) under a JSON-invisible symbol. */
-  export type Custom<Args> = {
-    (args: Args): Relation_.CustomWhereExpr;
+   * identity adapters bind against) under a JSON-invisible symbol. A
+   * definition without `matches` constructs OPAQUE expressions (`Opaque` =
+   * true, from the declaring overload): the matcher cannot evaluate them,
+   * so scopes using them lose derived preload serving — statically. */
+  export type Custom<Args, Opaque extends boolean = false> = {
+    (args: Args): Opaque extends true
+      ? Relation_.CustomWhereExpr & Relation_.OpaqueWhereExpr
+      : Relation_.CustomWhereExpr;
   } & CustomCondition.Carrier<Args>;
 }
 

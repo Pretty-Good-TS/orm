@@ -1719,7 +1719,7 @@ in, out }` + phantom door classes). `HasManyThrough<T>`/`HasOneThrough<T>`
 
 ## Forwarded native predicates: `Model.native` (2026-07-07)
 
-The query-passthrough escape hatch — rung 3 of docs/partially-implemented/native-escape-hatch.md,
+The query-passthrough escape hatch — rung 3 of docs/implemented/native-escape-hatch.md,
 built ALONE by decision: no `Model.sql` core IR kind (raw SQL is the
 ADAPTER's concept — the kysely adapter passes its `sql` tag as the
 callback's second parameter, so raw SQL exists exactly when the registered
@@ -2189,7 +2189,7 @@ ride it:
   written at the time.
 - **Custom conditions (rung 1 of the escape-hatch ladder): authoring
   design SETTLED, unbuilt** — recorded in
-  [native-escape-hatch.md](partially-implemented/native-escape-hatch.md)
+  [native-escape-hatch.md](implemented/native-escape-hatch.md)
   ("Custom conditions" section): `Condition.custom("pkg.name")<Args>({
   matches })` declares the dialect-independent half (package-distributable,
   adapter-free; `matches` at the declaration makes opacity STATIC);
@@ -2205,7 +2205,7 @@ ride it:
 ## Custom conditions BUILT (2026-07-10, same day as the design)
 
 Rung 1 of the escape-hatch ladder, exactly as settled in
-[native-escape-hatch.md](partially-implemented/native-escape-hatch.md)
+[native-escape-hatch.md](implemented/native-escape-hatch.md)
 ("Custom conditions" section) plus one discovered piece:
 
 - **Core**: `src/query/CustomCondition.ts` (internal shared machinery —
@@ -2290,3 +2290,64 @@ the static binder line, `super(options)`, and a one-line compile arm
 (`this.customPredicate(condition)(eb, sql)`). Tests updated to the curried
 signature; error-message pins unchanged (the base's wording matches, with
 the class-name prefix now coming from `this.constructor.name`).
+
+## Opacity brand + `matcher: { enabled }` (2026-07-10) — native-escape-hatch RESOLVED
+
+The last two open items of docs/implemented/native-escape-hatch.md, built
+together as that doc sequenced: ONE exact-vs-derived serving split,
+parameterized twice (per-scope by the opacity brand, globally by the
+setting). The doc moved `partially-implemented/` → `implemented/` — every
+rung is now built or declined by decision. Full deviations in the doc's
+"Opacity brand + matcher setting" section; the ledger-worthy mechanics:
+
+- **The mark rides `N`** (`Scope.OpaqueN`, a required-key phantom): the one
+  channel every relation-returning method already threads, so Relation.ts
+  return types kept their shape. `Scope.OpaqueOf<D>` extracts it off a
+  scope body like `BodyNarrow` but is NEVER tag-gated; scope calls
+  intersect `Scope.OpaqueNOf` (composition marks transitively); `Ref`/
+  `Call` grew an `O` parameter beside `n`; DNF entries and handle chains
+  carry `opaque`. Origins: `Condition.native` (always), `Condition.custom`
+  without `matches` (`Custom<Args, Opaque>` — overloads at the declarer;
+  explicit `Args` turns off inference for anything else), `CombinedWhere`
+  through `Model.or`/`and`/`not` values, exists filters both forms.
+- **Builder opacity is CONDITIONAL, never overload choice** (`BuildOpaqueN<R>`
+  on a generic `where`; same shape on `some`/`none`/`every`): the first cut
+  used an opaque-build overload and the documented `(s: any) =>` scope-body
+  pattern matched it — `any` satisfies any overload. Under a conditional,
+  `any` distributes to a union whose key set drops the mark: degrade to
+  TRANSPARENT; `Matcher.supports` stays the runtime truth.
+- **`ChainServed` = `Scope.ExactServed` (single and-set set-equal; OR-loads
+  have no exact arm) ∨ (`Scope.Served` subset ∧ `DerivedOk`)** where
+  DerivedOk = chain transparent ∧ `Orm.MatcherServingEnabled`. For
+  all-transparent scopes under the default this is provably today's
+  behavior — the existing suite was the regression pin. Aggregate folds
+  ride the same gate (runtime folds pass through resolveServed, where the
+  one `enabled` guard sits after the exact-identity return).
+- **The serves phantom's second contravariant channel** `ExactSpace<D>`:
+  one computation is both the demand's "must serve exactly" (opaque entry
+  in a single and-set, or every single and-set when disabled) and the
+  source's "can serve exactly" (any single and-set; full-set/OR → never).
+  Encoding deliberately FLAT — `{ branch: BranchObject<S>; size:
+  S["length"] }` (width + invariant size literal = set equality). The
+  sketch's nested invariant-function encoding TRIPPED THE RECURSION
+  LIMITER inside deep record comparisons — assumed true and cached, the
+  documented silent-unsoundness mode — caught only because the
+  width-poisoning type pin refused to fail. Duplicated names in one
+  and-set overcount `size`: spurious non-match, degrades lazy, sound.
+- **Settings channel**: `Registry { settings: { matcher: { enabled:
+  false } } }` — the second declaration-merge use. `Orm.configure`'s
+  `matcher.enabled` field is TYPED as the registered literal (coherence
+  checked where the promise is made; core's internal read widens to
+  boolean; the runtime suite bypasses with a cast and says so).
+- **Accepted unclosed routes** (types transparent, runtime still degrades):
+  opaque calls nested in combinator EXPRESSIONS used as exists filters;
+  opaque builds inside path-aggregate filters (`ScalarRef` threading judged
+  not worth its surface); the adapter-dependent matcher-blind subquery case
+  (no static brand can see adapter config).
+
+Tests (+13): tests/types/opacity.test-d.ts (brand origins + propagation,
+the access-path matrix, exact-channel demand poisoning),
+tests/runtime/matcher-enabled.test.ts (derived → database, bare/exact stay
+served, deeper-chain-off-exact lazy, explicit uses ungoverned),
+tests/registry/settings (third Registry fixture program: flipped
+loadedness + the configure coherence refusal). Typecheck time unchanged.

@@ -15,6 +15,7 @@ import type {
   GroupPick,
   GroupedRelation,
   NativeWhereExpr,
+  OpaqueWhereExpr,
   RefOf,
   Relation,
   SomeColumnRef,
@@ -39,7 +40,8 @@ export type ScopeRefs<Inst, Scopes extends Scope.AnyScopes> = {
     Inst,
     K,
     Scope.Params<Scopes[K]>,
-    Scope.NarrowsOf<Scopes[K]>
+    Scope.NarrowsOf<Scopes[K]>,
+    Scope.OpaqueOf<Scopes[K]>
   >;
 };
 
@@ -93,15 +95,19 @@ export type ModelStatics<
   where<This extends Class>(
     this: This,
     expr: NativeWhereExpr<Table>,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
+  where<This extends Class>(
+    this: This,
+    expr: CustomWhereExpr & OpaqueWhereExpr,
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
   where<This extends Class>(
     this: This,
     expr: CustomWhereExpr,
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
-  where<This extends Class>(
+  where<This extends Class, R extends Relation_.WhereExpr>(
     this: This,
-    build: WhereBuild<InstanceType<This>>,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+    build: (refs: WhereRefs<InstanceType<This>>) => R,
+  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table>;
   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
     criteria: C & Criteria<InstanceType<This>>,
@@ -193,7 +199,13 @@ export type ModelStatics<
   [K in keyof Scopes]: <This extends Class>(
     this: This,
     ...args: Scope.Params<Scopes[K]>
-  ) => Relation<InstanceType<This>, Scopes, {}, Scope.NarrowsOf<Scopes[K]>, Table>;
+  ) => Relation<
+    InstanceType<This>,
+    Scopes,
+    {},
+    Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
+    Table
+  >;
 };
 
 export type ModelClass<

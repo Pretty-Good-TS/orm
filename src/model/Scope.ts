@@ -63,6 +63,38 @@ namespace Scope {
       : RelN<R>
     : {};
 
+  // ------------------------------ opacity --------------------------------
+  //
+  // Some conditions are OPAQUE: the matcher cannot evaluate them
+  // (`Condition.native` always; a `Condition.custom` without `matches`), so
+  // DERIVED preload serving degrades to a lazy query at runtime
+  // (`Matcher.supports` in resolveServed). The runtime needs no flags — it
+  // probes the actual condition objects — but types cannot probe, so
+  // opacity travels as a static mark: `where`'s opaque overloads intersect
+  // `OpaqueN` into the relation's narrowing accumulator (the one channel
+  // every relation-returning method already threads), `OpaqueOf` reads it
+  // back off a scope def's body, and the scope's Ref/Call carry it into DNF
+  // entries and access chains, where Record.ts gates the derived arm on it.
+  // Exact-identity serving never evaluates bodies and is never gated.
+
+  declare const opaqueMark: unique symbol;
+  /** The relation-level opacity mark. Purely phantom (nothing at runtime),
+   * with a REQUIRED key so its presence is testable — record types never
+   * see it (`Overlay` maps the record's own keys only). */
+  export type OpaqueN = { readonly [opaqueMark]: true };
+
+  /** Whether a scope def's body carries the opacity mark (read from the
+   * body's returned relation, like `BodyNarrow`). Unlike `narrows`, never
+   * gated on tagging — soundness cannot be opt-in. */
+  export type OpaqueOf<D> = typeof opaqueMark extends keyof BodyNarrow<D>
+    ? true
+    : false;
+
+  /** What calling a scope contributes to the CALLING relation's N: the mark
+   * exactly when the called scope is opaque — so scope composition marks
+   * the composing body transitively. */
+  export type OpaqueNOf<D> = OpaqueOf<D> extends true ? OpaqueN : {};
+
   /** The narrowing a scope contributes to callers: nothing unless tagged;
    * `narrows: true` passes the body's inference through; a declared shape is
    * the contract. */
@@ -121,6 +153,7 @@ namespace Scope {
     Name extends PropertyKey,
     Args extends readonly unknown[],
     N,
+    O extends boolean = false,
   > = {
     readonly [exprBrand]: {
       readonly kind: "call";
@@ -130,6 +163,9 @@ namespace Scope {
       readonly name: Name;
       readonly args: Args;
       readonly n: N;
+      /** Whether the scope's body contains an opaque condition (see the
+       * opacity section) — DNF entries and access chains inherit it. */
+      readonly opaque: O;
     };
   };
 
@@ -143,8 +179,9 @@ namespace Scope {
     Name extends PropertyKey,
     P extends readonly unknown[],
     N,
-  > = (P extends readonly [] ? Call<Inst, Name, [], N> : unknown) &
-    (<const A extends P>(...args: A) => Call<Inst, Name, A, N>) & {
+    O extends boolean = false,
+  > = (P extends readonly [] ? Call<Inst, Name, [], N, O> : unknown) &
+    (<const A extends P>(...args: A) => Call<Inst, Name, A, N, O>) & {
       /** The scope's name as data — for data-driven tooling. */
       readonly scopeName: Name;
     };
@@ -157,7 +194,7 @@ namespace Scope {
   };
 
   export type AnyExpr =
-    | Call<never, PropertyKey, readonly unknown[], any>
+    | Call<never, PropertyKey, readonly unknown[], any, boolean>
     | {
         readonly [exprBrand]: {
           readonly kind: "or" | "and";
@@ -167,7 +204,7 @@ namespace Scope {
 
   /** Expressions valid for a given target instance type. */
   export type ExprFor<Inst> =
-    | Call<Inst, PropertyKey, readonly unknown[], any>
+    | Call<Inst, PropertyKey, readonly unknown[], any, boolean>
     | {
         readonly [exprBrand]: {
           readonly kind: "or" | "and";
@@ -208,6 +245,16 @@ namespace Scope {
   // the loaded union; requesting fewer scopes than a branch is a larger set
   // than was loaded and correctly stays lazy.
 
+  // Tolerant extraction: hand-written expression types without the opaque
+  // field (older pins, structural exprBrand literals) read as transparent.
+  type CallOpaque<E> = E extends {
+    readonly [exprBrand]: { readonly opaque: infer O };
+  }
+    ? O extends true
+      ? true
+      : false
+    : false;
+
   export type DNF<E> = E extends {
     readonly [exprBrand]: {
       readonly kind: "call";
@@ -215,7 +262,7 @@ namespace Scope {
       readonly args: infer A extends readonly unknown[];
     };
   }
-    ? [[{ name: Nm; args: A }]]
+    ? [[{ name: Nm; args: A; opaque: CallOpaque<E> }]]
     : E extends {
           readonly [exprBrand]: {
             readonly kind: "or";
@@ -340,6 +387,38 @@ namespace Scope {
       ? true
       : Served<R, Chain>
     : false;
+
+  /** Any entry of a list (an access chain, or one DNF and-set) is an opaque
+   * scope call. Entries without the field read as transparent. */
+  export type AnyOpaque<Entries> = Entries extends readonly [
+    infer H,
+    ...infer R,
+  ]
+    ? H extends { opaque: true }
+      ? true
+      : AnyOpaque<R>
+    : false;
+
+  /** Any call anywhere in an expression is opaque — propagates opacity out
+   * of surfaces that take scope expressions as filters (`some`/`none`). */
+  export type ExprOpaque<E> = DNFAnyOpaque<DNF<E>>;
+  type DNFAnyOpaque<D> = D extends readonly [infer S, ...infer R]
+    ? AnyOpaque<S> extends true
+      ? true
+      : DNFAnyOpaque<R>
+    : false;
+
+  /** The EXACT arm of record-branch serving (runtime: resolveServed's
+   * identity path): the branch's DNF is a SINGLE and-set equal to the chain
+   * as a set (names + literal args, order-free). Opacity is irrelevant here
+   * — identity serving never evaluates a body. An OR-loaded branch has no
+   * exact arm: its rows are the union, so any narrower access must filter. */
+  export type ExactServed<D, Chain extends readonly unknown[]> =
+    D extends readonly [infer S extends readonly unknown[]]
+      ? AndSetIn<S, Chain> extends true
+        ? AndSetIn<Chain, S>
+        : false
+      : false;
 
   /** EXACT set identity between a stored scope expression and an access
    * chain — the aggregate-preload serving rule (subset matching is unsound

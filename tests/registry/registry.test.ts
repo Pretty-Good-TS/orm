@@ -29,4 +29,8 @@ describe("adapter registry", () => {
   test("the unregistered program pins the pre-registration error types", () => {
     compiles("tests/registry/unregistered");
   });
+
+  test("the settings program pins flipped loadedness (matcher.enabled: false)", () => {
+    compiles("tests/registry/settings");
+  });
 });

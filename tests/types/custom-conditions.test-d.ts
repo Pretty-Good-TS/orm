@@ -42,8 +42,9 @@ describe("Condition.custom types", () => {
   });
 
   test("matches is optional; the args type still rides the definition", () => {
+    // Without `matches` the constructor is the OPAQUE variant — statically.
     const opaque = Condition.custom("test.opaque")<{ id: number }>();
-    expectTypeOf(opaque).toEqualTypeOf<Condition.Custom<{ id: number }>>();
+    expectTypeOf(opaque).toEqualTypeOf<Condition.Custom<{ id: number }, true>>();
     // @ts-expect-error — args still checked without matches
     opaque({ id: "1" });
   });

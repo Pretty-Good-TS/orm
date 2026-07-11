@@ -1205,7 +1205,7 @@ definition under a JSON-invisible symbol, which is how the matcher finds
 a mounted binding refuses the condition loudly, and two different
 definitions meeting under one wire name are refused at mount — prefix wire
 names with your package name. Design record:
-[docs/partially-implemented/native-escape-hatch.md](docs/partially-implemented/native-escape-hatch.md).
+[docs/implemented/native-escape-hatch.md](docs/implemented/native-escape-hatch.md).
 
 ## Development notes
 

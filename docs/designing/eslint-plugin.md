@@ -1,0 +1,113 @@
+# ESLint plugin (plan)
+
+Status: DESIGN, not implemented. Date: 2026-07-10. Division-of-labor twin
+of [typed-capabilities.md](typed-capabilities.md): lint owns exactly what
+the type system was PROBED and cannot hold — closure shape, pipe order,
+member placement. Every tier-1 rule below cites the probe or pin that
+proved the type-level dead end; that citation is the rule's reason to
+exist, and a rule without one should be argued down.
+
+General mechanics, shared by all rules:
+
+- **Gate on import source**, the babel transform's precedent
+  (`options.modules`): a rule fires only when the identifiers involved
+  trace to this package's imports. No global name heuristics.
+- Tier 1 needs only espree scope analysis — no type services. Rules that
+  want type information say so below and degrade to a documented
+  heuristic without it.
+- RuleTester fixtures should MIRROR the runtime/type pins they guard
+  (same shapes as tests/runtime/scopes.test.ts, columns pins, the
+  one-level refusal tests) so the lint suite and the library suite can't
+  drift apart silently.
+
+## Tier 1 — documented runtime-only traps
+
+**`no-same-block-scope-call`** — inside a `.scope({...})` block, a def's
+body calling a SAME-block sibling (`q.scope2()` where `scope2` is defined
+in the same object literal). It is a type error by necessity, not choice
+(the ThisType channel was probed 2026-07-07 and is a dead end —
+implementation-plan.md "the block rule"), so the workaround users reach
+for is `(q as any).scope2()` — which RESOLVES at runtime and silently
+forfeits typing and `narrows` flow. That cast-shaped silent trap is the
+rule's whole target: flag same-block sibling references, through casts,
+with the documented fix — "block order is the declared dependency order;
+move the caller to a later `.scope` block." No autofix (moving defs
+between blocks is a semantic decision).
+
+**`column-combinators-outermost`** — a Column metadata combinator
+(`primaryKey`, `generated`, `defaultTo`, `dbType`) piped INSIDE a wrapper
+(`Column.Nullable(SomeColumn.pipe(Column.primaryKey))`) is invisible to
+`Column.meta` at the top node — a SILENT metadata drop, pinned and
+documented (src/model/Column.ts "Apply them OUTERMOST",
+implementation-plan.md 2026-07-07). Pure pipe-order syntax check;
+autofixable by hoisting the combinator outside the wrapper.
+
+**`outer-ref-one-level`** — outer references reach exactly ONE level out;
+the builder refuses deeper captures loudly, but only when the query is
+BUILT (src/model/Relation.ts one-level errors), and the type system
+cannot hold this line: `RefOf` is deliberately unbranded per builder, so
+a token captured from two builder-lambdas out typechecks. Closure-capture
+depth is precisely what lint scope analysis does well: flag a comparison
+argument whose token parameter is declared more than one builder-lambda
+(`where`/`some`/`none`/`every` callback) above the use site — moving the
+refusal from first execution to the editor.
+
+## Tier 2 — better errors for known cryptic failures
+
+**`preload-fn-beside-class`** — a `Preload.fn` value defined as a class
+MEMBER dies with a bare TS7022 (self-reference through the `Includes`
+constraint; thunks don't help — probed 2026-07-09). The rule recognizes
+the member-form pattern and states the documented rule: preload values
+live BESIDE the class, module-level. A diagnostic-quality rule: it turns
+a dead-end compiler error into the fix.
+
+**`prefer-model-is`** — `record instanceof SomeModel` narrows by class
+derivation: it offers the model's columns on the true branch (declared
+`Symbol.hasInstance`) but can never shrink the ELSE branch of a
+polymorphic union; `Model.is(record, SomeModel)` is the precise form
+(src/Model.ts doc). Runtime-identical, so a safe autofix. Recognizing
+"a model class" is the wrinkle: with type services, check the class
+extends a `Model.define` call; without, fall back to a configured
+pattern — and say so in the rule docs.
+
+**`temporal-polyfill-single-entry`** — `temporal-polyfill/global` is a
+ONE-entry install (2026-07-08, with the TODO to drop it at node ≥ 26);
+imports anywhere else make global installation order-dependent. Restrict
+the import to the configured entry module. The rule's config is also the
+natural grep target when the polyfill is finally dropped.
+
+## Tier 3 — configurable policy
+
+**`restrict-native-conditions`** — `Condition.native` is the IR's one
+deliberate break with plain-JSON portability (a function only the
+registered adapter can execute). A path-restricted rule ("only under
+`src/adapters/**`", configurable) keeps anonymous native predicates out
+of portable/shared modules — the cheap standing version of the deferred
+type-level opacity brand. The message should name the graduation path
+the library already documents (src/model/Condition.ts): an escape hatch
+used twice becomes a `Condition.custom` declaration, which is portable
+and needs no exemption.
+
+**`no-query-in-loop`** — `await` of a model query verb inside a
+`for`/`while` body, suggesting an `in` criteria batch or a preload. The
+loadedness phantom already types away the classic N+1 on association
+ACCESS; this catches the query-per-item loop types can't see. Advisory
+and suppressible by design — the ORM-aware message (name the `in`
+rewrite) is what distinguishes it from generic `no-await-in-loop`.
+
+## Explicitly not lint
+
+- **Capability usage on limited adapters** (correlated ref args,
+  association aggregates) — [typed-capabilities.md](typed-capabilities.md).
+  Types travel with extracted builder values (scope exprs, `Preload.fn`,
+  filters as variables, distributed `Condition.custom`); lint scope
+  analysis stops at the first function or module boundary. Lint's one
+  advantage — seeing the closure itself — is not needed, because every
+  capability door is call-shaped in the type surface.
+- **Transaction-scope misuse** (statements bypassing the transaction's
+  scoped adapter inside a `transaction` callback) — deliberately
+  deferred, not declined: the Effect-first rework
+  ([effect.md](effect.md)) puts the adapter in `R` and transactions
+  become scoped provides, making the mistake structurally impossible —
+  the rule would be obsolete on arrival. Revisit only if that rework
+  dies.

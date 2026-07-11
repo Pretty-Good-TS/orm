@@ -180,9 +180,13 @@ describe("custom conditions (definition-site semantics)", () => {
       .includes({ paymentMethods: {} })
       .all();
     const before = fake.calls.length;
+    // The TYPE stays lazy — opacity is static (the definition has no
+    // `matches`), and a runtime-configured override can't be seen by types.
+    // Types-lazier-than-runtime is the sound direction: awaiting the
+    // actually-synchronous value works; these pins reach through it.
     const weird = user!.paymentMethods.weird();
     expect(Array.isArray(weird)).toBe(true);
-    expect((weird as any[]).map((pm) => pm.id).sort()).toEqual([1, 2, 3]);
+    expect((weird as unknown as any[]).map((pm) => pm.id).sort()).toEqual([1, 2, 3]);
     expect(fake.calls.length).toBe(before);
   });
 });

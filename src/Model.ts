@@ -78,9 +78,9 @@ namespace Model {
   export function or<Es extends readonly [Scope_.AnyExpr, ...Scope_.AnyExpr[]]>(
     ...exprs: Es
   ): Scope_.Or<Es>;
-  export function or(
-    ...conditions: readonly Relation_.WhereExpr[]
-  ): Relation_.WhereExpr;
+  export function or<Cs extends readonly Relation_.WhereExpr[]>(
+    ...conditions: Cs
+  ): Relation_.CombinedWhere<Cs>;
   export function or(...parts: readonly any[]): any {
     return Scope_.isExpr(parts[0])
       ? { [Scope_.exprBrand]: { kind: "or", exprs: parts } }
@@ -90,17 +90,18 @@ namespace Model {
   export function and<
     Es extends readonly [Scope_.AnyExpr, ...Scope_.AnyExpr[]]
   >(...exprs: Es): Scope_.And<Es>;
-  export function and(
-    ...conditions: readonly Relation_.WhereExpr[]
-  ): Relation_.WhereExpr;
+  export function and<Cs extends readonly Relation_.WhereExpr[]>(
+    ...conditions: Cs
+  ): Relation_.CombinedWhere<Cs>;
   export function and(...parts: readonly any[]): any {
     return Scope_.isExpr(parts[0])
       ? { [Scope_.exprBrand]: { kind: "and", exprs: parts } }
       : { and: parts };
   }
 
-  export const not = (condition: Relation_.WhereExpr): Relation_.WhereExpr =>
-    ({ not: condition } as any);
+  export const not = <C extends Relation_.WhereExpr>(
+    condition: C,
+  ): Relation_.CombinedWhere<readonly [C]> => ({ not: condition } as any);
 
   // Condition authoring beyond the criteria grammar (native forwarded
   // predicates today; the designed custom-condition door when built) is its

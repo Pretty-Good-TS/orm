@@ -1,0 +1,15 @@
+{
+  // A Registry augmentation merges program-wide, so the `settings` state —
+  // matcher.enabled: false, flipping DERIVED loadedness types lazy across
+  // the program while exact-identity stays synchronous — needs its own tsc
+  // program (the main suite runs with the default, serving state). Compiled
+  // by tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude — see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}

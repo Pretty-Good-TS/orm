@@ -33,6 +33,29 @@ namespace Orm {
         }
     : Adapter;
 
+  /** The registered type-affecting settings ([[Registry]] `settings`) — the
+   * second use of the declaration-merge pattern after the adapter, and the
+   * home for any future setting that loadedness types must see:
+   *
+   *     declare module "@repo/orm" {
+   *       interface Registry { settings: { matcher: { enabled: false } } }
+   *     }
+   */
+  export type Settings = Registry extends { settings: infer S } ? S : {};
+
+  /** Whether DERIVED preload serving is on (`settings.matcher.enabled`,
+   * default true): serving a chained subset by matcher-filtering loaded
+   * rows in memory. Disabled, only exact-identity and full-set-bare
+   * accesses serve — every derived chain types (and runs) as a lazy
+   * database query. The gate points are the exact-vs-derived split in
+   * Record.ts (`ChainServed`, the serves phantom's exact channel) — the
+   * same split the per-scope opacity brand rides. */
+  export type MatcherServingEnabled = Settings extends {
+    matcher: { enabled: infer E extends boolean };
+  }
+    ? E
+    : true;
+
   export type Configuration = {
     /** The default adapter. Checked against the registered type ([[Registry]])
      * so a configured adapter that doesn't live up to the registration —
@@ -40,8 +63,16 @@ namespace Orm {
      * one place the promise is made. */
     adapter?: DefaultAdapter;
     /** App-level matcher extension: custom ops / semantics for in-memory
-     * condition evaluation. Wins over adapter-shipped semantics. */
-    matcher?: Matcher.Extension;
+     * condition evaluation. Wins over adapter-shipped semantics. Also home
+     * of the `enabled` switch over the matcher's one IMPLICIT use — derived
+     * preload serving ("never serve a subset the database didn't literally
+     * return"). Loadedness types read the setting from the [[Registry]]
+     * `settings` channel, so this field is TYPED as the registered literal:
+     * a runtime value contradicting the registration (which would make
+     * loadedness types lie in the crash direction) fails to compile here,
+     * at the one place the promise is made. Explicit matcher uses —
+     * FakeAdapter query evaluation, registered `ops` — are not governed. */
+    matcher?: Matcher.Extension & { readonly enabled?: MatcherServingEnabled };
     /** Global defaults for polymorphic belongsTo storage. Per-member options
      * win; the built-in defaults are `layout: "columns"` and `delimiter: ":"`. */
     polymorphic?: {

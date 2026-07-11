@@ -88,11 +88,29 @@ type ChildrenOf<IV> = {
   [K in keyof IV as K extends typeof Scope.scopedKey ? never : K]: IV[K];
 };
 
+// DERIVED serving matcher-filters loaded rows by the chain's FULL
+// conditions, so it exists only while every chain entry is transparent (one
+// opaque scope poisons the whole path) and the global setting is on.
+// EXACT-identity serving (a single-and-set branch equal to the chain, or a
+// full set accessed bare) never evaluates a body and is never gated —
+// mirror of resolveServed.
+type DerivedOk<Chain> = [Orm.MatcherServingEnabled] extends [true]
+  ? Scope.AnyOpaque<Chain> extends true
+    ? false
+    : true
+  : false;
+
 type ChainServed<B, Chain extends readonly unknown[]> = B extends "all"
-  ? true
+  ? Chain extends readonly []
+    ? true
+    : DerivedOk<Chain>
   : B extends "none"
     ? false
-    : Scope.Served<B, Chain>;
+    : Scope.ExactServed<B, Chain> extends true
+      ? true
+      : DerivedOk<Chain> extends true
+        ? Scope.Served<B, Chain>
+        : false;
 
 // Scope-call chains accumulate a growing tuple, which would make the handle
 // type space infinitely deep — and a deep comparison that trips TypeScript's
@@ -336,10 +354,10 @@ type ManyScopeCalls<
   : {
   [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
     ...args: infer P extends readonly unknown[]
-  ) => { readonly [Scope.exprBrand]: { readonly n: infer SN } }
+  ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN, G>
+      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, G>
     : never;
 };
 
@@ -368,10 +386,10 @@ type OneScopeCalls<
   : {
   [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
     ...args: infer P extends readonly unknown[]
-  ) => { readonly [Scope.exprBrand]: { readonly n: infer SN } }
+  ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A }], Children, NAcc & SN>
+      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN>
     : never;
 };
 
@@ -410,8 +428,8 @@ type OneSubHandle<
 // recursion limiter gets assumed true and cached, which would silently break
 // the subset-vs-full-set rule.
 export const servesKey = Symbol("orm.record.serves");
-type ServesPhantom<D> = {
-  readonly [servesKey]?: (demand: D) => void;
+type ServesPhantom<D, X = never> = {
+  readonly [servesKey]?: (demand: D, exact: X) => void;
 };
 
 // The serving space of a scoped branch: its DNF as a UNION of branch
@@ -445,6 +463,40 @@ type BranchObject<S> = UnionToIntersection<
 >;
 type BranchSpace<S> = S extends unknown ? BranchObject<S> : never; // distributes
 type ServesSpace<D> = D extends readonly unknown[] ? BranchSpace<D[number]> : never;
+
+// The phantom's second channel: EXACT-identity serving. One computation
+// plays both roles — as the demand's X it says "this branch must be served
+// exactly" (an opaque entry anywhere in a single-and-set demand, or every
+// single-and-set demand when derived serving is globally off — the derived
+// path would evaluate the demand's full conditions); as the source's X it
+// says "this branch CAN serve exactly" (any single-and-set load; an
+// OR-loaded branch holds a union, so nothing narrower is identity).
+// Under the phantom's contravariance the requirement is X_demand ≤
+// X_source: `branch` width-subtypes (demand keys ⊇ source keys, args
+// invariant) while `size` pins the literal count, so only SET-EQUAL
+// branches relate — width subtyping (the derived rule) cannot sneak an
+// exact-required demand past a broader load. Deliberately FLAT (an object
+// of one mapped level and a numeric literal) — an earlier encoding nested
+// the branch object invariantly inside a function type, and the extra
+// comparison depth inside an already-deep record relation tripped TS's
+// recursion limiter, which ASSUMES TRUE and caches: the silent-unsoundness
+// failure mode the serves-phantom notes warn about. A duplicated scope
+// name in one and-set makes `size` overcount versus the folded branch
+// object — a spurious non-match, which degrades to lazy (sound).
+// Transparent demands under the default setting contribute `never` and are
+// governed by the demand channel alone, which is why this is exactly
+// today's behavior until an opaque scope or the setting enters.
+type ExactBranch<S extends readonly unknown[]> = {
+  readonly branch: BranchObject<S>;
+  readonly size: S["length"];
+};
+type ExactSpace<D> = D extends readonly [infer S extends readonly unknown[]]
+  ? [Orm.MatcherServingEnabled] extends [true]
+    ? Scope.AnyOpaque<S> extends true
+      ? ExactBranch<S>
+      : never
+    : ExactBranch<S>
+  : never;
 
 // Children ride COVARIANTLY (the contravariant `serves` parameter points the
 // wrong way for them): a demand's branch children must be loaded on the
@@ -482,14 +534,14 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
         ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, G> &
         AggApi<T, Scope.DNF<IV>, [], G> &
         HandleQuery<T> &
-        ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
+        ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? Promise<RecordType<InstanceType<T>>[]> &
           ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, G> &
           AggApi<T, Scope.DNF<E>, [], G> &
           HandleQuery<T> &
-          ServesPhantom<ServesSpace<Scope.DNF<E>>> &
+          ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
           ChildrenPhantom<T, ChildrenOf<IV>>
       : LoadedMany<RecordType<InstanceType<T>, IV>> &
           ManyScopeCalls<T, "all", [], IV, {}, G> &
@@ -538,7 +590,7 @@ type SingularBranch<
         Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
           OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
           HandleQuery<T> &
-          ServesPhantom<ServesSpace<Scope.DNF<IV>>> &
+          ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}>
       >
     : IV extends { readonly [Scope.scopedKey]: infer E }
@@ -547,7 +599,7 @@ type SingularBranch<
           Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
             OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
             HandleQuery<T> &
-            ServesPhantom<ServesSpace<Scope.DNF<E>>> &
+            ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>>
         >
       : Kind extends "hasOne"
@@ -1132,6 +1184,16 @@ const resolveServed = (
     branch.dnf.length === 1 &&
     Scope.setEqual(branch.dnf[0]!, chain);
   if (exact) return { served: true, value: branch.value };
+  // The global switch over the matcher's one implicit use: with derived
+  // serving disabled, every non-exact chain goes back to the database. The
+  // exact and bare paths above never used the matcher and stay on; explicit
+  // uses (FakeAdapter evaluation, registered ops) are not governed. The
+  // config FIELD is typed as the Registry-declared literal (the configure-
+  // site coherence check); this internal read is a plain boolean.
+  if (
+    (Orm.config.matcher as { enabled?: boolean } | undefined)?.enabled === false
+  )
+    return { served: false };
   if (branch.dnf !== "all" && !Scope.servedBy(branch.dnf, chain))
     return { served: false };
   const conditions = scopeChainConditions(branch.target, chain);

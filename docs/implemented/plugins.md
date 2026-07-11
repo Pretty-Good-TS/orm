@@ -113,6 +113,10 @@ contract: execute or throw, never skip), or they reach an adapter that
 gated them away for a reason. Per-statement-kind policy (e.g. refuse
 `updateAll` rather than accept a race) is likewise plugin configuration,
 not an interface split: `Adapter.Request` already reifies the kind.
+Surfacing these gates at COMPILE time — including how a curing plugin's
+contribution becomes type-visible (literal-typed factories folded from a
+tuple-typed `plugins` member) — is its own design:
+[typed-capabilities.md](../designing/typed-capabilities.md).
 
 - **lower-scalar-aggregates** — the DECORRELATION plan for
   `Query.Scalar`, and the reason the scalar cure is a separate plugin

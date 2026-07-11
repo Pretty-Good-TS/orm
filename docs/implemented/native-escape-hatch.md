@@ -1,10 +1,12 @@
 # Native escape hatch: raw SQL & forwarded adapter predicates (plan)
 
-Status: rung 3 BUILT (2026-07-07, see "What was built" below; moved to
+Status: FULLY RESOLVED 2026-07-10 — everything here is built or declined by
+decision. Rung 3 BUILT 2026-07-07 (see "What was built" below; moved to
 `Condition.native` 2026-07-10); rung 2's core-IR form DECLINED; rung 1
 (custom conditions) BUILT 2026-07-10, same day its authoring design settled
-(see "Custom conditions" below). Still unbuilt: the type-level opacity
-brand and the `matcher: { enabled }` setting. Date: 2026-07-06. Resolves the "raw SQL escape hatch" tension
+(see "Custom conditions" below); the type-level opacity brand and the
+`matcher: { enabled }` setting BUILT together 2026-07-10 (see "Opacity
+brand + matcher setting" below). Date: 2026-07-06. Resolves the "raw SQL escape hatch" tension
 flagged in [gaps.md](../gaps.md) §4, and records the serving/opacity
 semantics worked out alongside the semi-join plan and the matcher `enabled`
 setting (the setting has its own section below; the final section sequences
@@ -50,14 +52,13 @@ deliberate:
   and exact-match serving is untouched — the access-path matrix below holds
   at runtime as written.
 
-**Type-level opacity brand: NOT built** — the same deliberate stance the
-subquery/exists work shipped with ("serving degrade unchanged"): a derived
-chain over an opaque scope types as served but returns a lazy promise at
-runtime. The lie already exists for subquery-condition scopes on
-matcher-blind adapters; solving it is ONE piece of work (the
-`ChainServed`/`ServesSpace` split below) that should land together with the
-`matcher: { enabled }` setting, which needs the identical exact-vs-derived
-split. Flag on implementation.
+**Type-level opacity brand: built 2026-07-10** (initially shipped without
+it — the deliberate "serving degrade unchanged" stance, under which a
+derived chain over an opaque scope typed as served but returned a lazy
+promise at runtime). Landed together with the `matcher: { enabled }`
+setting as planned — one exact-vs-derived split, parameterized twice; see
+"Opacity brand + matcher setting" below for what was built and the
+deviations.
 
 Tests: refusal surfaces in tests/runtime/native.test.ts; execution,
 composition (`filter`, `.query` anchor, `Model.or`), and the serving matrix
@@ -193,9 +194,85 @@ inline inference, packages included (no Registry involved; the
 Registry-typed common binder was considered and REJECTED for exactly that
 loss).
 
-Still unbuilt after this: the opacity brand + `matcher: { enabled }`
-setting (one exact-vs-derived split parameterized twice, now smaller:
-static for custom conditions, Registry-independent).
+The opacity brand + `matcher: { enabled }` setting followed the same day —
+next section.
+
+## Opacity brand + matcher setting: BUILT 2026-07-10
+
+Both halves in one piece of work, as sequenced: the exact-vs-derived split
+implemented ONCE and parameterized twice (per-scope via the brand, globally
+via the setting). The design below ("Opacity: the shared machinery", "The
+matcher setting") was built as written; deviations and discoveries:
+
+- **The mark rides `N`, not a new Relation parameter.** `where`'s opaque
+  overloads intersect `Scope.OpaqueN` (a required-key phantom) into the
+  narrowing accumulator — the one channel every relation-returning method
+  already threads — so no return type in Relation.ts changed shape.
+  `Scope.OpaqueOf<D>` reads it back off a scope body exactly like
+  `BodyNarrow`, but is never gated on tagging (soundness cannot be
+  opt-in); relation scope calls intersect `Scope.OpaqueNOf<Scopes[K]>` so
+  composition marks the composing body transitively. `Ref`/`Call` carry an
+  `O` parameter beside `n`, DNF entries and handle chains inherit it as an
+  `opaque` field — the channel `narrows` rides, as designed.
+- **Conditionals, never overload choice, wherever a BUILDER's return
+  decides opacity.** The first cut used an opaque-build `where` overload —
+  and the documented scope-body pattern `(s: any) => s.items.some()`
+  matched it (`any` satisfies any overload), spuriously marking every
+  such scope. The build form is now ONE generic signature whose result is
+  conditional on `R` (`BuildOpaqueN<R>`): a genuine opaque return marks;
+  an `any` return distributes the conditional to a union whose key set
+  drops the mark — degrade to TRANSPARENT, the runtime probe stays the
+  source of truth. The same shape covers `some`/`none`/`every` (both the
+  nested-builder and the scope-expression filter forms) and
+  `Model.or`/`and`/`not` over values (`CombinedWhere<Cs>`, tuple-walked).
+- **`ChainServed` split**: exact arm = `Scope.ExactServed` (the branch's
+  DNF is a SINGLE and-set set-equal to the chain — an OR-loaded branch has
+  no exact arm; its rows are the union); derived arm = subset rule gated
+  by `DerivedOk` (every chain entry transparent AND the setting on). For
+  all-transparent scopes under the default setting this is provably
+  today's behavior (exact ∨ subset ≡ subset), which is why the existing
+  suite doubled as the regression pin. The aggregate FOLD arm rides the
+  same gate — runtime folds go through `resolveServed`.
+- **The serves phantom grew a second contravariant channel** `X =
+  ExactSpace<DNF>`: one computation plays both roles — the demand's
+  "must be served exactly" (single and-set containing an opaque entry, or
+  every single and-set when the setting is off) and the source's "can
+  serve exactly" (any single and-set load); full-set and OR-loaded
+  branches contribute `never`. **The encoding is deliberately FLAT** —
+  `{ branch: BranchObject<S>; size: S["length"] }`, where width subtyping
+  plus the invariant size literal computes set equality. The first
+  encoding (the sketch's "invariant-position trick", the branch object
+  nested inside a function type) silently FAILED: inside an already-deep
+  record comparison it tripped TS's recursion limiter, which assumes true
+  and caches — the exact silent-unsoundness failure mode this doc warned
+  about, caught because the width-poisoning type test refused to fail.
+- **Custom conditions**: `Condition.Custom<Args, Opaque extends boolean =
+  false>`; the declaring function is OVERLOADED on the presence of
+  `matches` (a conditional over an inferred definition type cannot work —
+  the documented call supplies `Args` explicitly, which turns off
+  inference for the rest).
+- **The setting**: `Orm.Settings` / `Orm.MatcherServingEnabled` read the
+  Registry `settings` channel with a `true` default; the `configure`
+  field is typed as the registered literal (the coherence check as
+  designed — the main suite's runtime tests bypass it with a cast and say
+  so); core's internal read widens to plain boolean. The runtime guard
+  sits in `resolveServed` after the exact-identity return, before the
+  derived path.
+- **Accepted unclosed routes** (types read transparent, runtime still
+  degrades correctly — all in the sound-until-served direction and loose
+  by the same precedent as the native table phantom): an opaque scope
+  call nested inside a COMBINATOR expression used as an exists filter
+  (structural erasure); an opaque build inside a PATH-AGGREGATE filter
+  (`refs.assoc.count(filter)` — threading `ScalarRef` was judged not
+  worth its surface); and the pre-existing adapter-DEPENDENT case
+  (subquery conditions on a matcher without the `tables` hook), which no
+  static brand can see.
+
+Tests: the access-path matrix as type pins plus brand propagation in
+tests/types/opacity.test-d.ts; runtime flag behavior in
+tests/runtime/matcher-enabled.test.ts; the flipped-loadedness program in
+tests/registry/settings (the third Registry fixture); poisoning-order
+fixtures re-run, typecheck time unchanged.
 
 The problem: every comparison ORM has a way to say something the query
 language can't. Ours can't bolt one on naively — two invariants stand in
@@ -473,16 +550,20 @@ which is preserved as written):
 3. **This escape hatch**: `Condition.native` BUILT 2026-07-07; `Model.sql`
    DECLINED; custom conditions designed and BUILT 2026-07-10 (section
    above).
-4. **`matcher: { enabled }` setting** (own section above): rides the same
-   exact-vs-derived split — implement the split once, parameterize twice
-   (per-scope via the opaque brand, globally via the setting). Cheapest
-   built together with, or immediately after, the type-level half of the
-   opacity work.
+4. **`matcher: { enabled }` setting** — BUILT 2026-07-10 together with the
+   opacity brand, as this item prescribed: the same exact-vs-derived
+   split, implemented once, parameterized twice (per-scope via the opaque
+   brand, globally via the setting). See "Opacity brand + matcher
+   setting" above.
 
 Testing obligations — the custom-conditions build (2026-07-10) covered its
 share: derived serving restored by `matches` and degrade-to-lazy without it
 (runtime suite); wire-name collision refusal at mount AND at compile
 (integration suite); FakeAdapter rejection errors (HTTP's await that
-adapter); type pins for the new authoring surfaces. Remaining with the
-brand work: the parity matrix as TYPE tests, static-opacity pins, and the
-poisoning-order fixture re-run after the ServesSpace encoding change.
+adapter); type pins for the new authoring surfaces. The brand work
+(2026-07-10, same day) closed the rest: the parity matrix as TYPE tests
+and static-opacity pins (tests/types/opacity.test-d.ts), the flipped
+setting as its own tsc program (tests/registry/settings), and the
+poisoning-order fixture re-run after the serves-phantom change — which
+CAUGHT the first exact-channel encoding assuming-true under the recursion
+limiter (the build section above).

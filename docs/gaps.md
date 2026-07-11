@@ -195,7 +195,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   evaluators for custom kinds), but no adapter exposes a way in yet — and
   a documented story here is what makes "the IR is closed" livable.
   *Update 2026-07-06: that story is now designed —
-  [native-escape-hatch.md](partially-implemented/native-escape-hatch.md) (named custom kinds,
+  [native-escape-hatch.md](implemented/native-escape-hatch.md) (named custom kinds,
   raw SQL fragments, forwarded native predicates, and the opacity
   semantics that keep both invariants restatable).*
   *Update 2026-07-07: forwarded native predicates are BUILT
@@ -206,8 +206,9 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   *Update 2026-07-10: the graduation path is BUILT too — custom conditions
   (`Condition.custom`: named, package-distributable, matcher-evaluable via
   definition-site `matches`, compiled per adapter via mounted bindings) —
-  see that doc's "Custom conditions" section. This gap is CLOSED except
-  the type-level opacity brand.*
+  see that doc's "Custom conditions" section. Later the same day the
+  type-level opacity brand landed as well (with the `matcher: { enabled }`
+  setting — one exact-vs-derived split): this gap is CLOSED.*
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
   paginator gems. Composes from `where`+`order`+`limit` today, by hand.
 - **Ordering by association columns** — *designed 2026-07-07:
