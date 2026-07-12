@@ -3,6 +3,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 import { configureAdapter } from "../helpers/registry.js";
 
@@ -209,9 +210,11 @@ describe("relation IR building", () => {
 
   test("scope calls accumulate conditions; parametered scopes take args", async () => {
     await User.on(adapter).admins().byEmail("a@x.com").all();
-    expect(adapter.lastSelect().conditions).toEqual([
-      { column: "role", op: "eq", value: "admin" },
-      { column: "email", op: "eq", value: "a@x.com" },
+    // One annexed `and` group per scope call (forwarded-scopes.md); the
+    // JSON view sheds the annex, like a wire hop.
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      { and: [{ column: "role", op: "eq", value: "admin" }] },
+      { and: [{ column: "email", op: "eq", value: "a@x.com" }] },
     ]);
   });
 

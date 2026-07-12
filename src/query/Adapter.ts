@@ -13,7 +13,7 @@ import type Query from "./Query.js";
 // or THROW — never silently skip one (a dropped condition mis-selects rows
 // with no error, and the IR grows over time). An adapter that cannot compile
 // uncorrelated subqueries inline mounts the lower-uncorrelated-subqueries plugin
-// (`@repo/orm/lower-uncorrelated-subqueries`) — see `plugins`; the statement then arrives with a
+// (`@repo/orm/plugins/lower-uncorrelated-subqueries`) — see `plugins`; the statement then arrives with a
 // literal `in` list where the subquery was. IR kinds with NO client-side
 // plan (correlated exists, forwarded native predicates) are declared via
 // `capabilities` instead, and core refuses up front when they're absent.
@@ -29,7 +29,7 @@ interface Adapter {
    * entry) instead of column names, `includes` is empty by the field's
    * contract, and `distinct` means SQL DISTINCT over the projected tuples.
    * An adapter that cannot project natively mounts the lower-projection
-   * plugin (`@repo/orm/lower-projection`); one with neither must THROW on
+   * plugin (`@repo/orm/plugins/lower-projection`); one with neither must THROW on
    * the field — never return unprojected rows.
    */
   select(query: Query.Select): Promise<readonly Adapter.Row[]>;
@@ -99,7 +99,7 @@ interface Adapter {
   /**
    * The plugin stack, outermost first — THE extension entrypoint, for
    * statement middleware and declarative contributions alike: client-side
-   * plans (`@repo/orm/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round
+   * plans (`@repo/orm/plugins/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round
    * trips for adapters that can't compile them inline), observability,
    * caching, routing, capability contributions, custom-condition bindings
    * (`Plugin.conditions`). Core drives every portable statement through the
@@ -109,7 +109,9 @@ interface Adapter {
    * `Adapter.Base` adapters compose the stack at CONSTRUCTION: plugins the
    * consumer mounts (the `plugins` option) wrap outermost, around the
    * implementation's own default set (or, in the option's function form,
-   * compute the whole stack from it).
+   * compute the whole stack from it). This member is the RESOLVED stack —
+   * always flat; mounting surfaces accept nested presets and falsy
+   * conditionals (`Adapter.PluginEntry`) and flatten before assigning.
    */
   plugins?: readonly Adapter.Plugin[];
   /**
@@ -203,6 +205,36 @@ namespace Adapter {
       context: { readonly adapter: Adapter; readonly run: Execute },
     ) => Promise<Result<R["kind"]>>;
   };
+
+  /** One entry of a plugins MOUNTING list (the Vite composition shape): a
+   * plugin, a nested list — a PRESET: one factory returning a whole stack
+   * slice composes as one entry — or a falsy conditional
+   * (`options.debug && tracing()`). Mounting surfaces flatten depth-first,
+   * preserving order, and drop falsy entries (`flattenPlugins`); the
+   * RESOLVED `Adapter.plugins` member stays a flat `readonly Plugin[]`, so
+   * statement dispatch and the capability fold never see nesting. */
+  export type PluginEntry<P = any> =
+    | Plugin<P>
+    | false
+    | null
+    | undefined
+    | readonly PluginEntry<P>[];
+
+  /** Resolves a mounting list to the flat stack: depth-first, order
+   * preserved (a preset's plugins mount adjacently, in the preset's own
+   * order), falsy entries dropped. `Adapter.Base` applies it to both
+   * constructor channels; structural adapters accepting nested mounts
+   * (FakeAdapter) call it themselves. */
+  export const flattenPlugins = <P>(
+    entries: readonly PluginEntry<P>[],
+  ): Plugin<P>[] =>
+    entries.flatMap((entry) =>
+      entry === false || entry === null || entry === undefined
+        ? []
+        : Array.isArray(entry)
+          ? flattenPlugins(entry as readonly PluginEntry<P>[])
+          : [entry as Plugin<P>],
+    );
 
   /** The stack's capability set: the adapter's own flags plus every mounted
    * plugin's contributions — what core's statement gates consult.
@@ -310,13 +342,18 @@ namespace Adapter {
 
     constructor(
       protected readonly options?: Base.Options<P>,
-      defaults?: readonly Plugin<P>[],
+      defaults?: readonly PluginEntry<P>[],
     ) {
+      // Both channels take MOUNTING lists (nested presets, falsy
+      // conditionals — PluginEntry); the composed stack is flat. The
+      // function form receives the defaults already flattened, so surgery
+      // code indexes and filters plainly.
+      const flatDefaults = flattenPlugins(defaults ?? []);
       const given = options?.plugins;
       this.plugins =
         typeof given === "function"
-          ? given(defaults ?? [])
-          : [...(given ?? []), ...(defaults ?? [])];
+          ? flattenPlugins(given(flatDefaults))
+          : [...flattenPlugins(given ?? []), ...flatDefaults];
       for (const plugin of this.plugins)
         for (const binding of plugin.conditions ?? []) {
           const name = binding.definition.name;
@@ -378,14 +415,16 @@ namespace Adapter {
     export type Options<P> = {
       /** Consumer-mounted plugins — THE extension entry, for statement
        * middleware and declarative contributions (capabilities,
-       * custom-condition bindings) alike. The ARRAY form is append-only:
-       * it wraps OUTERMOST, around the implementation's default set. The
-       * FUNCTION form receives the defaults and returns the ENTIRE stack —
-       * the one door for dropping, reordering, or wrapping a default,
+       * custom-condition bindings) alike. Entries compose by FLATTENING
+       * (`PluginEntry`): nested lists are presets, falsy entries are
+       * conditionals. The ARRAY form is append-only: it wraps OUTERMOST,
+       * around the implementation's default set. The FUNCTION form
+       * receives the defaults (flat) and returns the ENTIRE stack — the
+       * one door for dropping, reordering, or wrapping a default,
        * deliberately explicit about taking that responsibility. */
       readonly plugins?:
-        | readonly Plugin<P>[]
-        | ((defaults: readonly Plugin<P>[]) => readonly Plugin<P>[]);
+        | readonly PluginEntry<P>[]
+        | ((defaults: readonly Plugin<P>[]) => readonly PluginEntry<P>[]);
     };
   }
 

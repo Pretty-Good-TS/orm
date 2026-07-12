@@ -1,5 +1,5 @@
-import type Adapter from "./query/Adapter.js";
-import Distinct from "./query/Distinct.js";
+import type Adapter from "../query/Adapter.js";
+import Distinct from "../query/Distinct.js";
 
 // The client-side plan for COLUMN projection entries, as statement
 // middleware (`Adapter.Plugin`) — the lower-uncorrelated-subqueries

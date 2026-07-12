@@ -8,7 +8,10 @@
   `matcher: { enabled }` setting; rung 2's core-IR form was DECLINED by
   decision, so nothing in it remains open), plugins, projection (the
   value world — `select`/`pluck`/`ids`/`distinct` plus the
-  lower-projection and lower-scalar-aggregates plugins), scalar.
+  lower-projection and lower-scalar-aggregates plugins), scalar,
+  forwarded-scopes (scopes traveling by NAME for backend-side
+  resolution: the conditions-only contract, the `Query.scope` annex,
+  and the flatten/forward/lower-scopes plugin trio).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -19,7 +22,7 @@
 - **[designing/](designing/)** — designs awaiting build (the
   Effect-first rework, concerns, typed capabilities, the eslint plugin,
   JSON ergonomics, narrowed where-refs, include execution, adapter
-  authoring, and annotations — the last a recorded FORK, deliberately
+  authoring, and annotations, the last a recorded FORK, deliberately
   deferred). Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations). Deliberately standalone: nothing links

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import Adapter from "../../src/query/Adapter.js";
 import Condition from "../../src/model/Condition.js";
 import type Query from "../../src/query/Query.js";
@@ -153,7 +153,7 @@ class RestishAdapter extends Adapter.Base<string> {
   constructor(
     private readonly fake: FakeAdapter,
     options?: Adapter.Base.Options<string>,
-    defaults?: readonly Adapter.Plugin<string>[],
+    defaults?: readonly Adapter.PluginEntry<string>[],
   ) {
     super(options, defaults);
   }
@@ -318,5 +318,91 @@ describe("construction-time composition (Adapter.Base)", () => {
           ],
         ),
     ).toThrow(/"test\.dup" \(plugins "first" and "second"\)/);
+  });
+});
+
+describe("composition by flattening (Adapter.PluginEntry)", () => {
+  test("nested lists are presets; falsy entries are conditionals", async () => {
+    const log: string[] = [];
+    // A preset: one factory returning a whole stack slice — composes as
+    // ONE entry, its plugins mounting adjacently in its own order.
+    const preset = (): Adapter.PluginEntry<string>[] => [
+      observer("preset:a", log),
+      false,
+      [observer("preset:b", log)], // presets nest arbitrarily deep
+    ];
+    const wanted = false as boolean;
+    const composed = new RestishAdapter(new FakeAdapter(seed()), {
+      plugins: [
+        observer("first", log),
+        preset(),
+        wanted && observer("dropped", log),
+        undefined,
+        observer("last", log),
+      ],
+    });
+    expect(composed.plugins.map((p) => p.name)).toEqual([
+      "first",
+      "preset:a",
+      "preset:b",
+      "last",
+    ]);
+    await User.on(composed).all();
+    expect(log).toEqual([
+      "first:select:users",
+      "preset:a:select:users",
+      "preset:b:select:users",
+      "last:select:users",
+    ]);
+  });
+
+  test("the defaults channel and the function form flatten too — defaults arrive flat", () => {
+    const log: string[] = [];
+    const composed = new RestishAdapter(
+      new FakeAdapter(seed()),
+      {
+        // The function form still receives FLAT defaults (surgery code
+        // indexes and filters plainly) and may return a nested list.
+        plugins: (defaults) => {
+          expect(defaults.map((p) => p.name)).toEqual(["d:a", "d:b"]);
+          return [[observer("outer", log)], defaults, false];
+        },
+      },
+      [[observer("d:a", log), [observer("d:b", log)]], undefined],
+    );
+    expect(composed.plugins.map((p) => p.name)).toEqual(["outer", "d:a", "d:b"]);
+  });
+
+  test("declarative facets mount through nesting: capabilities and bindings", () => {
+    const remote = Condition.custom("test.flat.remote")<{ host: string }>();
+    const binder = Adapter.Conditions.binder<string>();
+    const composed = new RestishAdapter(new FakeAdapter(seed()), {
+      plugins: [
+        [
+          { name: "cure", capabilities: { correlatedSubqueries: true } },
+          [
+            {
+              name: "geo",
+              conditions: [binder.custom(remote, ({ host }) => `at ${host}`)],
+            },
+          ],
+        ],
+      ],
+    });
+    expect(Adapter.effectiveCapabilities(composed).correlatedSubqueries).toBe(
+      true,
+    );
+    expect(
+      composed.resolve({ custom: "test.flat.remote", args: { host: "x" } }),
+    ).toBe("at x");
+  });
+
+  test("FakeAdapter's mounting list flattens like the real surfaces", async () => {
+    const log: string[] = [];
+    const stacked = new FakeAdapter(seed(), {
+      plugins: [[observer("a", log), false, [observer("b", log)]], undefined],
+    });
+    await User.on(stacked).all();
+    expect(log).toEqual(["a:select:users", "b:select:users"]);
   });
 });

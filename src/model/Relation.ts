@@ -4,7 +4,7 @@ import TemporalValues from "../query/Temporal.js";
 import type Adapter from "../query/Adapter.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Lower from "../query/Lower.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
 import {
@@ -312,7 +312,7 @@ export type ScalarRef<T> = {
  * (for belongsTo, a NULL foreign key counts as none). Compiles to an
  * uncorrelated semi-join (`id IN (subquery)`, see Query.Subquery); through
  * associations nest one subquery per hop. Adapters that can't compile the
- * subquery inline mount the lower-uncorrelated-subqueries plugin (`@repo/orm/lower-uncorrelated-subqueries`), which
+ * subquery inline mount the lower-uncorrelated-subqueries plugin (`@repo/orm/plugins/lower-uncorrelated-subqueries`), which
  * splits it client-side. */
 /** An opaque exists filter makes the whole existence condition opaque —
  * the subquery's conditions contain it, so the matcher cannot evaluate the
@@ -897,6 +897,77 @@ export type Relation<
     T
   >;
 } & RelationBase<Inst, Scopes, I, N, T>;
+
+// ==================== the filter-shaped scope body =======================
+// forwarded-scopes.md, "the filter-shaped body type": scope bodies receive
+// this instead of the full Relation, so the states the conditions-only
+// contract refuses are unwritable at authoring time. ADVISORY by design —
+// the runtime hands the same full relation object in; the type is a mask,
+// and `(q: any) =>` bodies (a documented pattern) satisfy anything, so the
+// first-application probe stays the source of truth.
+
+interface FilterRelationBase<
+  Inst,
+  Scopes extends Scope.AnyScopes,
+  N,
+  T extends string,
+> {
+  /** `where`'s FULL overload set rides along — scope bodies are the
+   * documented home of `Condition.native`, and opacity/narrowing accumulate
+   * exactly as on Relation (the return phantom is what `BodyNarrow` /
+   * `OpaqueOf` read). */
+  where(
+    expr: NativeWhereExpr<T>,
+  ): FilterRelation<Inst, Scopes, N & Scope.OpaqueN, T>;
+  where(
+    expr: CustomWhereExpr & OpaqueWhereExpr,
+  ): FilterRelation<Inst, Scopes, N & Scope.OpaqueN, T>;
+  where(expr: CustomWhereExpr): FilterRelation<Inst, Scopes, N, T>;
+  where<R extends WhereExpr>(
+    build: (refs: WhereRefs<Inst>) => R,
+  ): FilterRelation<Inst, Scopes, N & BuildOpaqueN<R>, T>;
+  where<const C extends Criteria<Inst>>(
+    criteria: C & Criteria<Inst>,
+  ): FilterRelation<Inst, Scopes, N & CriteriaNarrow<Inst, C>, T>;
+  narrow<N2 extends Partial<ColumnValues<Inst>>>(): FilterRelation<
+    Inst,
+    Scopes,
+    N & N2,
+    T
+  >;
+}
+
+/**
+ * What a scope body receives: filtering only — `where` (every arm),
+ * `narrow`, and the earlier-block scope methods (the scope-block rule is
+ * unchanged). Everything that isn't filtering is absent: order/limit/
+ * offset/includes, the terminals, the writes, and the native anchors — a
+ * body calling `deleteAll()` is exactly as much not-a-filter as one calling
+ * `order()`. A parallel recursive interface, never a `Pick` of `Relation`
+ * (the GroupedRelation/ProjectedRelation precedent): the scope methods must
+ * RETURN the filter shape too, or `q.scope1().order(...)` reintroduces
+ * order one call deep. Parameterized over exactly what it consumes — `Inst`
+ * (columns), `Scopes` (composition), `N` (narrowing + opacity
+ * accumulation), `T` (the native `where` overload's table check); no `I` —
+ * bodies cannot include. The `relTypes` phantom rides in BOTH directions:
+ * `Scope.DefInst` reads the PARAMETER's, `BodyNarrow`/`OpaqueOf` the
+ * RETURN's — drop either and tagging breaks silently.
+ */
+export type FilterRelation<
+  Inst,
+  Scopes extends Scope.AnyScopes,
+  N = {},
+  T extends string = string,
+> = { readonly [relTypes]?: { inst: Inst; n: N; table: T } } & {
+  [K in keyof Scopes]: (
+    ...args: Scope.Params<Scopes[K]>
+  ) => FilterRelation<
+    Inst,
+    Scopes,
+    N & Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
+    T
+  >;
+} & FilterRelationBase<Inst, Scopes, N, T>;
 
 /** The relation's table name as a type-level literal (from the phantom) —
  * what lets an adapter type a composed filter against its own schema.
@@ -2009,9 +2080,93 @@ export const mergeIncludes = (base: any, extra: any): any => {
 
 // ------------------------ scope → conditions -----------------------------
 
+const sameEntries = (a: readonly unknown[], b: readonly unknown[]): boolean =>
+  a === b || (a.length === b.length && a.every((entry, i) => entry === b[i]));
+
+const sameIncludes = (
+  a: { readonly [key: string]: unknown },
+  b: { readonly [key: string]: unknown },
+): boolean => {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k])
+  );
+};
+
+/** The first-application probe — the conditions-only contract's source of
+ * truth (forwarded-scopes.md): apply the def, diff the relation's state;
+ * anything but conditions moved is a loud refusal, and the conditions diff
+ * must be APPEND-ONLY (the input's stay a prefix of the output's — a body
+ * returning an unrelated or rebuilt relation is not a filter over `q`).
+ * Returns the appended conditions: the same diff the chain wrapper reads
+ * the scope's condition group from — one mechanism, two consumers. */
+const scopeBodyConditions = (
+  model: any,
+  name: string,
+  before: State,
+  result: any,
+): readonly Query.Condition[] => {
+  const modelName = Reflect_.of(model).name;
+  const after: State | undefined = result?.[relState];
+  if (!after)
+    throw new Error(
+      `Scope "${name}" on model ${modelName} did not return a relation.`,
+    );
+  // Identity first: a rebuilt/unrelated relation trips MANY diffs at once
+  // (fresh order array, no adapter, other model), and "not a filter over
+  // your argument" is the diagnosis that names the actual mistake.
+  if (
+    after.model !== before.model ||
+    after.conditions.length < before.conditions.length ||
+    before.conditions.some((c, i) => after.conditions[i] !== c)
+  )
+    throw new Error(
+      `Scope "${name}" on model ${modelName} returned a relation not built ` +
+        `from the one its body received — a scope body is a filter over ` +
+        `its argument (\`(q) => q.where(...)\`).`,
+    );
+  const moved = !sameEntries(after.order, before.order)
+    ? "sets order"
+    : after.limit !== before.limit
+      ? "sets limit"
+      : after.offset !== before.offset
+        ? "sets offset"
+        : !sameIncludes(after.includes, before.includes)
+          ? "adds includes"
+          : after.adapter !== before.adapter
+            ? "moves the adapter"
+            : undefined;
+  if (moved !== undefined)
+    throw new Error(
+      `Scope "${name}" on model ${modelName} ${moved} — a scope body may ` +
+        `move conditions and nothing else. A canned query (filter + ` +
+        `order/limit) is a static method; a named include demand is a ` +
+        `Preload spec.`,
+    );
+  return after.conditions.slice(before.conditions.length);
+};
+
+/** The group a scope call emits: its resolved conditions as an ordinary
+ * `and` group carrying the call's identity as an inert, symbol-keyed annex
+ * (`Query.scope` — forwarded-scopes.md). Every call is annexed, a
+ * zero-condition scope included (`{ and: [] }` is TRUE in every executor):
+ * the call still forwards, and the receiving side's def may resolve it to
+ * real conditions. */
+const scopeGroup = (
+  model: any,
+  name: string,
+  args: readonly unknown[],
+  conditions: readonly Query.Condition[],
+): Query.Condition => ({
+  and: conditions,
+  [Query.scope]: { name, args, model: Reflect_.of(model).name },
+});
+
 /** Conditions a scope call implies: apply the definition to a fresh relation
- * of the target and read off what it accumulated. (Order/limit a scope sets
- * are deliberately ignored here — not preload concepts.) */
+ * of the target, read the appended conditions off through the probe (the
+ * conditions-only contract means there is nothing else to read), and wrap
+ * them in the call's annexed group — exactly what a chain call emits. */
 const scopeCallConditions = (
   target: any,
   entry: Scope.RuntimeEntry,
@@ -2021,16 +2176,17 @@ const scopeCallConditions = (
     throw new Error(
       `Unknown scope "${entry.name}" on model ${Reflect_.of(target).name}.`,
     );
-  const applied = def(create(target));
+  const fresh = create(target);
+  const applied = def(fresh);
   const relation =
     typeof applied === "function" ? applied(...entry.args) : applied;
-  const state: State | undefined = relation?.[relState];
-  if (!state)
-    throw new Error(
-      `Scope "${entry.name}" on model ${Reflect_.of(target).name} did not ` +
-        `return a relation.`,
-    );
-  return state.conditions;
+  const conditions = scopeBodyConditions(
+    target,
+    entry.name,
+    fresh[relState],
+    relation,
+  );
+  return [scopeGroup(target, entry.name, entry.args, conditions)];
 };
 
 export const scopeChainConditions = (
@@ -3097,10 +3253,20 @@ export const create = (model: any, seed?: Partial<State>): any => {
       }),
   };
 
+  // Scope methods: apply the def as today, read the conditions delta off
+  // through the probe (the conditions-only contract guarantees nothing else
+  // moved), and append the call's ANNEXED GROUP instead of the raw span —
+  // the group-emission half of forwarded-scopes.md. Composition nests
+  // naturally: an outer scope's group contains the groups of scopes its
+  // body called.
   for (const [name, def] of Object.entries(Reflect_.scopeDefs(model)))
     relation[name] = (...args: unknown[]) => {
       const applied = def(relation);
-      return typeof applied === "function" ? applied(...args) : applied;
+      const result = typeof applied === "function" ? applied(...args) : applied;
+      const conditions = scopeBodyConditions(model, name, state, result);
+      return chain({
+        conditions: [...state.conditions, scopeGroup(model, name, args, conditions)],
+      });
     };
 
   return relation;

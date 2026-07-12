@@ -1,4 +1,4 @@
-import type Adapter from "../../src/query/Adapter.js";
+import Adapter from "../../src/query/Adapter.js";
 import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
@@ -39,8 +39,9 @@ export class FakeAdapter implements Adapter {
     tables: { [table: string]: Row[] } = {},
     options?: {
       matcher?: Matcher.Extension;
-      /** Statement middleware, forwarded verbatim (`Adapter.plugins`). */
-      plugins?: readonly Adapter.Plugin[];
+      /** Statement middleware — a MOUNTING list like the real surfaces:
+       * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`). */
+      plugins?: readonly Adapter.PluginEntry[];
       capabilities?: {
         correlatedSubqueries?: boolean;
         scalarSubqueries?: boolean;
@@ -58,7 +59,10 @@ export class FakeAdapter implements Adapter {
       tables: (table: string) => this.tables[table] ?? [],
       ...options?.matcher,
     };
-    this.plugins = options?.plugins;
+    this.plugins =
+      options?.plugins === undefined
+        ? undefined
+        : Adapter.flattenPlugins(options.plugins);
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
       scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,

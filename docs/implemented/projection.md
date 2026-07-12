@@ -4,8 +4,8 @@ Status: **BUILT 2026-07-11** (same day as the revision) — the full
 sequencing: the `projection` IR field, `select`/`pluck`/`ids`/`distinct`,
 the projected builder type with entry narrowing, scalar entries +
 path-pluck through the built emission, kysely native projection,
-FakeAdapter parity, BOTH plugins (`@repo/orm/lower-projection`,
-`@repo/orm/lower-scalar-aggregates`), and the capability-stripped
+FakeAdapter parity, BOTH plugins (`@repo/orm/plugins/lower-projection`,
+`@repo/orm/plugins/lower-scalar-aggregates`), and the capability-stripped
 fixture runs. Implementation record: implementation-plan.md
 "Projection". Deviations and sharpenings against the design below:
 

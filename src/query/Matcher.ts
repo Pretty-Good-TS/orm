@@ -438,6 +438,16 @@ namespace Matcher {
           );
         return evaluator(row, condition.args);
       }
+      if ("scope" in condition)
+        // Wire-only IR (forwarded-scopes.md): an arm reaching an executor
+        // means the backend never resolved it — the execute-or-throw the
+        // Adapter contract demands, never a silent mis-selection.
+        throw new Error(
+          `A by-name scope arm ("${condition.scope.name}" on ` +
+            `${condition.model}) reached in-memory evaluation unresolved. ` +
+            `Arms are wire-only — mount the lower-scopes plugin ` +
+            `(@repo/orm/plugins/lower-scopes) on the executing adapter.`,
+        );
       if ("column" in condition) {
         const evaluator = ops[condition.op];
         if (!evaluator)

@@ -1501,7 +1501,7 @@ subqueryConditions` means "you may receive subquery IR". Without it the
   target query). Same rows on both plans, pinned by tests. KyselyAdapter
   and FakeAdapter declare it; FakeAdapter takes `{ capabilities }` to
   exercise the lowered plan. *(Superseded 2026-07-09: the capability is
-  DELETED and the lowering moved into the `@repo/orm/lower-uncorrelated-subqueries` plugin —
+  DELETED and the lowering moved into the `@repo/orm/plugins/lower-uncorrelated-subqueries` plugin —
   see "Adapter plugins" below.)*
 - **Through lazy loads** now emit the subquery form unconditionally (the
   bespoke two-query code is gone); capable adapters do one round trip,
@@ -1955,7 +1955,7 @@ matching the old async entry points.
 **Capabilities are gates only.** `subqueryConditions` is DELETED — it was
 the one plan-picking flag, and its two roles dissolved: (1) statement
 execution needs no declaration, because every outcome is already correct —
-an adapter compiles subqueries inline, or mounts `@repo/orm/lower-uncorrelated-subqueries`
+an adapter compiles subqueries inline, or mounts `@repo/orm/plugins/lower-uncorrelated-subqueries`
 (mounting IS the declaration), or must THROW on IR it can't execute (now
 an explicit Adapter contract: execute every condition kind or throw,
 never skip — required anyway as the IR grows); (2) the through-anchor
@@ -2468,3 +2468,119 @@ plus "projection on real SQL" in tests/integration/kysely.test.ts
 (pg string-count decode, DISTINCT with NULLs, positional aliases,
 kysely↔FakeAdapter isomorphism). 561 tests, typecheck clean; the
 width-poisoning pins re-ran green with the new surfaces.
+
+## Plugins move to src/plugins/ (2026-07-11)
+
+The three lowering plugins relocate from the src/ root to
+`src/plugins/`, and — the adapters/kysely precedent: the directory IS
+the public path — their subpath exports follow:
+`@repo/orm/plugins/lower-uncorrelated-subqueries`,
+`@repo/orm/plugins/lower-projection`,
+`@repo/orm/plugins/lower-scalar-aggregates` (package.json exports +
+tsdown entries now emit `dist/plugins/*`). Plugin NAME strings (the
+`name:` identity, error prefixes) are unchanged — the name is the
+plugin's identity, not its address. Unpublished package, so no
+compatibility shim; future plugins (the forwarded-scopes trio) land
+under the same prefix. 561 tests unchanged.
+
+## Mounting lists compose by flattening (2026-07-11)
+
+The Vite `PluginOption` shape on every plugin mounting surface
+([implemented/plugins.md](implemented/plugins.md) "Mounting lists
+compose by flattening"): `Adapter.PluginEntry<P>` = a plugin, a nested
+readonly list (a PRESET — one factory returning a stack slice composes
+as one entry, mounting adjacently in its own order), or
+`false`/`null`/`undefined` (conditionals — `debug && tracing()`).
+`Adapter.flattenPlugins` resolves depth-first, order-preserving, at the
+mounting boundary: both `Adapter.Base` constructor channels (the
+`plugins` option's array AND function forms, the defaults `super`
+argument) and FakeAdapter's structural option. The resolved
+`Adapter.plugins` member stays FLAT — dispatch, the capability fold,
+and binding collection never see nesting; the function form receives
+flat defaults. Two existing wrong-P refusal pins moved lines (the
+union-typed entry reports at the entry, not the property) — refusals
+unchanged. The rest of Vite's vocabulary was surveyed and DECLINED with
+reasons recorded in plugins.md: Promise entries (construction is
+synchronous; async setup settles lazily on first execute), `apply`
+(falsy entries + request.kind already fork both axes),
+`enforce`/`order` (the refused duplicate-hook arbitration; the
+house alternative if ever needed = mount-time REFUSAL of a bad stack,
+never reordering), `api` (siblings reachable via
+context.adapter.plugins already), config hooks (the declarative facets
+are this), per-environment instances (per-adapter mounting is the
+model; the shared-instances-across-tx caveat recorded). Tests (+4):
+preset/falsy flattening in array form, defaults channel + function
+form (flat defaults in, nested return out), declarative facets through
+nesting, FakeAdapter parity. 565 tests, typecheck clean.
+
+## Forwarded scopes (2026-07-12)
+
+[implemented/forwarded-scopes.md](implemented/forwarded-scopes.md) built
+to its full sequencing, one day after the design; deviations are
+recorded in its status header. What shipped, in the design's five steps:
+
+1. **The conditions-only contract.** The first-application probe
+   (`scopeBodyConditions` in Relation.ts): apply the def, diff the
+   relation's state — identity first (same model, append-only
+   conditions PREFIX by element reference; a rebuilt relation reads
+   "not a filter over your argument"), then the moved-state refusals
+   (order/limit/offset/includes/adapter, each named). One mechanism,
+   two consumers: the chain wrapper reads the scope's condition group
+   from the same diff, and `scopeCallConditions` probes fresh
+   relations for every scope-expression position. The
+   REGISTRATION-time probe for non-curried bodies was dropped as
+   unimplementable (no class exists at `.scope()`; associations only
+   at subclass fields). Type half: `FilterRelation<Inst, Scopes, N, T>`
+   (Relation.ts) — the parallel recursive interface (`where`'s five
+   arms, `narrow`, earlier-block scope methods, relTypes phantom in
+   both directions, no `I`); `Define.scope`'s constraint instantiates
+   it, and `Scope.Def`'s return tightened from `object` to the
+   phantom-carrying shape (a Promise no longer typechecks). The
+   scopeCallConditions order/limit carve-out comment is gone — nothing
+   is left to ignore.
+2. **Group + annex emission.** `Query.scope` (the IR module's first
+   runtime export; `Query` is now a VALUE export of the package index,
+   the Adapter precedent) and the typed optional annex field on the
+   `and` arm; the wire-only `{ scope: { name, args }, model }` arm
+   joined the Condition union, and both reference executors got
+   explicit execute-or-throws for it (kysely compile, matcher
+   evaluate3 — each naming the lower-scopes plugin; `qualify` passes
+   arms through). Both call sites emit annexed groups (the chain
+   wrapper appends `scopeGroup(...)`; `scopeCallConditions` returns
+   one), so composition nests and dnfCondition's or-of-groups falls
+   out. Existing-pin sweep: 13 pins across 9 suites gained the `and`
+   level through the JSON-normalize helper (`tests/helpers/ir.ts` —
+   the wire view, annex shed).
+3. **`@repo/orm/plugins/flatten-scopes`** — annex strip + single-member
+   unwrap (`{ and: [c] } ≡ c`), full statement surface (conditions,
+   includes + aggregate scalars, order/projection scalars);
+   multi-member and empty groups stay.
+4. **`@repo/orm/plugins/forward-scopes`** — the outermost-first swap
+   across every condition position; contributes `nativeConditions` and
+   owns the native story per the partial-cure rule (bare native →
+   "wrap it in a scope"; native under an unsendable-args group → loud,
+   naming the arg — kept groups DESCEND with context so inner calls
+   still swap); args serializability = JSON round-trip fidelity
+   (undefined counts as unsendable).
+5. **`@repo/orm/plugins/lower-scopes`** — the name→class registry (the
+   `modelName` static, never eager reflection — the module-scope TDZ
+   hazard), arm resolution through `scopeChainConditions` (arms
+   resolve to exactly the group a local call emits), unknown
+   model/scope refusals, and the load-bearing `context.run` RE-ENTRY
+   (gates run again over the RESOLVED statement — pinned: a backend
+   def introducing a native on an incapable backend refuses before any
+   round trip, and an outer recorder observes both the armed and the
+   resolved statement).
+
+Tests: +37 (tests/runtime/forwarded-scopes.test.ts — refusal matrix,
+annex spread/rebuild pins, empty-group truth, gates-through-groups,
+the two-edge JSON-hop rig with divergent defs pinning backend
+authority, native-bodied scope end to end, all six positions, flatten
+parity + the known-empty fast-path restoration;
+tests/types/filter-body.test-d.ts — unwritable refused states
+including one-call-deep, every where arm writable, `(q: any)`
+advisory, both phantom directions; three integration pins — empty
+group compiles `1=1` on PGlite, carriers inside groups + filterAs
+through a group, and the two edges over real SQL with a NATIVE-bodied
+backend def). package.json/tsdown grew the three plugin entries.
+602 tests, typecheck clean.

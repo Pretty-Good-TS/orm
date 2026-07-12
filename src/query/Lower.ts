@@ -7,7 +7,7 @@ import type Query from "./Query.js";
 // adapter's plugin stack (outermost first) into the adapter method itself.
 // Core carries no execution plans of its own — an adapter that cannot
 // compile uncorrelated subqueries inline mounts the lower-uncorrelated-subqueries plugin
-// (`@repo/orm/lower-uncorrelated-subqueries`), which rewrites them into literal `in` lists as
+// (`@repo/orm/plugins/lower-uncorrelated-subqueries`), which rewrites them into literal `in` lists as
 // statement middleware; an adapter with neither inline support nor the
 // plugin must throw on the IR it cannot run (the Adapter contract), never
 // skip it.

@@ -2,20 +2,24 @@ import { defineConfig } from "tsdown";
 
 // One entry point per subpath export: core (isomorphic, no Node-only
 // imports), the kysely adapter (server), the babel code-splitting transform
-// (build-time), and the lowering plugins, each mounted only by adapters
-// that need its client-side plan (lower-uncorrelated-subqueries: inline IN
-// subqueries; lower-projection: column projection; lower-scalar-aggregates:
-// the scalar decorrelation cure). Separate entries keep kysely out of
-// frontend bundles entirely — and each plugin out of every bundle that
-// doesn't mount it.
+// (build-time), and the plugins, each mounted only by adapters that need it
+// (lower-uncorrelated-subqueries: inline IN subqueries; lower-projection:
+// column projection; lower-scalar-aggregates: the scalar decorrelation
+// cure; forward-scopes / lower-scopes: the two edges of by-name scope
+// travel; flatten-scopes: the pre-grouping normalization). Separate entries
+// keep kysely out of frontend bundles entirely — and each plugin out of
+// every bundle that doesn't mount it.
 export default defineConfig({
   entry: [
     "./src/index.ts",
     "./src/adapters/kysely.ts",
     "./src/babel.ts",
-    "./src/lower-uncorrelated-subqueries.ts",
-    "./src/lower-projection.ts",
-    "./src/lower-scalar-aggregates.ts",
+    "./src/plugins/lower-uncorrelated-subqueries.ts",
+    "./src/plugins/lower-projection.ts",
+    "./src/plugins/lower-scalar-aggregates.ts",
+    "./src/plugins/flatten-scopes.ts",
+    "./src/plugins/forward-scopes.ts",
+    "./src/plugins/lower-scopes.ts",
   ],
   format: ["esm"],
   dts: true,

@@ -3,7 +3,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 
 // Correlated existence filters: a some/none builder referencing the

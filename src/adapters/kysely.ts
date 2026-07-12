@@ -85,6 +85,8 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
     ? condition
     : "custom" in condition
     ? condition // no own column; args are opaque to qualification
+    : "scope" in condition
+    ? condition // wire-only by-name arm; no own column (compile refuses it)
     : { ...condition, column: `${table}.${condition.column}` };
 
 // An aliased composition (`filterAs`) binds the model's table under another
@@ -448,6 +450,17 @@ export class KyselyAdapter<DB = any> extends Adapter.Base<
         eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
       );
     }
+    if ("scope" in condition)
+      // A by-name scope arm is WIRE-ONLY IR (forwarded-scopes.md): produced
+      // at a forwarding edge, resolved by the receiving edge's lower-scopes
+      // plugin. Reaching an executor means a misconfigured backend — the
+      // execute-or-throw the Adapter contract demands.
+      throw new Error(
+        `KyselyAdapter: a by-name scope arm ("${condition.scope.name}" on ` +
+          `${condition.model}) reached the executor unresolved. Arms are ` +
+          `wire-only — mount the lower-scopes plugin ` +
+          `(@repo/orm/plugins/lower-scopes) on the executing adapter.`
+      );
     const { column, op, value } = condition;
     // `isNull` is the IR's only IS NULL form (builders normalize `.eq(null)`
     // to it at build time); an eq/neq that somehow arrives with a null value

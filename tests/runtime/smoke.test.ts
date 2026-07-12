@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 import { configureAdapter } from "../helpers/registry.js";
 
@@ -86,10 +87,10 @@ describe("smoke", () => {
     const okCards = await user!.paymentMethods.cards().ok();
     expect(okCards.map((m) => m.id)).toEqual([1]);
     const select = adapter.lastSelect();
-    expect(select.conditions).toEqual([
+    expect(json(select.conditions)).toEqual([
       { column: "user_id", op: "eq", value: 1 },
-      { column: "kind", op: "eq", value: "card" },
-      { column: "status", op: "eq", value: "ok" },
+      { and: [{ column: "kind", op: "eq", value: "card" }] },
+      { and: [{ column: "status", op: "eq", value: "ok" }] },
     ]);
   });
 

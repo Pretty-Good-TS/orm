@@ -3,7 +3,7 @@ import { describe, expectTypeOf, test } from "vitest";
 import Condition from "../../src/model/Condition.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Adapter from "../../src/query/Adapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import type { CustomWhereExpr } from "../../src/model/Relation.js";
 import { PaymentMethod } from "../helpers/models.js";
 
@@ -89,11 +89,11 @@ describe("Condition.custom types", () => {
     } as const).toExtend<Options>();
     const bad: Options = {
       plugins: [
+        // @ts-expect-error — mount the BINDING
+        // (KyselyAdapter.Condition.custom output), never the bare
+        // definition (the union-typed PluginEntry reports at the entry)
         {
           name: "geo",
-          // @ts-expect-error — mount the BINDING
-          // (KyselyAdapter.Condition.custom output), never the bare
-          // definition
           conditions: [chargesAbove],
         },
       ],
@@ -122,10 +122,11 @@ describe("Condition.custom types", () => {
     );
     const alien: Options = {
       plugins: [
+        // @ts-expect-error — the binding's predicate form is another
+        // adapter's, not this one's (the union-typed PluginEntry reports
+        // at the entry)
         {
           name: "alien",
-          // @ts-expect-error — the binding's predicate form is another
-          // adapter's, not this one's
           conditions: [foreign],
         },
       ],

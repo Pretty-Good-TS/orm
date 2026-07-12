@@ -5,7 +5,8 @@ import Column from "../../src/model/Column.js";
 import Matcher from "../../src/query/Matcher.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { json } from "../helpers/ir.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import {
   Charge,
   Organization,
@@ -174,14 +175,14 @@ describe("aggregate filters", () => {
     ).toEqual([1, 2]);
     // the emitted chain: scalar over TARGETS, one exists per hop, the
     // owner ref reaching across levels (synthesized routing)
-    expect(adapter.lastSelect().conditions).toEqual([
+    expect(json(adapter.lastSelect().conditions)).toEqual([
       {
         scalar: {
           model: "Organization",
           table: "organizations",
           select: { agg: "count" },
           conditions: [
-            { column: "plan", op: "eq", value: "pro" },
+            { and: [{ column: "plan", op: "eq", value: "pro" }] },
             {
               exists: {
                 model: "Membership",

@@ -92,7 +92,13 @@ below is table stakes in all six comparison ORMs.
   anti-feature (AR folklore agrees), but its absence is a difference.
   Related relation verbs we lack: `rewhere`, `reorder`, `unscope`,
   `merge`, relation-level `.or(otherRelation)` (condition-level
-  `Model.or` exists).
+  `Model.or` exists). *Update 2026-07-11: scope bodies were decided
+  CONDITIONS-ONLY
+  ([forwarded-scopes.md](implemented/forwarded-scopes.md) "Decided
+  here"; ENFORCED since 2026-07-12 — the first-application probe and
+  the filter-shaped body type) — a scope cannot set order/limit, so
+  `reorder`/`unscope` have nothing to undo by construction; canned
+  order+limit queries are static methods.*
 
 ## 3. Migrations and schema tooling
 
@@ -164,7 +170,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   case); projection ships the value world only.* *Update 2026-07-11
   (later): BUILT — `select`/`pluck`/`ids`/`distinct`, scalar entries,
   entry codecs, plus the two lowering plugins
-  (`@repo/orm/lower-projection`, `@repo/orm/lower-scalar-aggregates`);
+  (`@repo/orm/plugins/lower-projection`, `@repo/orm/plugins/lower-scalar-aggregates`);
   the doc moved to implemented/. The hardcoded-PK note (`ids()` reads
   `id`) stays open with the rest of this section's PK gap.*
 - **Aggregation** — only `count()`. No `sum`/`avg`/`min`/`max`, no
@@ -319,7 +325,19 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   partly for this (ElectricSQL/PGlite); it is designed-for but unbuilt.
 - **HTTP adapter** — same status: the whole IR is JSON specifically so a
   frontend can POST it, and no such adapter exists yet. (The "HTTP / live
-  / wrapper adapters" row of the README status table.)
+  / wrapper adapters" row of the README status table.) *Update
+  2026-07-11: the wire's SCOPE story is designed; 2026-07-12: BUILT —
+  [forwarded-scopes.md](implemented/forwarded-scopes.md): every scope
+  call emits its conditions as an ordinary `and` group carrying the
+  call's identity as an inert symbol annex (`Query.scope`); a
+  forwarding edge swaps groups for by-name arms
+  (`@repo/orm/plugins/forward-scopes`, for a forwarding adapter's
+  default set) and the backend resolves them against ITS defs
+  (`@repo/orm/plugins/lower-scopes`) — no authoring surface, no
+  executor changes, native-bodied scopes become remotely executable,
+  and the backend gets the whitelist wire contract; the HTTP adapter
+  itself remains unbuilt, and the two-edge round trip is simulated in
+  tests over a JSON hop.*
 
 ## 8. Tooling & ecosystem
 

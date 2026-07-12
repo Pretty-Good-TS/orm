@@ -1,7 +1,7 @@
-import type Adapter from "./query/Adapter.js";
-import Distinct from "./query/Distinct.js";
-import Matcher from "./query/Matcher.js";
-import type Query from "./query/Query.js";
+import type Adapter from "../query/Adapter.js";
+import Distinct from "../query/Distinct.js";
+import Matcher from "../query/Matcher.js";
+import type Query from "../query/Query.js";
 
 // The DECORRELATION plan for `Query.Scalar`, as statement middleware — the
 // scalar cure plugins.md sized, separate from the hydrate-and-filter

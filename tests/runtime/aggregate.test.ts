@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { json } from "../helpers/ir.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import { Note, PaymentMethod, Profile, User, seed } from "../helpers/models.js";
 
 // aggregation.md, grains 1 and 3. Whole-relation verbs are zero-key
@@ -44,8 +45,8 @@ describe("whole-relation aggregates", () => {
     expect(await PaymentMethod.on(adapter).cards().sum((pm) => pm.chargesCount)).toBe(
       10,
     );
-    expect(lastGroup(adapter).conditions).toEqual([
-      { column: "kind", op: "eq", value: "card" },
+    expect(json(lastGroup(adapter).conditions)).toEqual([
+      { and: [{ column: "kind", op: "eq", value: "card" }] },
     ]);
   });
 
@@ -232,8 +233,8 @@ describe("aggregate — the collapse", () => {
       .groupBy((pm) => pm.kind)
       .aggregate((g) => ({ n: g.count() }))
       .all();
-    expect(lastGroup(adapter).conditions).toEqual([
-      { column: "status", op: "eq", value: "ok" },
+    expect(json(lastGroup(adapter).conditions)).toEqual([
+      { and: [{ column: "status", op: "eq", value: "ok" }] },
     ]);
     expect(rows.get("card")).toEqual({ n: 1 });
   });

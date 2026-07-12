@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
-import { lowerProjection } from "../../src/lower-projection.js";
-import { lowerScalarAggregates } from "../../src/lower-scalar-aggregates.js";
+import { lowerProjection } from "../../src/plugins/lower-projection.js";
+import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 

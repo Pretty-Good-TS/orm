@@ -1,5 +1,5 @@
-import type Adapter from "./query/Adapter.js";
-import type Query from "./query/Query.js";
+import type Adapter from "../query/Adapter.js";
+import type Query from "../query/Query.js";
 
 // The client-side plan for uncorrelated subqueries, as statement middleware
 // (`Adapter.Plugin`). An adapter that cannot compile `Query.Subquery`

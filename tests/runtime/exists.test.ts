@@ -3,7 +3,8 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { json } from "../helpers/ir.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import {
   Note,
   Organization,
@@ -146,7 +147,7 @@ describe("existence filters", () => {
       .where((u) => u.organizations.some(Organization.scopes.pro))
       .all();
     expect(proUsers.map((u) => u.id)).toEqual([1, 2]);
-    expect(adapter.lastSelect().conditions).toEqual([
+    expect(json(adapter.lastSelect().conditions)).toEqual([
       {
         column: "id",
         op: "in",
@@ -162,7 +163,9 @@ describe("existence filters", () => {
                 model: "Organization",
                 table: "organizations",
                 select: "id",
-                conditions: [{ column: "plan", op: "eq", value: "pro" }],
+                conditions: [
+                  { and: [{ column: "plan", op: "eq", value: "pro" }] },
+                ],
               },
             },
           ],

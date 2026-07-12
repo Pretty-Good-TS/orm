@@ -134,9 +134,62 @@ point.
   custom conditions through their definitions' `matches` instead); the
   facet is consumed by `Adapter.Base`'s mount walk.
 
+### Mounting lists compose by flattening (2026-07-11, later)
+
+The Vite `PluginOption` shape, adopted verbatim minus what doesn't map
+(below): a `plugins` MOUNTING list accepts, per entry, a plugin, a
+nested readonly list, or `false`/`null`/`undefined`
+(`Adapter.PluginEntry`). Nested lists are PRESETS — one factory
+returning a whole stack slice composes as one entry, its plugins
+mounting adjacently in its own order — and falsy entries are
+conditionals (`options.debug && tracing()`). Flattening is depth-first
+and order-preserving (`Adapter.flattenPlugins`), applied at the
+mounting boundary: both `Adapter.Base` channels (the option, the
+defaults `super` argument) and FakeAdapter's structural option. The
+RESOLVED `Adapter.plugins` member stays a flat `readonly Plugin[]` —
+statement dispatch, the capability fold, and the binding mount walk
+never see nesting — and the function form still receives FLAT defaults,
+so surgery code indexes and filters plainly. Array-form append-only
+semantics are unchanged.
+
+The rest of Vite's composition vocabulary, surveyed and DECLINED:
+
+- **Promise entries** (Vite awaits async plugins at config resolution) —
+  adapter construction is synchronous, and an async mounting surface
+  would infect every construction site; a plugin needing async setup
+  does it lazily on first `execute` (the code-split-targets precedent:
+  settle on first use).
+- **`apply: 'serve' | 'build' | (config, env) => boolean`** — the two
+  things it forks on both already have homes: mount-site conditionals
+  are the falsy entry, per-request conditionality lives inside
+  `execute` (`request.kind`). There is no mode axis; the adapter
+  instance IS the mode.
+- **`enforce: 'pre' | 'post'` / Rollup hook `order`** — framework-sorted
+  priority buckets are exactly the duplicate-hook arbitration this doc
+  already refuses ("Explicitly not building"). The standing mount-order
+  contracts (the scalar cure OUTERMOST of lower-projection) stay
+  documentation; if misordering ever becomes a real bug source, the
+  house-flavored tool is a mount-time VALIDATION — a plugin declaring a
+  constraint and `Adapter.Base` REFUSING a bad stack, loudly — never
+  silent reordering.
+- **`api` (inter-plugin communication)** — falls out structurally: a
+  plugin already reaches its siblings through `context.adapter.plugins`
+  (by name), no machinery needed.
+- **`config`/`configResolved`** — the declarative facets
+  (`capabilities`, `conditions`) are this, already built.
+- **Per-environment plugin instances** (Vite 6 environments;
+  `worker.plugins` as a factory) — per-adapter mounting is the
+  analogue, already the model. One recorded caveat from Vite's lesson
+  (fresh instances per parallel pipeline): kysely's `transaction`
+  constructs the tx adapter from the SAME options object, so plugin
+  instances are shared across outer and tx adapters — fine while
+  plugins are stateless (all of ours are); a stateful plugin would need
+  the options function form to mint fresh instances, or per-request
+  state keyed off the request.
+
 ## The lower-uncorrelated-subqueries plugin (worked v1)
 
-`@repo/orm/lower-uncorrelated-subqueries`, its own subpath export and build entry — in no
+`@repo/orm/plugins/lower-uncorrelated-subqueries`, its own subpath export and build entry — in no
 bundle that doesn't mount it. Behavior relocated from core verbatim
 (both plans select identical rows; the isomorphism tests moved with it):
 
@@ -171,6 +224,15 @@ contribution becomes type-visible (literal-typed factories folded from a
 tuple-typed `plugins` member) — is its own design:
 [typed-capabilities.md](../designing/typed-capabilities.md).
 
+*(Update 2026-07-12: the forwarded-scopes trio shipped —
+[forwarded-scopes.md](forwarded-scopes.md) — and
+`@repo/orm/plugins/forward-scopes` is the second live example of the
+partial-cure rule: it contributes `nativeConditions`, CURES natives
+inside annexed scope groups by swapping the group for its by-name arm
+(the function never travels), and intercept-and-throws what it cannot
+cure — a bare native outside any scope, or a native-carrying group
+whose args fail serialization.)*
+
 *(Update 2026-07-11: lower-scalar-aggregates no longer waits for a
 limited backend — it ships WITH the projection build as the
 composition demonstration ([projection.md](projection.md)
@@ -180,10 +242,10 @@ OUTERMOST of the projection plugin and owns `distinct` itself). The
 hydrate-and-filter fallback remains unscheduled.)*
 
 *(Update 2026-07-11, later: BUILT, same day — BOTH projection plugins
-shipped: `@repo/orm/lower-projection` (the column-only cure: strip the
+shipped: `@repo/orm/plugins/lower-projection` (the column-only cure: strip the
 field, SELECT \*, map by index, dedupe raw tuples for `distinct`; scalar
 entries backstop-throw — the partial-cure rule below, live) and
-`@repo/orm/lower-scalar-aggregates` (the bullet's v1, the first real
+`@repo/orm/plugins/lower-scalar-aggregates` (the bullet's v1, the first real
 capability-CONTRIBUTING plugin — it declares `scalarSubqueries`). Two
 refusal shapes landed beyond the sizing: a scalar under NOT — the
 spliced in-list is two-valued, and NOT of UNKNOWN ≠ NOT of FALSE; under
@@ -249,7 +311,10 @@ distinct). Record: [projection.md](projection.md)'s status header.)*
   adapters the app doesn't construct becomes a real want.
 - **Duplicate-hook arbitration** — plugins compose; order is the
   mounting adapter's to choose and outermost-first is the whole
-  semantic. No registries, no priorities.
+  semantic. No registries, no priorities. (Vite/Rollup's
+  `enforce`/`order` buckets are this feature — declined again in the
+  2026-07-11 flattening survey, with the mount-time-refusal alternative
+  recorded there.)
 
 ## DX note, accepted
 

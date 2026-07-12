@@ -4,7 +4,8 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { lowerUncorrelatedSubqueries } from "../../src/lower-uncorrelated-subqueries.js";
+import { json } from "../helpers/ir.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import {
   Feature,
   Membership,
@@ -96,7 +97,9 @@ describe("through associations", () => {
     expect(pro.map((o) => o.id)).toEqual([1]);
     const conditions = adapter.lastSelect().conditions;
     expect(conditions).toHaveLength(2);
-    expect(conditions[1]).toEqual({ column: "plan", op: "eq", value: "pro" });
+    expect(json(conditions[1])).toEqual({
+      and: [{ column: "plan", op: "eq", value: "pro" }],
+    });
   });
 
   test("preloads through the synthesized join-shaped include nodes", async () => {
@@ -149,8 +152,8 @@ describe("through associations", () => {
     const source = node.children[0]!;
     if (source.kind === "polymorphicBelongsTo" || source.kind === "aggregate") throw new Error("wrong kind");
     expect(source.scope).toEqual({ name: "pro", args: [] });
-    expect(source.conditions).toEqual([
-      { column: "plan", op: "eq", value: "pro" },
+    expect(json(source.conditions)).toEqual([
+      { and: [{ column: "plan", op: "eq", value: "pro" }] },
     ]);
 
     adapter.calls = [];
@@ -237,9 +240,9 @@ describe("through associations", () => {
     expect(calls[0]).toEqual(["organizations", [routing]]);
     // chained scopes ride after the routing, like every other anchor
     void (user.organizations as any).pro().query;
-    expect(calls[1]).toEqual([
+    expect(json(calls[1])).toEqual([
       "organizations",
-      [routing, { column: "plan", op: "eq", value: "pro" }],
+      [routing, { and: [{ column: "plan", op: "eq", value: "pro" }] }],
     ]);
     // the singular form anchors identically (an anchor is a row filter)
     void (user.primaryOrganization as any).query;

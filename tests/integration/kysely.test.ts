@@ -4,6 +4,10 @@ import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import { forwardScopes } from "../../src/plugins/forward-scopes.js";
+import { lowerScopes } from "../../src/plugins/lower-scopes.js";
+import type Adapter from "../../src/query/Adapter.js";
+import Lower from "../../src/query/Lower.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import Condition from "../../src/model/Condition.js";
@@ -1612,5 +1616,97 @@ describe("projection on real SQL", () => {
     expect(new Set(distinctFake.map((row) => JSON.stringify(row)))).toEqual(
       new Set(distinctSql.map((row) => JSON.stringify(row))),
     );
+  });
+});
+
+describe("forwarded scopes on real SQL", () => {
+  test("a zero-condition scope's empty group compiles TRUE (eb.and([]) — pinned so a kysely upgrade can't regress it silently)", async () => {
+    class Zero extends Model.define("ZeroSQL", "payment_methods", {
+      id: Column.Number,
+    })
+      .scope({ everything: (q) => q })
+      .base() {}
+    expect((await Zero.on(adapter).everything().all()).length).toBe(4);
+  });
+
+  test("carriers inside groups compile inline; filterAs follows outer refs into a group", async () => {
+    class ScopedPM extends Model.define("ScopedPM", "payment_methods", {
+      id: Column.Number,
+      kind: Column.Literal("card", "bank"),
+      chargesCount: Column.Number,
+    })
+      .scope({
+        heavy: (q) =>
+          q.where(
+            Condition.native("payment_methods", (eb) =>
+              eb("charges_count", ">", 5)
+            )
+          ),
+        // association-touching bodies annotate the refs param (the
+        // documented pattern — the define chain cannot see subclass fields)
+        outspent: (q) =>
+          q.where((pm: any) =>
+            pm.charges.some((c: any) => c.amount.gt(pm.chargesCount))
+          ),
+      })
+      .base() {
+      charges = Association.hasMany(Charge, {
+        foreignKey: "payment_method_id",
+      });
+    }
+    // a native inside an annexed group: the gate sees it, kysely compiles it
+    expect((await ScopedPM.on(adapter).heavy().all()).map((m) => m.id)).toEqual(
+      [1, 4]
+    );
+    // a correlated exists inside a group: executes inline, and filterAs
+    // rewrites the outer refs INSIDE the group to the bound alias
+    expect(
+      (await ScopedPM.on(adapter).outspent().all()).map((m) => m.id)
+    ).toEqual([1, 3]);
+    Orm.configure({ adapter });
+    const aliased = await adapter.db
+      .selectFrom("payment_methods as pm")
+      .selectAll()
+      .where((ScopedPM.outspent() as any).filterAs("pm"))
+      .execute();
+    expect(aliased.map((r: any) => r.id).sort()).toEqual([1, 3]);
+  });
+
+  test("two edges over real SQL: arms resolve against the backend's defs — native bodies included", async () => {
+    class EdgeClientPM extends Model.define("EdgePM", "payment_methods", {
+      id: Column.Number,
+      kind: Column.Literal("card", "bank"),
+    })
+      .scope({ featured: (q) => q.where({ kind: "card" }) })
+      .base() {}
+    class EdgeServerPM extends Model.define("EdgePM", "payment_methods", {
+      id: Column.Number,
+      kind: Column.Literal("card", "bank"),
+    })
+      .scope({
+        // the backend's def is NATIVE-bodied: fine — it resolves and
+        // executes entirely on the backend's own adapter
+        featured: (q) =>
+          q.where(
+            Condition.native("payment_methods", (eb) =>
+              eb("charges_count", ">", 5)
+            )
+          ),
+      })
+      .base() {}
+    const backend = new KyselyAdapter(db, {
+      plugins: [lowerScopes({ models: [EdgeServerPM] })],
+    });
+    const hop = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+    const client: Adapter = {
+      select: (q) => Lower.select(backend, hop(q)),
+      count: (q) => Lower.count(backend, hop(q)),
+      update: (q) => Lower.update(backend, hop(q)),
+      delete: (q) => Lower.delete_(backend, hop(q)),
+      plugins: [forwardScopes()],
+    };
+    expect(
+      (await EdgeClientPM.on(client).featured().all()).map((m) => m.id)
+    ).toEqual([1, 4]);
   });
 });

@@ -4,6 +4,7 @@ import Preload from "../../src/model/Preload.js";
 import { aggKey } from "../../src/model/Record.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
 import {
   Charge,
   Feature,
@@ -119,9 +120,9 @@ describe("aggregate preloads", () => {
       .find(1);
     // The chain's conditions ride inside the scalar.
     const [node] = aggregateNodes(adapter.selects()[0]!);
-    expect(node!.scalar.conditions).toEqual([
+    expect(json(node!.scalar.conditions)).toEqual([
       { column: "user_id", op: "eq", outerColumn: "id", outerTable: "users" },
-      { column: "kind", op: "eq", value: "bank" },
+      { and: [{ column: "kind", op: "eq", value: "bank" }] },
     ]);
     adapter.calls = [];
     expect(user!.paymentMethods.byKind("bank").count().value).toBe(1);

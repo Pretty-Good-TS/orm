@@ -11,17 +11,29 @@
       "types": "./dist/adapters/kysely.d.mts",
       "import": "./dist/adapters/kysely.mjs"
     },
-    "./lower-uncorrelated-subqueries": {
-      "types": "./dist/lower-uncorrelated-subqueries.d.mts",
-      "import": "./dist/lower-uncorrelated-subqueries.mjs"
+    "./plugins/lower-uncorrelated-subqueries": {
+      "types": "./dist/plugins/lower-uncorrelated-subqueries.d.mts",
+      "import": "./dist/plugins/lower-uncorrelated-subqueries.mjs"
     },
-    "./lower-projection": {
-      "types": "./dist/lower-projection.d.mts",
-      "import": "./dist/lower-projection.mjs"
+    "./plugins/lower-projection": {
+      "types": "./dist/plugins/lower-projection.d.mts",
+      "import": "./dist/plugins/lower-projection.mjs"
     },
-    "./lower-scalar-aggregates": {
-      "types": "./dist/lower-scalar-aggregates.d.mts",
-      "import": "./dist/lower-scalar-aggregates.mjs"
+    "./plugins/lower-scalar-aggregates": {
+      "types": "./dist/plugins/lower-scalar-aggregates.d.mts",
+      "import": "./dist/plugins/lower-scalar-aggregates.mjs"
+    },
+    "./plugins/flatten-scopes": {
+      "types": "./dist/plugins/flatten-scopes.d.mts",
+      "import": "./dist/plugins/flatten-scopes.mjs"
+    },
+    "./plugins/forward-scopes": {
+      "types": "./dist/plugins/forward-scopes.d.mts",
+      "import": "./dist/plugins/forward-scopes.mjs"
+    },
+    "./plugins/lower-scopes": {
+      "types": "./dist/plugins/lower-scopes.d.mts",
+      "import": "./dist/plugins/lower-scopes.mjs"
     },
     "./babel": {
       "types": "./dist/babel.d.mts",

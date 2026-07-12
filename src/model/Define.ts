@@ -12,6 +12,7 @@ import type {
   Criteria,
   CriteriaNarrow,
   CustomWhereExpr,
+  FilterRelation,
   GroupPick,
   GroupedRelation,
   IdValue,
@@ -272,11 +273,17 @@ export type Define<
    * see the plan doc). Runtime would resolve it (relations attach ALL
    * scopes), which is exactly why an `as any` here is a trap: it runs,
    * and silently forfeits typing and narrows.
+   *
+   * `q` is the FILTER-SHAPED relation (`FilterRelation`): `where` (every
+   * arm), `narrow`, and earlier-block scopes — a scope body may move
+   * conditions and nothing else (the conditions-only contract,
+   * forwarded-scopes.md), so the refused states are unwritable here and
+   * the first-application probe enforces the rest at runtime.
    */
   scope<
     S extends Record<
       string,
-      Scope.Def<Relation<Column.Props<Columns>, Scopes, {}, {}, Table>>
+      Scope.Def<FilterRelation<Column.Props<Columns>, Scopes, {}, Table>>
     >,
   >(
     scopes: S & NoReservedScopes,

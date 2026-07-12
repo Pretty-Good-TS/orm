@@ -5,6 +5,13 @@
 // column names (snake_case), not model property names; the translation
 // happens at IR-build time in model/.
 namespace Query {
+  /** The scope call a condition group came from — on every group a scope
+   * call emits, symbol-keyed (JSON.stringify sheds it cleanly; the
+   * in-process-annex discipline of CustomCondition.ref and nativeBrand).
+   * Inert provenance locally; the forwarding edge swaps annexed groups
+   * for by-name arms (forwarded-scopes.md). */
+  export const scope: unique symbol = Symbol("orm.condition.scope");
+
   export type Op =
     | "eq"
     | "neq"
@@ -24,7 +31,7 @@ namespace Query {
    * Uncorrelated on purpose: nothing inside references the outer table, so
    * alias-qualification (`filterAs`) never has to rewrite it, and a
    * client-side plan always exists — an adapter that can't compile one
-   * inline mounts the lower-uncorrelated-subqueries plugin (`@repo/orm/lower-uncorrelated-subqueries`), which
+   * inline mounts the lower-uncorrelated-subqueries plugin (`@repo/orm/plugins/lower-uncorrelated-subqueries`), which
    * executes the inner select as its own round trip and splices the
    * projected values as a literal `in` list.
    *
@@ -164,8 +171,34 @@ namespace Query {
         readonly outerColumn: string;
         readonly outerTable: string;
       }
+    | {
+        /** A scope call by name — resolved by the receiving side against
+         * ITS definitions (the lower-scopes plugin). Produced only at a
+         * forwarding edge (the forward-scopes plugin); plain JSON; no
+         * annex. `model` names the class whose scope this is —
+         * self-contained like `native`'s `table`, because arms nest inside
+         * exists/subquery conditions where the statement's model is no
+         * longer the context. Wire-only: an executor that meets one throws
+         * its own execute-or-throw (a misconfigured backend). */
+        readonly scope: {
+          readonly name: string;
+          readonly args: readonly unknown[];
+        };
+        readonly model: string;
+      }
     | { readonly or: readonly Condition[] }
-    | { readonly and: readonly Condition[] }
+    | {
+        readonly and: readonly Condition[];
+        /** Present on groups a scope call built, absent after a wire hop
+         * or a rebuild. TYPED here so consumers read it cast-free;
+         * optional because provenance is never load-bearing — the
+         * enumerable group is the scope's complete meaning. */
+        readonly [scope]?: {
+          readonly name: string;
+          readonly args: readonly unknown[];
+          readonly model: string;
+        };
+      }
     | { readonly not: Condition };
 
   export type OrderEntry =
@@ -304,7 +337,7 @@ namespace Query {
      * would reorder across a JSON wire hop and desynchronize positional
      * aliasing. Scalar entries gate on `scalarSubqueries` like every scalar
      * position. An adapter that cannot project natively mounts the
-     * lower-projection plugin (`@repo/orm/lower-projection`); one with
+     * lower-projection plugin (`@repo/orm/plugins/lower-projection`); one with
      * neither must THROW on the field (the Adapter IR contract), never
      * return unprojected rows. `distinct` is SQL DISTINCT over the
      * projected tuples (NULLs equal; jsonb semantic equality).

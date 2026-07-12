@@ -13,7 +13,10 @@ export { default as Matcher } from "./query/Matcher.js";
 export { default as Polymorphic } from "./query/Polymorphic.js";
 // A value export (not just a type): adapter authors need `Adapter.queryTypes`.
 export { default as Adapter } from "./query/Adapter.js";
-export type { default as Query } from "./query/Query.js";
+// A value export (not just a type) since the IR grew its first runtime
+// value: `Query.scope`, the annex key on the groups scope calls emit —
+// hand-written adapters and tracing read `condition[Query.scope]` cast-free.
+export { default as Query } from "./query/Query.js";
 // Importing the library installs the Temporal GLOBAL (via temporal-polyfill
 // until the minimum Node version reaches 26 — see query/Temporal.ts); apps
 // just use `Temporal`, exactly as they will once it is native. Matcher

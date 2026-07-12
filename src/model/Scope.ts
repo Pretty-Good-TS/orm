@@ -8,10 +8,21 @@ import type { relTypes } from "./Relation.js";
 namespace Scope {
   // ======================== definitions & tagging ========================
 
-  /** A scope body: `(q) => q.where(...)` or curried `(q) => (arg) => ...`. */
+  /** What a scope body must return: a relation (the `relTypes` phantom is
+   * the marker every relation shape carries — the filter-shaped body type
+   * included). Tight on purpose (the conditions-only contract): under the
+   * old loose `object`, `(q) => q.all()` typechecked (a Promise is an
+   * object) and only died downstream. */
+  type BodyReturn = { readonly [relTypes]?: unknown };
+
+  /** A scope body: `(q) => q.where(...)` or curried `(q) => (arg) => ...`.
+   * Bodies receive the FILTER-SHAPED relation (`FilterRelation` — `where`,
+   * `narrow`, earlier-block scopes, nothing else), so a body that sets
+   * order/limit/offset/includes or calls a terminal is unwritable; the
+   * first-application probe stays the runtime source of truth. */
   export type Def<Rel> = (
     relation: Rel,
-  ) => object | ((...args: never[]) => object);
+  ) => BodyReturn | ((...args: never[]) => BodyReturn);
 
   export type AnyDef = (relation: any) => any;
   export type AnyScopes = Record<string, AnyDef>;

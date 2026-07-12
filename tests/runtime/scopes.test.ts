@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
 import { User, seed } from "../helpers/models.js";
 
 describe("scope registry", () => {
@@ -37,8 +38,8 @@ describe("scope registry", () => {
 
   test("tagged and plain scopes are indistinguishable as calls", async () => {
     await User.on(adapter).admins().all();
-    expect(adapter.lastSelect().conditions).toEqual([
-      { column: "role", op: "eq", value: "admin" },
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      { and: [{ column: "role", op: "eq", value: "admin" }] },
     ]);
   });
 
@@ -107,10 +108,15 @@ describe("scope registry", () => {
       .base() {}
     const layered = await Layered.on(adapter).okCards().all();
     expect(layered.map((pm) => pm.id)).toEqual([1]);
-    // the chained call accumulated BOTH scopes' conditions
-    expect(adapter.lastSelect().conditions).toEqual([
-      { column: "status", op: "eq", value: "ok" },
-      { column: "kind", op: "eq", value: "card" },
+    // composition nests: the outer scope's group contains the group of the
+    // scope its body called, plus the body's own condition
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      {
+        and: [
+          { and: [{ column: "status", op: "eq", value: "ok" }] },
+          { column: "kind", op: "eq", value: "card" },
+        ],
+      },
     ]);
     const sameBlock = await Layered.on(adapter).sameBlock().all();
     expect(sameBlock.map((pm) => pm.id)).toEqual([3]);

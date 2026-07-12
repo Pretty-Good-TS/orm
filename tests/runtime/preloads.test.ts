@@ -5,6 +5,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
 import {
   Charge,
   PaymentMethod,
@@ -54,12 +55,12 @@ describe("preloads", () => {
         { name: "byKind", args: ["bank"] },
       ],
     });
-    // the union fetch: or of the two scopes' conditions
-    expect(node.conditions).toEqual([
+    // the union fetch: or of the two scope calls' annexed groups
+    expect(json(node.conditions)).toEqual([
       {
         or: [
-          { column: "kind", op: "eq", value: "card" },
-          { column: "kind", op: "eq", value: "bank" },
+          { and: [{ column: "kind", op: "eq", value: "card" }] },
+          { and: [{ column: "kind", op: "eq", value: "bank" }] },
         ],
       },
     ]);
