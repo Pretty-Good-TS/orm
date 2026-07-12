@@ -34,9 +34,11 @@ not assumed:
   reference, always.
 - `scalarSubqueries` — the aggregate family on plural refs
   (`count`/`sum`/`avg`/`min`/`max`), singular-path scalar refs, scalar
-  order picks (`SomeScalarRef`), and the aggregate-preload demand chain
-  ([implemented/aggregate-preloads.md](../implemented/aggregate-preloads.md)) —
-  every door is a member or argument position.
+  order picks (`SomeScalarRef`), the aggregate-preload demand chain
+  ([implemented/aggregate-preloads.md](../implemented/aggregate-preloads.md)),
+  and — since [projection.md](../implemented/projection.md) built
+  (2026-07-11) — its `select`/`pluck` scalar entries — every door is a
+  member or argument position.
 - `nativeConditions` — `Condition.native` is ALREADY Registry-projected
   (`Adapter.NativeOf`/`NoSurface` explanatory types, src/query/Adapter.ts);
   this design extends the established pattern rather than inventing one.
@@ -75,9 +77,11 @@ every permissive default; types only ever tighten toward it.
 runtime-visible**: `StackCapabilities<A>` is the type twin of
 `Adapter.effectiveCapabilities` — the adapter's own `capabilities` plus
 the contributions of literal-typed plugin factories, folded from the
-`plugins` member when it is tuple-typed. A curing plugin (the planned
-`lower-scalar-aggregates`, [implemented/plugins.md](../implemented/plugins.md)
-"Planned plugins") returns `Plugin & { capabilities: { scalarSubqueries:
+`plugins` member when it is tuple-typed. A curing plugin
+(`lower-scalar-aggregates`, [implemented/plugins.md](../implemented/plugins.md)
+"Planned plugins" — BUILT 2026-07-11 with the projection build, so this
+design's first concrete fold case now exists) returns
+`Plugin & { capabilities: { scalarSubqueries:
 true } }`; an adapter that mounts it in its class definition gets the
 widened stack type for free. When `plugins` is a plain `Plugin[]`,
 nothing folds — the adapter's own flags stand. An adapter must NEVER
@@ -139,8 +143,9 @@ the known doors:
   the explanatory type; value args untouched.
 - `scalarSubqueries` — the aggregate members on plural refs, singular-path
   scalar refs, `SomeScalarRef` acceptance in order picks, the
-  scalar-vs-outer-column ref arm on `ScalarRef`, and
-  `Preload.aggregate`'s demand chain.
+  scalar-vs-outer-column ref arm on `ScalarRef`,
+  `Preload.aggregate`'s demand chain, and projection's pick surfaces
+  when built.
 - `nativeConditions` — already typed via the `queryTypes` `native` entry;
   add a consistency consult of the flag so an adapter declaring the
   entry without the capability (a contract bug) surfaces in types.

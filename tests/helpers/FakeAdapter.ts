@@ -1,4 +1,5 @@
 import type Adapter from "../../src/query/Adapter.js";
+import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
 import type Query from "../../src/query/Query.js";
@@ -71,6 +72,15 @@ export class FakeAdapter implements Adapter {
   }
 
   private rowsFor(query: Query.Select): Row[] {
+    let rows = this.matchedOrdered(query);
+    if (query.offset !== undefined) rows = rows.slice(query.offset);
+    if (query.limit !== undefined) rows = rows.slice(0, query.limit);
+    return rows;
+  }
+
+  /** Filtered and ordered, NOT yet bounded — projection needs the split:
+   * SQL applies DISTINCT to the projected tuples BEFORE limit/offset. */
+  private matchedOrdered(query: Query.Select): Row[] {
     const matcher = this.evaluator();
     let rows = (this.tables[query.table] ?? []).filter((row) =>
       matcher.evaluateAll(query.conditions, row, query.table),
@@ -100,8 +110,6 @@ export class FakeAdapter implements Adapter {
         return entry.direction === "asc" ? cmp : -cmp;
       });
     }
-    if (query.offset !== undefined) rows = rows.slice(query.offset);
-    if (query.limit !== undefined) rows = rows.slice(0, query.limit);
     return rows;
   }
 
@@ -171,7 +179,29 @@ export class FakeAdapter implements Adapter {
 
   async select(query: Query.Select) {
     this.calls.push({ method: "select", query });
-    return this.attach(this.rowsFor(query), query.includes);
+    const projection = query.projection;
+    if (projection === undefined)
+      return this.attach(this.rowsFor(query), query.includes);
+    // Projects directly — full parity by construction: entries map per row
+    // (`matcher.scalar` for scalar entries, the same fold that evaluates
+    // scalar conditions and order entries) under the positional aliases;
+    // DISTINCT dedupes the raw tuples BEFORE limit/offset, like SQL.
+    const matcher = this.evaluator();
+    let rows = this.matchedOrdered(query).map((row) => {
+      const out: Row = {};
+      projection.entries.forEach((entry, index) => {
+        out[`$p:${index}`] =
+          "column" in entry.value
+            ? row[entry.value.column] ?? null
+            : matcher.scalar(entry.value.scalar, row, query.table);
+      });
+      return out;
+    });
+    if (projection.distinct)
+      rows = [...Distinct.rows(rows, projection.entries.length)];
+    if (query.offset !== undefined) rows = rows.slice(query.offset);
+    if (query.limit !== undefined) rows = rows.slice(0, query.limit);
+    return rows;
   }
 
   async count(query: Query.Select) {

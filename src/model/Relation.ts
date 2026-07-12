@@ -662,6 +662,99 @@ export interface AggregatedRelation<Inst, K, V> {
   all(): Promise<RecordTuple.Map<[K, V]>>;
 }
 
+// ============================ projection =================================
+// projection.md: `select` is the world switch OUT of records — plain typed
+// rows. A partial record is not a weaker record; it is not a record: the
+// projected builder's surface simply lacks the record verbs (find, includes,
+// record-typed all/first, updateAll/deleteAll) and scope methods. `distinct`
+// exists only in the value world — with no join verb, nothing multiplies
+// record rows, so record relations never need it.
+
+/** What a `select` pick must return: an object whose values are own-column
+ * refs and/or association scalars (aggregates over plural members, singular
+ * paths' columns — the house key-echo selector, `order`'s pick surface).
+ * Caller keys are TS properties only: they NEVER become SQL identifiers
+ * (the IR aliases positionally — `$p:<index>`), so they carry no collision
+ * or rename obligation. */
+export type ProjectionPick = {
+  readonly [key: string]: SomeColumnRef | SomeScalarRef;
+};
+
+// ScalarRef's value type, recovered from the invariance phantom (RefValueOf's
+// twin for the scalar brand).
+type ScalarValueOf<E> = E extends {
+  readonly [scalarValue]?: (value: infer V) => any;
+}
+  ? V
+  : never;
+
+/** One projected entry's result type. Own-column entries narrow by the
+ * chain's `N` at the RESULT seam exactly as records do (`Result` applies
+ * `N` per column): look up the ref's `refName` in `N`, fall back to the
+ * ref's own `V` — a FLAT indexed read of `N` (the recursion-limiter
+ * lesson), never a nested comparison. Path and scalar entries don't narrow
+ * (`N` tracks the root model; their domains are their own). `(m: any) =>`
+ * pick bodies degrade benignly: `any` distributes both conditional arms
+ * into a wide entry — never a spurious error (unlike opacity, degradation
+ * here is soundness-preserving). */
+export type ProjectedValue<N, E> = E extends {
+  readonly [scalarSym]: Query.Scalar;
+}
+  ? ScalarValueOf<E>
+  : RefNameOf<E> extends keyof N
+    ? N[RefNameOf<E> & keyof N]
+    : RefValueOf<E>;
+
+/** Projected rows: one flat homomorphic mapped type over the pick's return.
+ * Entry types are FINAL at the world switch — bare `where` never
+ * contributes to `N` and the projected builder has no scope methods, so
+ * there is no post-`select` narrowing staleness case. */
+export type ProjectedRow<N, R> = {
+  readonly [K in keyof R]: ProjectedValue<N, R[K]>;
+};
+
+/** `ids()` result element: the primary key's type (`id` — the hardcoded-PK
+ * gap applies unchanged), narrowed by `N` like any projected entry. */
+export type IdValue<Inst, N> = "id" extends keyof N
+  ? N["id" & keyof N]
+  : "id" extends keyof Inst
+    ? Inst["id" & keyof Inst]
+    : number | string;
+
+/**
+ * The projected builder — the world switch out of records, following the
+ * `groupBy` precedent (GroupedRelation/AggregatedRelation): leaving
+ * `Relation<...>` means TS stops threading the accumulators, so this is its
+ * own interface, explicitly parameterized over exactly what it consumes —
+ * `Inst` (where/order picks) and `N` (entry narrowing) — and nothing else:
+ *
+ * - no `I`: projected queries have no includes by construction;
+ * - no serving phantom and no opacity accumulation: both channels exist to
+ *   drive preload serving (`ChainServed`), and projected rows never serve.
+ *   Dropping them keeps the type flat and cheap — the `select`-site
+ *   narrowing conditional never enters handle-assignability comparisons.
+ */
+export interface ProjectedRelation<Inst, N, R> {
+  /** Rows-only filtering — the record world's builder and criteria forms;
+   * never narrows (entry types are final at the world switch). */
+  where(
+    build: (refs: WhereRefs<Inst>) => WhereExpr,
+  ): ProjectedRelation<Inst, N, R>;
+  where(criteria: Criteria<Inst>): ProjectedRelation<Inst, N, R>;
+  /** The order surface is unchanged, scalar entries included; ordering by
+   * an unselected column is fine — SQL allows it. */
+  order(
+    pick: (refs: WhereRefs<Inst>) => SomeColumnRef | SomeScalarRef,
+    direction?: "asc" | "desc",
+  ): ProjectedRelation<Inst, N, R>;
+  limit(count: number): ProjectedRelation<Inst, N, R>;
+  offset(count: number): ProjectedRelation<Inst, N, R>;
+  /** SQL DISTINCT over the projected tuples (NULLs equal; jsonb semantic
+   * equality) — meaningful only here, so this is the only place it exists. */
+  distinct(): ProjectedRelation<Inst, N, R>;
+  all(): Promise<ProjectedRow<N, R>[]>;
+}
+
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
   /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. Marks
@@ -762,6 +855,24 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   groupBy<const R extends GroupPick>(
     pick: (refs: WhereRefs<Inst>) => R,
   ): GroupedRelation<Inst, I, N, R>;
+  /** Projection: plain typed rows — the world switch OUT of records
+   * (projection.md). The pick is the house key-echo selector over `where`'s
+   * refs: own columns; singular paths expose the target's columns (one
+   * scalar, chains flattened); plural paths expose aggregates only. The
+   * return type IS the switch — the projected builder simply lacks the
+   * record verbs and scope methods, and `distinct` exists only there. */
+  select<R extends ProjectionPick>(
+    pick: (refs: WhereRefs<Inst>) => R,
+  ): ProjectedRelation<Inst, N, R>;
+  /** One value, unwrapped — chain-terminating like `count()`: a single ref
+   * (column, singular path, or aggregate), narrowed by `N` like every
+   * projected entry. */
+  pluck<E extends SomeColumnRef | SomeScalarRef>(
+    pick: (refs: WhereRefs<Inst>) => E,
+  ): Promise<ProjectedValue<N, E>[]>;
+  /** `pluck` of the primary key (`id` — the hardcoded-PK gap applies here
+   * unchanged). */
+  ids(): Promise<IdValue<Inst, N>[]>;
   exists(): Promise<boolean>;
   /** Write paths ignore `N`: the filter constrains reads, not writes. */
   updateAll(changes: Partial<ColumnValues<Inst>>): Promise<number>;
@@ -2445,6 +2556,112 @@ const aggRefsFor = (model: any) => {
   };
 };
 
+// --------------------------- projection runtime ---------------------------
+// projection.md. Entries resolve at the `select`/`pluck` call (the pick runs
+// against `where`'s refs); the IR carries them as an ordered array whose
+// index IS the row alias (`$p:<index>` — synthesized, never caller-derived:
+// an alias is a SQL identifier and Postgres silently truncates identifiers
+// at 63 bytes). Decode maps index → caller key client-side, each entry
+// through its own codec (the entry-codec table — decodeAggregate).
+
+/** Recovers a model CLASS from a scalar's model NAME by walking the
+ * association graph from the root (`Query.Scalar` carries only the name,
+ * and `columnDecoder` wants the class — the annotation-preloads wrinkle).
+ * Every scalar was built by walking settled associations from the root, so
+ * the class is reachable and resolved by construction. */
+const modelByName = (root: any, name: string): any => {
+  const queue = [root];
+  const seen = new Set<any>(queue);
+  while (queue.length > 0) {
+    const cls = queue.shift()!;
+    if (Reflect_.of(cls).name === name) return cls;
+    for (const association of Reflect_.of(cls).associations.values()) {
+      if (association.kind === "polymorphicBelongsTo") continue;
+      const target = Association.syncTarget(association as Association.Targeted);
+      if (target && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  throw new Error(
+    `Cannot decode a scalar over model "${name}": no association path from ` +
+      `${Reflect_.of(root).name} reaches it.`,
+  );
+};
+
+/** The property behind a database column on one model — scalar decode works
+ * from the IR (snake space), and column codecs are keyed by property. */
+const propForColumn = (model: any, column: string): string => {
+  const prop = Object.keys(Reflect_.of(model).columns).find(
+    (candidate) => Reflect_.snakeCase(candidate) === column,
+  );
+  if (!prop)
+    throw new Error(
+      `Unknown column "${column}" on model ${Reflect_.of(model).name}.`,
+    );
+  return prop;
+};
+
+/** One scalar projection entry's decode — the entry-codec table applied to
+ * `Query.Scalar`: `count` fixed integer, `sum`/`avg` fixed numeric,
+ * `min`/`max` and singular-path columns through the TERMINAL model's column
+ * codec (`| null`: NULL means empty set / no row on some hop). */
+const decodeScalar = (root: any, scalar: Query.Scalar, raw: unknown): unknown => {
+  const select = scalar.select;
+  if ("agg" in select) {
+    if (select.agg === "count" || select.agg === "sum" || select.agg === "avg")
+      return decodeAggregate(root, select, undefined, raw);
+    const target = modelByName(root, scalar.model);
+    return decodeAggregate(
+      target,
+      select,
+      propForColumn(target, select.column),
+      raw,
+    );
+  }
+  if (raw === null || raw === undefined) return null;
+  const target = modelByName(root, scalar.model);
+  return columnDecoder(target, propForColumn(target, select.column))(raw);
+};
+
+type ResolvedProjectionEntry = {
+  readonly key: string;
+  readonly value:
+    | { readonly column: string }
+    | { readonly scalar: Query.Scalar };
+  readonly decode: (raw: unknown) => unknown;
+};
+
+/** Classifies one picked ref as a projection entry and pairs it with its
+ * codec: own columns decode through their own codec, scalars through the
+ * entry-codec table above. */
+const resolveProjectionEntry = (
+  model: any,
+  key: string,
+  ref: unknown,
+  what: string,
+): ResolvedProjectionEntry => {
+  if (ref !== null && typeof ref === "object" && scalarSym in ref) {
+    const scalar = (ref as any)[scalarSym] as Query.Scalar;
+    return {
+      key,
+      value: { scalar },
+      decode: (raw) => decodeScalar(model, scalar, raw),
+    };
+  }
+  if (ref !== null && typeof ref === "object" && columnSym in ref) {
+    const decode = columnDecoder(model, (ref as any)[propSym] as string);
+    return { key, value: { column: (ref as any)[columnSym] as string }, decode };
+  }
+  throw new Error(
+    `${what} picks column references or association scalars (an aggregate ` +
+      `over a plural member, or a singular path's column) — association ` +
+      `members cannot be selected whole; include them on a record query ` +
+      `instead.`,
+  );
+};
+
 // ------------------------------ execution -------------------------------
 
 const resolveAdapter = (state: State): Adapter =>
@@ -2519,6 +2736,94 @@ export const create = (model: any, seed?: Partial<State>): any => {
   // key order is the ActiveRecord convention.
   const defaultedOrder = (): readonly Query.OrderEntry[] =>
     state.order.length > 0 ? state.order : [{ column: "id", direction: "asc" }];
+
+  const orderEntryOf = (
+    pick: (refs: any) => any,
+    direction: "asc" | "desc",
+  ): Query.OrderEntry => {
+    const picked = pick(whereRefs(model));
+    if (picked !== null && typeof picked === "object" && scalarSym in picked)
+      return { scalar: picked[scalarSym], direction };
+    if (picked !== null && typeof picked === "object" && columnSym in picked)
+      return { column: picked[columnSym], direction };
+    throw new Error(
+      `order on model ${Reflect_.of(model).name} picks a column ref or an ` +
+        `association scalar (an aggregate over a plural member, or a ` +
+        `singular path's column).`,
+    );
+  };
+
+  // ----------------------- projection (value world) -----------------------
+
+  const projectedQuery = (
+    pstate: State,
+    entries: readonly ResolvedProjectionEntry[],
+    distinct: boolean,
+  ): Query.Select => {
+    const meta = Reflect_.of(model);
+    return {
+      type: "select",
+      model: meta.name,
+      table: meta.table,
+      conditions: pstate.conditions,
+      order: pstate.order,
+      ...(pstate.limit === undefined ? {} : { limit: pstate.limit }),
+      ...(pstate.offset === undefined ? {} : { offset: pstate.offset }),
+      // `projection` presence implies includes: [] — projected queries have
+      // no includes by construction (the builder type has no such method).
+      includes: [],
+      projection: {
+        entries: entries.map((entry) => ({ key: entry.key, value: entry.value })),
+        ...(distinct ? { distinct: true } : {}),
+      },
+    };
+  };
+
+  const projectedRows = (
+    pstate: State,
+    entries: readonly ResolvedProjectionEntry[],
+    distinct: boolean,
+  ): Promise<readonly Adapter.Row[]> =>
+    Lower.select(resolveAdapter(pstate), projectedQuery(pstate, entries, distinct));
+
+  /** The projected builder (ProjectedRelation's runtime): rows-only chain
+   * state on the same State shape; no scope methods, no includes, no record
+   * verbs. Decode maps the positional aliases back to caller keys. */
+  const projected = (
+    pstate: State,
+    entries: readonly ResolvedProjectionEntry[],
+    distinct: boolean,
+  ): any => ({
+    where: (argument: unknown) =>
+      projected(
+        {
+          ...pstate,
+          conditions: [...pstate.conditions, ...whereConditions(model, argument)],
+        },
+        entries,
+        distinct,
+      ),
+    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") =>
+      projected(
+        { ...pstate, order: [...pstate.order, orderEntryOf(pick, direction)] },
+        entries,
+        distinct,
+      ),
+    limit: (count: number) => projected({ ...pstate, limit: count }, entries, distinct),
+    offset: (count: number) =>
+      projected({ ...pstate, offset: count }, entries, distinct),
+    distinct: () => projected(pstate, entries, true),
+    all: async () => {
+      const rows = await projectedRows(pstate, entries, distinct);
+      return rows.map((row) => {
+        const out: { [key: string]: unknown } = {};
+        entries.forEach((entry, index) => {
+          out[entry.key] = entry.decode(row[`$p:${index}`]);
+        });
+        return out;
+      });
+    },
+  });
 
   const groupQuery = (
     keys: readonly string[],
@@ -2668,24 +2973,8 @@ export const create = (model: any, seed?: Partial<State>): any => {
     narrow: () => relation,
     includes: (tree: unknown) =>
       chain({ includes: mergeIncludes(state.includes, tree) }),
-    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") => {
-      const picked = pick(whereRefs(model));
-      const entry: Query.OrderEntry =
-        picked !== null && typeof picked === "object" && scalarSym in picked
-          ? { scalar: picked[scalarSym], direction }
-          : picked !== null &&
-              typeof picked === "object" &&
-              columnSym in picked
-            ? { column: picked[columnSym], direction }
-            : (() => {
-                throw new Error(
-                  `order on model ${Reflect_.of(model).name} picks a column ` +
-                    `ref or an association scalar (an aggregate over a ` +
-                    `plural member, or a singular path's column).`,
-                );
-              })();
-      return chain({ order: [...state.order, entry] });
-    },
+    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") =>
+      chain({ order: [...state.order, orderEntryOf(pick, direction)] }),
     limit: (count: number) => chain({ limit: count }),
     offset: (count: number) => chain({ offset: count }),
 
@@ -2737,6 +3026,48 @@ export const create = (model: any, seed?: Partial<State>): any => {
     min: (pick: unknown) => wholeAggregate("min", pick),
     max: (pick: unknown) => wholeAggregate("max", pick),
     groupBy: (pick: (refs: any) => any) => grouped(resolveGroupPick(model, pick)),
+    // The world switch (projection.md): plain typed rows. The relation's
+    // accumulated includes deliberately do NOT travel — projected queries
+    // have no includes by construction.
+    select: (pick: unknown) => {
+      const what = `select on model ${Reflect_.of(model).name}`;
+      if (typeof pick !== "function")
+        throw new Error(
+          `${what} takes a pick callback ((m) => ({ key: m.column, ... })).`,
+        );
+      const picked = (pick as (refs: any) => any)(whereRefs(model));
+      if (
+        picked === null ||
+        typeof picked !== "object" ||
+        Array.isArray(picked) ||
+        columnSym in picked ||
+        scalarSym in picked
+      )
+        throw new Error(
+          `${what} takes an object pick ((m) => ({ key: m.column, ... })) — ` +
+            `for one unwrapped value, use pluck.`,
+        );
+      const entries = Object.entries(picked).map(([key, ref]) =>
+        resolveProjectionEntry(model, key, ref, `${what}, entry "${key}",`),
+      );
+      if (entries.length === 0)
+        throw new Error(
+          `${what}: an empty pick selects nothing — pick at least one entry.`,
+        );
+      return projected(state, entries, false);
+    },
+    // Chain-terminating like count(): one entry, no user-facing key.
+    pluck: (pick: unknown) => {
+      const what = `pluck on model ${Reflect_.of(model).name}`;
+      if (typeof pick !== "function")
+        throw new Error(`${what} takes a pick callback ((m) => m.column).`);
+      const picked = (pick as (refs: any) => any)(whereRefs(model));
+      const entry = resolveProjectionEntry(model, "", picked, what);
+      return projectedRows(state, [entry], false).then((rows) =>
+        rows.map((row) => entry.decode(row["$p:0"])),
+      );
+    },
+    ids: () => relation.pluck((m: any) => m.id),
     exists: async () =>
       (
         await Lower.select(

@@ -105,14 +105,38 @@ namespace Lower {
         : [],
     );
 
+  /** Projection entries reify the same way (projection.md): a scalar entry
+   * carries the same per-outer-row IR as a scalar order entry, so it walks
+   * as a pseudo-condition through every gate. Column entries carry nothing
+   * condition-like. */
+  const projectionConditions = (
+    projection: Query.Select["projection"],
+  ): readonly Query.Condition[] =>
+    (projection?.entries ?? []).flatMap((entry) =>
+      "scalar" in entry.value
+        ? [
+            {
+              scalar: entry.value.scalar,
+              op: "isNull",
+              value: null,
+            } as Query.Condition,
+          ]
+        : [],
+    );
+
   const assertCapabilities = (
     adapter: Adapter,
     statementConditions: readonly Query.Condition[],
     includes?: readonly Query.IncludeNode[],
     order?: readonly Query.OrderEntry[],
+    projection?: Query.Select["projection"],
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
-    const conditions = [...statementConditions, ...orderConditions(order)];
+    const conditions = [
+      ...statementConditions,
+      ...orderConditions(order),
+      ...projectionConditions(projection),
+    ];
     if (
       capabilities.correlatedSubqueries !== true &&
       (hasExists(conditions) || includes?.some(nodeHasExists))
@@ -210,6 +234,9 @@ namespace Lower {
         request.query.conditions,
         request.kind === "select" ? request.query.includes : undefined,
         "order" in request.query ? request.query.order : undefined,
+        request.kind === "select" || request.kind === "count"
+          ? request.query.projection
+          : undefined,
       );
       return chain(request);
     };

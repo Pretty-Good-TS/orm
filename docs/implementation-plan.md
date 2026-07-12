@@ -2393,3 +2393,78 @@ Tests: construction-composition describe in tests/runtime/plugins.test.ts
 contribution, binding mounts across both sets, cross-plugin collision
 naming both); integration mounting spells migrated + a both-facets pin
 (middleware observes while bindings compile). 505 tests, typecheck clean.
+
+## Projection (2026-07-11)
+
+The value world ([implemented/projection.md](implemented/projection.md),
+moved from designing/ with the build): `select` is the world switch OUT
+of records — a partial record is not a record — and the return type IS
+the switch.
+
+- **IR**: `Select.projection` — an ordered entries ARRAY (the index IS
+  the row alias, `$p:<index>`, synthesized and positional — caller keys
+  are TS properties that never become SQL identifiers; the 63-byte
+  truncation lesson) of `{ column }` / `{ scalar }` values, plus
+  `distinct`. Presence implies `includes: []`. Gates: projection
+  entries reify as pseudo-conditions in `Lower.assertCapabilities` (the
+  `orderConditions` pattern), so scalar entries gate on
+  `scalarSubqueries` in every walker.
+- **Surfaces**: `select` (object pick over `where`'s refs) returns the
+  `ProjectedRelation<Inst, N, R>` interface (the GroupedRelation
+  precedent — no `I`, no serving phantom, no opacity, no scope
+  methods; `where`/`order`/`limit`/`offset`/`distinct`/`all` only);
+  `pluck` chain-terminates with one unwrapped ref (`key: ""` in the
+  IR); `ids()` = pluck of `id`. Entry narrowing: `ProjectedValue` looks
+  the ref's `refName` up in `N` (a FLAT indexed read) with the ref's
+  own `V` as the fallback; `(m: any) =>` picks degrade benignly (the
+  conditional unions both arms wide).
+- **Decode**: per-entry codecs — own columns by their own codec,
+  scalars through `decodeScalar` = `decodeAggregate` + the model-class
+  recovery walk (`modelByName` BFS over settled association targets,
+  `propForColumn` reversing the snake mapping) for min/max and
+  singular-path columns.
+- **Adapters**: kysely compiles entries natively (`eb.ref(col)` /
+  `compileScalar(...)` aliased positionally, `.distinct()`);
+  FakeAdapter projects directly (`matcher.scalar` per scalar entry)
+  and dedupes BEFORE limit/offset like SQL. The shared raw-layer
+  dedupe is `src/query/Distinct.ts` (RecordTuple.deep over the value
+  tuple; Temporal/Date canonicalize to tagged sentinels first — the
+  group-normalize precedent, so in-memory raw layers dodge the
+  record-tuple Temporal gap).
+- **Plugins** (both subpath exports + build entries):
+  `lower-projection` — the column-only cure (strip the field, plain
+  select, map by index, dedupe raw tuples; scalar entries
+  backstop-throw, the partial-cure rule); `lower-scalar-aggregates` —
+  the decorrelation cure and the first capability-CONTRIBUTING plugin
+  (`scalarSubqueries`): eq-routed condition splice (one `group` round
+  trip keyed by the routing FK via `context.run`, 3VL through
+  `Matcher.defaults`, absent groups get the empty-set value via a
+  NOT-IN arm), projection-position composed plan (column residue + the
+  outer id delegated inward, per-outer-id merge, distinct hoisted with
+  limit/offset — full tuples dedupe after the merge), and named
+  refusals for everything else v1 can't execute: order position,
+  scalar-vs-outer-column, singular paths, multi-hop, include-node
+  scalars, scalars under NOT (the splice is two-valued; NOT of UNKNOWN
+  ≠ NOT of FALSE — and/or splice soundly), scalars nested in
+  subquery/exists filters, group-less adapters.
+  `lower-uncorrelated-subqueries` grew the projection descent (nested
+  subqueries inside scalar entries lower in place). Mount order is
+  contract: the cure OUTERMOST of lower-projection.
+- **Statics**: `select`/`pluck`/`ids` join relationMethods (and thereby
+  the reserved scope names).
+
+Tests (+54): tests/types/projection.test-d.ts (row/narrowing/pluck
+types, any-degradation, the projected-world negative space — record
+verbs, scope methods, and record-world `distinct` all absent),
+tests/runtime/projection.test.ts (IR pins, entry decode, alias
+discipline incl. a JSON wire-hop plugin and 63-byte-unsafe keys, the
+distinct matrix — NULLs equal, jsonb key order, Temporal raw layer,
+distinct-before-limit — and the gate in all three positions on the
+stripped fixture), tests/runtime/projection-plugins.test.ts (both cures
+end to end, cure-outermost composition, the distinct hoist, splice
+isomorphism vs the capable adapter, count/updateAll through the splice,
+the full v1 refusal matrix — each before any round trip),
+plus "projection on real SQL" in tests/integration/kysely.test.ts
+(pg string-count decode, DISTINCT with NULLs, positional aliases,
+kysely↔FakeAdapter isomorphism). 561 tests, typecheck clean; the
+width-poisoning pins re-ran green with the new surfaces.

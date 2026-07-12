@@ -1,6 +1,7 @@
 import { Kysely, sql, type SqlBool } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
@@ -1512,5 +1513,104 @@ describe("temporal columns on real SQL", () => {
     expect(affected).toBe(1);
     const updated = (await TemporalEvent.on(adapter).findBy({ id: 2 }))!;
     expect(updated.at.toString()).toBe("2026-03-01T00:00:00Z");
+  });
+});
+
+describe("projection on real SQL", () => {
+  test("select: positional aliases, entry codecs (pg count/sum come back as strings)", async () => {
+    const rows = await PaymentMethod.on(adapter)
+      .where({ userId: 1 })
+      .order((pm) => pm.id)
+      .select((pm) => ({
+        kind: pm.kind,
+        n: pm.charges.count(),
+        total: pm.charges.sum((c) => c.amount),
+      }))
+      .all();
+    expect(rows).toEqual([
+      { kind: "card", n: 2, total: 150 },
+      { kind: "card", n: 0, total: null },
+      { kind: "bank", n: 1, total: 25 },
+    ]);
+    // the raw driver value is a string/bigint; the entry codec fixes it
+    expect(typeof rows[0]!.n).toBe("number");
+    expect(typeof rows[0]!.total).toBe("number");
+  });
+
+  test("pluck: columns, singular paths, aggregates; ids", async () => {
+    expect(
+      await PaymentMethod.on(adapter)
+        .where({ userId: 1 })
+        .order((pm) => pm.id)
+        .pluck((pm) => pm.kind),
+    ).toEqual(["card", "card", "bank"]);
+    expect(
+      await PaymentMethod.on(adapter)
+        .order((pm) => pm.id)
+        .pluck((pm) => pm.user.email),
+    ).toEqual(["a@x.com", "a@x.com", "a@x.com", "b@x.com"]);
+    expect(
+      await PaymentMethod.on(adapter)
+        .order((pm) => pm.id)
+        .pluck((pm) => pm.charges.count()),
+    ).toEqual([2, 0, 1, 0]);
+    expect(await User.on(adapter).admins().ids()).toEqual([1]);
+  });
+
+  test("distinct: SQL DISTINCT over the projected tuples, NULLs equal", async () => {
+    const kinds = await PaymentMethod.on(adapter)
+      .select((pm) => ({ k: pm.kind }))
+      .distinct()
+      .order((pm) => pm.kind)
+      .all();
+    expect(kinds).toEqual([{ k: "bank" }, { k: "card" }]);
+    // notes: three "User" rows, one "PaymentMethod", one NULL — NULLs equal
+    const types = await Note.on(adapter)
+      .select((n) => ({ t: n.subjectType }))
+      .distinct()
+      .order((n) => n.subjectType)
+      .all();
+    expect(types).toEqual([{ t: "PaymentMethod" }, { t: "User" }, { t: null }]);
+  });
+
+  test("caller keys never reach SQL — 63-byte-unsafe keys round-trip", async () => {
+    const prefixedA = `${"p".repeat(70)}a`;
+    const prefixedB = `${"p".repeat(70)}b`;
+    const rows = await PaymentMethod.on(adapter)
+      .where({ id: 1 })
+      .select((pm) => ({ [prefixedA]: pm.kind, [prefixedB]: pm.status }))
+      .all();
+    expect(rows).toEqual([{ [prefixedA]: "card", [prefixedB]: "ok" }]);
+  });
+
+  test("isomorphism: kysely and FakeAdapter project identically", async () => {
+    const fake = new FakeAdapter(seed());
+    const pick = (pm: any) => ({
+      kind: pm.kind,
+      n: pm.charges.count(),
+      total: pm.charges.sum((c: any) => c.amount),
+    });
+    const viaSql = await PaymentMethod.on(adapter)
+      .order((pm) => pm.id)
+      .select(pick)
+      .all();
+    const viaFake = await PaymentMethod.on(fake)
+      .order((pm) => pm.id)
+      .select(pick)
+      .all();
+    expect(viaFake).toEqual(viaSql);
+    // unordered: pg refuses ORDER BY columns outside a DISTINCT select
+    // list — compare as sets
+    const distinctSql = await PaymentMethod.on(adapter)
+      .select((pm) => ({ k: pm.kind, n: pm.charges.count() }))
+      .distinct()
+      .all();
+    const distinctFake = await PaymentMethod.on(fake)
+      .select((pm) => ({ k: pm.kind, n: pm.charges.count() }))
+      .distinct()
+      .all();
+    expect(new Set(distinctFake.map((row) => JSON.stringify(row)))).toEqual(
+      new Set(distinctSql.map((row) => JSON.stringify(row))),
+    );
   });
 });

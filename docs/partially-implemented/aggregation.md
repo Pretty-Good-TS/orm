@@ -6,7 +6,12 @@ Status: grains 1 and 3 IMPLEMENTED (2026-07-08) — whole-relation verbs,
 lookups. Grain 2 (`annotate`) remains DESIGN — the Scalar primitive it
 rides is now BUILT ([scalar.md](../implemented/scalar.md), 2026-07-10); what's left is
 the projection-side surface (`Select.computed`, entry codecs at the
-result seam — projection.md). Dates: 2026-07-07 (split out of
+result seam — projection.md). *(Update 2026-07-11: grain 2 split out of
+projection.md into its own fork record —
+[annotations.md](../designing/annotations.md), deliberately deferred;
+`Select.computed` was decided against — annotations would ride the
+aggregate include nodes of
+[aggregate preloads](../implemented/aggregate-preloads.md).)* Dates: 2026-07-07 (split out of
 [joins.md](joins.md) as the grouped-output sketch), 2026-07-08 (reframed
 around all three grains; whole-relation form added; `groupBy` alone now
 returns record buckets — `aggregate` is the world switch; grouping
@@ -26,7 +31,7 @@ Grain 2 builds on joins.md's association-scalar primitive (that doc only
 ever READS a scalar — in a condition or an order entry; here one is
 projected OUT). Grains 1 and 3 are the same IR statement at different
 key counts. All three are sketches to be finalized with the projection
-design — now drafted: [projection.md](../designing/projection.md) — they share its
+design — now drafted: [projection.md](../implemented/projection.md) — they share its
 central problem: results that aren't plain decoded columns (resolved
 there by per-entry codecs).
 
@@ -59,6 +64,12 @@ const newest = await SomeModel.max((m) => m.createdAt);       // Date | null
 
 ## Projected scalars: per-record aggregates
 
+*(Update 2026-07-11: this grain is now
+[annotations.md](../designing/annotations.md)'s — a fork record split
+from projection.md, deliberately deferred. The `Select.computed` IR
+bullet below is superseded: the decided execution rides aggregate
+include nodes, no new `Select` field. Kept as drafted for the record.)*
+
 "Each user with their membership count" is a record plus a computed
 value — the scalar primitive in a third position:
 
@@ -70,7 +81,7 @@ const rows = await SomeModel.annotate((m) => ({
 ```
 
 - **Surface** *(update 2026-07-08: renamed from `select` to `annotate`)*:
-  [projection.md](../designing/projection.md) allocates `select` to the
+  [projection.md](../implemented/projection.md) allocates `select` to the
   world-switching projection (plain rows, records left behind); this
   additive record-keeping form gets the distinct name.
 - **IR**: `Select` gains `computed?: { [alias: string]: Scalar }` —
@@ -221,7 +232,7 @@ belongs to aggregate-space and chains after it.
 - **Decode wrinkle**: drivers return `sum`/`avg` as strings for pg
   numerics; aggregate results need a decode step that column schemas
   don't describe. Applies to all three grains. *Update 2026-07-08:
-  resolved — [projection.md](../designing/projection.md)'s entry-codec table
+  resolved — [projection.md](../implemented/projection.md)'s entry-codec table
   (`sum`/`avg` decode through a fixed numeric codec as `number | null`;
   `min`/`max` reuse the column's own codec; `count` a fixed integer
   codec).*

@@ -24,7 +24,7 @@ its two read surfaces (ordering by association values; aggregate filters)
 exists: the `whereRefs` scope-token discipline and `existsRef` routing
 (correlated-subqueries.md, shipped 2026-07-06), the matcher's scope-stack
 evaluation, `Lower`'s gate-vs-pick capability split, and
-[projection.md](../designing/projection.md)'s entry-codec table. First principles,
+[projection.md](projection.md)'s entry-codec table. First principles,
 worked examples, and the "no joins verb" rationale live in joins.md and
 are not restated; where this doc decides something joins.md left open,
 it says so.

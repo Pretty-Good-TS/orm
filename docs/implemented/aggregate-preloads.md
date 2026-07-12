@@ -231,9 +231,14 @@ and the lower-uncorrelated-subqueries plugin descend its scalar's conditions
 
 ## Future
 
-`annotate` (projection.md) is this design's execution shape landing as
-typed members instead of demands — the adapter emission (id + correlated
-scalar selects) is shared when it arrives. The lower-scalar-aggregates
-plugin (plugins.md "Planned plugins") would give incapable adapters a
-client-side plan for these nodes by decorrelating into one `group` round
-trip per node.
+`annotate` ([annotations.md](../designing/annotations.md) — split from
+projection.md 2026-07-11, a deliberately deferred fork) is this
+design's execution shape landing as typed members instead of demands —
+the adapter emission is shared BY DECISION (aggregate include nodes, no
+`Select.computed`) if a contender ever builds. The lower-scalar-aggregates
+plugin (BUILT 2026-07-11 with projection — plugins.md "Planned plugins")
+could give incapable adapters a client-side plan for these nodes by
+decorrelating into one `group` round trip per node — its v1 deliberately
+intercept-and-throws on include-node scalars instead (the shape is
+unclaimed, not forgotten; extend the cure when a limited adapter wants
+aggregate preloads).

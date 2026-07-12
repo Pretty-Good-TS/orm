@@ -497,7 +497,26 @@ export class KyselyAdapter<DB = any> extends Adapter.Base<
   }
 
   async select(query: Query.Select): Promise<readonly Adapter.Row[]> {
-    let qb = this.raw.selectFrom(query.table).selectAll();
+    const projection = query.projection;
+    // Projection compiles natively: one aliased expression per entry, under
+    // the POSITIONAL alias (`$p:<index>` — never the caller's key, which is
+    // a TS property; SQL identifiers truncate at 63 bytes). Scalar entries
+    // are the same subquery expression the condition/order positions
+    // compile. `distinct` is SQL DISTINCT; includes are empty by the
+    // field's contract, so the attach pass never runs.
+    let qb: SelectQueryBuilder<any, any, any> =
+      projection === undefined
+        ? this.raw.selectFrom(query.table).selectAll()
+        : this.raw.selectFrom(query.table).select((eb) =>
+            projection.entries.map((entry, index) =>
+              "column" in entry.value
+                ? eb.ref(entry.value.column).as(`$p:${index}`)
+                : (this.compileScalar(entry.value.scalar) as any).as(
+                    `$p:${index}`,
+                  ),
+            ),
+          );
+    if (projection?.distinct) qb = qb.distinct();
     qb = this.withConditions(qb, query.conditions);
     for (const entry of query.order)
       qb =
@@ -507,7 +526,9 @@ export class KyselyAdapter<DB = any> extends Adapter.Base<
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
     const rows = await qb.execute();
-    return this.attachIncludes(rows, query.includes);
+    return projection === undefined
+      ? this.attachIncludes(rows, query.includes)
+      : rows;
   }
 
   private async attachIncludes(

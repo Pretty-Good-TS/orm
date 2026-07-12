@@ -23,6 +23,14 @@ interface Adapter {
    * Include trees come back nested: each row carries its loaded associations
    * under the IncludeNode's `key` (an array for hasMany, a row or null for
    * hasOne/belongsTo).
+   *
+   * With `projection` present (projection.md) the contract changes shape:
+   * rows come back keyed by the positional aliases (`$p:<index>`, one per
+   * entry) instead of column names, `includes` is empty by the field's
+   * contract, and `distinct` means SQL DISTINCT over the projected tuples.
+   * An adapter that cannot project natively mounts the lower-projection
+   * plugin (`@repo/orm/lower-projection`); one with neither must THROW on
+   * the field — never return unprojected rows.
    */
   select(query: Query.Select): Promise<readonly Adapter.Row[]>;
   count(query: Query.Select): Promise<number>;
@@ -80,9 +88,8 @@ interface Adapter {
    * condition and order positions), whose VALUE varies per outer row —
    * same force as `correlatedSubqueries`, its own flag from birth
    * (widening a deployed flag's meaning would silently break honest
-   * forwarding adapters). Covers scalars in every position they will ever
-   * appear: condition arms, order entries, and — when projection.md lands
-   * — projection/`computed` entries.
+   * forwarding adapters). Covers scalars in every position they appear:
+   * condition arms, order entries, and projection/`pluck` entries.
    */
   capabilities?: {
     readonly correlatedSubqueries?: boolean;

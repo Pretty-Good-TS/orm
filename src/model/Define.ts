@@ -14,8 +14,12 @@ import type {
   CustomWhereExpr,
   GroupPick,
   GroupedRelation,
+  IdValue,
   NativeWhereExpr,
   OpaqueWhereExpr,
+  ProjectedRelation,
+  ProjectedValue,
+  ProjectionPick,
   RefOf,
   Relation,
   SomeColumnRef,
@@ -189,6 +193,15 @@ export type ModelStatics<
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R,
   ): GroupedRelation<InstanceType<This>, {}, {}, R>;
+  select<This extends Class, R extends ProjectionPick>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => R,
+  ): ProjectedRelation<InstanceType<This>, {}, R>;
+  pluck<This extends Class, E extends SomeColumnRef | SomeScalarRef>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => E,
+  ): Promise<ProjectedValue<{}, E>[]>;
+  ids<This extends Class>(this: This): Promise<IdValue<InstanceType<This>, {}>[]>;
   exists(): Promise<boolean>;
   updateAll<This extends Class>(
     this: This,
@@ -290,6 +303,9 @@ const relationMethods = [
   "min",
   "max",
   "groupBy",
+  "select",
+  "pluck",
+  "ids",
   "exists",
   "updateAll",
   "deleteAll",

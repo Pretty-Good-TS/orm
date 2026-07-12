@@ -154,10 +154,19 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   selected records must be typed as partial or be a different value shape
   (AR's half-loaded records are a known footgun; Prisma's `select` narrows
   the return type — ours should too).* *Update 2026-07-08: designed —
-  [projection.md](designing/projection.md) (records are all-or-nothing: `select`
+  [projection.md](implemented/projection.md) (records are all-or-nothing: `select`
   leaves the record world for plain typed rows, `annotate` keeps records
   and adds computed scalars, `distinct` exists only in the projected
-  world, and per-entry codecs own the aggregate decode).*
+  world, and per-entry codecs own the aggregate decode).* *Update
+  2026-07-11: `annotate` split out to
+  [annotations.md](designing/annotations.md) — a fork record,
+  deliberately deferred (aggregate preloads absorbed the headline
+  case); projection ships the value world only.* *Update 2026-07-11
+  (later): BUILT — `select`/`pluck`/`ids`/`distinct`, scalar entries,
+  entry codecs, plus the two lowering plugins
+  (`@repo/orm/lower-projection`, `@repo/orm/lower-scalar-aggregates`);
+  the doc moved to implemented/. The hardcoded-PK note (`ids()` reads
+  `id`) stays open with the rest of this section's PK gap.*
 - **Aggregation** — only `count()`. No `sum`/`avg`/`min`/`max`, no
   `groupBy`/`having` (AR `group`+`calculate`, Prisma `aggregate`/
   `groupBy`). *Fit: natural IR extension.* *Update 2026-07-08: sketched
@@ -167,7 +176,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   alone returns buckets of records (a client-side reshape, zero IR);
   `.aggregate` collapses to typed group rows (a new statement kind whose
   results are deliberately not records); all ride the
-  [projection design](designing/projection.md).* *Update 2026-07-08 (later): grains
+  [projection design](implemented/projection.md).* *Update 2026-07-08 (later): grains
   1 and 3 BUILT — `sum`/`avg`/`min`/`max`, `groupBy` buckets with narrowed
   lookups, and `aggregate`/`having` via the `group` statement and the
   adapters' `group` method; grain 2 (`annotate`) still waits on joins.md's
@@ -176,7 +185,10 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   where-side association scalars ([scalar.md](implemented/scalar.md)) and
   [aggregate preloads](implemented/aggregate-preloads.md) (handle verbs +
   `Preload.aggregate(...)` demands); `annotate` (typed members) remains
-  the projection-world residual.*
+  the projection-world residual.* *Update 2026-07-11: that residual is
+  now its own fork record — [annotations.md](designing/annotations.md),
+  split from projection.md and deliberately deferred; `Select.computed`
+  decided against (annotations would ride aggregate include nodes).*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
   *Fit: natural (keyset pagination over `id`).*
@@ -186,7 +198,10 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   parity; nothing else), full-text search. *Fit: natural, but every new op
   carries the matcher-parity obligation — each one must be defined for
   in-memory evaluation too, or explicitly rejected by the matcher with the
-  "register an evaluator" error.*
+  "register an evaluator" error. Update 2026-07-11: the JSON slice is
+  designed — [json.md](designing/json.md) grain 2 (`orm.json.*` custom
+  conditions, kysely bindings in the default plugin set, parity via
+  `matches`).*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
@@ -247,13 +262,19 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   include/except trees. Our `Preload.Resolved` types make serializer
   *inputs* safe but there is no serializer *output* helper. (A
   `toJSON` that walks loaded associations only — never lazy ones — would
-  compose beautifully with the loadedness types.)
+  compose beautifully with the loadedness types.) *Update 2026-07-11:
+  designed — [json.md](designing/json.md) grain 3 (loaded-only walk,
+  typed `Serialized` output; include/except trees deliberately deferred
+  to a Column-annotation follow-up).*
 - **Enum helpers** — AR `enum` generates predicates (`user.admin?`),
   bang-setters, and scopes per value. We have `Column.Literal` columns and
   criteria narrowing, but no generated helpers.
 - **JSON/serialized column helpers** — no `Model.Json` column type (users
   can pass any effect Schema, but nothing documented); AR `store`,
-  Prisma `Json`, Drizzle `jsonb` are first-class.
+  Prisma `Json`, Drizzle `jsonb` are first-class. *Update 2026-07-11:
+  designed — [json.md](designing/json.md) grain 1 (`Column.Json` in
+  phantom/validated forms, jsonb-by-default, the array-binding fiat and
+  rich-value refusal).*
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
   gems). Blocked on default-scope semantics; plugin territory. *Update
   2026-07-06: the plugin mechanism itself is designed —
@@ -338,7 +359,9 @@ they don't get "fixed":
    timestamps → upsert) — unblocks real applications and most of §5/§6.
 2. **Projection + aggregation** (§4) — the query features users will hit
    first; natural IR extensions. (`through` associations and association
-   `exists` filters, formerly here, shipped 2026-07-06.)
+   `exists` filters, formerly here, shipped 2026-07-06; aggregation
+   grains 1+3 2026-07-08; projection 2026-07-11 — the residual is the
+   deferred annotations fork.)
 3. **Instrumentation seam + error taxonomy** (§7) — cheap, and
    prerequisites for several §1 conveniences.
 4. **Schema story decision** (§3) — decide delegate-vs-own before the

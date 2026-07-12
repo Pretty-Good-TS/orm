@@ -6,16 +6,21 @@
   future plugin design), inverse-associations, native-escape-hatch
   (`Condition.native` + `Condition.custom` + the opacity brand + the
   `matcher: { enabled }` setting; rung 2's core-IR form was DECLINED by
-  decision, so nothing in it remains open), plugins, scalar.
+  decision, so nothing in it remains open), plugins, projection (the
+  value world — `select`/`pluck`/`ids`/`distinct` plus the
+  lower-projection and lower-scalar-aggregates plugins), scalar.
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
-  - [joins.md](partially-implemented/joins.md) — use-cases 1–3 shipped; 4–5 ride
-    [projection](designing/projection.md).
+  - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
+    (4 completed by [projection](implemented/projection.md)); 5 is the
+    native anchor by design.
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
-    grain 2 (`annotate`) is [projection](designing/projection.md)'s.
-- **[designing/](designing/)** — designs awaiting build (projection, the
-  Effect-first rework, concerns, typed capabilities, the eslint plugin).
-  Implementation-ready or close; not started.
+    grain 2 (annotations) is [annotations](designing/annotations.md)'s.
+- **[designing/](designing/)** — designs awaiting build (the
+  Effect-first rework, concerns, typed capabilities, the eslint plugin,
+  JSON ergonomics, narrowed where-refs, include execution, adapter
+  authoring, and annotations — the last a recorded FORK, deliberately
+  deferred). Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.

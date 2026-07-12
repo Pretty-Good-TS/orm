@@ -142,8 +142,10 @@ bundle that doesn't mount it. Behavior relocated from core verbatim
 
 - Walkers descend or/and/not and INTO exists nodes (a nested
   uncorrelated subquery lowers in place; the exists itself passes
-  through — it gates instead). They will grow a scalar-arm branch when
-  [scalar.md](scalar.md) ships.
+  through — it gates instead). They grew the scalar-arm branch with
+  [scalar.md](scalar.md), and the projection descent with
+  [projection.md](projection.md) — a subquery nested in a scalar
+  projection entry's filter lowers in place too.
 - The inner select goes through `context.run` un-pre-lowered: stack
   re-entry lowers nested subqueries recursively, innermost-first by
   construction, and outer plugins (tracing) see each round trip.
@@ -152,7 +154,7 @@ bundle that doesn't mount it. Behavior relocated from core verbatim
   `group`, whose zero-key contract requires the adapter's single
   empty-input row.
 
-## Planned plugins (sized 2026-07-10, unbuilt)
+## Planned plugins (sized 2026-07-10; scalar cure BUILT 2026-07-11)
 
 The cures for the two per-outer-row gates, recorded so the fallback is
 NOT built monolithically when a limited backend materializes — the two
@@ -168,6 +170,27 @@ Surfacing these gates at COMPILE time — including how a curing plugin's
 contribution becomes type-visible (literal-typed factories folded from a
 tuple-typed `plugins` member) — is its own design:
 [typed-capabilities.md](../designing/typed-capabilities.md).
+
+*(Update 2026-07-11: lower-scalar-aggregates no longer waits for a
+limited backend — it ships WITH the projection build as the
+composition demonstration ([projection.md](projection.md)
+"Capabilities and the two plugins": v1 scope, the capability-stripped
+fixture adapter, and the mount-order contract — the cure mounts
+OUTERMOST of the projection plugin and owns `distinct` itself). The
+hydrate-and-filter fallback remains unscheduled.)*
+
+*(Update 2026-07-11, later: BUILT, same day — BOTH projection plugins
+shipped: `@repo/orm/lower-projection` (the column-only cure: strip the
+field, SELECT \*, map by index, dedupe raw tuples for `distinct`; scalar
+entries backstop-throw — the partial-cure rule below, live) and
+`@repo/orm/lower-scalar-aggregates` (the bullet's v1, the first real
+capability-CONTRIBUTING plugin — it declares `scalarSubqueries`). Two
+refusal shapes landed beyond the sizing: a scalar under NOT — the
+spliced in-list is two-valued, and NOT of UNKNOWN ≠ NOT of FALSE; under
+and/or the two select identically, so those splice — and a scalar
+nested inside a subquery/exists filter (correlated to that filter's own
+scope). The distinct hoist also hoists limit/offset (SQL bounds AFTER
+distinct). Record: [projection.md](projection.md)'s status header.)*
 
 - **lower-scalar-aggregates** — the DECORRELATION plan for
   `Query.Scalar`, and the reason the scalar cure is a separate plugin
@@ -191,6 +214,16 @@ tuple-typed `plugins` member) — is its own design:
   conditions) need nested grouping or refusal; ORDER-position scalars
   have no in-list form — per-outer-id values can sort client-side with
   the hydrate plan's limit/offset caveat, or refuse.
+  PROJECTION-position scalars (built 2026-07-11 with projection.md)
+  get the composed plan: intercept the statement OUTERMOST, rewrite to
+  a column-only projection plus the id, delegate inward via
+  `context.run` (native projection or the projection plugin handles
+  the residue), merge per-outer-id values from the group round trip,
+  and HOIST `distinct` — dedupe FULL tuples after the merge; a
+  distinct delegate would collapse rows differing only in scalar
+  values. v1 covers exactly that plus the eq-routed condition plan;
+  every other shape intercept-and-throws its own named error (the
+  partial-cure rule above).
 - **hydrate-and-filter correlated fallback** — the general cure for
   `exists` (and for the scalar shapes decorrelation refuses), fully
   sized in [correlated-subqueries.md](correlated-subqueries.md)

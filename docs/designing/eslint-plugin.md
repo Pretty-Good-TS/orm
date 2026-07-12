@@ -97,6 +97,13 @@ rewrite) is what distinguishes it from generic `no-await-in-loop`.
 
 ## Explicitly not lint
 
+- **Dead predicates against narrowed domains** (`m.kind.eq("b")` after
+  a chain that narrows `kind` to `"a"`) —
+  [narrowed-where-refs.md](narrowed-where-refs.md). Same
+  extracted-value argument as capabilities: the filters carrying such
+  comparisons travel as typed values past lint's reach. A chain-local
+  lint heuristic is that design's recorded FALLBACK if it dies — one
+  diagnostic, one owner, decided there.
 - **Capability usage on limited adapters** (correlated ref args,
   association aggregates) — [typed-capabilities.md](typed-capabilities.md).
   Types travel with extracted builder values (scope exprs, `Preload.fn`,

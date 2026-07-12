@@ -292,6 +292,34 @@ namespace Query {
     readonly limit?: number;
     readonly offset?: number;
     readonly includes: readonly IncludeNode[];
+    /**
+     * Projection — the value world (projection.md): plain typed rows instead
+     * of records. Presence implies `includes: []` and no materialization;
+     * rows come back under synthesized indexed aliases (`$p:<index>`,
+     * positional — an alias is a SQL identifier and Postgres silently
+     * truncates identifiers at 63 bytes, so caller keys never become one).
+     * Entries are an ordered ARRAY because the index IS the alias: a keyed
+     * record cannot carry it faithfully — JS canonicalizes integer-like
+     * string keys ahead of insertion order, so a caller key like `"0"`
+     * would reorder across a JSON wire hop and desynchronize positional
+     * aliasing. Scalar entries gate on `scalarSubqueries` like every scalar
+     * position. An adapter that cannot project natively mounts the
+     * lower-projection plugin (`@repo/orm/lower-projection`); one with
+     * neither must THROW on the field (the Adapter IR contract), never
+     * return unprojected rows. `distinct` is SQL DISTINCT over the
+     * projected tuples (NULLs equal; jsonb semantic equality).
+     */
+    readonly projection?: {
+      readonly entries: readonly {
+        /** Caller's TS key — decode-side only, never a SQL identifier.
+         * Empty for `pluck` (one entry, no user-facing key). */
+        readonly key: string;
+        readonly value:
+          | { readonly column: string }
+          | { readonly scalar: Scalar };
+      }[];
+      readonly distinct?: boolean;
+    };
   };
 
   /** One aggregate value to compute per group: `count` without a column is

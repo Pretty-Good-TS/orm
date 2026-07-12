@@ -2,9 +2,11 @@ import { defineConfig } from "tsdown";
 
 // One entry point per subpath export: core (isomorphic, no Node-only
 // imports), the kysely adapter (server), the babel code-splitting transform
-// (build-time), and the lower-uncorrelated-subqueries plugin (mounted only by adapters
-// that can't compile subqueries inline). Separate entries keep kysely out of
-// frontend bundles entirely — and the plugin out of every bundle that
+// (build-time), and the lowering plugins, each mounted only by adapters
+// that need its client-side plan (lower-uncorrelated-subqueries: inline IN
+// subqueries; lower-projection: column projection; lower-scalar-aggregates:
+// the scalar decorrelation cure). Separate entries keep kysely out of
+// frontend bundles entirely — and each plugin out of every bundle that
 // doesn't mount it.
 export default defineConfig({
   entry: [
@@ -12,6 +14,8 @@ export default defineConfig({
     "./src/adapters/kysely.ts",
     "./src/babel.ts",
     "./src/lower-uncorrelated-subqueries.ts",
+    "./src/lower-projection.ts",
+    "./src/lower-scalar-aggregates.ts",
   ],
   format: ["esm"],
   dts: true,

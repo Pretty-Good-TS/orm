@@ -104,6 +104,43 @@ const conditions = async (
 ): Promise<readonly Query.Condition[]> =>
   hasSubquery(cs) ? Promise.all(cs.map((c) => condition(run, c))) : cs;
 
+/** A projection's scalar entries can nest uncorrelated subqueries in their
+ * target-side filters (an aggregate's `some()`-style filter) — context-free,
+ * so they lower in place exactly as inside `exists`; the scalar node itself
+ * passes through (it gates on `scalarSubqueries` instead). */
+const projectionHasSubquery = (
+  projection: Query.Select["projection"],
+): boolean =>
+  (projection?.entries ?? []).some(
+    (entry) =>
+      "scalar" in entry.value && hasSubquery(entry.value.scalar.conditions),
+  );
+
+const projection = async (
+  run: Adapter.Execute,
+  p: NonNullable<Query.Select["projection"]>,
+): Promise<NonNullable<Query.Select["projection"]>> => ({
+  ...p,
+  entries: await Promise.all(
+    p.entries.map(async (entry) =>
+      "scalar" in entry.value && hasSubquery(entry.value.scalar.conditions)
+        ? {
+            ...entry,
+            value: {
+              scalar: {
+                ...entry.value.scalar,
+                conditions: await conditions(
+                  run,
+                  entry.value.scalar.conditions,
+                ),
+              },
+            },
+          }
+        : entry,
+    ),
+  ),
+});
+
 const node = async (
   run: Adapter.Execute,
   n: Query.IncludeNode,
@@ -151,7 +188,8 @@ const execute = async (
     const query = request.query;
     if (
       !hasSubquery(query.conditions) &&
-      !query.includes.some(nodeHasSubquery)
+      !query.includes.some(nodeHasSubquery) &&
+      !projectionHasSubquery(query.projection)
     )
       return next(request);
     const lowered = await conditions(run, query.conditions);
@@ -162,6 +200,10 @@ const execute = async (
         ...query,
         conditions: lowered,
         includes: await Promise.all(query.includes.map((n) => node(run, n))),
+        ...(query.projection !== undefined &&
+        projectionHasSubquery(query.projection)
+          ? { projection: await projection(run, query.projection) }
+          : {}),
       },
     });
   }

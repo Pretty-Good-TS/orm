@@ -544,7 +544,7 @@ is per-test swappable).
 
 - No raw SQL in ORDER BY / projections / includes — conditions only.
   (Order/projection escape hatches belong to the gaps.md §4 projection
-  work — designed 2026-07-08: [projection.md](../designing/projection.md) — not here.)
+  work — built 2026-07-11: [projection.md](projection.md) — not here.)
 - No auto-parsing of fragments to recover evaluability. Opaque means
   opaque.
 - No implicit client-side fallback that *evaluates* something else — the
