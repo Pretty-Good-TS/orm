@@ -2428,9 +2428,10 @@ the switch.
   FakeAdapter projects directly (`matcher.scalar` per scalar entry)
   and dedupes BEFORE limit/offset like SQL. The shared raw-layer
   dedupe is `src/query/Distinct.ts` (RecordTuple.deep over the value
-  tuple; Temporal/Date canonicalize to tagged sentinels first — the
-  group-normalize precedent, so in-memory raw layers dodge the
-  record-tuple Temporal gap).
+  tuple, verbatim; Temporal values intern by value since record-tuple
+  3.0.0's kind registry, 2026-07-12; raw JS Dates — client parser
+  defaults, never wire data — are refused as foreign, the parser
+  passes text through instead).
 - **Plugins** (both subpath exports + build entries):
   `lower-projection` — the column-only cure (strip the field, plain
   select, map by index, dedupe raw tuples; scalar entries

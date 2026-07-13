@@ -249,6 +249,27 @@ describe("distinct", () => {
       "2026-02-01T00:00:00Z",
     ]);
   });
+
+  test("raw JS Dates are refused at the distinct boundary", async () => {
+    // A Date is a client parser default, never wire data — the raw-layer
+    // contract is the wire's ISO text (or Temporal objects, for in-memory
+    // adapters). deep refuses the foreign object loudly rather than
+    // inheriting the parser's midnight choice for date columns; the cure
+    // is configuring the driver's parsers to pass temporal text through.
+    class Event extends Model.define("Event", "events", {
+      id: Column.Number,
+      at: Column.Instant,
+    }).base() {}
+    const adapter = new FakeAdapter({
+      events: [
+        { id: 1, at: new Date("2026-01-01T00:00:00.000Z") },
+        { id: 2, at: new Date("2026-01-01T00:00:00.000Z") },
+      ],
+    });
+    await expect(
+      Event.on(adapter).select((e) => ({ at: e.at })).distinct().all(),
+    ).rejects.toThrow(/instance of Date/);
+  });
 });
 
 describe("the scalarSubqueries gate", () => {

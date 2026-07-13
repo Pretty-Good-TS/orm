@@ -125,27 +125,48 @@ describe("groupBy buckets", () => {
     expect(groups.get("User")!.map((n) => n.id)).toEqual([1, 3, 4]);
   });
 
-  test("structurally-opaque group keys are refused loudly", async () => {
-    // A Temporal key needs a record-tuple that interns Temporal values;
-    // the PINNED record-tuple predates that, so the probe gate refuses.
-    // (When a Temporal-aware record-tuple lands, this flips to buckets —
-    // update the assertion alongside the version bump.)
+  test("Temporal group keys bucket by value", async () => {
+    // record-tuple registers Temporal values as canonical kinds
+    // (src/query/Temporal.ts), so instants key buckets structurally:
+    // equal instants share one, distinct instants split.
     class Event extends Model.define("Event", "events", {
       id: Column.Number,
       at: Column.Instant,
     }).base() {}
     const events = new FakeAdapter({
-      events: [{ id: 1, at: new Date("2026-01-01T00:00:00.000Z") }],
+      events: [
+        { id: 1, at: new Date("2026-01-01T00:00:00.000Z") },
+        { id: 2, at: new Date("2026-02-01T00:00:00.000Z") },
+        { id: 3, at: new Date("2026-01-01T00:00:00.000Z") },
+      ],
     });
-    await expect(Event.on(events).groupBy((e) => e.at).all()).rejects.toThrow(
-      /cannot intern Temporal values/,
-    );
+    const groups = await Event.on(events).groupBy((e) => e.at).all();
+    expect(groups.size).toBe(2);
+    expect(
+      groups.get(Temporal.Instant.from("2026-01-01T00:00:00Z"))!.map((e) => e.id),
+    ).toEqual([1, 3]);
+    // The collapse keys its container the same way.
+    const counts = await Event.on(events)
+      .groupBy((e) => e.at)
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect(counts.get(Temporal.Instant.from("2026-01-01T00:00:00Z"))).toEqual({
+      n: 2,
+    });
+  });
+
+  test("raw Date group keys are refused loudly", async () => {
     // A raw JS Date (only reachable through a hand-written schema now —
-    // the column vocabulary is Temporal) is refused outright.
+    // the column vocabulary is Temporal) has no registered kind, so
+    // structural interning would read it as `{}` and silently collapse
+    // distinct instants.
     class LegacyEvent extends Model.define("LegacyEvent", "events", {
       id: Column.Number,
       at: Schema.Date,
     }).base() {}
+    const events = new FakeAdapter({
+      events: [{ id: 1, at: new Date("2026-01-01T00:00:00.000Z") }],
+    });
     await expect(
       LegacyEvent.on(events).groupBy((e) => e.at).all(),
     ).rejects.toThrow(/Date cannot key a group/);

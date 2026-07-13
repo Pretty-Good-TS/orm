@@ -6,6 +6,15 @@
 // dependency and this import — everything already reads the global, and
 // the types already come from the TypeScript lib.
 import "temporal-polyfill/global";
+import { registerTemporal } from "record-tuple/kinds";
+
+// Registers the Temporal types as canonical record-tuple kinds. Their
+// state lives in internal slots, where structural traversal reads
+// nothing, so interning (RecordTuple.deep, RecordTuple.Map keys) needs
+// the registry to key them by value — this is what lets a Temporal value
+// key a groupBy bucket. Registration is process-wide and first-wins, so
+// an application that also registers Temporal is a no-op.
+registerTemporal(Temporal);
 
 // Runtime discrimination and comparison for the Temporal value types the
 // column vocabulary produces (see Column.Instant and friends). Detection is

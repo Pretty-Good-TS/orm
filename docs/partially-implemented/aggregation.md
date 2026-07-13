@@ -140,7 +140,7 @@ aggregates) — here one verb serves both intents and the execution
 follows from what's asked.
 
 **One container, structurally keyed.** Every grouping — buckets and
-aggregates alike — returns a `RecordTuple.Map` (record-tuple ≥ 2.2.0):
+aggregates alike — returns a `RecordTuple.Map` (record-tuple ≥ 3.0.0):
 a `Map` subtype with structural keys, interned via `RecordTuple.deep`.
 One mechanism covers every key use-case: a bare pick keys by the primitive itself, a tuple pick
 becomes a `Tuple`, an object pick a `Record`, and nesting — including
@@ -149,15 +149,19 @@ interns deeply, which makes the Map's key equality agree with the IR's
 jsonb semantic equality by construction (`Record` ignores property
 order exactly as the matcher's deep-compare does). Nullable keys need
 no special case: `null` is an honest Map key. One value class IS
-special-cased *(implementation note, 2026-07-08)*: values whose state
-lives in internal slots — `RecordTuple.deep` interns an object by its
-enumerable entries, and these have none, so distinct instants would
-silently share one bucket. A **JS Date key is refused outright** (the
-column vocabulary is Temporal now); a **Temporal key is gated on the
-installed record-tuple actually interning Temporal values** — probed at
-runtime against the package itself, so the gate lifts automatically
-when a Temporal-aware record-tuple release is installed, with no
-version sniffing in the ORM. Tuple and object picks
+special-cased *(implementation note, 2026-07-08; revised 2026-07-12)*:
+values whose state lives in internal slots — `RecordTuple.deep` interns
+an object by its enumerable entries, and these have none, so distinct
+instants would silently share one bucket. **Temporal keys intern by
+value**: record-tuple ≥ 3.0.0's canonical-kind registry keys them by
+their own identity, and the ORM registers the Temporal types itself
+(`registerTemporal(Temporal)` beside the polyfill install in
+`src/query/Temporal.ts`), so a Temporal key just works. The runtime
+gate that refused Temporal keys before the registry stays as the
+defense — probed against the installed package itself, no version
+sniffing in the ORM — and now passes by construction. A **JS Date key
+is refused outright** (the column vocabulary is Temporal now, and a
+Date has no registered kind). Tuple and object picks
 are both supported on purpose — same-typed tuple keys can transpose
 silently at a `get` site, and the object pick is the named form for
 when that matters; key names have no other role, since group keys
@@ -169,10 +173,12 @@ precisely because their aliases DO name members).
 `get(["a", "x"])`, `get({ kind: "a" })`) and interns it internally, so
 consumers never import record-tuple to look anything up — and because
 `get` interns whatever it receives, even `Record`/`Tuple` values from
-a second package instance resolve structurally, reducing the
-single-instance hazard to type identity. Dependency shape (settled
-2026-07-08): a REQUIRED peer — `peerDependencies:
-{ "record-tuple": "^2.2.0" }`, deliberately NOT optional like the
+a second package instance resolve structurally. Since 3.0.0 the
+interning state itself is shared process-wide across copies of the
+library, so structural identity holds across version skew outright and
+the single-instance hazard reduces to type identity. Dependency shape
+(settled 2026-07-08): a REQUIRED peer — `peerDependencies:
+{ "record-tuple": "^3.0.0" }`, deliberately NOT optional like the
 adapter peers — so the app's copy is shared by default while npm ≥ 7
 and pnpm's auto-install-peers provide it automatically as the
 fallback when the app declares none (yarn doesn't auto-install peers;

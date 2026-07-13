@@ -11,12 +11,18 @@ fixture runs. Implementation record: implementation-plan.md
 
 - **The raw-layer distinct dedupe is a shared module**,
   `src/query/Distinct.ts`, consumed by lower-projection, the scalar
-  cure's hoist, and FakeAdapter — with one refinement over
-  "RecordTuple.deep verbatim": Temporal values and Dates canonicalize
-  to tagged sentinels before interning (the FakeAdapter group-normalize
-  precedent), so an in-memory adapter whose RAW layer holds Temporal
-  OBJECTS dedupes correctly without waiting on record-tuple's Temporal
-  interning (SQL drivers' ISO-text raw layer never needed it).
+  cure's hoist, and FakeAdapter — `RecordTuple.deep` over the value
+  tuple, verbatim. The raw contract *(settled 2026-07-12)*: a SQL
+  driver's temporal values are the wire's ISO text; an in-memory
+  adapter's are Temporal objects, interned by value through
+  record-tuple ≥ 3.0.0's canonical-kind registry (registered in
+  `src/query/Temporal.ts`). A JS Date is a client parser default
+  (pg-types, PGlite's types module), never wire data — deep refuses it
+  loudly as foreign, and the cure is configuring the driver's parsers
+  to pass temporal text through; converting by epoch instead would
+  inherit the parser's midnight choice for date columns. (Temporal
+  values and Dates rode tagged sentinels — the FakeAdapter
+  group-normalize precedent — until 2026-07-12.)
 - **Scalar-entry decode** is `decodeScalar` (Relation.ts):
   `decodeAggregate` for the aggregate arms plus the model-class
   recovery walk for `min`/`max` and singular-path columns —
