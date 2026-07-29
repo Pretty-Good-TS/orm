@@ -1,4 +1,4 @@
-import { Model, Orm } from "../../../src/index.js";
+import { Model, Orm, Preload } from "../../../src/index.js";
 import { PaymentMethod, User } from "../../helpers/models.js";
 
 // The `settings` channel — the second use of the declaration-merge pattern
@@ -115,5 +115,31 @@ const demandsOkAndCards = (
 demandsOkAndCards(andLoaded);
 // @ts-expect-error — ...and a single-scope load is a broader set: derived, off
 demandsOkAndCards(exact);
+
+// ---- aggregate demands ride the same gate -------------------------------
+
+const cardsCount = Preload.aggregate(PaymentMethod, (p) => p.cards().count());
+declare const cardsCountLoaded: Model.RecordType<
+  User,
+  { paymentMethods: typeof cardsCount }
+>;
+const demandsCardsCount = (
+  _u: Model.RecordType<User, { paymentMethods: typeof cardsCount }>,
+) => {};
+
+// the identical demand serves, and so does the exact record branch it folds
+demandsCardsCount(cardsCountLoaded);
+demandsCardsCount(exact);
+// @ts-expect-error — the full set would have to matcher-filter first: off
+demandsCardsCount(full);
+
+// an UNSCOPED demand needs no filtering, so the full-set fold still serves it
+const bareCount = Preload.aggregate(PaymentMethod, (p) => p.count());
+const demandsBareCount = (
+  _u: Model.RecordType<User, { paymentMethods: typeof bareCount }>,
+) => {};
+demandsBareCount(full);
+// @ts-expect-error — the scoped branch is a smaller set either way
+demandsBareCount(exact);
 
 export {};

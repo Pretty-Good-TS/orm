@@ -139,7 +139,9 @@ on a chain it serves, by the in-memory fold (`foldAggregate` — SQL
 semantics over decoded records: count 0 / others null on empty, NULL data
 never contributes, Temporal total order for min/max); derived subsets
 matcher-filter first, exactly like record serving. Aggregate preloads never
-serve record demands.
+serve record demands. Both halves of this rule are what a `Preload.fn`
+demand checks at the record level, through the aggregate serves-phantom
+below.
 
 **5. Merge: entries accumulate as a set, never OR.** The record-branch
 merge move (scoped + scoped → OR union) is *wrong* for aggregates: an
@@ -196,9 +198,26 @@ and the lower-uncorrelated-subqueries plugin descend its scalar's conditions
   (`ServedPickSigs`). A conditional return type keyed on the pick's
   inferred `K` would make handle-to-handle assignability compare deferred
   conditionals that never settle (the serves-phantom lesson); concrete
-  overloads keep subsumption decidable — `Preload.fn` demands accept
-  over-loaded records, including records-loaded ones (the fold flips the
-  generic signatures to `Loaded` under `ChainServed`).
+  overloads keep the ACCESS site's reading decidable.
+- Record-level subsumption rides a phantom of its own —
+  `AggServesPhantom` (`aggServesKey`), beside `serves` on every plural
+  branch. The verb signatures alone were enough for an unscoped demand
+  (its verbs sit on the handle itself, compared as plain properties) but
+  NOT for a scoped one: those verbs sit behind the scope-CALL signature,
+  and relating two handles instantiates that generic signature with the
+  chain left abstract, so the conditional inside never settles. Every
+  scoped demand was silently accepted by every source until this landed
+  (`sandbox/controllers/organizationBookables.ts` was the report). The
+  space is the serves-phantom shape, one formula in both roles: a union of
+  `(verb, picked column, scope set)` POINTS from the entries — set
+  equality via the folded branch object plus its size, since subset
+  matching is unsound here — union the FOLD space of the record branch,
+  which is `ChainServed`'s two arms encoded exactly as the record channel
+  encodes them (`ExactSpace` / `ServesSpace`). Each demanded point also
+  carries `fold: DerivedOk<chain>`, so the transparency-and-setting gate
+  rides the demand rather than being duplicated per source arm. A demand's
+  own fold points ride along and only ever re-state what the record
+  channel already checked on the same pair.
 - Chain matching is `Scope.ChainMatches`: exact set identity (both-way
   `AndSetIn`), `null` expr ≡ empty chain, literal args required — dynamic
   args type as lazy, mirroring record serving. An OR expression never

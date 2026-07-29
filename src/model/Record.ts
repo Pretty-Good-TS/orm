@@ -507,6 +507,80 @@ type ExactSpace<D> = D extends readonly [infer S extends readonly unknown[]]
     : ExactBranch<BranchObject<S>, S["length"]>
   : never;
 
+// The AGGREGATE demand channel — the serves-phantom lesson one level down.
+// An aggregate's servedness is decided per (verb, picked column, chain)
+// inside the handle's verb signatures, which is enough for an UNSCOPED
+// demand (its verbs sit on the handle itself, compared as plain properties).
+// A SCOPED demand's verbs sit behind the scope-CALL signature, and relating
+// two handles instantiates those generic signatures with the chain left
+// abstract, so the conditional inside never settles — a scoped demand was
+// silently accepted by any source. Record-level subsumption therefore rides
+// this phantom; the verb signatures still decide what an access site reads,
+// and the two are kept in step by construction (ServedAggEntries is the
+// point identity below, ChainServed is the fold space below).
+export const aggServesKey = Symbol("orm.record.aggregate-serves");
+type AggServesPhantom<D> = {
+  readonly [aggServesKey]?: (demand: D) => void;
+};
+
+// One formula, both roles (the `serves` shape): under contravariance the
+// requirement is Space_demand ≤ Space_source, and union membership reads as
+// "every demanded point is served by some point the source offers". A
+// demand's own FOLD points ride along, which only ever re-states what the
+// record channel already checked on the same pair.
+type AggSpace<B, G> = AggPoints<G> | AggFoldSpace<B>;
+
+// The and-set an entry's expr denotes — the chain its access site spells.
+// `null` is the empty chain; an OR expression denotes no chain at all (the
+// builder cannot spell one; the runtime refuses hand-built IR at resolve),
+// which AggPoint encodes as a point nothing but its own twin serves.
+type EntrySet<E> = [E] extends [null]
+  ? readonly []
+  : Scope.DNF<E> extends readonly [infer S extends readonly unknown[]]
+    ? S
+    : "no access path";
+
+// One point of the space: a (verb, picked column, scope set) identity, the
+// same identity the aggregate store serves by. The set compares as the
+// FOLDED branch object plus its size — width subtyping alone would let a
+// broader load answer a narrower demand, which is unsound for aggregates
+// (one value over one row set, no rows to re-filter). `fold` carries whether
+// the chain is eligible for a loaded record branch's in-memory fold —
+// DerivedOk over the demanded chain, exactly as ChainServed reads it.
+type AggPoint<A, K, S> = S extends readonly unknown[]
+  ? {
+      readonly agg: A;
+      readonly name: K;
+      readonly branch: BranchObject<S>;
+      readonly size: S["length"];
+      readonly fold: DerivedOk<S>;
+    }
+  : { readonly unreachable: A };
+
+type AggPoints<G> = G extends {
+  readonly agg: infer A;
+  readonly name: infer K;
+  readonly expr: infer E;
+}
+  ? AggPoint<A, K, EntrySet<E>>
+  : never;
+
+// What a loaded RECORD branch folds, as space: the two arms of ChainServed.
+// A full set folds the bare chain outright and every derived one (the
+// demand point's own `fold` carries the transparency-and-setting gate, so
+// this arm needs no gate of its own); a scoped branch folds its exact chain,
+// and derived, every superset of one of its and-sets — the same two
+// encodings the record channel uses, reused verbatim.
+type AggFoldSpace<B> = B extends "none"
+  ? never
+  : B extends "all"
+    ? { readonly size: 0 } | { readonly fold: true }
+    : ExactSpace<B> | AggFoldDerived<ServesSpace<B>>;
+
+type AggFoldDerived<Space> = Space extends unknown
+  ? { readonly branch: Space; readonly fold: true }
+  : never;
+
 // Children ride COVARIANTLY (the contravariant `serves` parameter points the
 // wrong way for them): a demand's branch children must be loaded on the
 // source — a full-set or broader load without the demanded branch's children
@@ -537,6 +611,7 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
       AggApi<T, "none", [], G> &
       HandleQuery<T> &
       ServesPhantom<never> &
+      AggServesPhantom<AggSpace<"none", G>> &
       ChildrenPhantom<T, {}>
   : IV extends { readonly [Scope.exprBrand]: any }
     ? Promise<RecordType<InstanceType<T>>[]> &
@@ -544,6 +619,7 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
         AggApi<T, Scope.DNF<IV>, [], G> &
         HandleQuery<T> &
         ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
+        AggServesPhantom<AggSpace<Scope.DNF<IV>, G>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? Promise<RecordType<InstanceType<T>>[]> &
@@ -551,12 +627,14 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
           AggApi<T, Scope.DNF<E>, [], G> &
           HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
+          AggServesPhantom<AggSpace<Scope.DNF<E>, G>> &
           ChildrenPhantom<T, ChildrenOf<IV>>
       : LoadedMany<RecordType<InstanceType<T>, IV>> &
           ManyScopeCalls<T, "all", [], IV, {}, G> &
           AggApi<T, "all", [], G> &
           HandleQuery<T> &
           ServesPhantom<unknown> &
+          AggServesPhantom<AggSpace<"all", G>> &
           ChildrenPhantom<T, IV>;
 
 type SingularKind = "hasOne" | "belongsTo";

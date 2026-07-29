@@ -191,6 +191,110 @@ describe("typed aggregate preloads", () => {
     void readCount(bare!);
   });
 
+  // A SCOPED demand's verbs sit behind the scope-CALL signature, so the verb
+  // signatures alone cannot decide record-level subsumption (relating two
+  // handles leaves the chain abstract). These pin the aggregate serves-
+  // phantom that decides it instead — every arm of ChainServed, both ways.
+  test("a SCOPED demand is enforced at the record level", async () => {
+    const spec = Preload.spec(User, {
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.cards().count()),
+    });
+    const readCards = Preload.fn(
+      spec,
+      (user) => user.paymentMethods.cards().count().value,
+    );
+
+    const exact = (await User.includes(spec).first())!;
+    // A full record load folds it; so does the exact scoped branch.
+    const full = (await User.includes({ paymentMethods: {} }).first())!;
+    const cardsBranch = (await User.includes({
+      paymentMethods: Model.scoped(PaymentMethod.scopes.cards, {}),
+    }).first())!;
+    void readCards(exact);
+    void readCards(full);
+    void readCards(cardsBranch);
+
+    const bare = (await User.relation().first())!;
+    const unscoped = (await User.includes({
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.count()),
+    }).first())!;
+    const otherScope = (await User.includes({
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.ok().count()),
+    }).first())!;
+    const okBranch = (await User.includes({
+      paymentMethods: Model.scoped(PaymentMethod.scopes.ok, {}),
+    }).first())!;
+    // @ts-expect-error — nothing loaded
+    void readCards(bare);
+    // @ts-expect-error — the UNSCOPED demand is a different row set
+    void readCards(unscoped);
+    // @ts-expect-error — a differently-scoped demand
+    void readCards(otherScope);
+    // @ts-expect-error — a narrower record branch does not serve a cards chain
+    void readCards(okBranch);
+  });
+
+  test("scoped demands keep their args, verb and column identity", async () => {
+    const readBank = Preload.fn(
+      Preload.spec(User, {
+        paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
+          p.byKind("bank").count(),
+        ),
+      }),
+      (user) => user.paymentMethods.byKind("bank").count().value,
+    );
+    const otherArg = (await User.includes({
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
+        p.byKind("card").count(),
+      ),
+    }).first())!;
+    // @ts-expect-error — the demand loaded the other arg
+    void readBank(otherArg);
+
+    const readSum = Preload.fn(
+      Preload.spec(User, {
+        paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
+          p.cards().sum((pm) => pm.chargesCount),
+        ),
+      }),
+      (user) => user.paymentMethods.cards().sum((pm) => pm.chargesCount).value,
+    );
+    const otherVerb = (await User.includes({
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
+        p.cards().avg((pm) => pm.chargesCount),
+      ),
+    }).first())!;
+    const otherColumn = (await User.includes({
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
+        p.cards().sum((pm) => pm.id),
+      ),
+    }).first())!;
+    // @ts-expect-error — same chain and column, different verb
+    void readSum(otherVerb);
+    // @ts-expect-error — same chain and verb, different column
+    void readSum(otherColumn);
+  });
+
+  test("a NESTED demand is enforced through its parent branch", async () => {
+    const memberSpec = Preload.spec(User, {
+      paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.cards().count()),
+    });
+    const readMember = Preload.fn(
+      memberSpec,
+      (user) => user.paymentMethods.cards().count().value,
+    );
+
+    // The caller folds the callee's demand in by reference.
+    const org = (await Organization.includes({ members: memberSpec }).first())!;
+    void org.members.map(readMember);
+
+    const shallow = (await Organization.includes({ members: {} }).first())!;
+    // @ts-expect-error — the parent branch loaded records, not the demand
+    void shallow.members.map(readMember);
+    // @ts-expect-error — same, at the element
+    void readMember(shallow.members[0]!);
+  });
+
   test("merged specs stay valid includes() arguments", async () => {
     const spec = Preload.spec(
       User,

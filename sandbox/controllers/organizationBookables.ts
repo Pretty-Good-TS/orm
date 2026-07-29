@@ -1,4 +1,6 @@
+import { Preload } from "../../src/index.ts";
 import Bookable from "../models/Bookable.ts";
+import Booking from "../models/Booking.ts";
 import Organization from "../models/Organization.ts";
 
 const orgId = "";
