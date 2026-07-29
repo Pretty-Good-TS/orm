@@ -112,13 +112,13 @@ namespace Reflect_ {
     const meta = of(cls);
     for (const [prop, name] of meta.columnNames)
       if (name === column)
-        return Column.meta(meta.columns[prop]!).tags ?? [];
+        return Column.info(meta.columns[prop]!).tags ?? [];
     return [];
   };
 
   const idTags = (cls: any): readonly string[] => {
     const schema = of(cls).columns["id"];
-    return schema ? (Column.meta(schema).tags ?? []) : [];
+    return schema ? (Column.info(schema).tags ?? []) : [];
   };
 
   /** Cross-checks declared identity tags (Column.tag) against association
@@ -424,7 +424,10 @@ namespace Reflect_ {
   export type ScopeInfo = {
     readonly name: string;
     readonly params: number;
-    readonly meta: Scope.Meta | undefined;
+    /** The scope's narrowing declaration, when it opted in. */
+    readonly narrows?: Scope.Options["narrows"];
+    /** The author's own metadata (`Model.scope(fn, { meta })`). */
+    readonly meta?: Scope.Meta;
   };
 
   // Counts a scope's parameters by applying its body to an echo relation:
@@ -447,26 +450,33 @@ namespace Reflect_ {
       } catch {
         params = 0;
       }
-      return { name, params, meta: Scope.metaOf(def) };
+      const { narrows, meta } = Scope.optionsOf(def) ?? {};
+      return {
+        name,
+        params,
+        ...(narrows === undefined ? {} : { narrows }),
+        ...(meta === undefined ? {} : { meta }),
+      };
     });
 
+  /** One column's declarations (Column.Info — kind, primaryKey, tags, the
+   * author's own `meta`) plus where it lives. */
   export type ColumnInfo = {
     /** Property name on the record. */
     readonly name: string;
     /** Database column name (the snake_cased property name). */
     readonly column: string;
-    /** The column's declared metadata annotations (see Column.Meta). */
-    readonly meta: Column.Meta;
-  };
+  } & Column.Info;
 
-  /** Enumerate a model's columns for data-driven tooling:
-   * `Model.columns(User)` → `[{ name, column, meta }, ...]`. */
+  /** Enumerate a model's columns for data-driven tooling: `Model.columns(User)`
+   * → `[{ name, column, kind, primaryKey, meta }, ...]` — the ORM's own
+   * declarations flat, the author's own bag under `meta`. */
   export const columns = (cls: any): ColumnInfo[] => {
     const meta = of(cls);
     return [...meta.columnNames].map(([name, column]) => ({
       name,
       column,
-      meta: Column.meta(meta.columns[name]!),
+      ...Column.info(meta.columns[name]!),
     }));
   };
 }

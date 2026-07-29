@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
+import type Orm from "../Orm.js";
 import TemporalValues from "../query/Temporal.js";
 
 // Column definitions. A column IS an effect Schema — the model property type
@@ -21,8 +22,12 @@ import TemporalValues from "../query/Temporal.js";
 // carries enough to generate DDL (kind plus, for numeric, its
 // precision/scale), just without baking one database's names into core.
 //
-// Metadata is CARRIED and introspectable (Column.meta, Model.columns);
-// what the runtime consumes today is deliberately narrow — see Meta.
+// Metadata is CARRIED and introspectable (Column.info, Model.columns); what
+// the runtime consumes today is deliberately narrow — see Info. The app's own
+// metadata rides one reserved key (Column.meta), declared as Orm.ColumnMeta:
+// core never sniffs the annotation bag for keys it doesn't own, which keeps
+// effect's own vocabulary (brands, titles, JSON Schema hints) out of what the
+// ORM reports as the author's declarations.
 namespace Column {
   export type Any = Schema.Top;
 
@@ -323,7 +328,7 @@ namespace Column {
   // tag manually with the target's string. The substrate is effect's own
   // `Schema.brand`: the tag intersects the column's decoded Type with a
   // nominal brand and rides the AST annotations (introspectable as
-  // `Column.meta(...).tags`), so everything downstream inherits it through
+  // `Column.info(...).tags`), so everything downstream inherits it through
   // `Column.Props` with no extra machinery.
   //
   // Tags are assignability guards only: no runtime validation, no wire
@@ -356,10 +361,15 @@ namespace Column {
   // `id: Column.Int32.pipe(Column.primaryKey, Column.generated)`.
   // Apply them OUTERMOST (after `Nullable(...)`, after checks): annotations
   // are read from the top schema node, so metadata piped onto an inner
-  // schema that then gets wrapped is invisible to `Column.meta`, with one
-  // reading exception: `meta` sees through `Nullable` to the wrapped
+  // schema that then gets wrapped is invisible to `Column.info`, with one
+  // reading exception: `info` sees through `Nullable` to the wrapped
   // member's annotations (the constructor defaults live there), the
   // wrapper's own annotations winning key-by-key.
+
+  /** App-declared column metadata — whatever the app registered as
+   * [[Orm.ColumnMeta]] (open when it registered nothing). Core carries it and
+   * reads no key of it; the fields core does speak are `Info`'s own. */
+  export type Meta = Orm.ColumnMeta;
 
   /** What a column declares beyond its value schema. All of it is
    * introspectable; consumption is explicit and narrow:
@@ -381,8 +391,10 @@ namespace Column {
    *   typing when writes land); nothing consumes them yet.
    * - `tags` — the identity tags (`Column.tag`, define's automatic
    *   `${modelName}.id`). Association declarations are checked against
-   *   them at runtime. */
-  export interface Meta {
+   *   them at runtime.
+   * - `meta` — the app's own metadata (`Column.meta({ ... })`), carried and
+   *   never read by core. */
+  export interface Info {
     readonly primaryKey?: true;
     readonly generated?: true;
     readonly default?: unknown;
@@ -390,6 +402,7 @@ namespace Column {
     readonly numeric?: { readonly precision?: number; readonly scale?: number };
     readonly dbType?: string;
     readonly tags?: readonly string[];
+    readonly meta?: Meta;
   }
 
   /** Marks the identity column: `id: Column.Int32.pipe(Column.primaryKey)`. */
@@ -443,18 +456,45 @@ namespace Column {
     return value.length === 1 ? value[0] : undefined;
   };
 
-  /** Reads a column's metadata back from the top schema node (and its
+  // The `orm/meta` bag out of one annotation set, undefined when absent.
+  const metaBag = (
+    annotations: { readonly [key: string]: unknown } | undefined,
+  ): { readonly [key: string]: unknown } | undefined => {
+    const bag = annotations?.["orm/meta"];
+    return typeof bag === "object" && bag !== null
+      ? (bag as { readonly [key: string]: unknown })
+      : undefined;
+  };
+
+  /** Attaches the app's own metadata — whatever shape it declared as
+   * [[Orm.ColumnMeta]]: `email: Column.String.pipe(Column.meta({ label }))`.
+   * Carried for enumeration-driven tooling (`Column.info`, `Model.columns`)
+   * and read by nothing in core. Stacks: piping twice merges the two bags
+   * key-by-key, the later pipe winning. */
+  export const meta =
+    (values: Meta) =>
+    <S extends Schema.Top>(column: S): S["Rebuild"] =>
+      column.annotate({
+        "orm/meta": {
+          ...metaBag(
+            nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0]),
+          ),
+          ...values,
+        },
+      });
+
+  /** Reads a column's declarations back from the top schema node (and its
    * checks), seeing through `Nullable` to the wrapped member. */
-  export const meta = (column: Any): Meta => {
+  export const info = (column: Any): Info => {
     const ast = column.ast as Parameters<typeof nodeAnnotations>[0] &
       Parameters<typeof nullableMember>[0];
     const member = nullableMember(ast);
-    const merged = {
-      ...(member === undefined
+    const memberAnnotations =
+      member === undefined
         ? undefined
-        : nodeAnnotations(member as Parameters<typeof nodeAnnotations>[0])),
-      ...nodeAnnotations(ast),
-    };
+        : nodeAnnotations(member as Parameters<typeof nodeAnnotations>[0]);
+    const ownAnnotations = nodeAnnotations(ast);
+    const merged = { ...memberAnnotations, ...ownAnnotations };
     const out: {
       primaryKey?: true;
       generated?: true;
@@ -463,6 +503,7 @@ namespace Column {
       numeric?: { precision?: number; scale?: number };
       dbType?: string;
       tags?: readonly string[];
+      meta?: Meta;
     } = {};
     if (merged["orm/primaryKey"] === true) out.primaryKey = true;
     if (merged["orm/generated"] === true) out.generated = true;
@@ -475,6 +516,12 @@ namespace Column {
       out.dbType = merged["orm/dbType"];
     if (Array.isArray(merged["brands"]))
       out.tags = merged["brands"] as readonly string[];
+    // The one DEEP-merged key: `Nullable(String.pipe(meta(a))).pipe(meta(b))`
+    // reports both bags, matching how the two pipes read.
+    const memberBag = metaBag(memberAnnotations);
+    const ownBag = metaBag(ownAnnotations);
+    if (memberBag !== undefined || ownBag !== undefined)
+      out.meta = { ...memberBag, ...ownBag } as Meta;
     return out;
   };
 }

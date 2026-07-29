@@ -37,7 +37,7 @@ between blocks is a semantic decision).
 **`column-combinators-outermost`** — a Column metadata combinator
 (`primaryKey`, `generated`, `defaultTo`, `dbType`) piped INSIDE a wrapper
 (`Column.Nullable(SomeColumn.pipe(Column.primaryKey))`) is invisible to
-`Column.meta` at the top node — a SILENT metadata drop, pinned and
+`Column.info` at the top node — a SILENT metadata drop, pinned and
 documented (src/model/Column.ts "Apply them OUTERMOST",
 implementation-plan.md 2026-07-07). Pure pipe-order syntax check;
 autofixable by hoisting the combinator outside the wrapper.

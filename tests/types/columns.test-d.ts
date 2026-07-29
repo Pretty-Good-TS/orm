@@ -119,17 +119,32 @@ describe("column metadata types", () => {
 
   test("Model.columns carries the ColumnInfo shape", () => {
     const infos = Model.columns(Gadget);
-    const meta: Column.Meta = infos[0]!.meta;
-    const kind: Column.Kind | undefined = meta.kind;
-    const dbType: string | undefined = meta.dbType;
+    const info: Column.Info = infos[0]!;
+    const kind: Column.Kind | undefined = info.kind;
+    const dbType: string | undefined = info.dbType;
     void kind;
     void dbType;
     // @ts-expect-error — kind is the ORM vocabulary, not any string
-    const bogusKind: "integer" = meta.kind;
+    const bogusKind: "integer" = info.kind;
     void bogusKind;
-    // @ts-expect-error — meta is structured, not a bag of unknowns
-    const bogus: number = infos[0]!.meta;
+    // @ts-expect-error — the ORM's own declarations are structured
+    const bogus: number = infos[0]!.kind;
     void bogus;
+  });
+
+  test("app metadata is typed by the registered declaration", () => {
+    // the main program declares `columnMeta: { label?, expose? }`
+    // (tests/helpers/registry.ts), so reads are typed, not `unknown`
+    const label: string | undefined = Model.columns(Gadget)[0]!.meta?.label;
+    void label;
+    // @ts-expect-error — not a declared key
+    void Model.columns(Gadget)[0]!.meta?.description;
+
+    void Column.String.pipe(Column.meta({ label: "Name", expose: true }));
+    // @ts-expect-error — a typo is an unknown key at the definition site
+    void Column.String.pipe(Column.meta({ labell: "Name" }));
+    // @ts-expect-error — and a declared key still has to hold its type
+    void Column.String.pipe(Column.meta({ label: 7 }));
   });
 
   test("numeric constructors decode to their declared domains", async () => {

@@ -43,6 +43,41 @@ namespace Orm {
    */
   export type Settings = Registry extends { settings: infer S } ? S : {};
 
+  /** Undeclared metadata: any key, `unknown` value — so tooling metadata
+   * works before an app declares its shape, just untyped on read. */
+  type OpenMeta = { readonly [key: string]: unknown };
+
+  /**
+   * The app's declared SCOPE metadata ([[Registry]] `scopeMeta`) — the bag
+   * `Model.scope(fn, { meta })` carries and `Model.scopes` reads back. The
+   * ORM never interprets a key of it; core's own scope vocabulary is
+   * `narrows`, which lives beside `meta`, not in it:
+   *
+   *     declare module "@repo/orm" {
+   *       interface Registry {
+   *         scopeMeta: { title?: string; expose?: boolean };
+   *       }
+   *     }
+   *
+   * Declared, the definition site is checked (a typo is an unknown key) and
+   * reads are typed. Undeclared, the bag is open.
+   */
+  export type ScopeMeta = Registry extends { scopeMeta: infer M }
+    ? M extends object
+      ? M
+      : { "the registered scope metadata is not an object type": M }
+    : OpenMeta;
+
+  /** The app's declared COLUMN metadata ([[Registry]] `columnMeta`) — the bag
+   * `Column.meta({ ... })` attaches and `Column.info`/`Model.columns` read
+   * back, on the same terms as [[ScopeMeta]]. Core's own column vocabulary
+   * (kind, primaryKey, tags) is separate: those are `Column.Info` fields. */
+  export type ColumnMeta = Registry extends { columnMeta: infer M }
+    ? M extends object
+      ? M
+      : { "the registered column metadata is not an object type": M }
+    : OpenMeta;
+
   /** Whether DERIVED preload serving is on (`settings.matcher.enabled`,
    * default true): serving a chained subset by matcher-filtering loaded
    * rows in memory. Disabled, only exact-identity and full-set-bare

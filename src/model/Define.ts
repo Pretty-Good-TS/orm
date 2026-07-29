@@ -386,7 +386,7 @@ const defineChain = (
       scopes: Object.fromEntries(
         Object.keys(scopes).map((scopeName) => [
           scopeName,
-          Scope.makeRef(scopeName, Scope.metaOf(scopes[scopeName]!)),
+          Scope.makeRef(scopeName, Scope.optionsOf(scopes[scopeName]!)),
         ]),
       ),
       on(this: any, adapter: Adapter) {
@@ -451,7 +451,7 @@ export const define = <
   // Honoring arbitrary (or composite) primary keys is future work; until
   // then, `Column.primaryKey` anywhere else fails at the definition.
   const primaryKeys = Object.keys(columns).filter(
-    (prop) => Column.meta(columns[prop]!).primaryKey,
+    (prop) => Column.info(columns[prop]!).primaryKey,
   );
   if (primaryKeys.length > 1)
     throw new Error(
@@ -466,11 +466,11 @@ export const define = <
         `or drop the Column.primaryKey annotation.`,
     );
   // The automatic identity tag (IdTagged): the id schema itself carries the
-  // brand, so introspection (Column.meta(...).tags) agrees with the type.
+  // brand, so introspection (Column.info(...).tags) agrees with the type.
   const idTag = `${name}.id`;
   const tagged =
     columns["id"] !== undefined &&
-    !(Column.meta(columns["id"]).tags ?? []).includes(idTag)
+    !(Column.info(columns["id"]).tags ?? []).includes(idTag)
       ? { ...columns, id: columns["id"].pipe(Column.tag(idTag)) }
       : columns;
   return defineChain(name, table, tagged, {});

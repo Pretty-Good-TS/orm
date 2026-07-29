@@ -640,6 +640,16 @@ The same options object carries `narrows` (Phase 3); that one is type-bearing
 — surfaced through the scope-call map — while the rest of meta stays
 runtime-only.
 
+> **As built (revised 2026-07-29).** The example fields here were only ever
+> examples, so core stopped shipping them: the options object is CLOSED around
+> the one word core speaks (`narrows`), and the app's metadata rides a nested
+> `meta` bag whose shape it declares once as `Registry["scopeMeta"]`
+> (`Orm.ScopeMeta`, the same declaration-merge channel as the adapter and
+> settings) — open when undeclared. `Model.scopes` correspondingly reports
+> `{ name, params, narrows?, meta? }`, and columns gained the twin channel
+> (`Column.meta({ ... })` / `Registry["columnMeta"]`, read back through
+> `Column.info` — the renamed reader, since `Column.meta` is now the writer).
+
 Runtime enumeration: Phase 3 reserves the `scopes` static (branded refs for
 preload specs — one documented reserved name on the class surface). The refs
 are the registry's natural typed face — tagging meta rides on the ref — and
@@ -1846,9 +1856,12 @@ lines instead. Design:
   checks (effect attaches `.annotate` to the last check when checks exist).
   Combinators must be applied OUTERMOST — an annotation piped inside a
   `Nullable(...)` wrapper is invisible at the top node (pinned; documented).
+  *(Renamed `Column.info` 2026-07-29 — see Phase 4's "as built": `Column.meta`
+  became the writer for the app's own declared bag.)*
 - `Model.columns(cls)` (Reflect.columns) enumerates
   `{ name, column, meta }` for data-driven tooling, mirroring
-  `Model.scopes`.
+  `Model.scopes`. *(2026-07-29: the ORM's own fields sit flat on the entry;
+  `meta` is the app's declared bag.)*
 - The primary-key GATE (Define.define runtime): the query IR's
   include/anchor contract keys rows by the `id` column (adapters fetch
   include children by `child["id"]`, through subqueries anchor

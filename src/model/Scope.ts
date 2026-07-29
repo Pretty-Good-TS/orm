@@ -1,3 +1,4 @@
+import type Orm from "../Orm.js";
 import type Query from "../query/Query.js";
 import type { relTypes } from "./Relation.js";
 
@@ -35,22 +36,31 @@ namespace Scope {
       : []
     : never;
 
-  /** Carries tagging metadata on the scope function itself (an intersection,
-   * not a wrapper, so heritage inference and `Params` are unchanged). */
-  export const metaKey = Symbol("orm.scope.meta");
+  /** Carries the definition options on the scope function itself (an
+   * intersection, not a wrapper, so heritage inference and `Params` are
+   * unchanged). */
+  export const optionsKey = Symbol("orm.scope.options");
 
-  export type Meta = {
-    readonly title?: string;
-    readonly description?: string;
-    /** Visible to enumeration-driven UIs. */
-    readonly expose?: boolean;
+  /** App-declared scope metadata — whatever the app registered as
+   * [[Orm.ScopeMeta]] (open when it registered nothing). Core carries it and
+   * reads no key of it. */
+  export type Meta = Orm.ScopeMeta;
+
+  /** The second argument of `Model.scope`. CLOSED: core's vocabulary here is
+   * `narrows`, everything else the app has to say goes under `meta`, so a
+   * stray top-level key at a definition site is a compile error rather than
+   * silently-carried data. */
+  export type Options = {
     /**
      * Opts the scope into query narrowing. `true` passes through whatever the
      * body infers; an object shape is an explicit contract checked at the
      * definition site (the body must imply it).
      */
     readonly narrows?: true | object;
-    readonly [extension: string]: unknown;
+    /** Metadata for enumeration-driven tooling (`Model.scopes`) — labels,
+     * visibility flags, whatever the app declared. Inert: nothing in core
+     * reads it, and a tagged scope calls exactly like a plain one. */
+    readonly meta?: Meta;
   };
 
   type DefInst<D> = D extends (q: infer Q) => any
@@ -110,7 +120,7 @@ namespace Scope {
    * `narrows: true` passes the body's inference through; a declared shape is
    * the contract. */
   export type NarrowsOf<D> = D extends {
-    readonly [metaKey]: { readonly narrows: infer ND };
+    readonly [optionsKey]: { readonly narrows: infer ND };
   }
     ? ND extends true
       ? BodyNarrow<D>
@@ -121,7 +131,7 @@ namespace Scope {
 
   // `narrows` shape keys are object-literal keys against the scope's own
   // column map (contextual intersection), so they rename with the columns.
-  type MetaFor<D> = Meta & {
+  type OptionsFor<D> = Options & {
     readonly narrows?:
       | true
       | ([DefInst<D>] extends [never]
@@ -129,7 +139,7 @@ namespace Scope {
           : { readonly [K in keyof DefInst<D>]?: DefInst<D>[K] });
   };
 
-  type NarrowsCheck<D, M> = M extends { readonly narrows: infer ND extends object }
+  type NarrowsCheck<D, O> = O extends { readonly narrows: infer ND extends object }
     ? BodyNarrow<D> extends ND
       ? unknown
       : {
@@ -138,14 +148,17 @@ namespace Scope {
         }
     : unknown;
 
-  export const scope = <D extends (q: any) => any, const M extends MetaFor<D>>(
-    fn: D & NarrowsCheck<D, M>,
-    meta?: M,
-  ): D & { readonly [metaKey]: M } =>
-    Object.assign(fn as any, { [metaKey]: meta });
+  export const scope = <
+    D extends (q: any) => any,
+    const O extends OptionsFor<D>,
+  >(
+    fn: D & NarrowsCheck<D, O>,
+    options?: O,
+  ): D & { readonly [optionsKey]: O } =>
+    Object.assign(fn as any, { [optionsKey]: options });
 
-  export const metaOf = (def: AnyDef): Meta | undefined =>
-    (def as any)[metaKey];
+  export const optionsOf = (def: AnyDef): Options | undefined =>
+    (def as any)[optionsKey];
 
   // ========================= expression algebra ==========================
   //
@@ -237,13 +250,13 @@ namespace Scope {
 
   /** Runtime face of one scope in the `scopes` static: bare expression node
    * and callable arg application. */
-  export const makeRef = (name: string, meta: Meta | undefined): any => {
+  export const makeRef = (name: string, options: Options | undefined): any => {
     const ref: any = (...args: unknown[]) => ({
       [exprBrand]: { kind: "call", name, args },
     });
     ref[exprBrand] = { kind: "call", name, args: [] };
     ref.scopeName = name;
-    if (meta !== undefined) ref[metaKey] = meta;
+    if (options !== undefined) ref[optionsKey] = options;
     return ref;
   };
 

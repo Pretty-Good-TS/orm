@@ -6,14 +6,13 @@ export class User extends Model.define("User", "users", {
   // metadata combinators are inert at query time — this pins that the whole
   // suite behaves identically with them present
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
-  email: Column.String,
+  email: Column.String.pipe(Column.meta({ label: "Email", expose: true })),
   role: Column.Literal("admin", "member"),
 })
   .scope({
     admins: Model.scope((q) => q.where({ role: "admin" }), {
       narrows: true,
-      title: "Admins",
-      expose: true,
+      meta: { title: "Admins", expose: true },
     }),
     byEmail: (q) => (email: string) => q.where({ email }),
   })

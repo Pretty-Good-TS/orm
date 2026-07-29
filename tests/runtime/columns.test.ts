@@ -6,7 +6,7 @@ import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { User, seed } from "../helpers/models.js";
 
 describe("column metadata", () => {
-  test("combinators stack and read back through Column.meta", () => {
+  test("combinators stack and read back through Column.info", () => {
     const column = Column.Int32.pipe(
       Column.primaryKey,
       Column.generated,
@@ -14,7 +14,7 @@ describe("column metadata", () => {
       Column.dbType("bigserial"),
     );
     // the generic kind stays; dbType is the author's physical override
-    expect(Column.meta(column)).toEqual({
+    expect(Column.info(column)).toEqual({
       primaryKey: true,
       generated: true,
       default: 0,
@@ -22,22 +22,22 @@ describe("column metadata", () => {
       dbType: "bigserial",
     });
     // a plain column carries only its logical kind, no physical name
-    expect(Column.meta(Column.String)).toEqual({ kind: "text" });
+    expect(Column.info(Column.String)).toEqual({ kind: "text" });
   });
 
   test("every constructor tags its logical kind, no physical SQL names", () => {
-    expect(Column.meta(Column.String).kind).toBe("text");
-    expect(Column.meta(Column.Boolean).kind).toBe("boolean");
-    expect(Column.meta(Column.Int16).kind).toBe("int16");
-    expect(Column.meta(Column.Int32).kind).toBe("int32");
-    expect(Column.meta(Column.Int64.number).kind).toBe("int64");
-    expect(Column.meta(Column.Int64.bigint).kind).toBe("int64");
-    expect(Column.meta(Column.Float32).kind).toBe("float32");
-    expect(Column.meta(Column.Float64).kind).toBe("float64");
-    expect(Column.meta(Column.Instant).kind).toBe("instant");
-    expect(Column.meta(Column.PlainDateTime).kind).toBe("plainDateTime");
-    expect(Column.meta(Column.PlainDate).kind).toBe("plainDate");
-    expect(Column.meta(Column.PlainTime).kind).toBe("plainTime");
+    expect(Column.info(Column.String).kind).toBe("text");
+    expect(Column.info(Column.Boolean).kind).toBe("boolean");
+    expect(Column.info(Column.Int16).kind).toBe("int16");
+    expect(Column.info(Column.Int32).kind).toBe("int32");
+    expect(Column.info(Column.Int64.number).kind).toBe("int64");
+    expect(Column.info(Column.Int64.bigint).kind).toBe("int64");
+    expect(Column.info(Column.Float32).kind).toBe("float32");
+    expect(Column.info(Column.Float64).kind).toBe("float64");
+    expect(Column.info(Column.Instant).kind).toBe("instant");
+    expect(Column.info(Column.PlainDateTime).kind).toBe("plainDateTime");
+    expect(Column.info(Column.PlainDate).kind).toBe("plainDate");
+    expect(Column.info(Column.PlainTime).kind).toBe("plainTime");
     // no built-in carries a dbType: physical names are the dialect's job
     for (const column of [
       Column.String,
@@ -45,20 +45,20 @@ describe("column metadata", () => {
       Column.Instant,
       Column.Numeric(12, 2),
     ])
-      expect(Column.meta(column).dbType).toBeUndefined();
+      expect(Column.info(column).dbType).toBeUndefined();
     // numeric carries precision/scale as data for DDL, not a SQL string
-    expect(Column.meta(Column.Numeric()).kind).toBe("numeric");
-    expect(Column.meta(Column.Numeric(12)).numeric).toEqual({ precision: 12 });
-    expect(Column.meta(Column.Numeric(12, 2)).numeric).toEqual({
+    expect(Column.info(Column.Numeric()).kind).toBe("numeric");
+    expect(Column.info(Column.Numeric(12)).numeric).toEqual({ precision: 12 });
+    expect(Column.info(Column.Numeric(12, 2)).numeric).toEqual({
       precision: 12,
       scale: 2,
     });
     // Literal derives kind where unambiguous (strings, booleans)
-    expect(Column.meta(Column.Literal("a", "b")).kind).toBe("text");
-    expect(Column.meta(Column.Literal(true, false)).kind).toBe("boolean");
+    expect(Column.info(Column.Literal("a", "b")).kind).toBe("text");
+    expect(Column.info(Column.Literal(true, false)).kind).toBe("boolean");
     // integer and mixed unions leave it unset — width is undetermined
-    expect(Column.meta(Column.Literal(1, 2)).kind).toBeUndefined();
-    expect(Column.meta(Column.Literal("a", 1)).kind).toBeUndefined();
+    expect(Column.info(Column.Literal(1, 2)).kind).toBeUndefined();
+    expect(Column.info(Column.Literal("a", 1)).kind).toBeUndefined();
   });
 
   test("Model.columns enumerates props, db names, and metadata", () => {
@@ -71,24 +71,41 @@ describe("column metadata", () => {
       {
         name: "id",
         column: "id",
-        meta: {
-          primaryKey: true,
-          generated: true,
-          kind: "int32",
-          tags: ["Device.id"],
-        },
+        primaryKey: true,
+        generated: true,
+        kind: "int32",
+        tags: ["Device.id"],
       },
       {
         name: "serialNumber",
         column: "serial_number",
-        meta: { kind: "text", dbType: "uuid" },
+        kind: "text",
+        dbType: "uuid",
       },
-      {
-        name: "status",
-        column: "status",
-        meta: { default: "ok", kind: "text" },
-      },
+      { name: "status", column: "status", default: "ok", kind: "text" },
     ]);
+  });
+
+  test("the author's own metadata rides one reserved key, and stacks", () => {
+    const column = Column.String.pipe(
+      Column.meta({ label: "Email" }),
+      Column.dbType("citext"),
+      // a second pipe merges rather than replacing the bag
+      Column.meta({ expose: true }),
+    );
+    expect(Column.info(column)).toEqual({
+      kind: "text",
+      dbType: "citext",
+      meta: { label: "Email", expose: true },
+    });
+    // a later key wins
+    expect(
+      Column.info(column.pipe(Column.meta({ label: "Address" }))).meta,
+    ).toEqual({ label: "Address", expose: true });
+    // absent unless declared — never an empty object
+    expect(Column.info(Column.String).meta).toBeUndefined();
+    // core reads no key of it: effect's own annotation vocabulary stays out
+    expect(Column.info(Column.String.annotate({ title: "Email" })).meta).toBeUndefined();
   });
 
   test("metadata is inert: annotated columns decode and query identically", async () => {
@@ -96,11 +113,19 @@ describe("column metadata", () => {
     // User.id carries primaryKey + generated (tests/helpers/models.ts)
     const users = await User.on(adapter).all();
     expect(users.map((u) => u.id)).toEqual([1, 2]);
-    expect(Model.columns(User).find((c) => c.name === "id")?.meta).toEqual({
+    expect(Model.columns(User).find((c) => c.name === "id")).toEqual({
+      name: "id",
+      column: "id",
       primaryKey: true,
       generated: true,
       kind: "int32",
       tags: ["User.id"],
+    });
+    // User.email carries app metadata; it changes nothing about decoding
+    expect(users.map((u) => u.email)).toEqual(["a@x.com", "b@x.com"]);
+    expect(Model.columns(User).find((c) => c.name === "email")?.meta).toEqual({
+      label: "Email",
+      expose: true,
     });
   });
 
@@ -131,23 +156,23 @@ describe("column metadata", () => {
       Column.defaultTo(null),
       Column.dbType("timestamptz(3)"),
     );
-    expect(Column.meta(outer)).toEqual({
+    expect(Column.info(outer)).toEqual({
       default: null,
       kind: "instant",
       dbType: "timestamptz(3)",
     });
     // the wrapped member's annotations surface (constructor kinds live
     // there — a nullable Instant still reports the instant kind)
-    expect(Column.meta(Column.Nullable(Column.Instant))).toEqual({
+    expect(Column.info(Column.Nullable(Column.Instant))).toEqual({
       kind: "instant",
     });
     const buried = Column.Nullable(Column.Instant.pipe(Column.dbType("timestamptz(3)")));
-    expect(Column.meta(buried)).toEqual({ kind: "instant", dbType: "timestamptz(3)" });
+    expect(Column.info(buried)).toEqual({ kind: "instant", dbType: "timestamptz(3)" });
     // wrapper beats member key-by-key
     const both = Column.Nullable(
       Column.Instant.pipe(Column.dbType("inner"), Column.defaultTo(null)),
     ).pipe(Column.dbType("outer"));
-    expect(Column.meta(both)).toEqual({
+    expect(Column.info(both)).toEqual({
       default: null,
       kind: "instant",
       dbType: "outer",
@@ -158,33 +183,33 @@ describe("column metadata", () => {
 describe("identity tags", () => {
   test("Column.tag reads back through meta, and stacks", () => {
     const fk = Column.Int32.pipe(Column.tag("User.id"));
-    expect(Column.meta(fk).tags).toEqual(["User.id"]);
+    expect(Column.info(fk).tags).toEqual(["User.id"]);
     const double = fk.pipe(Column.tag("Legacy.id"));
-    expect(Column.meta(double).tags).toEqual(["User.id", "Legacy.id"]);
+    expect(Column.info(double).tags).toEqual(["User.id", "Legacy.id"]);
     // nullable fks tag the inner schema; meta reads through the wrapper
     const nullable = Column.Nullable(Column.Int32.pipe(Column.tag("User.id")));
-    expect(Column.meta(nullable).tags).toEqual(["User.id"]);
+    expect(Column.info(nullable).tags).toEqual(["User.id"]);
   });
 
   test("define tags the id column automatically", () => {
     class Widget extends Model.define("Widget", "widgets", {
       id: Column.Int32.pipe(Column.primaryKey),
     }).base() {}
-    expect(Model.columns(Widget).find((c) => c.name === "id")?.meta.tags).toEqual(
+    expect(Model.columns(Widget).find((c) => c.name === "id")?.tags).toEqual(
       ["Widget.id"],
     );
     // a redundant manual tag is not doubled
     class Gizmo extends Model.define("Gizmo", "gizmos", {
       id: Column.Int32.pipe(Column.tag("Gizmo.id")),
     }).base() {}
-    expect(Model.columns(Gizmo).find((c) => c.name === "id")?.meta.tags).toEqual(
+    expect(Model.columns(Gizmo).find((c) => c.name === "id")?.tags).toEqual(
       ["Gizmo.id"],
     );
     // a different manual tag intersects with the automatic one
     class Legacy extends Model.define("Legacy", "legacies", {
       id: Column.Int32.pipe(Column.tag("Import.id")),
     }).base() {}
-    expect(Model.columns(Legacy).find((c) => c.name === "id")?.meta.tags).toEqual(
+    expect(Model.columns(Legacy).find((c) => c.name === "id")?.tags).toEqual(
       ["Import.id", "Legacy.id"],
     );
   });

@@ -216,17 +216,26 @@ class SomeModel extends Model.define("SomeModel", "some_models", {
 - `Column.defaultTo(value)` — the database-side default, as data.
 - `Column.dbType("uuid")` — the physical column type where the schema alone
   is ambiguous. Free-form: it is DDL tooling's vocabulary, not the ORM's.
+- `Column.meta({ ... })` — your own metadata, in whatever shape you declared
+  as `Registry["columnMeta"]` (see [Registering the adapter
+  type](#registering-the-adapter-type)). Carried, never read by the ORM;
+  piping twice merges the two bags.
 
 Metadata rides the schema's own annotations, so a column never stops being a
 plain Schema. Apply combinators **outermost** — after `Nullable(...)` —
-because annotations are read from the top schema node.
+because annotations are read from the top schema node. Your bag rides one
+reserved key rather than the annotation set at large: the ORM never reports
+effect's own vocabulary (brands, titles, JSON Schema hints) as something you
+declared.
 
-Everything declared is introspectable, mirroring `Model.scopes(...)`:
+Everything declared is introspectable, mirroring `Model.scopes(...)`. The
+ORM's own vocabulary sits flat; yours sits under `meta`:
 
 ```ts
 Model.columns(SomeModel);
-// [{ name: "id", column: "id", meta: { primaryKey: true, generated: true } },
-//  { name: "kind", column: "kind", meta: { default: "a" } }, ...]
+// [{ name: "id", column: "id", kind: "int32", primaryKey: true, generated: true },
+//  { name: "kind", column: "kind", kind: "text", default: "a",
+//    meta: { label: "Kind" } }, ...]
 ```
 
 Note the import shape: everything is a named export —
@@ -819,21 +828,27 @@ outside tooling (say, a query-builder UI) should see:
 .scope({
   recent: (q) => q.where({ ... }),   // plain, works the same, unlisted
   byEmail: Model.scope((q) => (email: string) => q.where({ email }), {
-    title: "By email",
-    expose: true,
+    meta: { title: "By email", expose: true },
   }),
 })
 ```
 
 ```ts
-Model.scopes(User);
+Model.scopes(SomeModel);
 // → [{ name: "byEmail", params: 1, meta: { title: "By email", expose: true } }, ...]
 ```
 
+What goes in `meta` is entirely yours — the shape is whatever you declared as
+`Registry["scopeMeta"]` (see [Registering the adapter
+type](#registering-the-adapter-type)), and the ORM reads no key of it. The
+one word it does speak beside `meta` is `narrows` (the result-type opt-in
+above), which is why the options object is closed: a stray top-level key is a
+compile error rather than data that silently goes nowhere.
+
 Every model also exposes its scopes as referenceable values —
-`User.scopes.byEmail` — used by scoped preloads and by any tooling that wants
-a typed handle on a scope (`scopes` is a reserved static name). Tagging
-changes nothing at the type level — `User.byEmail("a@b.c")` infers its
+`SomeModel.scopes.byEmail` — used by scoped preloads and by any tooling that
+wants a typed handle on a scope (`scopes` is a reserved static name). Tagging
+changes nothing at the type level — `SomeModel.byEmail("a@b.c")` infers its
 arguments from the scope definition either way.
 
 ### Scopes composing scopes: the block rule
@@ -940,6 +955,24 @@ rest, so the concrete type is honest, not aspirational). `Orm.configure`
 checks the promise where it is made: configuring an adapter that doesn't match
 the registration is a type error. Unregistered, everything falls back to plain
 `Adapter`.
+
+The same channel carries the shapes of your own metadata — the bags the ORM
+attaches to scopes and columns and never reads a key of:
+
+```ts
+declare module "@repo/orm" {
+  interface Registry {
+    scopeMeta: { title?: string; expose?: boolean };
+    columnMeta: { label?: string; expose?: boolean };
+  }
+}
+```
+
+Declared, the definition site is checked (a typo is an unknown key) and
+`Model.scopes(...)` / `Model.columns(...)` read back typed. Undeclared, both
+bags stay open — metadata works from the start, just `unknown` on read. The
+ORM ships no fields of its own here: what belongs in your query-builder UI or
+admin screens is yours to name.
 
 ### Why forward the real builder
 

@@ -11,16 +11,20 @@ describe("scope registry", () => {
     adapter = new FakeAdapter(seed());
   });
 
-  test("enumerates scopes with params and tagged metadata", () => {
+  test("enumerates scopes with params, narrowing and the author's metadata", () => {
     const scopes = Model.scopes(User);
     expect(scopes).toEqual([
       {
         name: "admins",
         params: 0,
-        meta: { narrows: true, title: "Admins", expose: true },
+        narrows: true,
+        // the app's own bag, carried verbatim and read by nothing in core
+        meta: { title: "Admins", expose: true },
       },
-      { name: "byEmail", params: 1, meta: undefined },
+      { name: "byEmail", params: 1 },
     ]);
+    // an untagged scope reports neither key at all, rather than undefineds
+    expect(Object.keys(scopes[1]!)).toEqual(["name", "params"]);
   });
 
   test("exposes referenceable scope values on the `scopes` static", () => {

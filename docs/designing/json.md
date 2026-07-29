@@ -235,7 +235,7 @@ JSON.stringify(rows);
   shaping ("serialize less" = "load less"); per-column redaction is the
   real residual and should arrive as a Column annotation
   (`Column.redacted`? `"orm/serialize": false`) so it composes with
-  `Column.meta` tooling — recorded as the follow-up, deliberately not
+  `Column.info` tooling — recorded as the follow-up, deliberately not
   designed here. (Cross-ref: the over-exposure concern in
   [annotation-preloads](../exploration/annotation-preloads.md) — if
   annotations ever land, they'd serialize under the same loaded-only

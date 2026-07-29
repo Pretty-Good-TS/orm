@@ -44,9 +44,15 @@ export interface TestDatabase {
   };
 }
 
+// The metadata channels are declared here too, so the suite type-tests the
+// DECLARED half of the contract (authoring checked, reads typed, unknown keys
+// refused). tests/registry/unregistered pins the undeclared half, where both
+// bags stay open.
 declare module "../../src/index.js" {
   interface Registry {
     adapter: KyselyAdapter<TestDatabase, "postgres">;
+    scopeMeta: { title?: string; expose?: boolean };
+    columnMeta: { label?: string; expose?: boolean };
   }
 }
 

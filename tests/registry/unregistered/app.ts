@@ -1,6 +1,6 @@
 import type { Kysely } from "kysely";
 import type Adapter from "../../../src/query/Adapter.js";
-import { Condition, Orm } from "../../../src/index.js";
+import { Column, Condition, Model, Orm } from "../../../src/index.js";
 import { User } from "../../helpers/models.js";
 
 // What an app sees BEFORE registering an adapter type: every Registry-driven
@@ -39,6 +39,19 @@ const adminish = Condition.custom("test.adminish")<{ role: string }>({
   matches: (row, { role }) => row.role === role,
 });
 void User.where(adminish({ role: "admin" }));
+
+// Metadata, by contrast, needs no registration either: undeclared, both bags
+// are OPEN, so tooling metadata works from the start — untyped on read rather
+// than refused. (The models imported above author both without declaring.)
+type _openScope = Expect<Equal<Orm.ScopeMeta, { readonly [key: string]: unknown }>>;
+type _openColumn = Expect<Equal<Orm.ColumnMeta, { readonly [key: string]: unknown }>>;
+void Column.String.pipe(Column.meta({ anything: 1, at: "all" }));
+void Model.scope((q) => q, { meta: { anything: 1 } });
+// reads carry `unknown`, which is the honest answer without a declaration
+const label: unknown = Model.columns(User)[0]!.meta?.label;
+const title: unknown = Model.scopes(User)[0]!.meta?.title;
+void label;
+void title;
 
 async function handles() {
   const user = (await User.find(1))!;

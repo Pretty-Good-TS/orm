@@ -68,7 +68,7 @@ export const pglite: TranslateDriverDates.Preset = {
   plainDate: "+00:00",
 };
 
-type Kind = NonNullable<Column.Meta["kind"]>;
+type Kind = NonNullable<Column.Info["kind"]>;
 
 // The kinds this plugin converts, and (for the zoneless three) which config
 // zone they read.
@@ -118,7 +118,7 @@ const temporalColumns = (
   const meta = Reflect_.of(cls);
   const out: [string, Kind][] = [];
   for (const [prop, column] of meta.columnNames) {
-    const kind = Column.meta(meta.columns[prop]!).kind;
+    const kind = Column.info(meta.columns[prop]!).kind;
     if (
       kind === "instant" ||
       kind === "plainDateTime" ||

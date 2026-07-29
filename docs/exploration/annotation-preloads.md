@@ -168,7 +168,8 @@ Pros:
   strongest argument not in the first pass — it connects directly to the
   "hot paths denormalize" rung in correlated-subqueries.md.
 - **Enumerability for data-driven tooling.** The project already invests
-  in enumeration (`Model.scopes`/`Model.columns`, the `expose` flag).
+  in enumeration (`Model.scopes`/`Model.columns`, and the declared `meta`
+  bag a UI keys its own visibility flags off).
   Verb-served values are invisible to reflection; a generic table/admin
   component iterating a record's entries can render annotations but can
   never discover a chain demand. If enumeration-driven UIs matter,
