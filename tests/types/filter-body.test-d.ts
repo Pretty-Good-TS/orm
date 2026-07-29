@@ -14,7 +14,7 @@ import type Scope from "../../src/model/Scope.js";
 // source of truth (tests/runtime/forwarded-scopes.test.ts).
 
 const columns = {
-  id: Column.Number,
+  id: Column.Int32,
   kind: Column.Literal("card", "bank"),
   status: Column.Literal("ok", "expired"),
 };

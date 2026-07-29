@@ -42,9 +42,9 @@ describe("polymorphic associations", () => {
 
     test("a type value no declared target claims rejects", async () => {
       class Untyped extends Model.define("Untyped", "untyped_notes", {
-        id: Column.Number,
+        id: Column.Int32,
         thingType: Column.String,
-        thingId: Column.Number,
+        thingId: Column.Int32,
       }).base() {
         thing = Association.belongsTo([User, PaymentMethod]);
       }

@@ -5,9 +5,9 @@ import Book from "./Book.js";
 import Tag from "./Tag.js";
 
 export default class Tagging extends Model.define("Tagging", "taggings", {
-  id: Column.Number,
-  bookId: Column.Number,
-  tagId: Column.Number,
+  id: Column.Int32,
+  bookId: Column.Int32,
+  tagId: Column.Int32,
 }).base() {
   book = Association.belongsTo(Book, { inverse: (b) => b.taggings });
   tag = Association.belongsTo(Tag, { inverse: (t) => t.taggings });

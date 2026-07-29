@@ -77,9 +77,7 @@ describe("Condition.custom types", () => {
   });
 
   test("the mount entry (Adapter.Base plugins) takes bindings, not bare definitions", () => {
-    type Options = NonNullable<
-      ConstructorParameters<typeof KyselyAdapter>[1]
-    >;
+    type Options = Omit<NonNullable<ConstructorParameters<typeof KyselyAdapter>[1]>, "dialect">;
     const binding = KyselyAdapter.Condition.custom(
       chargesAbove,
       (args) => (_eb, sqlTag) => sqlTag<SqlBool>`charges_count > ${args.min}`
@@ -102,9 +100,7 @@ describe("Condition.custom types", () => {
   });
 
   test("plain middleware mounts anywhere; a foreign-adapter binding is refused", () => {
-    type Options = NonNullable<
-      ConstructorParameters<typeof KyselyAdapter>[1]
-    >;
+    type Options = Omit<NonNullable<ConstructorParameters<typeof KyselyAdapter>[1]>, "dialect">;
     // A P-free plugin (statement middleware, capability contributions) is
     // Plugin<any> — mountable on any adapter.
     expectTypeOf({

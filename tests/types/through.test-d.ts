@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import type { ScopedTableQuery } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
@@ -52,7 +53,7 @@ describe("through association types", () => {
   test("target scope calls chain, and scoped loads serve subsets", async () => {
     const user = (await User.includes({ organizations: {} }).first())!;
     expectTypeOf(user.organizations.pro().map((o) => o.id)).toEqualTypeOf<
-      number[]
+      (number & Brand.Brand<"Organization.id">)[]
     >();
     void user.organizations.byPlan("free");
     // @ts-expect-error — not a scope on Organization
@@ -105,7 +106,7 @@ describe("through association types", () => {
 
   test("doors must be belongsTo members and the path must reach the target", () => {
     class Team extends Model.define("Team", "teams", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       rosters = Association.hasMany(Roster);
       players = Association.hasMany(Player, {
@@ -113,12 +114,12 @@ describe("through association types", () => {
       });
     }
     class Player extends Model.define("Player", "players", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {}
     class Roster extends Model.define("Roster", "rosters", {
-      id: Column.Number,
-      teamId: Column.Number,
-      playerId: Column.Number,
+      id: Column.Int32,
+      teamId: Column.Int32,
+      playerId: Column.Int32,
     }).base() {
       team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
       player = Association.belongsTo(Player);
@@ -156,7 +157,7 @@ describe("through association types", () => {
 
   test("a through member is not a valid inverse for a belongsTo", () => {
     class Group extends Model.define("Group", "groups", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       seats = Association.hasMany(Seat);
       people = Association.hasMany(Person, {
@@ -164,15 +165,15 @@ describe("through association types", () => {
       });
     }
     class Person extends Model.define("Person", "people", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       // @ts-expect-error — inverses land on plain has-side members only
       group = Association.belongsTo(Group, { inverse: (g) => g.people });
     }
     class Seat extends Model.define("Seat", "seats", {
-      id: Column.Number,
-      groupId: Column.Number,
-      personId: Column.Number,
+      id: Column.Int32,
+      groupId: Column.Int32,
+      personId: Column.Int32,
     }).base() {
       group = Association.belongsTo(Group, { inverse: (g) => g.seats });
       person = Association.belongsTo(Person);

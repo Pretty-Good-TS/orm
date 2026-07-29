@@ -1,9 +1,14 @@
+import { PGlite } from "@electric-sql/pglite";
 import { Kysely, sql, type SqlBool } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import {
+  pglite as pglitePreset,
+  translateDriverDates,
+} from "../../src/plugins/translate-driver-dates.js";
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import type Adapter from "../../src/query/Adapter.js";
@@ -28,7 +33,7 @@ import {
 // The isomorphism proof rig: kysely over in-process PGlite (real Postgres,
 // no server, no Node-only APIs in core).
 let db: Kysely<any>;
-let adapter: KyselyAdapter;
+let adapter: KyselyAdapter<any, "postgres">;
 
 const resetTables = async () => {
   await db.deleteFrom("notes").execute();
@@ -95,7 +100,7 @@ beforeAll(async () => {
     organization_id integer not null references organizations(id),
     feature_id integer not null references features(id)
   )`.execute(db);
-  adapter = new KyselyAdapter(db);
+  adapter = new KyselyAdapter(db, { dialect: "postgres" });
   await resetTables();
 }, 60000);
 
@@ -415,13 +420,13 @@ describe("kysely + PGlite integration", () => {
 
   test("SQL and the in-memory matcher agree on NOT over NULL columns", async () => {
     class TagUser extends Model.define("TagUser", "tag_users", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       notes = Association.hasMany(TagNote, { foreignKey: "user_id" });
     }
     class TagNote extends Model.define("TagNote", "tag_notes", {
-      id: Column.Number,
-      userId: Column.Number,
+      id: Column.Int32,
+      userId: Column.Int32,
       tag: Column.Nullable(Column.String),
     })
       .scope({
@@ -478,20 +483,20 @@ describe("kysely + PGlite integration", () => {
 
   test("single-column polymorphic layouts round-trip on real SQL", async () => {
     class PolyOwner extends Model.define("PolyOwner", "poly_owners", {
-      id: Column.Number,
+      id: Column.Int32,
       name: Column.String,
     }).base() {
       stickers = Association.hasMany(PolySticker, { as: (s) => s.subject });
       badges = Association.hasMany(PolyBadge, { as: (b) => b.subject });
     }
     class PolySticker extends Model.define("PolySticker", "poly_stickers", {
-      id: Column.Number,
+      id: Column.Int32,
       label: Column.String,
     }).base() {
       subject = Association.belongsTo([PolyOwner], { layout: "delimited" });
     }
     class PolyBadge extends Model.define("PolyBadge", "poly_badges", {
-      id: Column.Number,
+      id: Column.Int32,
       label: Column.String,
     }).base() {
       subject = Association.belongsTo([PolyOwner], { layout: "json" });
@@ -879,7 +884,7 @@ describe("kysely + PGlite integration", () => {
 
   test("handle .query on an unresolved code-split target explains itself", async () => {
     class SplitUser extends Model.define("SplitUser", "users", {
-      id: Column.Number,
+      id: Column.Int32,
       email: Column.String,
       role: Column.String,
     }).base() {
@@ -927,11 +932,11 @@ class FtsPaymentMethod extends Model.define(
   "FtsPaymentMethod",
   "payment_methods",
   {
-    id: Column.Number,
-    userId: Column.Number,
+    id: Column.Int32,
+    userId: Column.Int32,
     kind: Column.Literal("card", "bank"),
     status: Column.Literal("ok", "expired"),
-    chargesCount: Column.Number,
+    chargesCount: Column.Int32,
   }
 )
   .scope({
@@ -957,7 +962,7 @@ class FtsPaymentMethod extends Model.define(
 }
 
 class NativeOwner extends Model.define("NativeOwner", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
   role: Column.String,
 }).base() {
@@ -1068,6 +1073,7 @@ const vipConditions = { name: "test.vip-conditions", conditions: [vipKysely] };
 describe("custom conditions on real SQL", () => {
   test("a mounted binding compiles and filters in the database", async () => {
     const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [chargesConditions],
     });
     const rows = await PaymentMethod.on(mounted)
@@ -1079,6 +1085,7 @@ describe("custom conditions on real SQL", () => {
 
   test("composes with portable predicates through Model.or", async () => {
     const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [chargesConditions],
     });
     const rows = await PaymentMethod.on(mounted)
@@ -1098,6 +1105,7 @@ describe("custom conditions on real SQL", () => {
 
   test("mounts ride into transactions", async () => {
     const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [chargesConditions],
     });
     await mounted.transaction(async (tx) => {
@@ -1111,6 +1119,7 @@ describe("custom conditions on real SQL", () => {
 
   test("a matches-less custom is opaque yet compilable: exact serves, derived degrades", async () => {
     const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [vipConditions],
     });
     const owner = (await NativeOwner.on(mounted)
@@ -1139,6 +1148,7 @@ describe("custom conditions on real SQL", () => {
     expect(
       () =>
         new KyselyAdapter(db, {
+      dialect: "postgres",
           plugins: [
             chargesConditions,
             { name: "test.impostor", conditions: [impostorBinding] },
@@ -1149,6 +1159,7 @@ describe("custom conditions on real SQL", () => {
     );
     // The same binding twice is a no-op, not a collision — across plugins too.
     const deduped = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [
         chargesConditions,
         { name: "test.again", conditions: [chargesAtLeastKysely] },
@@ -1163,6 +1174,7 @@ describe("custom conditions on real SQL", () => {
     // stack, and the middleware sees the real statements.
     const log: string[] = [];
     const observed = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [
         {
           name: "test.trace",
@@ -1187,6 +1199,7 @@ describe("custom conditions on real SQL", () => {
   test("refuses an impostor definition meeting the mount at compile", async () => {
     const impostor = Condition.custom("test.chargesAtLeast")<{ floor: number }>();
     const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [chargesConditions],
     });
     await expect(
@@ -1459,7 +1472,7 @@ describe("aggregate preloads on real SQL", () => {
 });
 
 class TemporalEvent extends Model.define("TemporalEvent", "temporal_events", {
-  id: Column.Number,
+  id: Column.Int32,
   at: Column.Instant, //          timestamptz
   onDay: Column.PlainDate, //     date
   wall: Column.PlainDateTime, //  timestamp (without time zone)
@@ -1519,6 +1532,56 @@ describe("temporal columns on real SQL", () => {
     expect(updated.at.toString()).toBe("2026-03-01T00:00:00Z");
   });
 });
+
+describe("translate-driver-dates against real driver Dates", () => {
+  // The shared `db` configures PGlite's parsers to text (the blessed route).
+  // Here we use a DEFAULT-parser PGlite — a real Date-minting driver — and
+  // mount the plugin to convert those Dates instead. Same round-trip result,
+  // via the fallback path.
+  let dateDb: Kysely<any>;
+  let plugged: KyselyAdapter<any, "postgres">;
+
+  beforeAll(async () => {
+    dateDb = new Kysely({ dialect: pgliteDialect(new PGlite()) });
+    await sql`create table plugin_events (
+      id integer primary key,
+      at timestamptz not null,
+      on_day date not null,
+      wall timestamp not null
+    )`.execute(dateDb);
+    await sql`insert into plugin_events values
+      (1, '2026-01-01T12:30:00.123+05:30', '2026-01-01', '2026-01-01 12:30:00.5')
+    `.execute(dateDb);
+    plugged = new KyselyAdapter(dateDb, {
+      dialect: "postgres",
+      plugins: [translateDriverDates({ models: [PluginEvent], ...pglitePreset })],
+    });
+  });
+
+  afterAll(async () => {
+    await dateDb.destroy();
+  });
+
+  test("the default driver mints Dates, and the plugin converts them", async () => {
+    // sanity: without the plugin, the default driver hands core a JS Date,
+    // which fails decode (core is Date-free)
+    const bare = new KyselyAdapter(dateDb, { dialect: "postgres" });
+    await expect(PluginEvent.on(bare).all()).rejects.toThrow();
+
+    // with the plugin mounted, each temporal column round-trips
+    const e = (await PluginEvent.on(plugged).first())!;
+    expect(e.at.toString()).toBe("2026-01-01T07:00:00.123Z"); // +05:30 → UTC
+    expect(e.onDay.toString()).toBe("2026-01-01"); // date, PGlite UTC midnight
+    expect(e.wall.toString()).toBe("2026-01-01T12:30:00.5"); // timestamp, local
+  });
+});
+
+class PluginEvent extends Model.define("PluginEvent", "plugin_events", {
+  id: Column.Int32,
+  at: Column.Instant,
+  onDay: Column.PlainDate,
+  wall: Column.PlainDateTime,
+}).base() {}
 
 describe("projection on real SQL", () => {
   test("select: positional aliases, entry codecs (pg count/sum come back as strings)", async () => {
@@ -1622,7 +1685,7 @@ describe("projection on real SQL", () => {
 describe("forwarded scopes on real SQL", () => {
   test("a zero-condition scope's empty group compiles TRUE (eb.and([]) — pinned so a kysely upgrade can't regress it silently)", async () => {
     class Zero extends Model.define("ZeroSQL", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
     })
       .scope({ everything: (q) => q })
       .base() {}
@@ -1630,10 +1693,17 @@ describe("forwarded scopes on real SQL", () => {
   });
 
   test("carriers inside groups compile inline; filterAs follows outer refs into a group", async () => {
+    // an untagged twin of Charge: the shared model's fk is tagged
+    // "PaymentMethod.id", which the fk-tag check refuses against ScopedPM
+    class TwinCharge extends Model.define("TwinCharge", "charges", {
+      id: Column.Int32,
+      paymentMethodId: Column.Int32,
+      amount: Column.Int32,
+    }).base() {}
     class ScopedPM extends Model.define("ScopedPM", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
-      chargesCount: Column.Number,
+      chargesCount: Column.Int32,
     })
       .scope({
         heavy: (q) =>
@@ -1650,7 +1720,7 @@ describe("forwarded scopes on real SQL", () => {
           ),
       })
       .base() {
-      charges = Association.hasMany(Charge, {
+      charges = Association.hasMany(TwinCharge, {
         foreignKey: "payment_method_id",
       });
     }
@@ -1674,13 +1744,13 @@ describe("forwarded scopes on real SQL", () => {
 
   test("two edges over real SQL: arms resolve against the backend's defs — native bodies included", async () => {
     class EdgeClientPM extends Model.define("EdgePM", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
     })
       .scope({ featured: (q) => q.where({ kind: "card" }) })
       .base() {}
     class EdgeServerPM extends Model.define("EdgePM", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
     })
       .scope({
@@ -1695,6 +1765,7 @@ describe("forwarded scopes on real SQL", () => {
       })
       .base() {}
     const backend = new KyselyAdapter(db, {
+      dialect: "postgres",
       plugins: [lowerScopes({ models: [EdgeServerPM] })],
     });
     const hop = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;

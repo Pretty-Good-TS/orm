@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import {
@@ -199,7 +200,9 @@ describe("typed aggregate preloads", () => {
       },
     );
     const user = await User.includes(spec).first();
-    expectTypeOf(user!.paymentMethods[0]!.id).toEqualTypeOf<number>();
+    expectTypeOf(user!.paymentMethods[0]!.id).toEqualTypeOf<
+      number & Brand.Brand<"PaymentMethod.id">
+    >();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
       Model.Aggregate.Loaded<number>
     >();

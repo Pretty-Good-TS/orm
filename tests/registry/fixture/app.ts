@@ -209,7 +209,7 @@ void db.selectFrom(reviewer.from).where(User.admins().filter);
 // table's row type; columns are compared in snake space): a drifted model's
 // filter is the explanatory error type, not a predicate.
 class Drifted extends Model.define("Drifted", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   nickName: Column.String, // no nick_name column in Database.users
 }).base() {}
 // @ts-expect-error — nick_name is missing from the DB schema's table
@@ -229,4 +229,4 @@ void absentTableFilter;
 declare const someOtherAdapter: import("../../../src/index.js").Adapter;
 // @ts-expect-error — not a KyselyAdapter<Database>
 Orm.configure({ adapter: someOtherAdapter });
-Orm.configure({ adapter: new KyselyAdapter(db) });
+Orm.configure({ adapter: new KyselyAdapter(db, { dialect: "postgres" }) });

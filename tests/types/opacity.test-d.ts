@@ -18,7 +18,7 @@ const clearCond = Condition.custom("opacity.clear")<{ min: number }>({
 });
 
 class OUser extends Model.define("OUser", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
 }).base() {
   methods = Association.hasMany(OMethod);
@@ -26,10 +26,10 @@ class OUser extends Model.define("OUser", "users", {
 }
 
 class OMethod extends Model.define("OMethod", "payment_methods", {
-  id: Column.Number,
-  userId: Column.Number,
+  id: Column.Int32,
+  userId: Column.Int32,
   kind: Column.Literal("card", "bank"),
-  chargesCount: Column.Number,
+  chargesCount: Column.Int32,
 })
   .scope({
     cards: (q) => q.where({ kind: "card" }),
@@ -82,8 +82,8 @@ class OMethod extends Model.define("OMethod", "payment_methods", {
 }
 
 class OProfile extends Model.define("OProfile", "profiles", {
-  id: Column.Number,
-  userId: Column.Number,
+  id: Column.Int32,
+  userId: Column.Int32,
   bio: Column.Nullable(Column.String),
 })
   .scope({

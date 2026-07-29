@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
@@ -20,7 +21,9 @@ describe("polymorphic associations", () => {
   test("a loaded polymorphic member is the union, narrowed by Model.is", async () => {
     const note = (await Note.includes({ subject: {} }).first())!;
     // common columns are directly accessible on the union
-    expectTypeOf(note.subject.id).toEqualTypeOf<number>();
+    expectTypeOf(note.subject.id).toEqualTypeOf<
+      (number & Brand.Brand<"User.id">) | (number & Brand.Brand<"PaymentMethod.id">)
+    >();
     // @ts-expect-error — email exists on only one branch: narrow first
     void note.subject.email;
     if (Model.is(note.subject, User)) {
@@ -76,13 +79,13 @@ describe("polymorphic associations", () => {
 
   test("`as` must select a polymorphic belongsTo member", () => {
     class Plain extends Model.define("Plain", "plains", {
-      id: Column.Number,
-      ownerId: Column.Number,
+      id: Column.Int32,
+      ownerId: Column.Int32,
     }).base() {
       owner = Association.belongsTo(User);
     }
     class Owner extends Model.define("Owner", "owners", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       // @ts-expect-error — `owner` is a regular belongsTo, not polymorphic
       plains = Association.hasMany(Plain, { as: (p) => p.owner });

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { RecordTuple } from "record-tuple";
 import TemporalValues from "../query/Temporal.js";
 import type Adapter from "../query/Adapter.js";
+import Column from "./Column.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Lower from "../query/Lower.js";
 import Query from "../query/Query.js";
@@ -166,8 +167,14 @@ type IsColumnValue<V> = V extends { readonly [Association.brand]: true }
     ? false
     : true;
 
+// Value positions accept the untagged type (Column.Untagged): identity tags
+// guard values that carry a different model's tag, and literals and plain
+// numbers make no claim. Requiring the tagged type would refuse every
+// literal (`where({ id: 1 })`), and no consumer can mint one.
 export type ColumnValues<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: Inst[K];
+  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
+    ? K
+    : never]: Column.Untagged<Inst[K]>;
 };
 
 /** Criteria shorthand: AND of equalities (arrays mean `in`, null means
@@ -175,18 +182,48 @@ export type ColumnValues<Inst> = {
  * so they rename with the column definitions. */
 export type Criteria<Inst> = {
   [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]?:
-    | Inst[K]
-    | readonly Inst[K][]
+    | Column.Untagged<Inst[K]>
+    | readonly Column.Untagged<Inst[K]>[]
     | null;
 };
+
+/** The criteria-door identity-tag check, intersected onto the inferred
+ * criteria (`C & Criteria<Inst> & ValidTags<Inst, C>`): a value that
+ * carries a tag (Column.tag, define's `${Model}.id`) must share one with
+ * the column it filters, so `where({ userId: someOtherModel.id })` is
+ * refused at the key. Untagged values always pass. `Criteria` already
+ * widened the value type, so the guard needs the source type, which only
+ * the inferred `C` still holds. */
+export type ValidTags<Inst, C> = {
+  [K in keyof C]: K extends keyof Inst
+    ? TagsAgree<
+        Inst[K],
+        C[K] extends readonly (infer E)[] ? E : C[K]
+      >
+    : unknown;
+};
+
+type TagsAgree<V, W> = [Column.TagOf<V>] extends [never]
+  ? unknown
+  : [Column.TagOf<W>] extends [never]
+    ? unknown
+    : [Extract<Column.TagOf<W>, Column.TagOf<V>>] extends [never]
+      ? {
+          "this value carries a different identity tag (Column.tag)": {
+            column: Column.TagOf<V>;
+            value: Column.TagOf<W>;
+          };
+        }
+      : unknown;
 
 // Automatic narrowing only from criteria equality/`in`, and only where the
 // column type is a union of literals — that cutoff is the soundness line: DB
 // string equality (collations) doesn't match TS equality; literal unions do.
-type IsLiteralUnion<T> = [T] extends [string | number | boolean]
-  ? string extends T
+// Identity tags strip first: a tagged number is not a literal union.
+type IsLiteralUnion<T> = [Column.Untagged<T>] extends [string | number | boolean]
+  ? string extends Column.Untagged<T>
     ? false
-    : number extends T
+    : number extends Column.Untagged<T>
       ? false
       : true
   : false;
@@ -214,6 +251,32 @@ declare const refValue: unique symbol;
 // other role: group keys never become result members).
 declare const refName: unique symbol;
 
+// The type-level half of the dialect capability (docs/designing/driver-dates.md):
+// whether the REGISTERED adapter's dialect gives durations a total order
+// (Postgres `interval`). Interval comparison needs a convention (a month as
+// 30 days) that only the database provides, so a Duration column joins the
+// comparison surface exactly when the registered adapter declares
+// `orderableDurations`. Read once, program-wide, off `Orm.DefaultAdapter`
+// like the query entry points already are.
+export type CanOrderDurations = Orm.DefaultAdapter extends {
+  readonly capabilities: { readonly orderableDurations: true };
+}
+  ? true
+  : false;
+
+/** The value types with a total order in THIS program: the four temporals
+ * always, plus `Temporal.Duration` when the registered dialect can order
+ * it. Drives the comparison operators (gt/lt) and min/max. */
+export type OrderableValue =
+  | TemporalValues.Orderable
+  | (CanOrderDurations extends true ? Temporal.Duration : never);
+
+// Order gate: a non-orderable duration ref carries this REQUIRED marker,
+// which the `order` pick floor (SomeOrderableRef) rejects while grouping
+// (SomeColumnRef, by value) does not. Present only for a Duration column
+// when the dialect cannot order it.
+declare const unorderableSym: unique symbol;
+
 /** A column reference of the same base value type, for correlated
  * comparisons (`pm.kind.eq(u.preferredKind)`) — nullability may differ on
  * either side; comparisons touching NULL data are SQL UNKNOWN. */
@@ -222,12 +285,20 @@ export type RefOf<V> =
   | ColumnRef<NonNullable<V>>
   | ColumnRef<NonNullable<V> | null>;
 
+// Comparison VALUE arguments take the untagged type, like criteria values.
 type Comparable<V> = {
-  gt(value: V | RefOf<V>): WhereExpr;
-  gte(value: V | RefOf<V>): WhereExpr;
-  lt(value: V | RefOf<V>): WhereExpr;
-  lte(value: V | RefOf<V>): WhereExpr;
+  gt(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+  gte(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+  lt(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+  lte(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
 };
+
+// A duration column is orderable only when the dialect can order durations;
+// every other column always is. Feeds both the `order` gate marker below and
+// stays in step with the Comparable arm.
+type IsOrderable<V> = NonNullable<V> extends Temporal.Duration
+  ? CanOrderDurations
+  : true;
 
 /** A typed column reference: operators are methods, so each column type
  * determines its available operator set. Comparison operators also accept
@@ -239,22 +310,27 @@ type Comparable<V> = {
  * out of every own-column position — structural width alone would let a
  * scalar ref satisfy this shape. */
 export type ColumnRef<V, K = unknown> = {
-  readonly [refValue]?: (value: V) => V;
+  // The anchor holds the untagged type: identity tags never participate
+  // in ref-vs-ref matching (`chargesCount.gt(pm.id)` compares two number
+  // columns), only base value types do.
+  readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
   readonly [refName]?: K;
   readonly [scalarSym]?: never;
-  eq(value: V | RefOf<V>): WhereExpr;
-  neq(value: V | RefOf<V>): WhereExpr;
-  in(values: readonly V[]): WhereExpr;
+  eq(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+  neq(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+  in(values: readonly Column.Untagged<V>[]): WhereExpr;
 } & (NonNullable<V> extends number
   ? Comparable<NonNullable<V>>
   : NonNullable<V> extends string
     ? Comparable<NonNullable<V>> & {
         like(pattern: string | RefOf<string>): WhereExpr;
       }
-    : NonNullable<V> extends Date | TemporalValues.Any
+    : NonNullable<V> extends OrderableValue
       ? Comparable<NonNullable<V>>
       : {}) &
-  (null extends V ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
+  (null extends V ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {}) &
+  // Order gate: a non-orderable duration carries the marker `order` rejects.
+  (IsOrderable<V> extends true ? {} : { readonly [unorderableSym]: true });
 
 /** What a group/aggregate pick must return: any OWN-column ref
  * (contravariant floor of every ColumnRef — do not use ColumnRef<any>,
@@ -265,9 +341,25 @@ export type SomeColumnRef = {
   readonly [scalarSym]?: never;
 };
 
+/** The `order` pick floor: a column ref that is ORDERABLE — SomeColumnRef
+ * plus the rejection of the non-orderable-duration marker. Grouping uses
+ * the plain SomeColumnRef (durations group by value regardless of dialect);
+ * only ordering is gated. */
+export type SomeOrderableRef = SomeColumnRef & {
+  readonly [unorderableSym]?: never;
+};
+
 /** What an `order` pick may ALSO return: any association scalar (aggregate
  * or singular-path column) — the floor of every ScalarRef. */
 export type SomeScalarRef = { readonly [scalarSym]: Query.Scalar };
+
+/** The `order` pick floor for scalars: SomeScalarRef minus the
+ * non-orderable-duration marker, so a path-reached duration scalar is
+ * gated exactly as its own-column form. Filter positions and `pluck` keep
+ * plain SomeScalarRef. */
+export type SomeOrderableScalarRef = SomeScalarRef & {
+  readonly [unorderableSym]?: never;
+};
 
 /** The pick floor a SERVED aggregate-preload overload declares (Record.ts's
  * AggApi): any own-column ref whose refName phantom is K — how a handle
@@ -279,6 +371,11 @@ export type ColumnPick<K> = {
   readonly [scalarSym]?: never;
   eq(value: never): WhereExpr;
 };
+
+/** What a `sum`/`avg` pick must return: a number column. Identity tags
+ * are ignored (the anchor is untagged): a tag guards assignment, not
+ * arithmetic, so `sum((pm) => pm.id)` stays legal. */
+export type NumericRef = RefOf<number>;
 
 // Invariance phantom for ScalarRef's value type (the refValue trick).
 declare const scalarValue: unique symbol;
@@ -292,18 +389,29 @@ declare const scalarValue: unique symbol;
  * pair, offered exactly when the scalar can be null (`count` never is).
  * A ref argument compares the scalar against the builder's OWN columns
  * (`m.things.sum((t) => t.value).gt(m.threshold)`) — from the subquery's
- * viewpoint that column is an enclosing-scope ref. */
+ * viewpoint that column is an enclosing-scope ref.
+ *
+ * Ordering (gt/lt and `order`) is gated exactly like an own column's: a
+ * scalar over a DURATION reached through a singular path carries them only
+ * when the dialect can order durations, and otherwise takes the same
+ * `unorderableSym` marker the `order` scalar floor rejects. Equality stays
+ * on every dialect. */
 export type ScalarRef<T> = {
   readonly [scalarSym]: Query.Scalar;
-  readonly [scalarValue]?: (value: T) => T;
-  eq(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  neq(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  gt(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  gte(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  lt(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  lte(value: NonNullable<T> | RefOf<NonNullable<T>>): WhereExpr;
-  in(values: readonly NonNullable<T>[]): WhereExpr;
-} & (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
+  // Untagged anchor, like ColumnRef's.
+  readonly [scalarValue]?: (value: Column.Untagged<T>) => Column.Untagged<T>;
+  eq(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+  neq(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+  in(values: readonly Column.Untagged<NonNullable<T>>[]): WhereExpr;
+} & (IsOrderable<T> extends true
+  ? {
+      gt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+      gte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+      lt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+      lte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+    }
+  : { readonly [unorderableSym]: true }) &
+  (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
 
 /** Association members in the expression builder: existence filters.
  * `some(...)` — at least one associated row exists, optionally matching a
@@ -354,18 +462,18 @@ export type ExistsRef<TI> = {
 export type PluralAggregates<TI> = {
   count(filter?: Scope.ExprFor<TI> | WhereBuild<TI>): ScalarRef<number>;
   sum(
-    pick: (refs: WhereRefs<TI>) => RefOf<number>,
+    pick: (refs: WhereRefs<TI>) => NumericRef,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<number | null>;
   avg(
-    pick: (refs: WhereRefs<TI>) => RefOf<number>,
+    pick: (refs: WhereRefs<TI>) => NumericRef,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<number | null>;
-  min<V extends string | number | Date | TemporalValues.Any | null>(
+  min<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<NonNullable<V> | null>;
-  max<V extends string | number | Date | TemporalValues.Any | null>(
+  max<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<NonNullable<V> | null>;
@@ -506,13 +614,13 @@ export type HavingExpr = { readonly [havingBrand]: true };
  * comparison, matching SQL's UNKNOWN. */
 export type AggRef<T> = {
   readonly [aggValue]?: (value: T) => T;
-  eq(value: NonNullable<T>): HavingExpr;
-  neq(value: NonNullable<T>): HavingExpr;
-  gt(value: NonNullable<T>): HavingExpr;
-  gte(value: NonNullable<T>): HavingExpr;
-  lt(value: NonNullable<T>): HavingExpr;
-  lte(value: NonNullable<T>): HavingExpr;
-  in(values: readonly NonNullable<T>[]): HavingExpr;
+  eq(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  neq(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  gt(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  gte(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  lt(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  lte(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  in(values: readonly Column.Untagged<NonNullable<T>>[]): HavingExpr;
 };
 
 /** The aggregate builder's callback parameter. `sum`/`avg` picks are
@@ -520,12 +628,12 @@ export type AggRef<T> = {
  * (`| null` for the empty group); `count` alone is never null. */
 export type AggRefs<Inst> = {
   count(): AggRef<number>;
-  sum(pick: (refs: WhereRefs<Inst>) => RefOf<number>): AggRef<number | null>;
-  avg(pick: (refs: WhereRefs<Inst>) => RefOf<number>): AggRef<number | null>;
-  min<V extends string | number | Date | TemporalValues.Any | null>(
+  sum(pick: (refs: WhereRefs<Inst>) => NumericRef): AggRef<number | null>;
+  avg(pick: (refs: WhereRefs<Inst>) => NumericRef): AggRef<number | null>;
+  min<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
   ): AggRef<NonNullable<V> | null>;
-  max<V extends string | number | Date | TemporalValues.Any | null>(
+  max<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
   ): AggRef<NonNullable<V> | null>;
 };
@@ -539,10 +647,13 @@ export type GroupPick =
   | readonly SomeColumnRef[]
   | { readonly [alias: string]: SomeColumnRef };
 
+// Group keys drop identity tags (Column.Untagged): a bucket key is a lookup
+// handle, `groups.get(1)` must accept the literal, and a record's own
+// (tagged) value stays assignable to the untagged key type.
 type RefValueOf<R> = R extends {
   readonly [refValue]?: (value: infer V) => any;
 }
-  ? V
+  ? Column.Untagged<V>
   : never;
 type RefNameOf<R> = R extends { readonly [refName]?: infer K } ? K : never;
 
@@ -744,7 +855,7 @@ export interface ProjectedRelation<Inst, N, R> {
   /** The order surface is unchanged, scalar entries included; ordering by
    * an unselected column is fine — SQL allows it. */
   order(
-    pick: (refs: WhereRefs<Inst>) => SomeColumnRef | SomeScalarRef,
+    pick: (refs: WhereRefs<Inst>) => SomeOrderableRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
   ): ProjectedRelation<Inst, N, R>;
   limit(count: number): ProjectedRelation<Inst, N, R>;
@@ -782,7 +893,7 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
     build: (refs: WhereRefs<Inst>) => R,
   ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T>;
   where<const C extends Criteria<Inst>>(
-    criteria: C & Criteria<Inst>,
+    criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
   ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
   /** Explicit, subtype-checked narrowing escape hatch (the expression builder
    * never narrows automatically). */
@@ -803,7 +914,7 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * `where`'s refs. Rows with no scalar value (empty set, missing row)
    * take the dialect's NULL placement. */
   order(
-    pick: (refs: WhereRefs<Inst>) => SomeColumnRef | SomeScalarRef,
+    pick: (refs: WhereRefs<Inst>) => SomeOrderableRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
   ): Relation<Inst, Scopes, I, N, T>;
   limit(count: number): Relation<Inst, Scopes, I, N, T>;
@@ -828,7 +939,7 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   find(id: number | string): Promise<Result<Inst, I, N> | undefined>;
   find(...ids: readonly (number | string)[]): Promise<Result<Inst, I, N>[]>;
   findBy<const C extends Criteria<Inst>>(
-    criteria: C & Criteria<Inst>,
+    criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
   ): Promise<Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined>;
   first(): Promise<Result<Inst, I, N> | undefined>;
   first(count: number): Promise<Result<Inst, I, N>[]>;
@@ -841,12 +952,12 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * (`count()` alone stays a plain number), and NULL data never
    * contributes. `sum`/`avg` picks are constrained numeric; `min`/`max`
    * return values from the column's own domain. */
-  sum(pick: (refs: WhereRefs<Inst>) => RefOf<number>): Promise<number | null>;
-  avg(pick: (refs: WhereRefs<Inst>) => RefOf<number>): Promise<number | null>;
-  min<V extends string | number | Date | TemporalValues.Any | null>(
+  sum(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
+  avg(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
+  min<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
   ): Promise<NonNullable<V> | null>;
-  max<V extends string | number | Date | TemporalValues.Any | null>(
+  max<V extends string | number | OrderableValue | null>(
     pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
   ): Promise<NonNullable<V> | null>;
   /** Group these — a bare, tuple, or object pick of own columns keys the
@@ -875,7 +986,9 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   ids(): Promise<IdValue<Inst, N>[]>;
   exists(): Promise<boolean>;
   /** Write paths ignore `N`: the filter constrains reads, not writes. */
-  updateAll(changes: Partial<ColumnValues<Inst>>): Promise<number>;
+  updateAll<const C extends Partial<ColumnValues<Inst>>>(
+    changes: C & ValidTags<Inst, C>,
+  ): Promise<number>;
   deleteAll(): Promise<number>;
 }
 
@@ -927,7 +1040,7 @@ interface FilterRelationBase<
     build: (refs: WhereRefs<Inst>) => R,
   ): FilterRelation<Inst, Scopes, N & BuildOpaqueN<R>, T>;
   where<const C extends Criteria<Inst>>(
-    criteria: C & Criteria<Inst>,
+    criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
   ): FilterRelation<Inst, Scopes, N & CriteriaNarrow<Inst, C>, T>;
   narrow<N2 extends Partial<ColumnValues<Inst>>>(): FilterRelation<
     Inst,

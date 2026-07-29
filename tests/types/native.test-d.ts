@@ -49,7 +49,7 @@ describe("Condition.native types", () => {
   });
 
   test("a scope body's q carries the concrete table, so natives type in place", () => {
-    void Model.define("Fts", "payment_methods", { id: Column.Number }).scope({
+    void Model.define("Fts", "payment_methods", { id: Column.Int32 }).scope({
       heavy: (q) =>
         q.where(
           Condition.native(

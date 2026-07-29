@@ -65,7 +65,7 @@ to name, close, and extend:
 
 ```ts
 class SomeModel extends Model.define("SomeModel", "some_models", {
-  id: Column.Number.pipe(Column.primaryKey),
+  id: Column.Int32.pipe(Column.primaryKey),
   data: Column.Json<{ tags: string[]; weight?: number }>(),
   blob: Column.Json(),                    // Json.Value — the honest default
   settings: Column.Json(SettingsSchema),  // validated decode

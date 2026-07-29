@@ -11,7 +11,7 @@ import Column from "../../src/model/Column.js";
 // probed 2026-07-07, recorded in docs/implementation-plan.md).
 
 class Layered extends Model.define("Layered", "payment_methods", {
-  id: Column.Number,
+  id: Column.Int32,
   kind: Column.Literal("card", "bank"),
   status: Column.Literal("ok", "expired"),
 })
@@ -51,7 +51,7 @@ describe("scope-through-scope composition types", () => {
 
   test("a SAME-block sibling call is a type error", () => {
     void Model.define("SameBlock", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
       status: Column.Literal("ok", "expired"),
     }).scope({

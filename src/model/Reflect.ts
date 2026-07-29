@@ -98,10 +98,79 @@ namespace Reflect_ {
       },
     };
     cache.set(cls, meta);
+    // After caching, so the cross-model lookups below can re-enter `of`
+    // on mutual topologies without cycling.
+    verifyAssociationTags(cls, meta);
     return meta;
   };
 
   export const scopeDefs = (cls: any): Scope.AnyScopes => of(cls).scopeDefs;
+
+  // ------------------------- identity-tag checks -------------------------
+
+  const tagsByColumn = (cls: any, column: string): readonly string[] => {
+    const meta = of(cls);
+    for (const [prop, name] of meta.columnNames)
+      if (name === column)
+        return Column.meta(meta.columns[prop]!).tags ?? [];
+    return [];
+  };
+
+  const idTags = (cls: any): readonly string[] => {
+    const schema = of(cls).columns["id"];
+    return schema ? (Column.meta(schema).tags ?? []) : [];
+  };
+
+  /** Cross-checks declared identity tags (Column.tag) against association
+   * targets, once per model, at first reflection: a foreign-key column
+   * tagged with anything but its target's id tag is a wrong or stale
+   * declaration, refused loudly here because no type-level encoding can
+   * see both sides (the member initializer only sees the target class,
+   * and the fk column is a sibling property). Untagged columns pass, tags
+   * are opt-in claims. A code-split target skips the check, never the
+   * resolution (peekTarget: reflection must not start an import, the
+   * unresolved-target `.query` contract depends on laziness). Through
+   * hops need nothing here: their doors are plain belongsTo members that
+   * self-verify when the hop model reflects. */
+  const verifyAssociationTags = (cls: any, meta: Meta): void => {
+    const refused = (
+      key: string,
+      fkColumn: string,
+      fkTags: readonly string[],
+      targetIdTags: readonly string[],
+      fkHolder: string,
+    ): never => {
+      throw new Error(
+        `Association "${key}" on ${meta.name}: foreign-key column ` +
+          `"${fkColumn}" on ${fkHolder} is tagged ` +
+          `[${fkTags.join(", ")}], which does not include the target id ` +
+          `tag [${targetIdTags.join(", ")}]. The Column.tag at the ` +
+          `foreign-key declaration is wrong or stale.`,
+      );
+    };
+    const agree = (a: readonly string[], b: readonly string[]) =>
+      a.length === 0 || b.length === 0 || a.some((tag) => b.includes(tag));
+    for (const [key, association] of meta.associations) {
+      if (association.kind === "belongsTo") {
+        const target = Association.peekTarget(association);
+        if (target === undefined) continue;
+        const fkColumn = belongsToForeignKey(key, association);
+        const fkTags = tagsByColumn(cls, fkColumn);
+        if (!agree(fkTags, idTags(target)))
+          refused(key, fkColumn, fkTags, idTags(target), meta.name);
+      } else if (
+        (association.kind === "hasMany" || association.kind === "hasOne") &&
+        association.as === undefined
+      ) {
+        const target = Association.peekTarget(association);
+        if (target === undefined) continue;
+        const fkColumn = hasForeignKey(cls, key, association, target);
+        const fkTags = tagsByColumn(target, fkColumn);
+        if (!agree(fkTags, idTags(cls)))
+          refused(key, fkColumn, fkTags, idTags(cls), of(target).name);
+      }
+    }
+  };
 
   // ------------------------- foreign keys --------------------------------
 

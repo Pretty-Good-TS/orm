@@ -4,7 +4,7 @@ import Column from "../../../src/model/Column.js";
 import Book from "./Book.js";
 
 export default class Author extends Model.define("Author", "authors", {
-  id: Column.Number,
+  id: Column.Int32,
   fullName: Column.String,
 })
   .scope({

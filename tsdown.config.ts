@@ -20,6 +20,7 @@ export default defineConfig({
     "./src/plugins/flatten-scopes.ts",
     "./src/plugins/forward-scopes.ts",
     "./src/plugins/lower-scopes.ts",
+    "./src/plugins/translate-driver-dates.ts",
   ],
   format: ["esm"],
   dts: true,

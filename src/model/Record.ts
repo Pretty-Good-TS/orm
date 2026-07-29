@@ -22,6 +22,8 @@ import {
   scopeChainConditions,
   type ColumnPick,
   type ColumnRef,
+  type NumericRef,
+  type OrderableValue,
   type RefOf,
   type RelationQuery,
   type WhereRefs,
@@ -290,14 +292,14 @@ type ServedPickSigs<
     : never
 >;
 
-type MinMaxDomain = string | number | Date | TemporalValues.Any | null;
+type MinMaxDomain = string | number | OrderableValue | null;
 
 /** The lazy aggregate verbs — PluralAggregates' shapes minus the filter
  * argument (handles scope by CHAINING scope calls; a callback filter has no
  * serializable identity, so it could never be served). */
 type LazyAggSigs<TI> = {
-  sum(pick: (refs: WhereRefs<TI>) => RefOf<number>): Promise<number | null>;
-  avg(pick: (refs: WhereRefs<TI>) => RefOf<number>): Promise<number | null>;
+  sum(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
   min<V extends MinMaxDomain>(
     pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
   ): Promise<NonNullable<V> | null>;
@@ -309,8 +311,8 @@ type LazyAggSigs<TI> = {
 /** When the chain's RECORDS are loaded, the in-memory fold serves every
  * aggregate on it — the generic forms themselves go Loaded. */
 type FoldedAggSigs<TI> = {
-  sum(pick: (refs: WhereRefs<TI>) => RefOf<number>): Aggregate.Loaded<number | null>;
-  avg(pick: (refs: WhereRefs<TI>) => RefOf<number>): Aggregate.Loaded<number | null>;
+  sum(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
   min<V extends MinMaxDomain>(
     pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
   ): Aggregate.Loaded<NonNullable<V> | null>;

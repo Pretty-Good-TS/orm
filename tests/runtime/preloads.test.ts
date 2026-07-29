@@ -163,13 +163,13 @@ describe("preloads", () => {
 
   test("promise-thunk association targets (the babel transform's output) behave identically", async () => {
     class Author extends Model.define("Author", "authors", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       books = Association.hasMany(codeSplit(Book));
     }
     class Book extends Model.define("Book", "books", {
-      id: Column.Number,
-      authorId: Column.Number,
+      id: Column.Int32,
+      authorId: Column.Int32,
     }).base() {
       author = Association.belongsTo(codeSplit(Author), { inverse: (a) => a.books });
     }
@@ -316,7 +316,7 @@ describe("preloads", () => {
 
   test("scope args distinguish null from undefined (no false exact-serving)", async () => {
     class Box extends Model.define("Box", "boxes", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
     })
       .scope({
@@ -325,7 +325,7 @@ describe("preloads", () => {
       })
       .base() {}
     class Crate extends Model.define("Crate", "crates", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       boxes = Association.hasMany(Box, { foreignKey: "crate_id" });
     }
@@ -353,7 +353,7 @@ describe("preloads", () => {
 
   test("scope calls shadow same-named Array members consistently in every preload state", async () => {
     class Item extends Model.define("Item", "shadow_items", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("a", "b"),
     })
       .scope({
@@ -364,7 +364,7 @@ describe("preloads", () => {
       })
       .base() {}
     class Bag extends Model.define("Bag", "shadow_bags", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       items = Association.hasMany(Item, { foreignKey: "bag_id" });
     }

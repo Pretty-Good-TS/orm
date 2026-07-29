@@ -50,26 +50,26 @@ describe("where", () => {
   });
 
   test("reserved scope names are rejected at the definition", () => {
-    void Model.define("Ok", "oks", { id: Column.Number }).scope({
+    void Model.define("Ok", "oks", { id: Column.Int32 }).scope({
       recent: (q) => q,
     });
-    void Model.define("Bad", "bads", { id: Column.Number }).scope({
+    void Model.define("Bad", "bads", { id: Column.Int32 }).scope({
       // @ts-expect-error — `count` would silently replace the static
       count: (q) => q,
     });
-    void Model.define("Bad2", "bads", { id: Column.Number }).scope({
+    void Model.define("Bad2", "bads", { id: Column.Int32 }).scope({
       // @ts-expect-error — thenable protocol name
       then: (q) => q,
     });
-    void Model.define("Bad3", "bads", { id: Column.Number }).scope({
+    void Model.define("Bad3", "bads", { id: Column.Int32 }).scope({
       // @ts-expect-error — `query` is the native query surface
       query: (q) => q,
     });
-    void Model.define("Bad4", "bads", { id: Column.Number }).scope({
+    void Model.define("Bad4", "bads", { id: Column.Int32 }).scope({
       // @ts-expect-error — `filter` is the composed-predicate surface
       filter: (q) => q,
     });
-    void Model.define("Bad5", "bads", { id: Column.Number }).scope({
+    void Model.define("Bad5", "bads", { id: Column.Int32 }).scope({
       // @ts-expect-error — `cols` is the column-reference static
       cols: (q) => q,
     });

@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
@@ -65,7 +66,9 @@ describe("typed preloads", () => {
 
   test("belongsTo includes are non-optional; hasOne includes are optional", async () => {
     const charge = await Charge.includes({ paymentMethod: {} }).first();
-    expectTypeOf(charge!.paymentMethod.id).toEqualTypeOf<number>();
+    expectTypeOf(charge!.paymentMethod.id).toEqualTypeOf<
+      number & Brand.Brand<"PaymentMethod.id">
+    >();
     const user = await User.includes({ profile: {} }).first();
     expectTypeOf(user!.profile).toMatchTypeOf<
       Model.RecordType<Profile, {}> | undefined
@@ -92,19 +95,19 @@ describe("typed preloads", () => {
 
   test("demands work on models with no scopes at all", async () => {
     class Shelf extends Model.define("Shelf", "shelves", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       items = Association.hasMany(Item);
       label = Association.hasOne(Label);
     }
     class Item extends Model.define("Item", "items", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       shelf = Association.belongsTo(Shelf, { inverse: (s) => s.items });
       label = Association.hasOne(Label);
     }
     class Label extends Model.define("Label", "labels", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {}
 
     type Deep = Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
@@ -122,19 +125,21 @@ describe("typed preloads", () => {
 
     // loaded members are synchronous; the scope-call surface is just empty
     const shelf = (await Shelf.includes({ items: { label: {} } }).first())!;
-    expectTypeOf(shelf.items[0]!.id).toEqualTypeOf<number>();
+    expectTypeOf(shelf.items[0]!.id).toEqualTypeOf<
+      number & Brand.Brand<"Item.id">
+    >();
     // @ts-expect-error — no scopes exist on the target
     void shelf.items.anything();
   });
 
   test("cyclic include trees typecheck at depth", async () => {
     class Bookable extends Model.define("Bookable", "bookables", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       bookings = Association.hasMany(Booking);
     }
     class Booking extends Model.define("Booking", "bookings", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       bookable = Association.belongsTo(Bookable, {
         inverse: (b) => b.bookings,
@@ -145,6 +150,6 @@ describe("typed preloads", () => {
     }).first();
     expectTypeOf(
       booking!.bookable.bookings[0]!.bookable.bookings[0]!.bookable.id,
-    ).toEqualTypeOf<number>();
+    ).toEqualTypeOf<number & Brand.Brand<"Bookable.id">>();
   });
 });

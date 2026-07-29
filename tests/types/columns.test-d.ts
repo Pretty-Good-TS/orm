@@ -1,13 +1,16 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import { PaymentMethod, User } from "../helpers/models.js";
 
 // Column metadata combinators are IDENTITY at the type level — a column with
 // annotations types exactly like the bare schema. Pinned with negative
 // assertions so an `any` leak cannot pass silently.
 
 class Gadget extends Model.define("Gadget", "gadgets", {
-  id: Column.Number.pipe(Column.primaryKey, Column.generated),
+  id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   kind: Column.Literal("widget", "gizmo").pipe(Column.defaultTo("widget")),
   retiredAt: Column.Nullable(Column.Instant).pipe(Column.dbType("timestamptz")),
 })
@@ -66,13 +69,132 @@ describe("column metadata types", () => {
     void Gadget.sum((g) => g.retiredAt);
   });
 
+  test("Duration comparison is available under a duration-ordering dialect", async () => {
+    // The registered adapter is KyselyAdapter<TestDatabase, "postgres">
+    // (tests/helpers/registry.ts), whose dialect orders durations — so the
+    // comparison surface is offered. A "mysql"/"sqlite" registration would
+    // block it (the type-level half of the dialect capability).
+    class Job extends Model.define("Job", "jobs", {
+      id: Column.Int32,
+      ran: Column.Duration,
+    }).base() {}
+    const job = (await Job.first())!;
+    expectTypeOf(job.ran).toEqualTypeOf<Temporal.Duration>();
+    // equality is always offered (storage + by-value equality, any dialect)
+    void Job.where((j) => j.ran.eq(Temporal.Duration.from("PT1H")));
+    void Job.where((j) => j.ran.neq(Temporal.Duration.from("PT1H")));
+    void Job.where((j) => j.ran.in([Temporal.Duration.from("PT1H")]));
+    // ordering/comparison is offered because the dialect orders durations
+    void Job.where((j) => j.ran.gt(Temporal.Duration.from("PT1H")));
+    void Job.order((j) => j.ran);
+    expectTypeOf(Job.max((j) => j.ran)).toEqualTypeOf<
+      Promise<Temporal.Duration | null>
+    >();
+    expectTypeOf(Job.min((j) => j.ran)).toEqualTypeOf<
+      Promise<Temporal.Duration | null>
+    >();
+    // @ts-expect-error — like is a string operator
+    void Job.where((j) => j.ran.like("PT%"));
+    // @ts-expect-error — sum is numeric only, never a duration
+    void Job.sum((j) => j.ran);
+  });
+
+  test("the dialect gate reaches durations through a singular path too", async () => {
+    class Detail extends Model.define("Detail", "details", {
+      id: Column.Int32,
+      span: Column.Duration,
+    }).base() {}
+    class Job extends Model.define("Job", "jobs", {
+      id: Column.Int32,
+    }).base() {
+      detail = Association.hasOne(Detail);
+    }
+    // under the postgres registration a path-reached duration scalar
+    // compares and orders (the scalar side of the gate), same as an own
+    // column — the mysql program pins the negative half
+    void Job.where((j) => j.detail.span.eq(Temporal.Duration.from("PT1H")));
+    void Job.where((j) => j.detail.span.gt(Temporal.Duration.from("PT1H")));
+    void Job.order((j) => j.detail.span);
+  });
+
   test("Model.columns carries the ColumnInfo shape", () => {
     const infos = Model.columns(Gadget);
     const meta: Column.Meta = infos[0]!.meta;
+    const kind: Column.Kind | undefined = meta.kind;
     const dbType: string | undefined = meta.dbType;
+    void kind;
     void dbType;
+    // @ts-expect-error — kind is the ORM vocabulary, not any string
+    const bogusKind: "integer" = meta.kind;
+    void bogusKind;
     // @ts-expect-error — meta is structured, not a bag of unknowns
     const bogus: number = infos[0]!.meta;
     void bogus;
+  });
+
+  test("numeric constructors decode to their declared domains", async () => {
+    class Ledger extends Model.define("Ledger", "ledgers", {
+      id: Column.Int32,
+      safe: Column.Int64.number,
+      full: Column.Int64.bigint,
+      ratio: Column.Float64,
+      amount: Column.Numeric(12, 2),
+    }).base() {}
+    const row = (await Ledger.first())!;
+    expectTypeOf(row.safe).toEqualTypeOf<number>();
+    expectTypeOf(row.full).toEqualTypeOf<bigint>();
+    expectTypeOf(row.ratio).toEqualTypeOf<number>();
+    // a numeric column is exact-decimal text, never a lossy JS number
+    expectTypeOf(row.amount).toEqualTypeOf<string>();
+    // @ts-expect-error — Int64 is not a schema; its decode mode is chosen
+    // explicitly (Column.Int64.number / Column.Int64.bigint)
+    void Model.define("Bad", "bads", { id: Column.Int32, n: Column.Int64 });
+  });
+});
+
+declare const userId: number & Brand.Brand<"User.id">;
+declare const foreignId: number & Brand.Brand<"Organization.id">;
+
+describe("identity tags", () => {
+  test("ids carry the automatic tag; untagged values still flow in", async () => {
+    const user = (await User.first())!;
+    expectTypeOf(user.id).toEqualTypeOf<number & Brand.Brand<"User.id">>();
+    // tagged values are still plain numbers to everything downstream
+    const asNumber: number = user.id;
+    void asNumber;
+    // literals and plain numbers make no claim, so they always pass
+    void User.where({ id: 1 });
+    void User.where({ id: [1, 2] });
+    void PaymentMethod.where({ userId: 3 });
+    void PaymentMethod.updateAll({ userId: 4 });
+  });
+
+  test("a value tagged for another model is refused at the criteria doors", () => {
+    // the right tag passes, alone and element-wise
+    void PaymentMethod.where({ userId });
+    void PaymentMethod.where({ userId: [userId, 2] });
+    void PaymentMethod.findBy({ userId });
+    void PaymentMethod.updateAll({ userId });
+    // @ts-expect-error — an Organization.id cannot filter a User.id column
+    void PaymentMethod.where({ userId: foreignId });
+    // @ts-expect-error — element-wise in arrays too
+    void PaymentMethod.where({ userId: [foreignId] });
+    // @ts-expect-error — findBy is the same door
+    void PaymentMethod.findBy({ userId: foreignId });
+    // @ts-expect-error — and updateAll
+    void PaymentMethod.updateAll({ userId: foreignId });
+    // @ts-expect-error — chained relations keep the guard
+    void PaymentMethod.cards().where({ userId: foreignId });
+  });
+
+  test("tags guard assignment, not arithmetic or comparisons", () => {
+    // aggregating a tagged column stays legal
+    void PaymentMethod.sum((pm) => pm.id);
+    void PaymentMethod.max((pm) => pm.id);
+    // ref-vs-ref comparisons match on the base type, tags aside
+    void PaymentMethod.where((pm) => pm.chargesCount.gt(5));
+    void User.where((u) =>
+      u.paymentMethods.some((pm) => pm.userId.eq(u.id)),
+    );
   });
 });

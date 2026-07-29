@@ -35,6 +35,10 @@
       "types": "./dist/plugins/lower-scopes.d.mts",
       "import": "./dist/plugins/lower-scopes.mjs"
     },
+    "./plugins/translate-driver-dates": {
+      "types": "./dist/plugins/translate-driver-dates.d.mts",
+      "import": "./dist/plugins/translate-driver-dates.mjs"
+    },
     "./babel": {
       "types": "./dist/babel.d.mts",
       "import": "./dist/babel.mjs"
@@ -54,7 +58,7 @@
   "peerDependencies": {
     "@babel/core": ">=7.0.0",
     "kysely": ">=0.27.0",
-    "record-tuple": "^3.0.0"
+    "record-tuple": "^3.0.1"
   },
   "peerDependenciesMeta": {
     "@babel/core": {
@@ -70,7 +74,7 @@
     "@types/node": "^26.1.0",
     "@typescript/native-preview": "7.0.0-dev.20260704.1",
     "kysely": "^0.29.2",
-    "record-tuple": "^3.0.0",
+    "record-tuple": "^3.0.1",
     "tsdown": "^0.20.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"

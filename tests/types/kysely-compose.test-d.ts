@@ -125,7 +125,7 @@ describe("kysely composition types", () => {
   test("the model ↔ schema column seam is verified at the composition site", () => {
     // A model that drifted: extra column the DB table doesn't have.
     class Drifted extends Model.define("Drifted", "users", {
-      id: Column.Number,
+      id: Column.Int32,
       nickName: Column.String, // no nick_name column in TestDB.users
     }).base() {}
     // @ts-expect-error — nick_name is missing from the DB schema's table
@@ -133,8 +133,8 @@ describe("kysely composition types", () => {
 
     // A model whose column type disagrees with the schema's.
     class Mistyped extends Model.define("Mistyped", "users", {
-      id: Column.Number,
-      email: Column.Number, // TestDB.users.email is a string
+      id: Column.Int32,
+      email: Column.Int32, // TestDB.users.email is a string
     }).base() {}
     // @ts-expect-error — email: model number vs db string
     void adapter.filter(Mistyped.relation());

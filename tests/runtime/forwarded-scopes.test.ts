@@ -12,7 +12,7 @@ import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
-import { Charge, PaymentMethod, User, seed } from "../helpers/models.js";
+import { PaymentMethod, User, seed } from "../helpers/models.js";
 
 // Forwarded scopes (forwarded-scopes.md): the conditions-only contract, the
 // annexed-group emission, the two edge plugins (forward-scopes /
@@ -20,12 +20,22 @@ import { Charge, PaymentMethod, User, seed } from "../helpers/models.js";
 // the executor pins (empty group compiles TRUE, filterAs through a group)
 // lives in tests/integration/kysely.test.ts.
 
+// Table twins below borrow the seeded charges rows. The shared Charge
+// model's paymentMethodId is tagged "PaymentMethod.id", which the fk-tag
+// check would (rightly) refuse against a twin owner, so the twins borrow
+// through their own untagged definition.
+class TwinCharge extends Model.define("TwinCharge", "charges", {
+  id: Column.Int32,
+  paymentMethodId: Column.Int32,
+  amount: Column.Int32,
+}).base() {}
+
 const wireColumns = {
-  id: Column.Number,
-  userId: Column.Number,
+  id: Column.Int32,
+  userId: Column.Int32,
   kind: Column.Literal("card", "bank"),
   status: Column.Literal("ok", "expired"),
-  chargesCount: Column.Number,
+  chargesCount: Column.Int32,
 };
 
 // The client edge's definitions...
@@ -78,14 +88,14 @@ class BackendPM extends Model.define("WirePM", "payment_methods", wireColumns)
   .base() {}
 
 class WireUser extends Model.define("WireUser", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
 }).base() {
   methods = Association.hasMany(WirePM, { foreignKey: "user_id" });
 }
 
 class BackendUser extends Model.define("WireUser", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
 }).base() {
   methods = Association.hasMany(BackendPM, { foreignKey: "user_id" });
@@ -138,7 +148,7 @@ describe("the conditions-only contract", () => {
   });
 
   class Bad extends Model.define("Bad", "payment_methods", {
-    id: Column.Number,
+    id: Column.Int32,
     kind: Column.Literal("card", "bank"),
   })
     // Every body here is refused at runtime; the `any` annotations are the
@@ -182,7 +192,7 @@ describe("the conditions-only contract", () => {
 
   test("the contract holds in scope-expression positions too (one mechanism)", async () => {
     class BadOwner extends Model.define("BadOwner", "users", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       bads = Association.hasMany(Bad, { foreignKey: "user_id" });
     }
@@ -228,7 +238,7 @@ describe("group emission and the annex", () => {
 
   test("a zero-condition scope emits an EMPTY group — TRUE through the matcher", async () => {
     class Zero extends Model.define("Zero", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
     })
       .scope({ everything: (q) => q })
       .base() {}
@@ -239,8 +249,8 @@ describe("group emission and the annex", () => {
 
   test("gates see carriers INSIDE annexed groups: native, correlated, scalar", async () => {
     class Carrier extends Model.define("Carrier", "payment_methods", {
-      id: Column.Number,
-      chargesCount: Column.Number,
+      id: Column.Int32,
+      chargesCount: Column.Int32,
     })
       .scope({
         heavy: (q) =>
@@ -258,7 +268,7 @@ describe("group emission and the annex", () => {
         busyish: (q) => q.where((pm: any) => pm.charges.count().gte(2)),
       })
       .base() {
-      charges = Association.hasMany(Charge, {
+      charges = Association.hasMany(TwinCharge, {
         foreignKey: "payment_method_id",
       });
     }
@@ -545,7 +555,7 @@ describe("flatten-scopes", () => {
 
   test("multi-member and empty groups stay grouped (annexes stripped)", async () => {
     class Multi extends Model.define("Multi", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
       status: Column.Literal("ok", "expired"),
     })
@@ -570,14 +580,14 @@ describe("flatten-scopes", () => {
 
   test("the known-empty fast path resurfaces (mount flatten OUTSIDE the lowering plugin)", async () => {
     class FS extends Model.define("FS", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
     })
       .scope({
         whale: (q) =>
           q.where((pm: any) => pm.charges.some((c: any) => c.amount.gt(1000))),
       })
       .base() {
-      charges = Association.hasMany(Charge, {
+      charges = Association.hasMany(TwinCharge, {
         foreignKey: "payment_method_id",
       });
     }

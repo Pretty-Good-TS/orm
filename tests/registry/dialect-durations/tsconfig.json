@@ -1,0 +1,16 @@
+{
+  // A Registry augmentation merges program-wide, so the "mysql" dialect
+  // state — a dialect that stores durations as text and cannot order them,
+  // which must BLOCK the duration comparison surface at compile time —
+  // needs its own tsc program. The main suite registers "postgres" (the
+  // positive half, tests/types/columns.test-d.ts). Compiled by
+  // tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude — see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}

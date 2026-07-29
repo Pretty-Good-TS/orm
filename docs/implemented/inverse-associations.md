@@ -162,7 +162,7 @@ The placement is forced in both directions, not just this one:
   place cross-model references resolve.
 
 ```ts
-class User extends Model.define("User", "users", { id: Column.Number, email: Column.String })
+class User extends Model.define("User", "users", { id: Column.Int32, email: Column.String })
   .scope({ scope1: (q) => q })
   .base() {
   customerProfiles = Association.hasMany(CustomerProfile); // inverse lives on the belongsTo side

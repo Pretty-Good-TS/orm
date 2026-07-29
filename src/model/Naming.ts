@@ -48,14 +48,15 @@ export type MissingColumns<Cols, Row> = {
 };
 /** Whether one model column's type is compatible with the DB's read type.
  * Plain rule: the model type must extend the DB type. Temporal columns get
- * the one extra arm: they DECODE from the driver's read representation, so
- * a Temporal-typed model column accepts a `Date`- or text-typed DB column
- * (what drivers actually hand back for timestamptz/timestamp/date/time) —
+ * the one extra arm: they DECODE from database TEXT, so a Temporal-typed
+ * model column accepts a text-typed DB column (drivers are configured to
+ * pass temporal columns through as text — see docs/designing/driver-dates.md;
+ * a `Date`-typed DB column no longer decodes, so it is not accepted here) —
  * nullability still has to line up. */
 type ColumnCompatible<M, D> = [M] extends [D]
   ? true
   : [NonNullable<M>] extends [TemporalValues.Any]
-    ? [NonNullable<D>] extends [Date | string]
+    ? [NonNullable<D>] extends [string]
       ? null extends M
         ? null extends D
           ? true

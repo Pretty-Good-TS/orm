@@ -277,10 +277,14 @@ namespace Association {
   // the RUNTIME also accepts one deferred form: the babel transform's
   // emission, `() => import("./X.js").then((m) => m.default)`. Thunks are
   // never hand-written. Classes are distinguished from the emitted arrows by
-  // `prototype` — every class has one, arrow functions never do.
+  // `prototype` — every class has one, arrow functions never do. The
+  // normalized thunk carries its class under a symbol so `peekTarget` can
+  // answer without calling a thunk (calling a babel thunk starts the
+  // import, a side effect reflection-time checks must not have).
+  const staticTarget = Symbol("orm.association.staticTarget");
   const normalizeTarget = (value: any): (() => Class) =>
     typeof value === "function" && value.prototype !== undefined
-      ? () => value
+      ? Object.assign(() => value, { [staticTarget]: value })
       : value;
 
   // Normalizes a declared through path to a hop list; the value shape is
@@ -453,6 +457,17 @@ namespace Association {
     }
     return promise;
   };
+
+  /**
+   * The target class only if knowing it costs nothing: a static (declared
+   * by class reference) thunk, or a dynamic import that has already
+   * settled. Never triggers resolution: `syncTarget`'s side-effect-free
+   * sibling, for reflection-time checks that must leave code-split imports
+   * un-started.
+   */
+  export const peekTarget = (association: Targeted): Class | undefined =>
+    settled.get(association) ??
+    (association.target as { [staticTarget]?: Class })[staticTarget];
 
   /**
    * The target class if it is already available synchronously — either the

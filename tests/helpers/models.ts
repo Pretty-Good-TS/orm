@@ -5,7 +5,7 @@ import Column from "../../src/model/Column.js";
 export class User extends Model.define("User", "users", {
   // metadata combinators are inert at query time — this pins that the whole
   // suite behaves identically with them present
-  id: Column.Number.pipe(Column.primaryKey, Column.generated),
+  id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   email: Column.String,
   role: Column.Literal("admin", "member"),
 })
@@ -45,8 +45,8 @@ export class User extends Model.define("User", "users", {
 }
 
 export class Profile extends Model.define("Profile", "profiles", {
-  id: Column.Number,
-  userId: Column.Number,
+  id: Column.Int32,
+  userId: Column.Int32.pipe(Column.tag("User.id")),
   bio: Column.Nullable(Column.String),
 })
   .scope({
@@ -61,11 +61,11 @@ export class PaymentMethod extends Model.define(
   "PaymentMethod",
   "payment_methods",
   {
-    id: Column.Number,
-    userId: Column.Number,
+    id: Column.Int32,
+    userId: Column.Int32.pipe(Column.tag("User.id")),
     kind: Column.Literal("card", "bank"),
     status: Column.Literal("ok", "expired"),
-    chargesCount: Column.Number,
+    chargesCount: Column.Int32,
   },
 )
   .scope({
@@ -83,9 +83,9 @@ export class PaymentMethod extends Model.define(
 }
 
 export class Charge extends Model.define("Charge", "charges", {
-  id: Column.Number,
-  paymentMethodId: Column.Number,
-  amount: Column.Number,
+  id: Column.Int32,
+  paymentMethodId: Column.Int32.pipe(Column.tag("PaymentMethod.id")),
+  amount: Column.Int32,
 }).base() {
   paymentMethod = Association.belongsTo(PaymentMethod, {
     inverse: (pm) => pm.charges,
@@ -93,9 +93,9 @@ export class Charge extends Model.define("Charge", "charges", {
 }
 
 export class Note extends Model.define("Note", "notes", {
-  id: Column.Number,
+  id: Column.Int32,
   subjectType: Column.Nullable(Column.Literal("User", "PaymentMethod")),
-  subjectId: Column.Nullable(Column.Number),
+  subjectId: Column.Nullable(Column.Int32),
   body: Column.String,
 })
   .scope({
@@ -106,7 +106,7 @@ export class Note extends Model.define("Note", "notes", {
 }
 
 export class Organization extends Model.define("Organization", "organizations", {
-  id: Column.Number,
+  id: Column.Int32,
   name: Column.String,
   plan: Column.Literal("free", "pro"),
 })
@@ -123,9 +123,9 @@ export class Organization extends Model.define("Organization", "organizations", 
 }
 
 export class Membership extends Model.define("Membership", "memberships", {
-  id: Column.Number,
-  userId: Column.Number,
-  organizationId: Column.Number,
+  id: Column.Int32,
+  userId: Column.Int32.pipe(Column.tag("User.id")),
+  organizationId: Column.Int32.pipe(Column.tag("Organization.id")),
   role: Column.Literal("owner", "member"),
 })
   .scope({
@@ -139,7 +139,7 @@ export class Membership extends Model.define("Membership", "memberships", {
 }
 
 export class Feature extends Model.define("Feature", "features", {
-  id: Column.Number,
+  id: Column.Int32,
   name: Column.String,
   beta: Column.Boolean,
 })
@@ -152,9 +152,9 @@ export class OrganizationFeature extends Model.define(
   "OrganizationFeature",
   "organization_features",
   {
-    id: Column.Number,
-    organizationId: Column.Number,
-    featureId: Column.Number,
+    id: Column.Int32,
+    organizationId: Column.Int32.pipe(Column.tag("Organization.id")),
+    featureId: Column.Int32.pipe(Column.tag("Feature.id")),
   },
 ).base() {
   organization = Association.belongsTo(Organization);

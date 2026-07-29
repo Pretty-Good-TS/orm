@@ -1,0 +1,122 @@
+import { describe, expect, test } from "vitest";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import {
+  pglite,
+  translateDriverDates,
+} from "../../src/plugins/translate-driver-dates.js";
+
+// The plugin is statement middleware that converts a driver's JS Dates back
+// to the Temporal values core wants, under a declared zone convention. A
+// FakeAdapter seeded with Dates stands in for a Date-minting driver (the
+// rows it returns are the raw driver rows the plugin post-processes before
+// core decodes them); the kysely integration proves the same against real
+// PGlite Dates.
+
+class Event extends Model.define("Event", "events", {
+  id: Column.Int32,
+  at: Column.Instant, //          timestamptz
+  onDay: Column.PlainDate, //     date
+  wall: Column.PlainDateTime, //  timestamp (without time zone)
+}).base() {}
+
+describe("translate-driver-dates", () => {
+  test("converts driver Dates per kind under a preset", async () => {
+    const adapter = new FakeAdapter(
+      {
+        events: [
+          {
+            id: 1,
+            at: new Date("2026-01-15T08:30:00.000Z"), // instant: by epoch
+            on_day: new Date("2026-01-15T00:00:00.000Z"), // date: PGlite UTC midnight
+            wall: new Date(2026, 0, 15, 9, 0, 0), // timestamp: local-parsed
+          },
+        ],
+      },
+      { plugins: [translateDriverDates({ models: [Event], ...pglite })] },
+    );
+    const e = (await Event.on(adapter).first())!;
+    expect(e.at.toString()).toBe("2026-01-15T08:30:00Z");
+    expect(e.onDay.toString()).toBe("2026-01-15");
+    expect(e.wall.toString()).toBe("2026-01-15T09:00:00");
+  });
+
+  test("instant needs no zone convention", async () => {
+    // Only the instant column is a Date; the zoneless columns arrive as text
+    // (a partially-configured driver), so no zone config is required at all.
+    const adapter = new FakeAdapter(
+      {
+        events: [
+          {
+            id: 1,
+            at: new Date("2026-01-15T08:30:00.000Z"),
+            on_day: "2026-01-15",
+            wall: "2026-01-15 09:00:00",
+          },
+        ],
+      },
+      { plugins: [translateDriverDates({ models: [Event] })] },
+    );
+    const e = (await Event.on(adapter).first())!;
+    expect(e.at.toString()).toBe("2026-01-15T08:30:00Z");
+    expect(e.onDay.toString()).toBe("2026-01-15");
+  });
+
+  test("a Date for a kind with no declared zone is refused loudly", async () => {
+    const adapter = new FakeAdapter(
+      {
+        events: [
+          {
+            id: 1,
+            at: "2026-01-15T08:30:00Z",
+            on_day: new Date("2026-01-15T00:00:00.000Z"), // a Date, but no plainDate zone
+            wall: "2026-01-15 09:00:00",
+          },
+        ],
+      },
+      // plainDateTime declared, plainDate NOT
+      { plugins: [translateDriverDates({ models: [Event], plainDateTime: "local" })] },
+    );
+    await expect(Event.on(adapter).all()).rejects.toThrow(
+      /no zone convention is declared for "plainDate"/,
+    );
+  });
+
+  test("descends into plain include children", async () => {
+    class Session extends Model.define("Session", "sessions", {
+      id: Column.Int32,
+      conferenceId: Column.Int32.pipe(Column.tag("Conference.id")),
+      startsAt: Column.Instant,
+    }).base() {}
+    class Conference extends Model.define("Conference", "conferences", {
+      id: Column.Int32,
+      openedAt: Column.Instant,
+    }).base() {
+      sessions = Association.hasMany(Session);
+    }
+    const adapter = new FakeAdapter(
+      {
+        conferences: [
+          { id: 1, opened_at: new Date("2026-03-01T09:00:00.000Z") },
+        ],
+        sessions: [
+          { id: 10, conference_id: 1, starts_at: new Date("2026-03-01T10:15:00.000Z") },
+          { id: 11, conference_id: 1, starts_at: new Date("2026-03-01T11:45:00.000Z") },
+        ],
+      },
+      {
+        plugins: [
+          translateDriverDates({ models: [Conference, Session], ...pglite }),
+        ],
+      },
+    );
+    const conf = (await Conference.on(adapter).includes({ sessions: {} }).first())!;
+    expect(conf.openedAt.toString()).toBe("2026-03-01T09:00:00Z");
+    expect(conf.sessions.map((s) => s.startsAt.toString())).toEqual([
+      "2026-03-01T10:15:00Z",
+      "2026-03-01T11:45:00Z",
+    ]);
+  });
+});

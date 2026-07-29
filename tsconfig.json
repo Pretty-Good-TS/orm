@@ -28,6 +28,7 @@
   "include": ["src", "tests", "vitest.config.ts", "sandbox"],
   "exclude": [
     "src/utils",
+    "tests/registry/dialect-durations",
     "tests/registry/fixture",
     "tests/registry/settings",
     "tests/registry/unregistered"

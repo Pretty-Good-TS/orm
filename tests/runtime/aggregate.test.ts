@@ -130,14 +130,14 @@ describe("groupBy buckets", () => {
     // (src/query/Temporal.ts), so instants key buckets structurally:
     // equal instants share one, distinct instants split.
     class Event extends Model.define("Event", "events", {
-      id: Column.Number,
+      id: Column.Int32,
       at: Column.Instant,
     }).base() {}
     const events = new FakeAdapter({
       events: [
-        { id: 1, at: new Date("2026-01-01T00:00:00.000Z") },
-        { id: 2, at: new Date("2026-02-01T00:00:00.000Z") },
-        { id: 3, at: new Date("2026-01-01T00:00:00.000Z") },
+        { id: 1, at: "2026-01-01 00:00:00+00" },
+        { id: 2, at: "2026-02-01 00:00:00+00" },
+        { id: 3, at: "2026-01-01 00:00:00+00" },
       ],
     });
     const groups = await Event.on(events).groupBy((e) => e.at).all();
@@ -161,7 +161,7 @@ describe("groupBy buckets", () => {
     // structural interning would read it as `{}` and silently collapse
     // distinct instants.
     class LegacyEvent extends Model.define("LegacyEvent", "events", {
-      id: Column.Number,
+      id: Column.Int32,
       at: Schema.Date,
     }).base() {}
     const events = new FakeAdapter({

@@ -90,11 +90,22 @@ interface Adapter {
    * (widening a deployed flag's meaning would silently break honest
    * forwarding adapters). Covers scalars in every position they appear:
    * condition arms, order entries, and projection/`pluck` entries.
+   *
+   * `orderableDurations` — this adapter's dialect gives durations a total
+   * order (Postgres `interval`, which compares by a fixed convention: a
+   * month as 30 days, a day as 24 hours). Unlike the flags above it is
+   * DIALECT-dependent, not adapter-dependent: one adapter over several
+   * dialects (the kysely adapter) declares it only for the dialects that
+   * have it. When absent, a Duration column is storage plus by-value
+   * equality only; the comparison surface (gt/lt/min/max/order) is gated on
+   * it at the type level (the registered adapter's capabilities feed the
+   * relation types).
    */
   capabilities?: {
     readonly correlatedSubqueries?: boolean;
     readonly nativeConditions?: boolean;
     readonly scalarSubqueries?: boolean;
+    readonly orderableDurations?: boolean;
   };
   /**
    * The plugin stack, outermost first — THE extension entrypoint, for

@@ -7,7 +7,7 @@ const row = {
   age: 36,
   email: "ada@lovelace.dev",
   deleted_at: null,
-  born_on: new Date("1815-12-10"),
+  born_on: Temporal.Instant.from("1815-12-10T00:00:00Z"),
 };
 
 describe("matcher defaults (Postgres-flavored)", () => {
@@ -124,14 +124,18 @@ describe("matcher defaults (Postgres-flavored)", () => {
     ).toBe(false); // NOT UNKNOWN is still UNKNOWN
   });
 
-  test("ordering operators, including Date instants", () => {
+  test("ordering operators, including Temporal instants", () => {
     expect(m.evaluate({ column: "age", op: "gt", value: 35 }, row)).toBe(true);
     expect(m.evaluate({ column: "age", op: "gte", value: 36 }, row)).toBe(true);
     expect(m.evaluate({ column: "age", op: "lt", value: 36 }, row)).toBe(false);
     expect(m.evaluate({ column: "age", op: "lte", value: 36 }, row)).toBe(true);
     expect(
       m.evaluate(
-        { column: "born_on", op: "lt", value: new Date("1900-01-01") },
+        {
+          column: "born_on",
+          op: "lt",
+          value: Temporal.Instant.from("1900-01-01T00:00:00Z"),
+        },
         row
       )
     ).toBe(true);

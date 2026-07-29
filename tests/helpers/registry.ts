@@ -46,7 +46,7 @@ export interface TestDatabase {
 
 declare module "../../src/index.js" {
   interface Registry {
-    adapter: KyselyAdapter<TestDatabase>;
+    adapter: KyselyAdapter<TestDatabase, "postgres">;
   }
 }
 

@@ -71,17 +71,17 @@ describe("relation IR building", () => {
     // Two owners both declare `notes`; Note declares belongsTo inverses for
     // each — name-only matching could pick the wrong foreign key.
     class Author extends Model.define("Author", "fk_authors", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       notes = Association.hasMany(Note);
     }
     class Post extends Model.define("Post", "fk_posts", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       notes = Association.hasMany(Note);
     }
     class Note extends Model.define("Note", "fk_notes", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       // author first, so a name-only match would wrongly serve Post too
       author = Association.belongsTo(Author, { inverse: (a) => a.notes });
@@ -272,7 +272,7 @@ describe("relation IR building", () => {
     // still in its temporal dead zone (module-scope reflection inside a
     // circular import) — the raw ReferenceError gains an explanation.
     class Broken extends Model.define("Broken", "brokens", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       other = Association.hasMany(
         (() => {

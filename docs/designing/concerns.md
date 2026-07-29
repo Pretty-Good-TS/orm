@@ -41,7 +41,7 @@ export const Taggable = Model.concern("Taggable").members((Base) =>
 
 // a model
 class Photo extends Model.define("Photo", "photos", {
-  id: Column.Number,
+  id: Column.Int32,
   url: Column.String,
   deletedAt: Column.Nullable(Column.Instant),   // ← listed explicitly: SoftDelete's requirement
 })

@@ -7,7 +7,7 @@ import PaymentMethod from "./PaymentMethod.js";
 import StaffProfile from "./StaffProfile.ts";
 
 class User extends Model.define("User", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   publicId: Column.String,
   email: Column.String,
   passwordDigest: Column.String,

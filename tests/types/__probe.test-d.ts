@@ -9,14 +9,14 @@ declare const belongsToDirect: <T extends Class>(target: T) => Association.Belon
 
 // 1. Same-file FORWARD reference in a field initializer — does TS allow it?
 class Author extends Model.define("Author", "authors", {
-  id: Column.Number,
+  id: Column.Int32,
 }).base() {
   books = hasManyDirect(Book); // Book is declared BELOW
 }
 
 // 2. Mutual direct references — any circular-inference (TS7022) fallout?
 class Book extends Model.define("Book", "books", {
-  id: Column.Number,
+  id: Column.Int32,
 }).base() {
   author = belongsToDirect(Author);
 }

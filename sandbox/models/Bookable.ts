@@ -10,7 +10,7 @@ class Bookable extends Model.define("Bookable", "bookables", {
   publicId: Column.String,
   startAt: Column.Instant,
   endAt: Column.Instant,
-  capacity: Column.Number,
+  capacity: Column.Int32,
 }).base() {
   bookings = Association.hasMany(Booking);
   organization = Association.belongsTo(Organization, {
@@ -24,9 +24,9 @@ namespace Bookable {
   export class Serializer {
     static asJson = Preload.fn(
       Preload.spec(Bookable, {
-        bookings: Preload.aggregate(Booking, (b) => b.active().count()),
         organization: {},
         staffProfile: {},
+        bookings: Preload.aggregate(Booking, (b) => b.active().count()),
       }),
       (bookable) => ({
         id: bookable.publicId,

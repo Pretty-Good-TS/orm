@@ -70,13 +70,13 @@ describe("scoped preloads (subset semantics)", () => {
     expectTypeOf(await access).toMatchTypeOf<{ id: number }[]>();
     // boolean is a union of literals too — a boolean-typed arg is dynamic
     class Flagged extends Model.define("Flagged", "flagged", {
-      id: Column.Number,
+      id: Column.Int32,
       on: Column.Boolean,
     })
       .scope({ by: (q) => (on: boolean) => q.where({ on }) })
       .base() {}
     class Holder extends Model.define("Holder", "holders", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       flags = Association.hasMany(Flagged);
     }

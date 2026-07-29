@@ -423,14 +423,14 @@ describe("every", () => {
 
   test("NULL data cannot witness against every (3VL)", async () => {
     class Bin extends Model.define("Bin", "scalar_bins", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       items = Association.hasMany(Item);
     }
     class Item extends Model.define("Item", "scalar_items", {
-      id: Column.Number,
-      binId: Column.Number,
-      weight: Column.Nullable(Column.Number),
+      id: Column.Int32,
+      binId: Column.Int32,
+      weight: Column.Nullable(Column.Int32),
     }).base() {
       bin = Association.belongsTo(Bin, { inverse: (b) => b.items });
     }
@@ -454,14 +454,14 @@ describe("every", () => {
 
   test("belongsTo every: a NULL fk passes (vacuous truth), and the filter is required", async () => {
     class Shelf extends Model.define("Shelf", "scalar_shelves", {
-      id: Column.Number,
-      grade: Column.Number,
+      id: Column.Int32,
+      grade: Column.Int32,
     }).base() {
       books = Association.hasMany(Book);
     }
     class Book extends Model.define("Book", "scalar_books", {
-      id: Column.Number,
-      shelfId: Column.Nullable(Column.Number),
+      id: Column.Int32,
+      shelfId: Column.Nullable(Column.Int32),
     }).base() {
       shelf = Association.belongsTo(Shelf, { inverse: (s) => s.books });
     }
@@ -566,13 +566,13 @@ describe("execution plumbing", () => {
 
   test("the gate covers scalar scopes riding include-node conditions", async () => {
     class Venue extends Model.define("Venue", "scalar_venues", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       stands = Association.hasMany(Stand);
     }
     class Stand extends Model.define("Stand", "scalar_stands", {
-      id: Column.Number,
-      venueId: Column.Number,
+      id: Column.Int32,
+      venueId: Column.Int32,
     })
       .scope({
         popular: (q) => q.where((s: any) => s.sales.count().gte(2)),
@@ -582,8 +582,8 @@ describe("execution plumbing", () => {
       sales = Association.hasMany(Sale);
     }
     class Sale extends Model.define("Sale", "scalar_sales", {
-      id: Column.Number,
-      standId: Column.Number,
+      id: Column.Int32,
+      standId: Column.Int32,
     }).base() {
       stand = Association.belongsTo(Stand, { inverse: (s) => s.sales });
     }

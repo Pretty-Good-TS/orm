@@ -227,21 +227,20 @@ export class FakeAdapter implements Adapter {
       matcher.evaluateAll(query.conditions, row, query.table),
     );
     // Canonical form for grouping keys: sorted object keys (jsonb ignores
-    // property order), Dates by instant, Temporal values by kind + ISO text.
+    // property order), Temporal values by kind + ISO text (durations bucket
+    // by written form, matching the matcher's by-form equality).
     const normalize = (value: unknown): unknown =>
-      value instanceof Date
-        ? { $date: value.getTime() }
-        : TemporalValues.is(value)
-          ? { $temporal: `${TemporalValues.kindOf(value)}:${value.toString()}` }
-          : Array.isArray(value)
-            ? value.map(normalize)
-            : value !== null && typeof value === "object"
-              ? Object.fromEntries(
-                  Object.keys(value)
-                    .sort()
-                    .map((key) => [key, normalize((value as Row)[key])]),
-                )
-              : value;
+      TemporalValues.is(value)
+        ? { $temporal: `${TemporalValues.kindOf(value)}:${value.toString()}` }
+        : Array.isArray(value)
+          ? value.map(normalize)
+          : value !== null && typeof value === "object"
+            ? Object.fromEntries(
+                Object.keys(value)
+                  .sort()
+                  .map((key) => [key, normalize((value as Row)[key])]),
+              )
+            : value;
     const groups = new Map<string, Row[]>();
     if (query.keys.length === 0)
       // The whole-relation form: exactly one group, empty input included.
@@ -269,11 +268,9 @@ export class FakeAdapter implements Adapter {
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
-      const comparable = (value: unknown) =>
-        value instanceof Date ? value.getTime() : (value as any);
       const before = (x: unknown, y: unknown) => {
         const t = TemporalValues.compare(x, y);
-        return t !== undefined ? t < 0 : comparable(x) < comparable(y);
+        return t !== undefined ? t < 0 : (x as any) < (y as any);
       };
       return values.reduce((a, b) =>
         agg.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,

@@ -282,7 +282,7 @@ describe("through associations", () => {
     // Both doors target Person — only the walking order says which column
     // is which; nothing is inferred from the join model's shape.
     class Person extends Model.define("Person", "people", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       friends = Association.hasMany(Person, {
         through: Association.via(Friendship, (f) => [f.person, f.friend]),
@@ -293,9 +293,9 @@ describe("through associations", () => {
       });
     }
     class Friendship extends Model.define("Friendship", "friendships", {
-      id: Column.Number,
-      personId: Column.Number,
-      friendId: Column.Number,
+      id: Column.Int32,
+      personId: Column.Int32,
+      friendId: Column.Int32,
     }).base() {
       person = Association.belongsTo(Person);
       friend = Association.belongsTo(Person);
@@ -315,19 +315,19 @@ describe("through associations", () => {
 
   test("code-split hop models and targets resolve through the emitted thunks", async () => {
     class Guild extends Model.define("Guild", "guilds", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       heroes = Association.hasMany(codeSplit(Hero), {
         through: Association.via(codeSplit(GuildHero), (gh) => [gh.guild, gh.hero]),
       });
     }
     class Hero extends Model.define("Hero", "heroes", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {}
     class GuildHero extends Model.define("GuildHero", "guild_heroes", {
-      id: Column.Number,
-      guildId: Column.Number,
-      heroId: Column.Number,
+      id: Column.Int32,
+      guildId: Column.Int32,
+      heroId: Column.Int32,
     }).base() {
       guild = Association.belongsTo(Guild);
       // this door's own target is code-split too: fks derive from the
@@ -350,7 +350,7 @@ describe("through associations", () => {
 
   test("mis-declared doors error descriptively", async () => {
     class Team extends Model.define("Team", "teams", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       rosters = Association.hasMany(Roster);
       players = Association.hasMany(Player, {
@@ -369,12 +369,12 @@ describe("through associations", () => {
       });
     }
     class Player extends Model.define("Player", "players", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {}
     class Roster extends Model.define("Roster", "rosters", {
-      id: Column.Number,
-      teamId: Column.Number,
-      playerId: Column.Number,
+      id: Column.Int32,
+      teamId: Column.Int32,
+      playerId: Column.Int32,
     }).base() {
       team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
       player = Association.belongsTo(Player);

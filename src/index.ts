@@ -1,6 +1,6 @@
 export { default as Model } from "./Model.js";
 // The definition vocabularies — used directly, not forwarded through Model:
-// `Column.Number.pipe(Column.primaryKey)`, `Association.hasMany(Target)`,
+// `Column.Int32.pipe(Column.primaryKey)`, `Association.hasMany(Target)`,
 // `Preload.spec(User, ...)` / `Preload.aggregate(Target, ...)`,
 // `Condition.custom(name)<Args>({ matches })` / `Condition.native(table, ...)`.
 export { default as Column } from "./model/Column.js";

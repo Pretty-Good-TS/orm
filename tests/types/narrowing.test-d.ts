@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { PaymentMethod, User } from "../helpers/models.js";
@@ -24,7 +25,9 @@ describe("query narrowing", () => {
     const record = await User.where({ email: "a@b.c" }).first();
     expectTypeOf(record!.email).toEqualTypeOf<string>();
     const byId = await PaymentMethod.where({ id: 1 }).first();
-    expectTypeOf(byId!.id).toEqualTypeOf<number>();
+    expectTypeOf(byId!.id).toEqualTypeOf<
+      number & Brand.Brand<"PaymentMethod.id">
+    >();
   });
 
   test("narrowings compose by intersection across chained wheres", async () => {

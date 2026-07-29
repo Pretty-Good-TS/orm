@@ -39,9 +39,9 @@ class CustomPaymentMethod extends Model.define(
   "CustomPaymentMethod",
   "payment_methods",
   {
-    id: Column.Number,
-    userId: Column.Number,
-    chargesCount: Column.Number,
+    id: Column.Int32,
+    userId: Column.Int32,
+    chargesCount: Column.Int32,
   }
 )
   .scope({
@@ -53,7 +53,7 @@ class CustomPaymentMethod extends Model.define(
 }
 
 class CustomUser extends Model.define("CustomUser", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
 }).base() {
   paymentMethods = Association.hasMany(CustomPaymentMethod);

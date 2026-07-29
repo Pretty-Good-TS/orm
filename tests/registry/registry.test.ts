@@ -33,4 +33,8 @@ describe("adapter registry", () => {
   test("the settings program pins flipped loadedness (matcher.enabled: false)", () => {
     compiles("tests/registry/settings");
   });
+
+  test("a non-duration-ordering dialect blocks the duration comparison surface", () => {
+    compiles("tests/registry/dialect-durations");
+  });
 });

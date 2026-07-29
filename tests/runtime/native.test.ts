@@ -28,9 +28,9 @@ class NativePaymentMethod extends Model.define(
   "NativePaymentMethod",
   "payment_methods",
   {
-    id: Column.Number,
-    userId: Column.Number,
-    chargesCount: Column.Number,
+    id: Column.Int32,
+    userId: Column.Int32,
+    chargesCount: Column.Int32,
   }
 )
   .scope({
@@ -41,7 +41,7 @@ class NativePaymentMethod extends Model.define(
 }
 
 class NativeUser extends Model.define("NativeUser", "users", {
-  id: Column.Number,
+  id: Column.Int32,
   email: Column.String,
 }).base() {
   paymentMethods = Association.hasMany(NativePaymentMethod);

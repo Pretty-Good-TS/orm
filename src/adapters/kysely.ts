@@ -224,9 +224,37 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // (`declare module "@repo/orm" { interface Registry { adapter:
 // KyselyAdapter<Database> } }`) and `Orm.adapter().db` / `.filter(...)` are
 // fully typed everywhere without threading generics.
-export class KyselyAdapter<DB = any> extends Adapter.Base<
-  NativePredicate<any, any>
-> {
+/** The database dialects the kysely adapter drives. Declared at
+ * construction, not sniffed from the kysely instance (declared over
+ * inferred): the dialect decides the adapter's dialect-dependent
+ * capabilities. Postgres orders durations (its `interval` type); MySQL and
+ * SQLite store them as text and cannot. */
+export type Dialect = "postgres" | "mysql" | "sqlite";
+
+/** The capabilities a dialect implies. The SQL features every dialect
+ * supports are flat `true`; `orderableDurations` is the one that varies,
+ * so a `KyselyAdapter<DB, "postgres">` carries it and the others do not. */
+export type DialectCapabilities<D extends Dialect> = {
+  readonly correlatedSubqueries: true;
+  readonly nativeConditions: true;
+  readonly scalarSubqueries: true;
+  readonly orderableDurations: [D] extends ["postgres"] ? true : false;
+};
+
+const dialectCapabilities = <D extends Dialect>(
+  dialect: D,
+): DialectCapabilities<D> =>
+  ({
+    correlatedSubqueries: true,
+    nativeConditions: true,
+    scalarSubqueries: true,
+    orderableDurations: dialect === "postgres",
+  }) as DialectCapabilities<D>;
+
+export class KyselyAdapter<
+  DB = any,
+  D extends Dialect = Dialect,
+> extends Adapter.Base<NativePredicate<any, any>> {
   /** The custom-condition authoring surface (`KyselyAdapter.Condition.custom`)
    * — the inherited machinery typed to THIS adapter's predicate form: a
    * binding's compile is `(args) => (eb, sql) => Expression<SqlBool>`, i.e.
@@ -237,23 +265,26 @@ export class KyselyAdapter<DB = any> extends Adapter.Base<
     NativePredicate<any, any>
   >();
 
+  /** The declared dialect — the source of this adapter's dialect-dependent
+   * capabilities (see `capabilities`). */
+  readonly dialect: D;
+
   constructor(
     readonly db: Kysely<DB>,
-    options?: Adapter.Base.Options<NativePredicate<any, any>>,
+    options: KyselyAdapter.Options<D>,
   ) {
     super(options);
+    this.dialect = options.dialect;
+    this.capabilities = dialectCapabilities(options.dialect);
   }
 
   /** Subqueries compile inline — uncorrelated IN by the IR contract (no
    * lower-uncorrelated-subqueries plugin needed), correlated EXISTS and
    * scalar subqueries by capability — and forwarded native predicates are
    * this adapter's own callbacks (compile calls them with an expression
-   * builder and the `sql` tag). */
-  readonly capabilities = {
-    correlatedSubqueries: true,
-    nativeConditions: true,
-    scalarSubqueries: true,
-  } as const;
+   * builder and the `sql` tag). `orderableDurations` follows the dialect
+   * (Postgres orders intervals; the others store durations as text). */
+  readonly capabilities: DialectCapabilities<D>;
 
   /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
    * `RelationFilter(As)` project — this is what types `Model.query`,
@@ -787,6 +818,18 @@ export class KyselyAdapter<DB = any> extends Adapter.Base<
     // condition must compile inside `tx` exactly as outside it.
     return this.db
       .transaction()
-      .execute((trx) => fn(new KyselyAdapter(trx, this.options)));
+      .execute((trx) =>
+        fn(new KyselyAdapter(trx, { ...this.options, dialect: this.dialect })),
+      );
   }
+}
+
+export namespace KyselyAdapter {
+  /** Construction options: the base plugin/condition options plus the
+   * required `dialect` declaration that fixes the adapter's capabilities. */
+  export type Options<D extends Dialect> = Adapter.Base.Options<
+    NativePredicate<any, any>
+  > & {
+    readonly dialect: D;
+  };
 }

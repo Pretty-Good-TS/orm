@@ -53,7 +53,22 @@ class PGliteDriver implements Driver {
   }
 }
 
-export const pgliteDialect = (client = new PGlite()): Dialect => ({
+// The blessed route out of driver Dates (docs/designing/driver-dates.md):
+// configure the driver to hand temporal columns back as TEXT, which the
+// Temporal codecs parse directly. Identity parsers for the four temporal
+// OIDs (date, time, timestamp, timestamptz) override PGlite's default
+// `(t) => new Date(t)`, so core never sees a JS Date. The reference adapter
+// exercising this is what lets core drop its Date-tolerance entirely.
+const temporalTextParsers = {
+  1082: (value: string) => value, // date
+  1083: (value: string) => value, // time
+  1114: (value: string) => value, // timestamp (without time zone)
+  1184: (value: string) => value, // timestamptz
+};
+
+export const pgliteDialect = (
+  client = new PGlite({ parsers: temporalTextParsers }),
+): Dialect => ({
   createAdapter: () => new PostgresAdapter(),
   createDriver: () => new PGliteDriver(client),
   createIntrospector: (db: Kysely<any>) => new PostgresIntrospector(db),

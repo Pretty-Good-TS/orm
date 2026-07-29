@@ -7,14 +7,14 @@ import Column from "../../src/model/Column.js";
 // wrong-kind picks error at the definition. See docs/implemented/inverse-associations.md.
 describe("inverse declarations", () => {
   test("valid inverses: mutual and chained references across models", () => {
-    class A extends Model.define("A", "as", { id: Column.Number }).base() {
+    class A extends Model.define("A", "as", { id: Column.Int32 }).base() {
       bs = Association.hasMany(B);
       c = Association.hasOne(C);
     }
-    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
+    class B extends Model.define("B", "bs", { id: Column.Int32 }).base() {
       a = Association.belongsTo(A, { inverse: (a) => a.bs });
     }
-    class C extends Model.define("C", "cs", { id: Column.Number }).base() {
+    class C extends Model.define("C", "cs", { id: Column.Int32 }).base() {
       a = Association.belongsTo(A, { inverse: (a) => a.c });
     }
     void [A, B, C];
@@ -22,13 +22,13 @@ describe("inverse declarations", () => {
 
   test("selecting a column or wrong-kind member errors at the definition", () => {
     class A extends Model.define("A", "as", {
-      id: Column.Number,
+      id: Column.Int32,
       email: Column.String,
     }).base() {
       bs = Association.hasMany(B);
       parent = Association.belongsTo(A);
     }
-    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
+    class B extends Model.define("B", "bs", { id: Column.Int32 }).base() {
       // @ts-expect-error — email is a column, not a has-side association
       bad1 = Association.belongsTo(A, { inverse: (a) => a.email });
       // @ts-expect-error — a belongsTo member is not a valid inverse
@@ -40,8 +40,8 @@ describe("inverse declarations", () => {
   });
 
   test("targets are the class itself — thunks are the runtime-only form", () => {
-    class A extends Model.define("A", "as", { id: Column.Number }).base() {}
-    class B extends Model.define("B", "bs", { id: Column.Number }).base() {
+    class A extends Model.define("A", "as", { id: Column.Int32 }).base() {}
+    class B extends Model.define("B", "bs", { id: Column.Int32 }).base() {
       // @ts-expect-error — pass the class, not a thunk (the babel transform
       // emits thunks; authored code doesn't write them)
       bad1 = Association.hasMany(() => A);

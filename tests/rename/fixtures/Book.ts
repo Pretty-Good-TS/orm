@@ -6,7 +6,7 @@ import Tag from "./Tag.js";
 import Tagging from "./Tagging.js";
 
 export default class Book extends Model.define("Book", "books", {
-  id: Column.Number,
+  id: Column.Int32,
   title: Column.String,
   genre: Column.Literal("fiction", "nonfiction"),
 })

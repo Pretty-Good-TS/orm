@@ -55,15 +55,15 @@ describe("correlated existence filters", () => {
 
   test("belongsTo correlation, and none() with NULL data follows SQL", async () => {
     class Owner extends Model.define("Owner", "owners", {
-      id: Column.Number,
-      minAmount: Column.Number,
+      id: Column.Int32,
+      minAmount: Column.Int32,
     }).base() {
       docs = Association.hasMany(Doc);
     }
     class Doc extends Model.define("Doc", "docs", {
-      id: Column.Number,
-      ownerId: Column.Nullable(Column.Number),
-      amount: Column.Nullable(Column.Number),
+      id: Column.Int32,
+      ownerId: Column.Nullable(Column.Int32),
+      amount: Column.Nullable(Column.Int32),
     }).base() {
       owner = Association.belongsTo(Owner, { inverse: (o) => o.docs });
     }
@@ -151,8 +151,8 @@ describe("correlated existence filters", () => {
 
   test("through correlation nests exists per hop, outer refs skipping the join", async () => {
     class Student extends Model.define("Student", "students", {
-      id: Column.Number,
-      grade: Column.Number,
+      id: Column.Int32,
+      grade: Column.Int32,
     }).base() {
       enrollments = Association.hasMany(Enrollment);
       courses = Association.hasMany(Course, {
@@ -160,15 +160,15 @@ describe("correlated existence filters", () => {
       });
     }
     class Course extends Model.define("Course", "courses", {
-      id: Column.Number,
-      level: Column.Number,
+      id: Column.Int32,
+      level: Column.Int32,
     }).base() {
       enrollments = Association.hasMany(Enrollment);
     }
     class Enrollment extends Model.define("Enrollment", "enrollments", {
-      id: Column.Number,
-      studentId: Column.Number,
-      courseId: Column.Number,
+      id: Column.Int32,
+      studentId: Column.Int32,
+      courseId: Column.Int32,
     }).base() {
       student = Association.belongsTo(Student, { inverse: (s) => s.enrollments });
       course = Association.belongsTo(Course, { inverse: (c) => c.enrollments });
@@ -245,17 +245,17 @@ describe("correlated existence filters", () => {
     ).toThrow(/ONE level/);
     // a self-referential chain would shadow the outer table in SQL
     class Person extends Model.define("Person", "people", {
-      id: Column.Number,
-      rank: Column.Number,
+      id: Column.Int32,
+      rank: Column.Int32,
     }).base() {
       friends = Association.hasMany(Person, {
         through: Association.via(Friendship, (f) => [f.person, f.friend]),
       });
     }
     class Friendship extends Model.define("Friendship", "friendships", {
-      id: Column.Number,
-      personId: Column.Number,
-      friendId: Column.Number,
+      id: Column.Int32,
+      personId: Column.Int32,
+      friendId: Column.Int32,
     }).base() {
       person = Association.belongsTo(Person);
       friend = Association.belongsTo(Person);
@@ -295,14 +295,14 @@ describe("correlated existence filters", () => {
 
   test("the gate covers correlated scopes riding include-node conditions", async () => {
     class Mall extends Model.define("Mall", "malls2", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       shops = Association.hasMany(Shop);
     }
     class Shop extends Model.define("Shop", "shops2", {
-      id: Column.Number,
-      mallId: Column.Number,
-      cap: Column.Number,
+      id: Column.Int32,
+      mallId: Column.Int32,
+      cap: Column.Int32,
     })
       .scope({
         crowded: (q) =>
@@ -313,9 +313,9 @@ describe("correlated existence filters", () => {
       visits = Association.hasMany(Visit);
     }
     class Visit extends Model.define("Visit", "visits2", {
-      id: Column.Number,
-      shopId: Column.Number,
-      count: Column.Number,
+      id: Column.Int32,
+      shopId: Column.Int32,
+      count: Column.Int32,
     }).base() {
       shop = Association.belongsTo(Shop, { inverse: (s) => s.visits });
     }

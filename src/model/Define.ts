@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
@@ -17,14 +18,19 @@ import type {
   GroupedRelation,
   IdValue,
   NativeWhereExpr,
+  NumericRef,
   OpaqueWhereExpr,
+  OrderableValue,
   ProjectedRelation,
   ProjectedValue,
   ProjectionPick,
   RefOf,
   Relation,
   SomeColumnRef,
+  SomeOrderableRef,
+  SomeOrderableScalarRef,
   SomeScalarRef,
+  ValidTags,
   WhereBuild,
   WhereRefs,
 } from "./Relation.js";
@@ -115,7 +121,7 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table>;
   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
-    criteria: C & Criteria<InstanceType<This>>,
+    criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
   ): Relation<
     InstanceType<This>,
     Scopes,
@@ -129,7 +135,7 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
   order<This extends Class>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => SomeColumnRef | SomeScalarRef,
+    pick: (refs: WhereRefs<InstanceType<This>>) => SomeOrderableRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   limit<This extends Class>(
@@ -150,7 +156,7 @@ export type ModelStatics<
   ): Promise<RecordType<InstanceType<This>>[]>;
   findBy<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
-    criteria: C & Criteria<InstanceType<This>>,
+    criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
   ): Promise<
     | Overlay<
         RecordType<InstanceType<This>>,
@@ -176,17 +182,17 @@ export type ModelStatics<
   count(): Promise<number>;
   sum<This extends Class>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => RefOf<number>,
+    pick: (refs: WhereRefs<InstanceType<This>>) => NumericRef,
   ): Promise<number | null>;
   avg<This extends Class>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => RefOf<number>,
+    pick: (refs: WhereRefs<InstanceType<This>>) => NumericRef,
   ): Promise<number | null>;
-  min<This extends Class, V extends string | number | Date | TemporalValues.Any | null>(
+  min<This extends Class, V extends string | number | OrderableValue | null>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
   ): Promise<NonNullable<V> | null>;
-  max<This extends Class, V extends string | number | Date | TemporalValues.Any | null>(
+  max<This extends Class, V extends string | number | OrderableValue | null>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
   ): Promise<NonNullable<V> | null>;
@@ -204,9 +210,9 @@ export type ModelStatics<
   ): Promise<ProjectedValue<{}, E>[]>;
   ids<This extends Class>(this: This): Promise<IdValue<InstanceType<This>, {}>[]>;
   exists(): Promise<boolean>;
-  updateAll<This extends Class>(
+  updateAll<This extends Class, const C extends Partial<ColumnValues<InstanceType<This>>>>(
     this: This,
-    changes: Partial<ColumnValues<InstanceType<This>>>,
+    changes: C & ValidTags<InstanceType<This>, C>,
   ): Promise<number>;
   deleteAll(): Promise<number>;
 } & {
@@ -415,6 +421,20 @@ const defineChain = (
   },
 });
 
+/** define()'s automatic identity tag: the id column's type carries
+ * `${Name}.id` (see Column.tag), so ids are not assignable across models.
+ * Applied on the columns type (mirroring the runtime, which brands the id
+ * schema itself), so `Column.Props` and everything mapped from it inherit
+ * the tag with no extra machinery. A redundant manual tag on id intersects
+ * with the automatic one: harmless, still unique. */
+export type IdTagged<Name extends string, Columns> = {
+  [K in keyof Columns]: K extends "id"
+    ? Columns[K] extends Schema.Top
+      ? Schema.brand<Columns[K]["Rebuild"], `${Name}.id`>
+      : Columns[K]
+    : Columns[K];
+};
+
 export const define = <
   Name extends string,
   Table extends string,
@@ -423,7 +443,7 @@ export const define = <
   name: Name,
   table: Table,
   columns: Columns,
-): Define<Name, Table, Columns, {}> => {
+): Define<Name, Table, IdTagged<Name, Columns>, {}> => {
   // The primary-key GATE (the metadata is carried either way — this keeps a
   // declaration the runtime would silently ignore from existing). The
   // runtime currently fixes identity to the `id` property: the query IR's
@@ -445,5 +465,13 @@ export const define = <
         `IR's include/anchor contract assumes it). Name the property "id", ` +
         `or drop the Column.primaryKey annotation.`,
     );
-  return defineChain(name, table, columns, {});
+  // The automatic identity tag (IdTagged): the id schema itself carries the
+  // brand, so introspection (Column.meta(...).tags) agrees with the type.
+  const idTag = `${name}.id`;
+  const tagged =
+    columns["id"] !== undefined &&
+    !(Column.meta(columns["id"]).tags ?? []).includes(idTag)
+      ? { ...columns, id: columns["id"].pipe(Column.tag(idTag)) }
+      : columns;
+  return defineChain(name, table, tagged, {});
 };

@@ -88,32 +88,15 @@ namespace Matcher {
 
   const isNullish = (value: unknown) => value === null || value === undefined;
 
-  // Dates compare by instant; everything else by strict equality (SQL `=` on
-  // decoded values).
-  const comparable = (value: unknown): unknown =>
-    value instanceof Date ? value.getTime() : value;
-
-  // Temporal values compare through their type's own total order (same
-  // kind only — a PlainDate never equals an Instant). ONE cross-type
-  // coercion: a raw driver Date against a Temporal.Instant compares by
-  // epoch — that pairing is unambiguous (both are absolute times), and it
-  // is exactly what a `tables`-hook matcher sees when undecoded timestamptz
-  // rows meet an Instant condition value. Other Date/Temporal pairings stay
-  // UNKNOWN (a Date has no honest wall-clock/date reading here).
-  const temporalCompare = (a: unknown, b: unknown): number | undefined => {
-    const coerce = (value: unknown, other: unknown): unknown =>
-      value instanceof Date && TemporalValues.kindOf(other) === "Temporal.Instant"
-        ? Temporal.Instant.fromEpochMilliseconds(value.getTime())
-        : value;
-    return TemporalValues.compare(coerce(a, b), coerce(b, a));
-  };
-
   // JSON values (plain objects/arrays — polymorphic refs under the json
   // layout, json columns generally) equality-compare SEMANTICALLY, matching
   // jsonb `=`: key order is irrelevant, numbers by value. A json value never
-  // equals a non-json value. Dates and Temporal values are NOT json
-  // composites — they carry their state in internal slots, so entry-wise
-  // comparison would read them all as `{}`.
+  // equals a non-json value. Temporal values are NOT json composites — they
+  // carry their state in internal slots, so entry-wise comparison would read
+  // them all as `{}`. A stray JS Date is excluded for the same reason: the
+  // column vocabulary is Temporal (drivers pass temporal text through, see
+  // docs/designing/driver-dates.md), but a hand-written `Schema.Date` column
+  // could still surface one, and it must not compare as an empty object.
   const isJsonComposite = (value: unknown): boolean =>
     typeof value === "object" &&
     value !== null &&
@@ -145,22 +128,23 @@ namespace Matcher {
 
   const equal = (a: unknown, b: unknown): boolean => {
     if (TemporalValues.is(a) || TemporalValues.is(b))
-      return temporalCompare(a, b) === 0;
+      // Same-kind only (a PlainDate never equals an Instant). Durations
+      // compare by written form (PT1H is not PT60M), matching how
+      // groupBy/distinct bucket them; the others by their total order.
+      return TemporalValues.equals(a, b);
     return isJsonComposite(a) || isJsonComposite(b)
       ? jsonEqual(a, b)
-      : comparable(a) === comparable(b);
+      : a === b;
   };
 
   const compare = (a: unknown, b: unknown): number | undefined => {
     if (TemporalValues.is(a) || TemporalValues.is(b))
-      return temporalCompare(a, b);
-    const ca = comparable(a);
-    const cb = comparable(b);
-    if (isNullish(ca) || isNullish(cb)) return undefined;
-    if (typeof ca === "number" && typeof cb === "number")
-      return ca === cb ? 0 : ca < cb ? -1 : 1;
-    if (typeof ca === "string" && typeof cb === "string")
-      return ca === cb ? 0 : ca < cb ? -1 : 1;
+      return TemporalValues.compare(a, b);
+    if (isNullish(a) || isNullish(b)) return undefined;
+    if (typeof a === "number" && typeof b === "number")
+      return a === b ? 0 : a < b ? -1 : 1;
+    if (typeof a === "string" && typeof b === "string")
+      return a === b ? 0 : a < b ? -1 : 1;
     return undefined;
   };
 
@@ -303,13 +287,11 @@ namespace Matcher {
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
       // min/max order like the comparison evaluators: Temporal values by
-      // their own total order, everything else by coerced `<` (the same
-      // stand-in FakeAdapter's ORDER BY and group fold use).
+      // their own total order, everything else by `<` (the same stand-in
+      // FakeAdapter's ORDER BY and group fold use).
       const before = (x: unknown, y: unknown) => {
-        const order = temporalCompare(x, y);
-        return order !== undefined
-          ? order < 0
-          : (comparable(x) as any) < (comparable(y) as any);
+        const order = TemporalValues.compare(x, y);
+        return order !== undefined ? order < 0 : (x as any) < (y as any);
       };
       return values.reduce((a, b) =>
         select.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,

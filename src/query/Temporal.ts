@@ -22,22 +22,29 @@ registerTemporal(Temporal);
 // across realms and across polyfill/native mixes; `instanceof` against one
 // implementation's classes would not.
 namespace TemporalValues {
-  /** The Temporal types that map to database column types: `Instant` ↔
-   * timestamptz, `PlainDateTime` ↔ timestamp, `PlainDate` ↔ date,
-   * `PlainTime` ↔ time. (`ZonedDateTime` has no database type — despite
-   * its name, timestamptz stores a bare UTC instant and no zone; see the
-   * section note in model/Column.ts. `Duration`/interval is future work.) */
-  export type Any =
+  /** The Temporal types with a total order: `Instant` ↔ timestamptz,
+   * `PlainDateTime` ↔ timestamp, `PlainDate` ↔ date, `PlainTime` ↔ time.
+   * Drives the comparison (gt/lt) and min/max surfaces. (`ZonedDateTime`
+   * has no database type — despite its name, timestamptz stores a bare UTC
+   * instant and no zone; see the section note in model/Column.ts.) */
+  export type Orderable =
     | Temporal.Instant
     | Temporal.PlainDateTime
     | Temporal.PlainDate
     | Temporal.PlainTime;
+
+  /** Every Temporal value a column can hold: the orderable four plus
+   * `Duration` ↔ interval. `Duration` is NOT `Orderable` — it has no total
+   * order without a relativeTo, so an interval column carries equality
+   * only. This is what `is` detects and `encode` binds. */
+  export type Any = Orderable | Temporal.Duration;
 
   const kinds = {
     "Temporal.Instant": Temporal.Instant,
     "Temporal.PlainDateTime": Temporal.PlainDateTime,
     "Temporal.PlainDate": Temporal.PlainDate,
     "Temporal.PlainTime": Temporal.PlainTime,
+    "Temporal.Duration": Temporal.Duration,
   } as const;
 
   export type Kind = keyof typeof kinds;
@@ -50,19 +57,68 @@ namespace TemporalValues {
 
   export const is = (value: unknown): value is Any => kindOf(value) !== undefined;
 
-  /** Same-kind comparison through the type's own total order (never
+  // A duration's magnitude in nanoseconds under Postgres's interval
+  // convention: 1 year = 12 months, 1 week = 7 days, 1 month = 30 days,
+  // 1 day = 24 hours. BigInt so the reduction is exact, and so the
+  // in-memory order matches what Postgres computes in SQL (extract(epoch)
+  // and interval comparison both use these factors). Duration components
+  // share one sign, so the signed sum is the signed magnitude.
+  const durationNanos = (d: Temporal.Duration): bigint => {
+    const days =
+      BigInt(d.years) * 360n +
+      BigInt(d.months) * 30n +
+      BigInt(d.weeks) * 7n +
+      BigInt(d.days);
+    const seconds =
+      days * 86400n +
+      BigInt(d.hours) * 3600n +
+      BigInt(d.minutes) * 60n +
+      BigInt(d.seconds);
+    return (
+      seconds * 1_000_000_000n +
+      BigInt(d.milliseconds) * 1_000_000n +
+      BigInt(d.microseconds) * 1_000n +
+      BigInt(d.nanoseconds)
+    );
+  };
+
+  /** Same-kind ORDER comparison through the type's own total order (never
    * lexicographic toString comparison — fractional seconds break it).
    * Mixed kinds and non-Temporal operands are `undefined` — the matcher's
-   * SQL-UNKNOWN convention. */
+   * SQL-UNKNOWN convention. `Duration` orders by magnitude under Postgres's
+   * 30-day/24-hour convention, so two wall-equal forms (`PT1H`, `PT60M`)
+   * compare 0 here; equality is a separate, by-form notion (see `equals`)
+   * — ordering asks which is longer, equality asks same value. */
   export const compare = (a: unknown, b: unknown): number | undefined => {
     const kind = kindOf(a);
     if (kind === undefined || kindOf(b) !== kind) return undefined;
+    if (kind === "Temporal.Duration") {
+      const na = durationNanos(a as Temporal.Duration);
+      const nb = durationNanos(b as Temporal.Duration);
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
     return (kinds[kind].compare as (x: unknown, y: unknown) => number)(a, b);
   };
 
+  /** Same-kind EQUALITY. For the ordered four it is `compare === 0`; for
+   * `Duration` it is by written form (`PT1H` differs from `PT60M`),
+   * matching how groupBy/distinct bucket durations by their ISO string.
+   * Ordering is by magnitude, equality by identity — the two deliberately
+   * diverge for durations. Mixed or non-Temporal operands are `false`. */
+  export const equals = (a: unknown, b: unknown): boolean => {
+    const kind = kindOf(a);
+    if (kind === undefined || kindOf(b) !== kind) return false;
+    if (kind === "Temporal.Duration")
+      return (
+        (a as Temporal.Duration).toString() ===
+        (b as Temporal.Duration).toString()
+      );
+    return compare(a, b) === 0;
+  };
+
   /** Canonical ISO text — what SQL adapters bind as the parameter value
-   * (the database casts text to the column's type; every form here is
-   * valid Postgres input). */
+   * (the database casts text to the column's type; every form here,
+   * including a Duration's `P…` string, is valid Postgres input). */
   export const encode = (value: Any): string => value.toString();
 }
 

@@ -192,7 +192,7 @@ describe("distinct", () => {
 
   test("NULLs are equal (SQL DISTINCT semantics)", async () => {
     class Doc extends Model.define("Doc", "docs", {
-      id: Column.Number,
+      id: Column.Int32,
       tag: Column.Nullable(Column.String),
     }).base() {}
     const adapter = new FakeAdapter({
@@ -211,7 +211,7 @@ describe("distinct", () => {
 
   test("jsonb values compare structurally — key order is irrelevant", async () => {
     class Payload extends Model.define("Payload", "payloads", {
-      id: Column.Number,
+      id: Column.Int32,
       data: Schema.Unknown,
     }).base() {}
     const adapter = new FakeAdapter({
@@ -230,7 +230,7 @@ describe("distinct", () => {
 
   test("Temporal columns dedupe at the raw layer", async () => {
     class Event extends Model.define("Event", "events", {
-      id: Column.Number,
+      id: Column.Int32,
       at: Column.Instant,
     }).base() {}
     const adapter = new FakeAdapter({
@@ -257,7 +257,7 @@ describe("distinct", () => {
     // inheriting the parser's midnight choice for date columns; the cure
     // is configuring the driver's parsers to pass temporal text through.
     class Event extends Model.define("Event", "events", {
-      id: Column.Number,
+      id: Column.Int32,
       at: Column.Instant,
     }).base() {}
     const adapter = new FakeAdapter({

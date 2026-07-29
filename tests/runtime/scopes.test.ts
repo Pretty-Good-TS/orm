@@ -47,27 +47,27 @@ describe("scope registry", () => {
     // The names are smuggled past NoReservedScopes on purpose — the type
     // rejection is asserted in where.test-d.ts; this is the runtime guard.
     expect(() =>
-      Model.define("Bad", "bads", { id: Column.Number }).scope({
+      Model.define("Bad", "bads", { id: Column.Int32 }).scope({
         count: (q: unknown) => q,
       } as unknown as {})
     ).toThrow(/Scope "count" .* collides with a built-in/);
     expect(() =>
-      Model.define("Bad2", "bads", { id: Column.Number }).scope({
+      Model.define("Bad2", "bads", { id: Column.Int32 }).scope({
         then: (q: unknown) => q,
       } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad3", "bads", { id: Column.Number }).scope({
+      Model.define("Bad3", "bads", { id: Column.Int32 }).scope({
         query: (q: unknown) => q,
       } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad4", "bads", { id: Column.Number }).scope({
+      Model.define("Bad4", "bads", { id: Column.Int32 }).scope({
         filter: (q: unknown) => q,
       } as unknown as {})
     ).toThrow(/collides with a built-in/);
     expect(() =>
-      Model.define("Bad5", "bads", { id: Column.Number }).scope({
+      Model.define("Bad5", "bads", { id: Column.Int32 }).scope({
         alias: (q: unknown) => q,
       } as unknown as {})
     ).toThrow(/collides with a built-in/);
@@ -93,7 +93,7 @@ describe("scope registry", () => {
   // true: a same-block sibling call behind a cast runs, and forfeits typing.
   test("scope bodies chain other scopes; blocks are a type boundary only", async () => {
     class Layered extends Model.define("Layered", "payment_methods", {
-      id: Column.Number,
+      id: Column.Int32,
       kind: Column.Literal("card", "bank"),
       status: Column.Literal("ok", "expired"),
     })

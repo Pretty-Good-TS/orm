@@ -6,7 +6,7 @@ import Orm from "../../src/Orm.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
 class Owner extends Model.define("Owner", "owners", {
-  id: Column.Number,
+  id: Column.Int32,
   name: Column.String,
 }).base() {
   stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
@@ -21,7 +21,7 @@ class Widget extends Model.define("Widget", "widgets", {
 }
 
 class Sticker extends Model.define("Sticker", "stickers", {
-  id: Column.Number,
+  id: Column.Int32,
   subjectRef: Column.Nullable(Column.String),
   label: Column.String,
 })
@@ -33,7 +33,7 @@ class Sticker extends Model.define("Sticker", "stickers", {
 }
 
 class Badge extends Model.define("Badge", "badges", {
-  id: Column.Number,
+  id: Column.Int32,
   label: Column.String,
 }).base() {
   subject = Association.belongsTo([Owner, Widget], { layout: "json" });
@@ -185,7 +185,7 @@ describe("polymorphic storage layouts", () => {
 
   describe("global configuration", () => {
     class Tag extends Model.define("Tag", "tags", {
-      id: Column.Number,
+      id: Column.Int32,
       label: Column.String,
     }).base() {
       // no layout named — inherits the global default at query time

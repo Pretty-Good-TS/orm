@@ -95,14 +95,14 @@ describe("existence filters", () => {
 
   test("belongsTo .some/.none — and a NULL foreign key counts as none", async () => {
     class Owner extends Model.define("Owner", "owners", {
-      id: Column.Number,
+      id: Column.Int32,
       vip: Column.Boolean,
     }).base() {
       docs = Association.hasMany(Doc);
     }
     class Doc extends Model.define("Doc", "docs", {
-      id: Column.Number,
-      ownerId: Column.Nullable(Column.Number),
+      id: Column.Int32,
+      ownerId: Column.Nullable(Column.Int32),
     }).base() {
       owner = Association.belongsTo(Owner, { inverse: (o) => o.docs });
     }
@@ -210,12 +210,12 @@ describe("existence filters", () => {
 
   test("single-column polymorphic layouts refuse (computed refs, no raw column)", async () => {
     class Photo extends Model.define("Photo", "photos", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       stamps = Association.hasMany(Stamp, { as: (s) => s.subject });
     }
     class Stamp extends Model.define("Stamp", "stamps", {
-      id: Column.Number,
+      id: Column.Int32,
       subjectRef: Column.Nullable(Column.String),
     }).base() {
       subject = Association.belongsTo([Photo], { layout: "delimited" });
@@ -274,13 +274,13 @@ describe("existence filters", () => {
 
   test("scopes may use existence filters; serving degrades without an evaluator", async () => {
     class Mall extends Model.define("Mall", "malls", {
-      id: Column.Number,
+      id: Column.Int32,
     }).base() {
       shops = Association.hasMany(Shop);
     }
     class Shop extends Model.define("Shop", "shops", {
-      id: Column.Number,
-      mallId: Column.Number,
+      id: Column.Int32,
+      mallId: Column.Int32,
     })
       .scope({
         // scope bodies are typed over COLUMNS only (the definition chain
@@ -294,8 +294,8 @@ describe("existence filters", () => {
       items = Association.hasMany(Item);
     }
     class Item extends Model.define("Item", "items", {
-      id: Column.Number,
-      shopId: Column.Number,
+      id: Column.Int32,
+      shopId: Column.Int32,
     }).base() {
       shop = Association.belongsTo(Shop, { inverse: (s) => s.items });
     }

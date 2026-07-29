@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type * as Brand from "effect/Brand";
 import { Charge, PaymentMethod, User } from "../helpers/models.js";
 
 // Projection types (projection.md): `select` returns plain typed rows — the
@@ -88,7 +89,9 @@ describe("entry narrowing", () => {
     expectTypeOf(User.pluck((u) => u.profile.bio)).toEqualTypeOf<
       Promise<(string | null)[]>
     >();
-    expectTypeOf(User.ids()).toEqualTypeOf<Promise<number[]>>();
+    expectTypeOf(User.ids()).toEqualTypeOf<
+      Promise<(number & Brand.Brand<"User.id">)[]>
+    >();
   });
 
   test("(m: any) => pick bodies degrade benignly — wide entries, no error", async () => {
