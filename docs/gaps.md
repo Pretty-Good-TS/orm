@@ -120,6 +120,24 @@ annotations via pipe-able `Column` combinators (`primaryKey`, `generated`,
 missing for a generator: table-level declarations (indexes, uniqueness, FK
 constraints, composite keys) and the generator itself.*
 
+- **Column naming overrides** — `Reflect_.snakeCase` is applied
+  unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`
+  pins the physical type, and associations get `foreignKey`/`typeColumn`,
+  but nothing maps a property to a legacy column name. *Fit: natural, with
+  one hard constraint. A GLOBAL naming strategy cannot work: `Naming.SnakeCase`
+  is a type-level twin of the runtime function, pinned against it by tests,
+  and a runtime-mounted strategy means giving up rename-safe column
+  references (`Model.cols`, `ColumnCompatible`). A PER-COLUMN override is
+  type-expressible and stays rename-safe — `Column.name("legacy_col")` beside
+  `Column.dbType`, the shape of Prisma's `@map` — but the literal has to reach
+  the type level, so it needs the same phantom-on-the-schema channel the
+  ordering declaration in [custom-columns.md](designing/custom-columns.md)
+  uses. A design with a known mechanism, not a quick win.*
+- **Kind to physical type as an extension point** — mapping `Column.Kind`
+  to a dialect's spelling is plugin-shaped in principle, but there is
+  nothing for it to serve until migrations exist. It hits the same wall as
+  the rejected duration comparison plugin: no DDL layer.
+
 ## 4. Query capabilities
 
 Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
@@ -207,7 +225,13 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   "register an evaluator" error. Update 2026-07-11: the JSON slice is
   designed — [json.md](designing/json.md) grain 2 (`orm.json.*` custom
   conditions, kysely bindings in the default plugin set, parity via
-  `matches`).*
+  `matches`). Update 2026-08-01: narrowed by
+  [derived-values.md](designing/derived-values.md), which gives the IR a
+  uniform operand tree (`at`, `among`) so path comparison rides the
+  existing op set and only `contains`/`hasKey` stay custom conditions.
+  That design also
+  reaches the ordering, grouping, and aggregation slices of this entry,
+  and the literal-union declaration order under "Enum helpers".*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
@@ -280,7 +304,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Prisma `Json`, Drizzle `jsonb` are first-class. *Update 2026-07-11:
   designed — [json.md](designing/json.md) grain 1 (`Column.Json` in
   phantom/validated forms, jsonb-by-default, the array-binding fiat and
-  rich-value refusal).*
+  rich-value refusal). Update 2026-10-09: revised from first principles;
+  json is kind `"json"` with canonical text as its wire form (door
+  encodes, adapter binds raw, driver hands text back), top-level null
+  excluded, operators gated by a column brand, whole-value equality a
+  typed dialect capability (`semanticJsonEquality`, developer-liftable by
+  declaring `canonicalJson`), the array fiat gone.*
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
   gems). Blocked on default-scope semantics; plugin territory. *Update
   2026-07-06: the plugin mechanism itself is designed —
@@ -289,7 +318,14 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - **`readonly` records / freezing**, **`dup`/`clone`** semantics.
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
-  and untested as a public path.
+  and untested as a public path. *Update 2026-07-31: designed —
+  [custom-columns.md](designing/custom-columns.md) (`Column.custom` as a
+  bijection to a base column; the five value-dispatch seams; sort keys as
+  stored paths). Sequenced behind two independent designs and implemented
+  as one feature once both land: [json.md](designing/json.md) grain 1 for
+  the validated `Column.Json(schema)` form, and
+  [derived-values.md](designing/derived-values.md) for the IR node sort
+  keys lower to.*
 - **Identity map / unit of work** — MikroORM (and Hibernate-family) give
   one instance per row per context and flush-on-commit. Ours materializes
   fresh records per query (memoized identity only *within* a record's

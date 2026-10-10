@@ -1070,8 +1070,33 @@ const memoFor = <V>(maps: Map<string, Map<string, V>>, key: string) => {
 
 const stateOf = (record: any): RecordState => record[$state];
 
-const matcherFor = (adapter: Adapter): Matcher.Instance =>
-  Matcher.create(adapter.matcher, Orm.config.matcher);
+const matcherFor = (
+  adapter: Adapter,
+  columns?: Matcher.Extension["columns"],
+): Matcher.Instance =>
+  Matcher.create(adapter.matcher, Orm.config.matcher, { columns });
+
+/** The `columns` hook for serving a scope chain over a loaded branch: the
+ * branch target's columns, plus those of its directly reachable association
+ * targets — the one level a correlated `exists` inside the chain can reach.
+ * Resolution is side-effect-free (`peekTarget`); an unresolved target is
+ * simply unknown, which degrades comparison to the primitives' order. */
+const chainColumns = (target: any): Matcher.Extension["columns"] => {
+  const root = Reflect_.of(target);
+  return (table) => {
+    if (table === root.table) return root.columnsByName;
+    for (const association of root.associations.values()) {
+      const cls =
+        "target" in association
+          ? Association.peekTarget(association as Association.Targeted)
+          : undefined;
+      if (cls === undefined) continue;
+      const meta = Reflect_.of(cls);
+      if (meta.table === table) return meta.columnsByName;
+    }
+    return undefined;
+  };
+};
 
 export const materialize = (
   cls: any,
@@ -1284,7 +1309,7 @@ const resolveServed = (
   if (branch.dnf !== "all" && !Scope.servedBy(branch.dnf, chain))
     return { served: false };
   const conditions = scopeChainConditions(branch.target, chain);
-  const matcher = matcherFor(state.adapter);
+  const matcher = matcherFor(state.adapter, chainColumns(branch.target));
   // Degrade, never throw, when a derived subset needs an evaluator this
   // matcher lacks (subquery conditions without table access): fall back to a
   // lazy query — sound, and property access must not crash.
@@ -1619,7 +1644,12 @@ const aggregateCall =
       const branch = resolveServed(record, key, association, chain);
       if (branch.served)
         return loadedValue(
-          foldAggregate(agg, branch.value as readonly any[], picked?.prop),
+          foldAggregate(
+            agg,
+            branch.value as readonly any[],
+            picked?.prop,
+            picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop],
+          ),
         );
     }
     return lazyValue(() =>

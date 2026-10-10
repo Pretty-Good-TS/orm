@@ -88,16 +88,20 @@ describe("temporal column decoding", () => {
 
 describe("temporal values in queries", () => {
   const seeded = () =>
-    new FakeAdapter({
-      events: [1, 2, 3].map((id) => ({
-        id,
-        at: Temporal.Instant.from(`2026-0${id}-01T00:00:00Z`),
-        on_day: Temporal.PlainDate.from(`2026-0${id}-01`),
-        wall: Temporal.PlainDateTime.from(`2026-0${id}-01T00:00:00`),
-        tod: Temporal.PlainTime.from(`0${id}:00:00`),
-        ended_at: null,
-      })),
-    });
+    new FakeAdapter(
+      {
+        events: [1, 2, 3].map((id) => ({
+          id,
+          at: Temporal.Instant.from(`2026-0${id}-01T00:00:00Z`),
+          on_day: Temporal.PlainDate.from(`2026-0${id}-01`),
+          wall: Temporal.PlainDateTime.from(`2026-0${id}-01T00:00:00`),
+          tod: Temporal.PlainTime.from(`0${id}:00:00`),
+          ended_at: null,
+        })),
+      },
+      // `models` lets the fixture order temporal text by the column's kind.
+      { models: [Event] },
+    );
 
   test("comparisons run through Temporal's own order, and order() sorts", async () => {
     const adapter = seeded();
@@ -153,37 +157,44 @@ describe("Duration / interval columns", () => {
     await expect(Job.on(object).all()).rejects.toThrow();
   });
 
-  test("equality is by ISO form; groups bucket by it (identity, not magnitude)", async () => {
+  test("equality is by ISO form; groups bucket by it (form, not magnitude)", async () => {
     const adapter = new FakeAdapter({
       jobs: [
-        { id: 1, ran: Temporal.Duration.from({ hours: 1 }) },
-        { id: 2, ran: Temporal.Duration.from({ hours: 1 }) },
-        // equal in wall time, distinct ISO form (PT60M, not PT1H)
-        { id: 3, ran: Temporal.Duration.from({ minutes: 60 }) },
+        { id: 1, ran: Temporal.Duration.from({ months: 1 }) },
+        { id: 2, ran: Temporal.Duration.from({ months: 1 }) },
+        // Equal under Postgres's 30-day convention, distinct written form. A
+        // cross-field pair on purpose: Postgres normalizes within a stored
+        // field on write (PT60M reads back as PT1H), so only cross-field
+        // forms ever reach a row distinct. Postgres's own `=`/GROUP BY would
+        // merge these; the in-memory matcher and text backends keep them
+        // apart, and the Postgres difference is a dialect matcher override.
+        { id: 3, ran: Temporal.Duration.from({ days: 30 }) },
       ],
     });
     const hits = await Job.on(adapter)
-      .where((j) => j.ran.eq(Temporal.Duration.from({ hours: 1 })))
+      .where((j) => j.ran.eq(Temporal.Duration.from({ months: 1 })))
       .all();
     expect(hits.map((j) => j.id)).toEqual([1, 2]);
-    // PT60M is a different written form, so equality does not match PT1H
     const groups = await Job.on(adapter)
       .groupBy((j) => j.ran)
       .aggregate((g) => ({ n: g.count() }))
       .all();
-    expect(groups.get(Temporal.Duration.from({ hours: 1 }))).toEqual({ n: 2 });
-    expect(groups.get(Temporal.Duration.from({ minutes: 60 }))).toEqual({ n: 1 });
+    expect(groups.get(Temporal.Duration.from({ months: 1 }))).toEqual({ n: 2 });
+    expect(groups.get(Temporal.Duration.from({ days: 30 }))).toEqual({ n: 1 });
   });
 
   test("ordering and min/max compare by magnitude (Postgres's 30d/24h convention)", async () => {
-    const adapter = new FakeAdapter({
-      jobs: [
-        { id: 1, ran: Temporal.Duration.from({ hours: 2 }) },
-        { id: 2, ran: Temporal.Duration.from({ minutes: 90 }) }, // 1.5h
-        { id: 3, ran: Temporal.Duration.from({ days: 1 }) }, //     24h
-        { id: 4, ran: Temporal.Duration.from({ months: 1 }) }, //   30d, longest
-      ],
-    });
+    const adapter = new FakeAdapter(
+      {
+        jobs: [
+          { id: 1, ran: Temporal.Duration.from({ hours: 2 }) },
+          { id: 2, ran: Temporal.Duration.from({ minutes: 90 }) }, // 1.5h
+          { id: 3, ran: Temporal.Duration.from({ days: 1 }) }, //     24h
+          { id: 4, ran: Temporal.Duration.from({ months: 1 }) }, //   30d, longest
+        ],
+      },
+      { models: [Job] },
+    );
     // ascending by magnitude: 90min < 2h < 1day < 1month
     const asc = await Job.on(adapter).order((j) => j.ran).all();
     expect(asc.map((j) => j.id)).toEqual([2, 1, 3, 4]);

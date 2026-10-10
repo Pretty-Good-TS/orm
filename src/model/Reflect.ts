@@ -30,6 +30,9 @@ namespace Reflect_ {
     readonly associations: ReadonlyMap<string, Association.Any>;
     /** property name → database column name */
     readonly columnNames: ReadonlyMap<string, string>;
+    /** database column name → column schema (the matcher's `columns` hook
+     * speaks column names, like the rows it evaluates). */
+    readonly columnsByName: { readonly [column: string]: Column.Any };
     /** Decodes a raw adapter row (snake_case keys) into property values. */
     readonly decode: (row: Adapter.Row) => { readonly [prop: string]: unknown };
     /** A record's column values keyed by database column name (matcher input). */
@@ -77,6 +80,12 @@ namespace Reflect_ {
     const columnNames = new Map(
       Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
     );
+    const columnsByName = Object.fromEntries(
+      Object.entries(definition.columns).map(([prop, column]) => [
+        snakeCase(prop),
+        column,
+      ]),
+    );
     const struct = Schema.Struct(definition.columns as any);
     const decodeStruct = Schema.decodeUnknownSync(struct as any);
     const meta: Meta = {
@@ -86,14 +95,18 @@ namespace Reflect_ {
       scopeDefs: definition.scopeDefs,
       associations,
       columnNames,
+      columnsByName,
       decode: (row) => {
         const input: { [prop: string]: unknown } = {};
         for (const [prop, column] of columnNames) input[prop] = row[column];
         return decodeStruct(input) as { readonly [prop: string]: unknown };
       },
+      // Wire form, like a row an adapter would hand back: condition values
+      // are encoded at the door, so the matcher compares wire with wire.
       rowOf: (record) => {
         const out: { [column: string]: unknown } = {};
-        for (const [prop, column] of columnNames) out[column] = record[prop];
+        for (const [prop, column] of columnNames)
+          out[column] = Column.encode(definition.columns[prop], record[prop]);
         return out;
       },
     };

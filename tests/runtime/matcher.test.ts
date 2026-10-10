@@ -1,17 +1,24 @@
 import { describe, expect, test } from "vitest";
+import Column from "../../src/model/Column.js";
 import Matcher from "../../src/query/Matcher.js";
 import type Query from "../../src/query/Query.js";
 
+// Rows and condition values are WIRE forms: a temporal column holds the ISO
+// text a driver hands back, and condition values are encoded at the door.
+// Ordering such text correctly needs the column's declared kind, which the
+// `columns` hook supplies (as record-side serving and FakeAdapter do).
 const row = {
   name: "Ada",
   age: 36,
   email: "ada@lovelace.dev",
   deleted_at: null,
-  born_on: Temporal.Instant.from("1815-12-10T00:00:00Z"),
+  born_on: "1815-12-10T00:00:00Z",
 };
 
 describe("matcher defaults (Postgres-flavored)", () => {
-  const m = Matcher.create();
+  const m = Matcher.create({
+    columns: (table) => (table === "people" ? { born_on: Column.Instant } : undefined),
+  });
 
   test("eq/neq use strict equality; NULL on either side is UNKNOWN", () => {
     expect(m.evaluate({ column: "age", op: "eq", value: 36 }, row)).toBe(true);
@@ -131,14 +138,28 @@ describe("matcher defaults (Postgres-flavored)", () => {
     expect(m.evaluate({ column: "age", op: "lte", value: 36 }, row)).toBe(true);
     expect(
       m.evaluate(
-        {
-          column: "born_on",
-          op: "lt",
-          value: Temporal.Instant.from("1900-01-01T00:00:00Z"),
-        },
-        row
+        { column: "born_on", op: "lt", value: "1900-01-01T00:00:00Z" },
+        row,
+        "people"
       )
     ).toBe(true);
+    // Fractional seconds are where ISO text stops sorting as instants do
+    // ("." sorts under "Z"): with the kind known the matcher parses and
+    // compares through Temporal; without it the comparison is textual.
+    const later = { ...row, born_on: "1815-12-10T00:00:01.5Z" };
+    expect(
+      m.evaluate(
+        { column: "born_on", op: "gt", value: "1815-12-10T00:00:01Z" },
+        later,
+        "people"
+      )
+    ).toBe(true);
+    expect(
+      Matcher.create().evaluate(
+        { column: "born_on", op: "gt", value: "1815-12-10T00:00:01Z" },
+        later
+      )
+    ).toBe(false);
     expect(m.evaluate({ column: "deleted_at", op: "gt", value: 0 }, row)).toBe(
       false
     );

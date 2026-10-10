@@ -1657,7 +1657,16 @@ const scalarRef = (
   parent: RefScope | undefined,
   node: Query.Scalar,
   chainTables: readonly string[],
+  /** The target's columns by database column name — a singular column or
+   * min/max compares against a value in that column's domain, encoded at
+   * the door like every condition value. */
+  targetColumns: { readonly [column: string]: Column.Any },
 ): any => {
+  const select = node.select;
+  const schema =
+    "column" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
+      ? targetColumns[select.column]
+      : undefined;
   const classifyOuter = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
@@ -1700,7 +1709,14 @@ const scalarRef = (
       const outer = classifyOuter(value);
       return outer
         ? { scalar: node, op, ...outer }
-        : { scalar: node, op, value };
+        : {
+            scalar: node,
+            op,
+            value:
+              op === "in" && Array.isArray(value)
+                ? value.map((v) => Column.encode(schema, v))
+                : Column.encode(schema, value),
+          };
     };
   return {
     [scalarSym]: node,
@@ -1754,6 +1770,7 @@ const pluralAggregates = (
       parent,
       buildScalar(scope, levels, select, inner),
       levels.map((level) => level.table),
+      Reflect_.of(target).columnsByName,
     );
   };
   const pickColumn = (pick: unknown, verb: string): string => {
@@ -1850,6 +1867,7 @@ const pathRef = (
             [],
           ),
           levels.map((level) => level.table),
+          Reflect_.of(target).columnsByName,
         );
       },
     },
@@ -1924,11 +1942,22 @@ const whereRefs = (model: any, parent?: RefScope): any => {
           });
         }
         const column = Reflect_.snakeCase(prop);
+        // Values cross into the IR in WIRE form, encoded through the column
+        // at the door (a temporal value becomes ISO text): the IR is plain
+        // JSON, and no adapter or matcher recognizes rich values by sight.
+        const schema = Reflect_.of(model).columns[prop];
+        const encode = (value: unknown) => Column.encode(schema, value);
         const op =
           (op: Query.Op) =>
           (value: unknown = null): Query.Condition => {
             const outer = outerRef(value);
-            return outer ? { column, op, ...outer } : { column, op, value };
+            if (outer) return { column, op, ...outer };
+            return {
+              column,
+              op,
+              value:
+                op === "in" && Array.isArray(value) ? value.map(encode) : encode(value),
+            };
           };
         return {
           [columnSym]: column,
@@ -1945,14 +1974,14 @@ const whereRefs = (model: any, parent?: RefScope): any => {
             if (outer) return { column, op: "eq", ...outer };
             return value === null
               ? { column, op: "isNull", value: null }
-              : { column, op: "eq", value };
+              : { column, op: "eq", value: encode(value) };
           },
           neq: (value: unknown = null): Query.Condition => {
             const outer = outerRef(value);
             if (outer) return { column, op: "neq", ...outer };
             return value === null
               ? { not: { column, op: "isNull", value: null } }
-              : { column, op: "neq", value };
+              : { column, op: "neq", value: encode(value) };
           },
           gt: op("gt"),
           gte: op("gte"),
@@ -1968,19 +1997,23 @@ const whereRefs = (model: any, parent?: RefScope): any => {
   );
 };
 
-const criteriaConditions = (criteria: {
-  [prop: string]: unknown;
-}): Query.Condition[] =>
+const criteriaConditions = (
+  model: any,
+  criteria: { [prop: string]: unknown },
+): Query.Condition[] =>
   Object.entries(criteria)
     // An explicitly-undefined value means "not provided" (optional request
     // params), never `= undefined` — the entry contributes no filter. null
-    // means IS NULL.
+    // means IS NULL. Values are encoded through the column at the door
+    // (wire form in the IR), like the ref builders do.
     .filter(([, value]) => value !== undefined)
     .map(([prop, value]) => {
       const column = Reflect_.snakeCase(prop);
+      const schema = Reflect_.of(model).columns[prop];
       if (value === null) return { column, op: "isNull", value: null };
-      if (Array.isArray(value)) return { column, op: "in", value };
-      return { column, op: "eq", value };
+      if (Array.isArray(value))
+        return { column, op: "in", value: value.map((v) => Column.encode(schema, v)) };
+      return { column, op: "eq", value: Column.encode(schema, value) };
     });
 
 const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
@@ -1993,7 +2026,7 @@ const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
           // translation): forwarded natives and custom conditions.
           (nativeBrand in argument || CustomCondition.ref in argument)
         ? [argument as unknown as Query.Condition]
-        : criteriaConditions(argument as { [prop: string]: unknown });
+        : criteriaConditions(model, argument as { [prop: string]: unknown });
   // Builders can nest natives through combinators, where the table phantom
   // has been erased — validate every entry point uniformly.
   assertNativeTables(Reflect_.of(model).table, conditions);
@@ -2068,12 +2101,14 @@ export const aggregateServeKey = (
 /** SQL aggregate semantics over ALREADY-MATERIALIZED records (decoded
  * property values) — how a loaded record branch serves an aggregate
  * demand. NULL data never contributes; the empty set is count 0 and null
- * for every other verb; min/max order Temporal values by their own total
- * order (decoded values — a raw driver Date never appears here). */
+ * for every other verb; min/max order by the column's declared kind
+ * (Column.compare accepts decoded values — a raw driver Date never appears
+ * here). */
 export const foldAggregate = (
   agg: "count" | "sum" | "avg" | "min" | "max",
   records: readonly any[],
   prop: string | undefined,
+  column?: Column.Any,
 ): unknown => {
   if (agg === "count") return records.length;
   const values = records
@@ -2085,8 +2120,9 @@ export const foldAggregate = (
     return (
       (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
     );
+  const kind = column === undefined ? undefined : Column.info(column).kind;
   const before = (x: unknown, y: unknown) => {
-    const order = TemporalValues.compare(x, y);
+    const order = Column.compare(kind, x, y);
     return order !== undefined ? order < 0 : (x as any) < (y as any);
   };
   return values.reduce((a, b) =>
@@ -2778,9 +2814,23 @@ const aggRefsFor = (model: any) => {
   const make = (agg: Query.GroupAggregate["agg"], column?: string, prop?: string) => {
     const spec: Query.GroupAggregate =
       column === undefined ? { agg } : { agg, column };
+    // min/max compare in the column's domain: encode at the door like any
+    // condition value. count/sum/avg are numeric already.
+    const schema =
+      prop !== undefined && (agg === "min" || agg === "max")
+        ? Reflect_.of(model).columns[prop]
+        : undefined;
     const cmp =
       (op: Query.Op) =>
-      (value: unknown): unknown => ({ ...spec, op, value, [havingSym]: true });
+      (value: unknown): unknown => ({
+        ...spec,
+        op,
+        value:
+          op === "in" && Array.isArray(value)
+            ? value.map((v) => Column.encode(schema, v))
+            : Column.encode(schema, value),
+        [havingSym]: true,
+      });
     return {
       [aggSym]: spec,
       [aggPropSym]: prop,
@@ -3350,10 +3400,11 @@ export const create = (model: any, seed?: Partial<State>): any => {
         model: Reflect_.of(model).name,
         table: Reflect_.of(model).table,
         conditions: state.conditions,
+        // Wire form at the door, like condition values.
         changes: Object.fromEntries(
           Object.entries(changes).map(([prop, value]) => [
             Reflect_.snakeCase(prop),
-            value,
+            Column.encode(Reflect_.of(model).columns[prop], value),
           ]),
         ),
       }),

@@ -4,6 +4,8 @@ import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
 import type Query from "../../src/query/Query.js";
 import TemporalValues from "../../src/query/Temporal.js";
+import Column from "../../src/model/Column.js";
+import Reflect_ from "../../src/model/Reflect.js";
 
 type Row = { [column: string]: unknown };
 
@@ -39,6 +41,14 @@ export class FakeAdapter implements Adapter {
     tables: { [table: string]: Row[] } = {},
     options?: {
       matcher?: Matcher.Extension;
+      /** Model classes whose tables this adapter holds — what ORDER BY,
+       * min/max, and comparison conditions read a column's KIND from
+       * (temporal text does not sort as the values do). Without it, those
+       * fall back to the primitives' order, which is right for numbers and
+       * plain text. Equality never needs it. Resolved lazily, like the
+       * plugins' `models` registries (reflecting at construction could hit
+       * a circular import's TDZ). */
+      models?: readonly { readonly modelName: string }[];
       /** Statement middleware — a MOUNTING list like the real surfaces:
        * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`). */
       plugins?: readonly Adapter.PluginEntry[];
@@ -51,12 +61,32 @@ export class FakeAdapter implements Adapter {
       };
     },
   ) {
+    // The fixture is a typed database: temporal values are STORED as the ISO
+    // text a driver hands back, exactly what the IR now carries for
+    // condition values (encoded at the door). Seeds may still be written as
+    // Temporal instances for readability; they are normalized in place.
+    for (const rows of Object.values(tables))
+      for (const row of rows)
+        for (const [column, value] of Object.entries(row))
+          if (TemporalValues.is(value)) row[column] = TemporalValues.encode(value);
     this.tables = tables;
+    const models = options?.models ?? [];
+    let columnsByTable: Map<string, { readonly [column: string]: Column.Any }> | undefined;
+    const columns = (table: string) => {
+      columnsByTable ??= new Map(
+        models.map((cls) => {
+          const meta = Reflect_.of(cls);
+          return [meta.table, meta.columnsByName];
+        }),
+      );
+      return columnsByTable.get(table);
+    };
     // The table hook (for subquery/exists evaluation) closes over the data;
     // on `matcher` (not just the private evaluator) so record-side preload
-    // serving gets it too.
+    // serving gets it too. The columns hook likewise.
     this.matcher = {
       tables: (table: string) => this.tables[table] ?? [],
+      columns,
       ...options?.matcher,
     };
     this.plugins =
@@ -73,6 +103,13 @@ export class FakeAdapter implements Adapter {
 
   private evaluator() {
     return Matcher.create(this.matcher);
+  }
+
+  /** The declared kind of `table.column`, when `models` covers the table. */
+  private kindOf(table: string, column: string | undefined): Column.Kind | undefined {
+    if (column === undefined) return undefined;
+    const schema = this.matcher.columns?.(table)?.[column];
+    return schema === undefined ? undefined : Column.info(schema).kind;
   }
 
   private rowsFor(query: Query.Select): Row[] {
@@ -96,13 +133,25 @@ export class FakeAdapter implements Adapter {
         "scalar" in entry
           ? (row: Row) => matcher.scalar(entry.scalar, row, query.table)
           : (row: Row) => row[entry.column];
+      // A scalar entry orders in its target column's domain (singular
+      // column or min/max); count/sum/avg are numeric.
+      const kind =
+        "scalar" in entry
+          ? "column" in entry.scalar.select &&
+            (!("agg" in entry.scalar.select) ||
+              entry.scalar.select.agg === "min" ||
+              entry.scalar.select.agg === "max")
+            ? this.kindOf(entry.scalar.table, entry.scalar.select.column)
+            : undefined
+          : this.kindOf(query.table, entry.column);
       rows = [...rows].sort((a, b) => {
-        // ORDER BY over untyped row values: Temporal values through their
-        // own total order (their valueOf throws by design); otherwise JS's
-        // polymorphic `<` coercion is the deliberate stand-in for SQL
-        // comparison on the seeded fixtures. NULLs sort as +infinity
-        // (Postgres: NULLS LAST ascending, FIRST descending) — scalar
-        // values are NULL for every empty set, so placement matters here.
+        // ORDER BY over wire-form row values: by the column's declared kind
+        // when `models` knows it (temporal text parses back and orders as
+        // the values do); otherwise JS's polymorphic `<` coercion is the
+        // deliberate stand-in for SQL comparison on the seeded fixtures.
+        // NULLs sort as +infinity (Postgres: NULLS LAST ascending, FIRST
+        // descending) — scalar values are NULL for every empty set, so
+        // placement matters here.
         const l = valueOf(a) as any;
         const r = valueOf(b) as any;
         const lNull = l === null || l === undefined;
@@ -110,7 +159,7 @@ export class FakeAdapter implements Adapter {
         const cmp =
           lNull || rNull
             ? (lNull ? 1 : 0) - (rNull ? 1 : 0)
-            : TemporalValues.compare(l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
+            : Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
         return entry.direction === "asc" ? cmp : -cmp;
       });
     }
@@ -227,20 +276,19 @@ export class FakeAdapter implements Adapter {
       matcher.evaluateAll(query.conditions, row, query.table),
     );
     // Canonical form for grouping keys: sorted object keys (jsonb ignores
-    // property order), Temporal values by kind + ISO text (durations bucket
-    // by written form, matching the matcher's by-form equality).
+    // property order). Temporal values are already ISO text in the stored
+    // rows, so durations bucket by written form, matching the matcher's
+    // by-form equality.
     const normalize = (value: unknown): unknown =>
-      TemporalValues.is(value)
-        ? { $temporal: `${TemporalValues.kindOf(value)}:${value.toString()}` }
-        : Array.isArray(value)
-          ? value.map(normalize)
-          : value !== null && typeof value === "object"
-            ? Object.fromEntries(
-                Object.keys(value)
-                  .sort()
-                  .map((key) => [key, normalize((value as Row)[key])]),
-              )
-            : value;
+      Array.isArray(value)
+        ? value.map(normalize)
+        : value !== null && typeof value === "object"
+          ? Object.fromEntries(
+              Object.keys(value)
+                .sort()
+                .map((key) => [key, normalize((value as Row)[key])]),
+            )
+          : value;
     const groups = new Map<string, Row[]>();
     if (query.keys.length === 0)
       // The whole-relation form: exactly one group, empty input included.
@@ -268,8 +316,9 @@ export class FakeAdapter implements Adapter {
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
+      const kind = this.kindOf(query.table, agg.column);
       const before = (x: unknown, y: unknown) => {
-        const t = TemporalValues.compare(x, y);
+        const t = Column.compare(kind, x, y);
         return t !== undefined ? t < 0 : (x as any) < (y as any);
       };
       return values.reduce((a, b) =>
@@ -280,7 +329,13 @@ export class FakeAdapter implements Adapter {
     for (const groupRows of groups.values()) {
       const passes = query.having.every((having) => {
         const evaluator = Matcher.defaults[having.op]!;
-        return evaluator(aggregate(having, groupRows), having.value) === true;
+        const kind =
+          having.agg === "min" || having.agg === "max"
+            ? this.kindOf(query.table, having.column)
+            : undefined;
+        return (
+          evaluator(aggregate(having, groupRows), having.value, { kind }) === true
+        );
       });
       if (!passes) continue;
       const row: Row = {};

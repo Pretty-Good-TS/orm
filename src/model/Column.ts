@@ -237,15 +237,23 @@ namespace Column {
   };
 
   /** A declared schema over one Temporal type with a driver-tolerant
-   * decoder. Encoding stays identity: the ORM only decodes through column
-   * schemas today. */
+   * decoder, and the column's ENCODE as an `orm/encode` annotation: the
+   * builders call it at the door (Column.encode) so the IR and the adapter
+   * carry canonical ISO text, never an instance. The encoder tolerates text
+   * already in wire form, the same two inputs decode accepts. (A declared
+   * schema has no encode direction of its own, which is why this is an
+   * annotation rather than an effect transform.) */
   const temporal = <T>(kind: Kind, decode: (input: unknown) => T | undefined) =>
     Schema.declareConstructor<T>()([], () => (input, ast) => {
       const decoded = decode(input);
       return decoded === undefined
         ? Effect.fail(new Issue.InvalidType(ast, Option.some(input)))
         : Effect.succeed(decoded);
-    }).annotate({ "orm/kind": kind });
+    }).annotate({
+      "orm/kind": kind,
+      "orm/encode": (value: unknown) =>
+        TemporalValues.is(value) ? TemporalValues.encode(value) : value,
+    });
 
   /** An absolute point in time — `timestamptz` (Postgres) / any UTC-stored
    * datetime. Decodes the Temporal value or database text (`Temporal.Instant`
@@ -299,21 +307,27 @@ namespace Column {
    * (node-postgres, PGlite) is converted by the translate plugin or
    * driver config, not here (docs/designing/driver-dates.md).
    *
-   * The portable surface is storage plus BY-VALUE equality only. `eq`,
-   * `neq`, and `in` compare by the written form (`"PT1H"` equals `"PT1H"`,
-   * not `"PT60M"`); groupBy/distinct bucket the same way. There is no
-   * portable ORDER: comparing durations needs a convention (a month as 30
-   * days, a day as 24 hours) that is Postgres-specific, and non-Postgres
-   * databases store durations as text, which cannot be ordered as a
-   * duration. So `gt`/`lt`/`min`/`max` are unavailable at the type level
-   * and `order` refuses a duration at build time; order intervals through
-   * the native query surface on Postgres.
+   * The portable surface is storage plus BY-FORM equality. `eq`, `neq`,
+   * and `in` compare by the written form (`"P1M"` equals `"P1M"`, not
+   * `"P30D"`); groupBy/distinct bucket the same way. There is no portable
+   * ORDER: comparing durations needs a convention (a month as 30 days, a
+   * day as 24 hours) that is Postgres-specific, and non-Postgres databases
+   * store durations as text, which cannot be ordered as a duration. So
+   * `gt`/`lt`/`min`/`max` are unavailable at the type level and `order`
+   * refuses a duration at build time; order intervals through the native
+   * query surface on Postgres.
    *
-   * One nuance to know: Postgres's own `interval` comparison NORMALIZES
-   * (`'1 hour' = '60 minutes'`, `'1 mon' = '30 days'`), so on Postgres a
-   * plain `where`/`groupBy` matches wall-equal forms too — a superset of
-   * the by-value semantics the in-memory matcher and text backends use.
-   * Storing and reading always preserve the written form faithfully. */
+   * Two Postgres facts to know (verified against PGlite). First, Postgres
+   * NORMALIZES on write within each of its three stored fields (months,
+   * days, microseconds), using exact identities only: `PT60M` is stored
+   * and read back as `PT1H`, `P1W` as `P7D`, `P14M` as `P1Y2M`. Cross-field
+   * forms are preserved (`P30D` stays `P30D`, `PT24H` stays `PT24H`), so a
+   * written form survives a round trip only across field boundaries.
+   * Second, Postgres's `=` and `GROUP BY` apply the 30-day/24-hour
+   * convention, so `'1 mon' = '30 days'` and `'1 day' = '24 hours'` are
+   * true and collapse to one group. The matcher applies no convention, so
+   * on Postgres it diverges from SQL exactly on those cross-field pairs
+   * and nowhere else; a text backend agrees with the matcher exactly. */
   export const Duration = temporal<Temporal.Duration>("duration", (input) => {
     if (TemporalValues.kindOf(input) === "Temporal.Duration")
       return input as Temporal.Duration;
@@ -393,7 +407,11 @@ namespace Column {
    *   `${modelName}.id`). Association declarations are checked against
    *   them at runtime.
    * - `meta` — the app's own metadata (`Column.meta({ ... })`), carried and
-   *   never read by core. */
+   *   never read by core.
+   * - `encode` — the column's wire encoder (`orm/encode`), present on the
+   *   temporal columns and on any column whose decoded values are not
+   *   already their wire form. Builders apply it at the door (see
+   *   `Column.encode`); absent means identity. */
   export interface Info {
     readonly primaryKey?: true;
     readonly generated?: true;
@@ -403,6 +421,7 @@ namespace Column {
     readonly dbType?: string;
     readonly tags?: readonly string[];
     readonly meta?: Meta;
+    readonly encode?: (value: unknown) => unknown;
   }
 
   /** Marks the identity column: `id: Column.Int32.pipe(Column.primaryKey)`. */
@@ -504,7 +523,10 @@ namespace Column {
       dbType?: string;
       tags?: readonly string[];
       meta?: Meta;
+      encode?: (value: unknown) => unknown;
     } = {};
+    if (typeof merged["orm/encode"] === "function")
+      out.encode = merged["orm/encode"] as (value: unknown) => unknown;
     if (merged["orm/primaryKey"] === true) out.primaryKey = true;
     if (merged["orm/generated"] === true) out.generated = true;
     if ("orm/default" in merged) out.default = merged["orm/default"];
@@ -523,6 +545,61 @@ namespace Column {
     if (memberBag !== undefined || ownBag !== undefined)
       out.meta = { ...memberBag, ...ownBag } as Meta;
     return out;
+  };
+
+  // ------------------------------ the codec ------------------------------
+  // The two operations every execution seam needs from a column, keyed by
+  // the COLUMN rather than by the value: builders encode condition values
+  // and update changes at the door, so the IR carries wire forms and no
+  // adapter or matcher has to recognize a rich value by inspecting it. The
+  // matcher compares wire forms with the column's declared kind, which is
+  // what makes temporal ordering correct (ISO text does not sort as the
+  // values do: `...01.5Z` precedes `...01Z` because `.` sorts under `Z`).
+
+  /** A decoded value in wire form, through the column's `orm/encode`;
+   * identity for columns without one, and for null. `column` may be
+   * undefined (a property that is not a column), which is also identity. */
+  export const encode = (column: Any | undefined, value: unknown): unknown => {
+    if (column === undefined || value === null || value === undefined) return value;
+    const encoder = info(column).encode;
+    return encoder === undefined ? value : encoder(value);
+  };
+
+  const temporalKinds = {
+    instant: Temporal.Instant,
+    plainDateTime: Temporal.PlainDateTime,
+    plainDate: Temporal.PlainDate,
+    plainTime: Temporal.PlainTime,
+    duration: Temporal.Duration,
+  } as const;
+
+  /** Same-kind ORDER comparison of two values in wire OR decoded form
+   * (`Temporal.X.from` accepts both). `undefined` is SQL UNKNOWN: a
+   * malformed value, a mismatch, or operands with no order. Temporal kinds
+   * compare through the type's own total order (durations by magnitude,
+   * see TemporalValues.compare); every other kind, and an unknown kind,
+   * compares as the primitives do (number with number, string with
+   * string). Equality is NOT here: wire forms compare by value directly. */
+  export const compare = (
+    kind: Kind | undefined,
+    a: unknown,
+    b: unknown,
+  ): number | undefined => {
+    if (kind !== undefined && kind in temporalKinds) {
+      const type = temporalKinds[kind as keyof typeof temporalKinds] as {
+        from: (value: unknown) => unknown;
+      };
+      const left = parsed(() => type.from(a));
+      const right = parsed(() => type.from(b));
+      return left === undefined || right === undefined
+        ? undefined
+        : TemporalValues.compare(left, right);
+    }
+    if (typeof a === "number" && typeof b === "number")
+      return a === b ? 0 : a < b ? -1 : 1;
+    if (typeof a === "string" && typeof b === "string")
+      return a === b ? 0 : a < b ? -1 : 1;
+    return undefined;
   };
 }
 

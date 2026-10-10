@@ -75,6 +75,39 @@ The organizing principle after this change:
   skip one. Required regardless: the IR grows, and silently dropping an
   unrecognized condition mis-selects rows.
 
+## What belongs in a plugin (the admission test, 2026-08-01)
+
+The section above says what a capability is. This says when a concern
+should leave core at all. Recorded because the question gets asked again
+every time the extension point looks tempting, and because the test
+disqualifies more than it admits.
+
+1. **A translation or a cure, not a semantic core.** Path emission is a
+   translation; `translate-driver-dates` is one by name. Temporal
+   comparison and column naming are semantics, and they stay in core.
+2. **Absence must be inert or loud, never silent.** Three states, in
+   descending order of safety. Inert is the strongest, and `lower-scopes`
+   is the worked case: it contributes no capability and says why it can,
+   "an annexed group executes identically everywhere; arms are wire-only"
+   (lower-scopes.ts:231), so the equivalent row filter is always on the IR
+   and dropping the plugin changes no result. Loud is the acceptable
+   fallback: a missing derivation binding is refused by name, and a
+   missing lowering plugin leaves a capability undeclared, which core
+   refuses up front. Silent disqualifies outright.
+3. **A second implementation is plausible — another adapter, not another
+   dialect.** json path extraction varies across Postgres, MySQL, and
+   SQLite, but that variation lives inside one kysely binding and is
+   internal to it. The extension point exists because an HTTP or
+   non-kysely adapter would bind the same derivation differently.
+
+Clause 2 does the real work. It admits the derived-value bindings
+([derived-values.md](../designing/derived-values.md)) and it is what keeps
+outbound value encoding in core (the builders encode at the door) rather
+than in a plugin mirroring `translate-driver-dates` in reverse. The three
+failure modes that decide
+that one are worked through in
+[custom-columns.md](../designing/custom-columns.md).
+
 ## Raw vs. effective: the native-anchor rule
 
 Capabilities now have two consumers with different reach, and they must

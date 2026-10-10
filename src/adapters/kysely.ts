@@ -29,25 +29,30 @@ import TemporalValues from "../query/Temporal.js";
 
 // A plain-object condition value means JSON semantic equality (a jsonb
 // column): serialize it — Postgres infers the parameter's type from the
-// compared column and parses the text as jsonb. Temporal values are NOT
-// json objects — they bind as their canonical ISO text (encodeValue), which
-// Postgres casts to the column's temporal type.
+// compared column and parses the text as jsonb.
 const isJsonObject = (value: unknown): value is object =>
   typeof value === "object" &&
   value !== null &&
   !Array.isArray(value) &&
-  !(value instanceof Date) &&
-  !TemporalValues.is(value);
+  !(value instanceof Date);
 
-/** One value crossing into the driver: Temporal → ISO text (drivers would
- * otherwise JSON.stringify the object into a quoted string), plain objects
- * → jsonb text, everything else raw. */
-const encodeValue = (value: unknown): unknown =>
-  TemporalValues.is(value)
-    ? TemporalValues.encode(value)
-    : isJsonObject(value)
-      ? JSON.stringify(value)
-      : value;
+/** One value crossing into the driver. Condition values arrive in WIRE
+ * form — the builders encode through the column at the door (Column.encode),
+ * so a temporal value is already canonical ISO text, which Postgres casts to
+ * the column's type. Plain objects → jsonb text, everything else raw. A
+ * Temporal instance reaching here is a contract violation (hand-built IR
+ * carrying an instance where the IR is plain JSON) and is refused rather
+ * than JSON.stringified into a quoted string the database would reject
+ * with a less useful error. */
+const encodeValue = (value: unknown): unknown => {
+  if (TemporalValues.is(value))
+    throw new Error(
+      `KyselyAdapter: a Temporal value reached the adapter unencoded. The ` +
+        `IR carries wire forms (ISO text) — encode through the column at ` +
+        `the door (Column.encode), or pass the text.`,
+    );
+  return isJsonObject(value) ? JSON.stringify(value) : value;
+};
 
 /** IR ops with a direct kysely binary operator — the shared spine of the
  * value and outer-ref arms of `compile`. `in` and `isNull` stay
@@ -217,8 +222,12 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // The first real adapter: translates the IR onto a `Kysely<DB>` instance.
 // Includes are batched loads — one query per include level, `where fk in
 // (...)` — mirroring ActiveRecord's preload; rows come back nested under the
-// IncludeNode's key. Postgres semantics match the matcher's built-in
-// defaults, so no `matcher` extension is shipped.
+// IncludeNode's key. No `matcher` extension is shipped yet. Postgres
+// matches the matcher's built-in defaults with one known exception:
+// interval equality. The matcher compares durations by written form, and
+// Postgres compares by magnitude (`'1 mon' = '30 days'`), so a Postgres
+// dialect should override duration `eq`/`neq`/`in` to `compare === 0`
+// once `Plugin.matcher` exists (docs/designing/derived-values.md).
 //
 // `DB` is the app's kysely schema. Register the instantiated type once
 // (`declare module "@repo/orm" { interface Registry { adapter:
@@ -791,15 +800,10 @@ export class KyselyAdapter<
   }
 
   async update(query: Query.Update): Promise<number> {
-    // Temporal change values bind as ISO text like condition values do;
-    // plain objects stay raw (kysely/pg already serialize json columns).
-    const changes = Object.fromEntries(
-      Object.entries(query.changes).map(([column, value]) => [
-        column,
-        TemporalValues.is(value) ? TemporalValues.encode(value) : value,
-      ]),
-    );
-    let qb = this.raw.updateTable(query.table).set(changes);
+    // Change values arrive in wire form (encoded at the door, like
+    // condition values); plain objects stay raw (kysely/pg already serialize
+    // json columns).
+    let qb = this.raw.updateTable(query.table).set({ ...query.changes });
     qb = this.withConditions(qb, query.conditions);
     const result = await qb.executeTakeFirst();
     return Number(result?.numUpdatedRows ?? 0n);

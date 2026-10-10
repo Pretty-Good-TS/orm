@@ -1,3 +1,4 @@
+import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
 import Query from "./Query.js";
 import TemporalValues from "./Temporal.js";
@@ -24,10 +25,27 @@ namespace Matcher {
   export type OpEvaluator = (
     columnValue: unknown,
     conditionValue: unknown,
+    /** The column's declared kind when the `columns` hook knows it. Values
+     * are WIRE forms (rows as an adapter hands them back, condition values
+     * encoded at the door), so ordering needs the kind to be right: ISO
+     * text does not sort as temporal values do. Equality never needs it. */
+    context?: { readonly kind?: Column.Kind },
   ) => boolean | undefined;
 
   export type Extension = {
     readonly ops?: { readonly [op: string]: OpEvaluator };
+    /**
+     * Column schemas by TABLE, keyed by database column name — what the
+     * comparison evaluators read a column's kind from. Record-side preload
+     * serving supplies it from the model's metadata; an in-memory adapter
+     * supplies it from the models it was given. Without it, comparison
+     * falls back to the primitives' own order, which is right for numbers
+     * and plain text and wrong only for temporal text with fractional
+     * seconds. Equality and `in` never consult it.
+     */
+    readonly columns?: (
+      table: string,
+    ) => { readonly [column: string]: Column.Any } | undefined;
     /**
      * Row access for subquery/exists conditions — they probe OTHER tables,
      * which a per-row matcher cannot do alone. Adapters holding their data
@@ -91,12 +109,14 @@ namespace Matcher {
   // JSON values (plain objects/arrays — polymorphic refs under the json
   // layout, json columns generally) equality-compare SEMANTICALLY, matching
   // jsonb `=`: key order is irrelevant, numbers by value. A json value never
-  // equals a non-json value. Temporal values are NOT json composites — they
-  // carry their state in internal slots, so entry-wise comparison would read
-  // them all as `{}`. A stray JS Date is excluded for the same reason: the
-  // column vocabulary is Temporal (drivers pass temporal text through, see
-  // docs/designing/driver-dates.md), but a hand-written `Schema.Date` column
-  // could still surface one, and it must not compare as an empty object.
+  // equals a non-json value. Rows and condition values are WIRE forms here
+  // (temporal values travel as ISO text, encoded at the door), so a Temporal
+  // instance should not arrive; the exclusion is a guard, like the Date one,
+  // so a stray instance (a hand-seeded in-memory row) never compares as an
+  // empty object through entry-wise traversal of its internal slots. A JS
+  // Date is excluded for the same reason: the column vocabulary is Temporal
+  // (drivers pass temporal text through, see docs/designing/driver-dates.md),
+  // but a hand-written `Schema.Date` column could still surface one.
   const isJsonComposite = (value: unknown): boolean =>
     typeof value === "object" &&
     value !== null &&
@@ -126,27 +146,23 @@ namespace Matcher {
     return a === b;
   };
 
-  const equal = (a: unknown, b: unknown): boolean => {
-    if (TemporalValues.is(a) || TemporalValues.is(b))
-      // Same-kind only (a PlainDate never equals an Instant). Durations
-      // compare by written form (PT1H is not PT60M), matching how
-      // groupBy/distinct bucket them; the others by their total order.
-      return TemporalValues.equals(a, b);
-    return isJsonComposite(a) || isJsonComposite(b)
-      ? jsonEqual(a, b)
-      : a === b;
-  };
+  // Equality is by wire form: canonical ISO text for temporal columns, so
+  // durations compare by written form (P1M is not P30D), which is also how
+  // groupBy and distinct bucket them and what a text backend's `=` does.
+  // Postgres compares intervals by magnitude instead; that is a dialect
+  // override (adapter `matcher` extension), not a default.
+  const equal = (a: unknown, b: unknown): boolean =>
+    isJsonComposite(a) || isJsonComposite(b) ? jsonEqual(a, b) : a === b;
 
-  const compare = (a: unknown, b: unknown): number | undefined => {
-    if (TemporalValues.is(a) || TemporalValues.is(b))
-      return TemporalValues.compare(a, b);
-    if (isNullish(a) || isNullish(b)) return undefined;
-    if (typeof a === "number" && typeof b === "number")
-      return a === b ? 0 : a < b ? -1 : 1;
-    if (typeof a === "string" && typeof b === "string")
-      return a === b ? 0 : a < b ? -1 : 1;
-    return undefined;
-  };
+  // Ordering needs the column's kind (Column.compare): temporal wire text
+  // parses back and compares through the type's own total order; everything
+  // else, and an unknown kind, compares as the primitives do.
+  const compare = (
+    a: unknown,
+    b: unknown,
+    kind: Column.Kind | undefined,
+  ): number | undefined =>
+    isNullish(a) || isNullish(b) ? undefined : Column.compare(kind, a, b);
 
   const likeToRegExp = (pattern: string): RegExp => {
     const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -156,20 +172,20 @@ namespace Matcher {
   export const defaults: { readonly [op: string]: OpEvaluator } = {
     eq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : equal(a, b)),
     neq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : !equal(a, b)),
-    gt: (a, b) => {
-      const order = compare(a, b);
+    gt: (a, b, context) => {
+      const order = compare(a, b, context?.kind);
       return order === undefined ? undefined : order > 0;
     },
-    gte: (a, b) => {
-      const order = compare(a, b);
+    gte: (a, b, context) => {
+      const order = compare(a, b, context?.kind);
       return order === undefined ? undefined : order >= 0;
     },
-    lt: (a, b) => {
-      const order = compare(a, b);
+    lt: (a, b, context) => {
+      const order = compare(a, b, context?.kind);
       return order === undefined ? undefined : order < 0;
     },
-    lte: (a, b) => {
-      const order = compare(a, b);
+    lte: (a, b, context) => {
+      const order = compare(a, b, context?.kind);
       return order === undefined ? undefined : order <= 0;
     },
     // SQL IN: true on a match; UNKNOWN when the column is NULL (unless the
@@ -204,12 +220,24 @@ namespace Matcher {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
     const customs: { [name: string]: CustomCondition.Evaluator<any> } = {};
     let tables: Extension["tables"];
+    let columns: Extension["columns"];
     for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
       if (extension?.conditions?.custom)
         Object.assign(customs, extension.conditions.custom);
       if (extension?.tables) tables = extension.tables;
+      if (extension?.columns) columns = extension.columns;
     }
+
+    /** The declared kind of `table.column`, when the hook knows the table. */
+    const kindOf = (
+      table: string | undefined,
+      column: string,
+    ): Column.Kind | undefined => {
+      if (table === undefined || columns === undefined) return undefined;
+      const schema = columns(table)?.[column];
+      return schema === undefined ? undefined : Column.info(schema).kind;
+    };
 
     const needTables = () => {
       if (!tables)
@@ -286,11 +314,12 @@ namespace Matcher {
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
-      // min/max order like the comparison evaluators: Temporal values by
-      // their own total order, everything else by `<` (the same stand-in
+      // min/max order like the comparison evaluators: by the column's
+      // declared kind when known, else by `<` (the same stand-in
       // FakeAdapter's ORDER BY and group fold use).
+      const kind = kindOf(scalar.table, select.column);
       const before = (x: unknown, y: unknown) => {
-        const order = TemporalValues.compare(x, y);
+        const order = Column.compare(kind, x, y);
         return order !== undefined ? order < 0 : (x as any) < (y as any);
       };
       return values.reduce((a, b) =>
@@ -378,7 +407,14 @@ namespace Matcher {
               `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
               `or through the adapter's \`matcher\` extension.`,
           );
-        return evaluator(value, other);
+        // A singular column or min/max carries that column's kind; count,
+        // sum, and avg are numeric.
+        const select = condition.scalar.select;
+        const kind =
+          "column" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
+            ? kindOf(condition.scalar.table, select.column)
+            : undefined;
+        return evaluator(value, other, { kind });
       }
       if ("outerColumn" in condition) {
         // Row data compares with SQL semantics — a NULL datum is UNKNOWN,
@@ -390,7 +426,9 @@ namespace Matcher {
           condition.outerColumn,
           stack.length - 2,
         );
-        return ops[condition.op]!(row[condition.column], outerValue);
+        return ops[condition.op]!(row[condition.column], outerValue, {
+          kind: kindOf(stack[stack.length - 1]!.table, condition.column),
+        });
       }
       if ("native" in condition)
         // Distinct from the register-an-evaluator errors below: no evaluator
@@ -438,7 +476,9 @@ namespace Matcher {
               `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
               `or through the adapter's \`matcher\` extension.`,
           );
-        return evaluator(row[condition.column], condition.value);
+        return evaluator(row[condition.column], condition.value, {
+          kind: kindOf(stack[stack.length - 1]!.table, condition.column),
+        });
       }
       throw new Error(
         `No in-memory evaluation for a condition shaped ` +

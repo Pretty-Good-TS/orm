@@ -132,14 +132,22 @@ a compile error.
   plugin's job, not core's — the same driver-representation split chosen
   for the date types (this took the `Temporal | string` route directly,
   not the transitional driver-object arm the four date codecs still have).
-- By-value equality everywhere: `eq`/`neq`/`in` and `groupBy`/`distinct`
-  compare by the written (ISO) form (`PT1H` equals `PT1H`, not `PT60M`) —
-  `TemporalValues.equals` and record-tuple interning. Identity is by form;
-  ordering is by magnitude (below); the two deliberately diverge. On a text
-  backend by-form equality is exactly what the column's `=` does; on
-  Postgres, interval `=`/`GROUP BY` additionally NORMALIZE (`'1 hour' =
-  '60 minutes'`, `'1 mon' = '30 days'` — verified in PGlite), a superset,
-  so a plain `where`/`groupBy` on Postgres also matches wall-equal forms.
+- By-form equality in the portable defaults: `eq`/`neq`/`in` and
+  `groupBy`/`distinct` compare by the written (ISO) form (`P1M` equals
+  `P1M`, not `P30D`): the builders encode to ISO text at the door
+  (`Column.encode`, 2026-10-09), the matcher compares text with text, and
+  record-tuple interns by the same form. On a text
+  backend that is exactly what the column's `=` does. On Postgres it is
+  not: interval `=` and `GROUP BY` compare by magnitude under the
+  30-day/24-hour convention (`'1 mon' = '30 days'`, verified in PGlite), so
+  the matcher diverges from SQL there and a Postgres dialect should
+  override duration equality to `compare === 0` through the matcher
+  extension. *Corrected 2026-10-04: an earlier version called the two
+  "deliberately divergent" and cited `PT1H` vs `PT60M`. Postgres
+  normalizes within a stored field on write (`PT60M` reads back as `PT1H`,
+  `P1W` as `P7D`), so that pair can never reach a row distinct from
+  Postgres; only cross-field pairs can. And per dialect, equality and
+  ordering agree; they diverge only in the portable defaults.*
 - Comparison is a **typed dialect capability**. `TemporalValues.compare`
   orders durations by magnitude under Postgres's 30-day/24-hour convention
   (`durationNanos` reduces to exact BigInt nanoseconds — `extract(epoch)`
@@ -206,6 +214,17 @@ minutes vs `"P1M"` months). Cross-database duration comparison is a user
 modeling choice (store integer nanoseconds yourself), deferred until a real
 non-Postgres use case. The capability gate above makes that boundary a
 compile error rather than a silent mis-order.
+
+*Still not built after [derived-values.md](derived-values.md)
+(2026-08-01), and worth recording why, since that design supplies the half
+this rejection blamed.* A plugin-bound derivation is exactly the
+"autonomous lever" a comparison plugin lacked, so extensibility is no
+longer the blocker. It changes nothing here anyway: on Postgres intervals
+already order natively, and on MySQL and SQLite the column is ISO text, so
+the derivation would have to parse that text in SQL, which is the fragile
+lever this section already rejected. The blocker was never extensibility,
+it was the text storage. Read this as a refusal specific to durations
+rather than a general statement about what plugins can reach.
 
 The primary-key gate (`Column.primaryKey` asserted onto `id` at define)
 is unchanged; ids just use the new vocabulary.

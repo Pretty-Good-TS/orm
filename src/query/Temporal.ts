@@ -82,13 +82,18 @@ namespace TemporalValues {
     );
   };
 
-  /** Same-kind ORDER comparison through the type's own total order (never
-   * lexicographic toString comparison — fractional seconds break it).
-   * Mixed kinds and non-Temporal operands are `undefined` — the matcher's
-   * SQL-UNKNOWN convention. `Duration` orders by magnitude under Postgres's
-   * 30-day/24-hour convention, so two wall-equal forms (`PT1H`, `PT60M`)
-   * compare 0 here; equality is a separate, by-form notion (see `equals`)
-   * — ordering asks which is longer, equality asks same value. */
+  /** Same-kind ORDER comparison through the type's own total order, never
+   * lexicographic toString comparison: `...T00:00:01.5Z` sorts before
+   * `...T00:00:01Z` as text because `.` sorts under `Z`. Mixed kinds and
+   * non-Temporal operands are `undefined`, the matcher's SQL-UNKNOWN
+   * convention. `Duration` orders by magnitude under Postgres's
+   * 30-day/24-hour convention, so `P1M` and `P30D` compare 0 here while
+   * encoding differently; equality is by wire form (the ISO text
+   * Column.encode produces at the door) and so is by form. Per dialect the two agree
+   * (Postgres is magnitude for both; a text backend is form for equality
+   * and offers no order). They diverge only in these portable defaults,
+   * which must pick one equality while this comparator encodes Postgres's
+   * convention. */
   export const compare = (a: unknown, b: unknown): number | undefined => {
     const kind = kindOf(a);
     if (kind === undefined || kindOf(b) !== kind) return undefined;
@@ -100,21 +105,14 @@ namespace TemporalValues {
     return (kinds[kind].compare as (x: unknown, y: unknown) => number)(a, b);
   };
 
-  /** Same-kind EQUALITY. For the ordered four it is `compare === 0`; for
-   * `Duration` it is by written form (`PT1H` differs from `PT60M`),
-   * matching how groupBy/distinct bucket durations by their ISO string.
-   * Ordering is by magnitude, equality by identity — the two deliberately
-   * diverge for durations. Mixed or non-Temporal operands are `false`. */
-  export const equals = (a: unknown, b: unknown): boolean => {
-    const kind = kindOf(a);
-    if (kind === undefined || kindOf(b) !== kind) return false;
-    if (kind === "Temporal.Duration")
-      return (
-        (a as Temporal.Duration).toString() ===
-        (b as Temporal.Duration).toString()
-      );
-    return compare(a, b) === 0;
-  };
+  // There is deliberately no `equals` here. Equality is by WIRE form: the
+  // builders encode temporal values to ISO text at the door (Column.encode)
+  // and the matcher compares text with text. For the ordered four that
+  // coincides with `compare === 0`, since canonical `toString` is injective
+  // on ISO-calendar values. For `Duration` it is by written form (`P1M` is
+  // not `P30D`), which is what a text backend's `=` does and what
+  // record-tuple interns by; Postgres compares by magnitude instead, and
+  // that difference is a dialect override's job, not this module's.
 
   /** Canonical ISO text — what SQL adapters bind as the parameter value
    * (the database casts text to the column's type; every form here,

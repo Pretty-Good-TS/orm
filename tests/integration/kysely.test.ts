@@ -1781,3 +1781,24 @@ describe("forwarded scopes on real SQL", () => {
     ).toEqual([1, 4]);
   });
 });
+
+describe("wire-form contract at the binder", () => {
+  test("a Temporal instance reaching the adapter unencoded is refused, not stringified", async () => {
+    // The builders encode temporal values at the door (Column.encode), so
+    // the IR is plain JSON. Hand-built IR carrying an instance would
+    // otherwise be JSON.stringified into a quoted ISO string that Postgres
+    // rejects with a less useful cast error.
+    await expect(
+      adapter.select({
+        type: "select",
+        model: "User",
+        table: "users",
+        conditions: [
+          { column: "email", op: "eq", value: Temporal.Instant.from("2026-01-01T00:00:00Z") },
+        ],
+        order: [],
+        includes: [],
+      }),
+    ).rejects.toThrow(/unencoded/);
+  });
+});
