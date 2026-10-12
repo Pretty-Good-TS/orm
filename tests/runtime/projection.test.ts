@@ -31,7 +31,7 @@ describe("select", () => {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
-      conditions: [{ column: "kind", op: "eq", value: "card" }],
+      conditions: [{ operand: { column: "kind" }, op: "eq", value: "card" }],
       order: [],
       includes: [],
       projection: {

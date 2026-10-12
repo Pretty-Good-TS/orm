@@ -30,13 +30,13 @@ describe("correlated existence filters", () => {
           table: "charges",
           conditions: [
             {
-              column: "payment_method_id",
+              operand: { column: "payment_method_id" },
               op: "eq",
               outerColumn: "id",
               outerTable: "payment_methods",
             },
             {
-              column: "amount",
+              operand: { column: "amount" },
               op: "gt",
               outerColumn: "charges_count",
               outerTable: "payment_methods",
@@ -112,13 +112,13 @@ describe("correlated existence filters", () => {
           table: "charges",
           conditions: [
             {
-              column: "payment_method_id",
+              operand: { column: "payment_method_id" },
               op: "eq",
               outerColumn: "id",
               outerTable: "payment_methods",
             },
             {
-              column: "amount",
+              operand: { column: "amount" },
               op: "gt",
               outerColumn: "charges_count",
               outerTable: "payment_methods",
@@ -142,7 +142,7 @@ describe("correlated existence filters", () => {
       .all();
     expect(viaLowering.map((u) => u.id)).toEqual([1]);
     expect(lowered.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1] },
+      { operand: { column: "id" }, op: "in", value: [1] },
     ]);
     const innerSelect = lowered.selects()[lowered.selects().length - 2]!;
     expect(innerSelect.table).toBe("payment_methods");
@@ -200,7 +200,7 @@ describe("correlated existence filters", () => {
           table: "enrollments",
           conditions: [
             {
-              column: "student_id",
+              operand: { column: "student_id" },
               op: "eq",
               outerColumn: "id",
               outerTable: "students",
@@ -211,14 +211,14 @@ describe("correlated existence filters", () => {
                 table: "courses",
                 conditions: [
                   {
-                    column: "id",
+                    operand: { column: "id" },
                     op: "eq",
                     outerColumn: "course_id",
                     outerTable: "enrollments",
                   },
                   // the user's ref reaches PAST the join to the owner
                   {
-                    column: "level",
+                    operand: { column: "level" },
                     op: "lte",
                     outerColumn: "grade",
                     outerTable: "students",

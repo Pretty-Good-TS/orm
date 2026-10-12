@@ -18,11 +18,11 @@ describe("scoped preloads (subset semantics)", () => {
     const user = (await User.includes(withMethods).first())!;
     // component access paths of the or-expression are served, synchronously
     const cards = user.paymentMethods.cards();
-    expectTypeOf(cards[0]!.kind).toEqualTypeOf<"card" | "bank">();
+    expectTypeOf(cards[0]!.kind).toEqualTypeOf<Column.Branded<"card" | "bank", "text">>();
     const banks = user.paymentMethods.byKind("bank");
     void banks[0];
     // children came along on served paths
-    expectTypeOf(cards[0]!.charges[0]!.amount).toEqualTypeOf<number>();
+    expectTypeOf(cards[0]!.charges[0]!.amount).toEqualTypeOf<Column.Branded<number, "int32">>();
     // the bare member stays lazy
     expectTypeOf(await user.paymentMethods).toEqualTypeOf<
       Model.RecordType<PaymentMethod>[]
@@ -150,7 +150,7 @@ describe("scoped preloads (subset semantics)", () => {
     >();
     // @ts-expect-error — possibly undefined: narrow before access
     void served.bio;
-    if (served) expectTypeOf(served.bio).toEqualTypeOf<string | null>();
+    if (served) expectTypeOf(served.bio).toEqualTypeOf<Column.Branded<string, "text"> | null>();
   });
 
   test("demands: subset vs full set, both directions", async () => {

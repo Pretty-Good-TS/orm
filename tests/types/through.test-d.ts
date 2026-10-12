@@ -23,8 +23,8 @@ describe("through association types", () => {
   test("lazy handles are promises of the target's records", async () => {
     const user = (await User.first())!;
     const organizations = await user.organizations;
-    expectTypeOf(organizations[0]!.name).toEqualTypeOf<string>();
-    expectTypeOf(organizations[0]!.plan).toEqualTypeOf<"free" | "pro">();
+    expectTypeOf(organizations[0]!.name).toEqualTypeOf<Column.Branded<string, "text">>();
+    expectTypeOf(organizations[0]!.plan).toEqualTypeOf<Column.Branded<"free" | "pro", "text">>();
     const primary = await user.primaryOrganization;
     expectTypeOf(primary).toEqualTypeOf<
       Awaited<typeof user.primaryOrganization>
@@ -38,7 +38,7 @@ describe("through association types", () => {
   test("includes(...) marks through branches loaded, distinct surface intact", async () => {
     const user = (await User.includes({ organizations: {} }).first())!;
     expectTypeOf(user.organizations.map((o) => o.name)).toEqualTypeOf<
-      string[]
+      Column.Branded<string, "text">[]
     >();
     // still awaitable (LoadedMany is also a promise)
     void (await user.organizations);
@@ -53,7 +53,7 @@ describe("through association types", () => {
   test("target scope calls chain, and scoped loads serve subsets", async () => {
     const user = (await User.includes({ organizations: {} }).first())!;
     expectTypeOf(user.organizations.pro().map((o) => o.id)).toEqualTypeOf<
-      (number & Brand.Brand<"Organization.id">)[]
+      (Column.Branded<number, "int32"> & Brand.Brand<"Organization.id">)[]
     >();
     void user.organizations.byPlan("free");
     // @ts-expect-error — not a scope on Organization

@@ -1,7 +1,9 @@
+import Column from "../model/Column.js";
 import type Adapter from "../query/Adapter.js";
 import Distinct from "../query/Distinct.js";
+import Lower from "../query/Lower.js";
 import Matcher from "../query/Matcher.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 
 // The DECORRELATION plan for `Query.Scalar`, as statement middleware — the
 // scalar cure plugins.md sized, separate from the hydrate-and-filter
@@ -37,11 +39,10 @@ import type Query from "../query/Query.js";
 // of the lower-projection plugin, so the cure intercepts scalar-carrying
 // projections before the column-only plan's backstop throw.
 //
-// Comparison caveat, recorded: group values are the adapter's RAW layer, so
-// `count`/`sum`/`avg` normalize numerically before comparing, while
-// `min`/`max` compare raw against the (decoded-domain) condition value — an
-// adapter whose raw layer diverges from the decoded domain for those
-// columns should not mount this cure for them.
+// Comparison: both sides are wire forms of the aggregate's declared kind
+// (the adapter casts count, sum, and avg to it; min and max carry their
+// operand's), so the group value compares through that kind's column
+// exactly as a condition value does, with no normalization of its own.
 
 const PREFIX = "lower-scalar-aggregates:";
 const ROUTE_OUT = `Execute through an adapter with native \`scalarSubqueries\`.`;
@@ -58,11 +59,10 @@ const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
           ? hasScalar([c.not])
           : "exists" in c
             ? hasScalar(c.exists.conditions)
-            : "scalar" in c
-              ? true
-              : "subquery" in c
-                ? hasScalar(c.subquery.conditions)
-                : false,
+            : "operand" in c
+              ? Query.Operand.hasScalar(c.operand) ||
+                ("subquery" in c && hasScalar(c.subquery.conditions))
+              : false,
   );
 
 const nodeHasScalar = (node: Query.IncludeNode): boolean =>
@@ -85,14 +85,40 @@ const disqualified = (conditions: readonly Query.Condition[]): boolean =>
           ? disqualified([c.not])
           : "exists" in c
             ? true
-            : "scalar" in c
-              ? true
-              : "subquery" in c
-                ? disqualified(c.subquery.conditions)
-                : "outerColumn" in c,
+            : "operand" in c
+              ? Query.Operand.hasScalar(c.operand) ||
+                ("subquery" in c && disqualified(c.subquery.conditions)) ||
+                "outerColumn" in c
+              : false,
   );
 
 // ---- shape classification -------------------------------------------------
+
+/** The scalar leaf of an operand known to carry one. A derivation over the
+ * scalar has no decorrelation yet: the group round trip would have to fold
+ * the derivation over the group value, a later adoption step. */
+/** The scalar at the leaf of an operand that carries one (a derivation
+ * over it folds over the group value afterwards, through the matcher). */
+const scalarOf = (operand: Query.StatementOperand): Query.Scalar =>
+  (Query.Operand.leaf(operand) as { scalar: Query.Scalar }).scalar;
+
+const NAME = "lower-scalar-aggregates";
+
+/** The operand's value over one group's aggregate: the scalar leaf
+ * replaced by the group row's `value` column and the derivation chain (if
+ * any) evaluated over it by the adapter's matcher. */
+const overGroupValue = (
+  adapter: Adapter,
+  operand: Query.StatementOperand,
+  table: string,
+  raw: unknown,
+): unknown =>
+  Lower.operandOver(
+    adapter,
+    Query.Operand.replaceLeaf(operand, { column: "value" }),
+    { value: raw },
+    table,
+  );
 
 /** The eq-routed single-level aggregate shape — the only scalar v1
  * executes: an aggregate select whose conditions carry exactly ONE outer
@@ -125,8 +151,12 @@ const classify = (scalar: Query.Scalar, table: string): Routed | string => {
   }[] = [];
   const inner: Query.Condition[] = [];
   for (const condition of scalar.conditions) {
-    if ("column" in condition && "outerColumn" in condition)
-      routing.push(condition);
+    const column =
+      "operand" in condition && "outerColumn" in condition
+        ? Query.Operand.columnName(condition.operand)
+        : undefined;
+    if (column !== undefined && "outerColumn" in condition)
+      routing.push({ ...condition, column });
     else inner.push(condition);
   }
   if (
@@ -155,10 +185,14 @@ const classify = (scalar: Query.Scalar, table: string): Routed | string => {
 
 /** Validation pass over statement conditions — every refusal fires BEFORE
  * any round trip. */
-const validate = (table: string, conditions: readonly Query.Condition[]): void => {
+const validate = (
+  adapter: Adapter,
+  table: string,
+  conditions: readonly Query.Condition[],
+): void => {
   for (const condition of conditions) {
-    if ("or" in condition) validate(table, condition.or);
-    else if ("and" in condition) validate(table, condition.and);
+    if ("or" in condition) validate(adapter, table, condition.or);
+    else if ("and" in condition) validate(adapter, table, condition.and);
     else if ("not" in condition) {
       if (hasScalar([condition.not]))
         throw new Error(
@@ -166,16 +200,19 @@ const validate = (table: string, conditions: readonly Query.Condition[]): void =
             `(three-valued logic: NOT of UNKNOWN stays UNKNOWN, but NOT of ` +
             `a spliced FALSE would select) — v1 refuses it. ${ROUTE_OUT}`,
         );
-    } else if ("scalar" in condition) {
+    } else if ("operand" in condition && Query.Operand.hasScalar(condition.operand)) {
       if ("outerColumn" in condition)
         throw new Error(
           `${PREFIX} a scalar compared against an outer COLUMN has no ` +
             `per-group constant to evaluate against — v1 refuses it. ` +
             ROUTE_OUT,
         );
-      const shape = classify(condition.scalar, table);
+      const shape = classify(scalarOf(condition.operand), table);
       if (typeof shape === "string") throw new Error(shape);
-    } else if ("subquery" in condition || "exists" in condition) {
+      // A derivation over the scalar folds client-side: refused by name
+      // before any round trip when the matcher cannot evaluate it.
+      Lower.assertEvaluable(adapter, condition.operand, NAME);
+    } else if (("operand" in condition && "subquery" in condition) || "exists" in condition) {
       const nested =
         "subquery" in condition
           ? condition.subquery.conditions
@@ -208,7 +245,7 @@ const groupValues = async (
       model: scalar.model,
       table: scalar.table,
       conditions: shape.inner,
-      keys: [shape.fk],
+      keys: [{ column: shape.fk }],
       aggregates: { value: shape.agg },
       having: [],
     },
@@ -217,23 +254,10 @@ const groupValues = async (
   // A NULL-fk group matches no outer row (a null foreign key means "no
   // reference"), and a null key would 3VL-poison the NOT-IN arm — skip it.
   for (const row of rows) {
-    const key = row[shape.fk];
+    const key = row["$g:0"];
     if (key !== null && key !== undefined) values.set(key, row["value"]);
   }
   return values;
-};
-
-/** Raw group values normalize like the entry codecs before comparing:
- * `count` numeric (0 for the empty set), `sum`/`avg` numeric or null;
- * `min`/`max` stay raw — they come from the column's domain. */
-const normalizeAgg = (
-  agg: { readonly agg: string },
-  raw: unknown,
-): unknown => {
-  if (agg.agg === "count") return Number(raw ?? 0);
-  if (raw === null || raw === undefined) return null;
-  if (agg.agg === "sum" || agg.agg === "avg") return Number(raw);
-  return raw;
 };
 
 // ---- condition splicing ---------------------------------------------------
@@ -242,28 +266,37 @@ const normalizeAgg = (
  * under and/or at any depth (FALSE and UNKNOWN select identically there);
  * NOT was refused at validation. */
 const spliced = async (
+  adapter: Adapter,
   run: Adapter.Execute,
   table: string,
   condition: {
-    readonly scalar: Query.Scalar;
+    readonly operand: Query.StatementOperand;
     readonly op: Query.Op;
     readonly value: unknown;
   },
 ): Promise<Query.Condition> => {
-  const shape = classify(condition.scalar, table);
+  const scalar = scalarOf(condition.operand);
+  const shape = classify(scalar, table);
   if (typeof shape === "string") throw new Error(shape);
-  const values = await groupValues(run, condition.scalar, shape);
+  const values = await groupValues(run, scalar, shape);
   const evaluate = Matcher.defaults[condition.op];
   if (!evaluate)
     throw new Error(`${PREFIX} no evaluator for operator "${condition.op}".`);
+  // The comparison context the matcher's own evaluation would hand the
+  // operator: the operand's column (the derivation's output, or the
+  // aggregate's declared kind).
+  // With no declared kind (a numeric column, older IR) the group value
+  // compares as the number its text denotes, as it did before casts.
+  const context = {
+    column:
+      Lower.matcherOf(adapter).operandColumn(condition.operand, table) ?? Column.ofKind("float64"),
+  };
+  const over = (raw: unknown) => overGroupValue(adapter, condition.operand, scalar.table, raw);
   const passing = [...values]
-    .filter(
-      ([, raw]) =>
-        evaluate(normalizeAgg(shape.agg, raw), condition.value) === true,
-    )
+    .filter(([, raw]) => evaluate(over(raw), condition.value, context) === true)
     .map(([key]) => key);
   const inList: Query.Condition = {
-    column: shape.outerColumn,
+    operand: { column: shape.outerColumn },
     op: "in",
     value: passing,
   };
@@ -272,13 +305,13 @@ const spliced = async (
   // NULL compares UNKNOWN (never in the spliced list), so only `count`
   // comparisons and `isNull` probes can open this arm.
   const empty = shape.agg.agg === "count" ? 0 : null;
-  if (evaluate(empty, condition.value) !== true) return inList;
+  if (evaluate(over(empty), condition.value, context) !== true) return inList;
   return {
     or: [
       inList,
       {
         not: {
-          column: shape.outerColumn,
+          operand: { column: shape.outerColumn },
           op: "in",
           value: [...values.keys()],
         },
@@ -288,37 +321,44 @@ const spliced = async (
 };
 
 const rewriteConditions = (
+  adapter: Adapter,
   run: Adapter.Execute,
   table: string,
   conditions: readonly Query.Condition[],
 ): Promise<readonly Query.Condition[]> =>
-  Promise.all(conditions.map((c) => rewriteCondition(run, table, c)));
+  Promise.all(conditions.map((c) => rewriteCondition(adapter, run, table, c)));
 
 const rewriteCondition = async (
+  adapter: Adapter,
   run: Adapter.Execute,
   table: string,
   condition: Query.Condition,
 ): Promise<Query.Condition> => {
   if ("or" in condition)
-    return { or: await rewriteConditions(run, table, condition.or) };
+    return { or: await rewriteConditions(adapter, run, table, condition.or) };
   if ("and" in condition)
-    return { and: await rewriteConditions(run, table, condition.and) };
-  if ("scalar" in condition && "value" in condition)
-    return spliced(run, table, condition);
+    return { and: await rewriteConditions(adapter, run, table, condition.and) };
+  if (
+    "operand" in condition &&
+    "value" in condition &&
+    Query.Operand.hasScalar(condition.operand)
+  )
+    return spliced(adapter, run, table, condition);
   return condition;
 };
 
 // ---- the projection-position plan ------------------------------------------
 
 const projectedPlan = async (
+  adapter: Adapter,
   run: Adapter.Execute,
   query: Query.Select,
   conditions: readonly Query.Condition[],
 ): Promise<readonly Adapter.Row[]> => {
   const projection = query.projection!;
   const shapes = projection.entries.map((entry) => {
-    if (!("scalar" in entry.value)) return undefined;
-    const shape = classify(entry.value.scalar, query.table);
+    if (!Query.Operand.hasScalar(entry.value)) return undefined;
+    const shape = classify(scalarOf(entry.value), query.table);
     if (typeof shape === "string") throw new Error(shape);
     return shape;
   });
@@ -331,9 +371,10 @@ const projectedPlan = async (
   }[] = [];
   const innerIndex = new Map<number, number>();
   projection.entries.forEach((entry, index) => {
-    if ("column" in entry.value) {
+    const column = Query.Operand.columnName(entry.value);
+    if (column !== undefined) {
       innerIndex.set(index, innerEntries.length);
-      innerEntries.push({ key: "", value: entry.value });
+      innerEntries.push({ key: "", value: { column } });
     }
   });
   const outerIndex = new Map<string, number>();
@@ -357,23 +398,23 @@ const projectedPlan = async (
     projection.entries.map((entry, index) =>
       shapes[index] === undefined
         ? Promise.resolve(undefined)
-        : groupValues(
-            run,
-            (entry.value as { readonly scalar: Query.Scalar }).scalar,
-            shapes[index]!,
-          ),
+        : groupValues(run, scalarOf(entry.value), shapes[index]!),
     ),
   );
   let merged = rows.map((row) => {
     const out: { [alias: string]: unknown } = {};
     projection.entries.forEach((entry, index) => {
       const shape = shapes[index];
+      if (shape === undefined) {
+        out[`$p:${index}`] = row[`$p:${innerIndex.get(index)!}`] ?? null;
+        return;
+      }
+      // An absent group is SQL's empty-set value (count 0, else NULL); a
+      // derivation over the scalar then folds over it client-side.
+      const raw = valueMaps[index]!.get(row[`$p:${outerIndex.get(shape.outerColumn)!}`]);
+      const base = raw === undefined ? (shape.agg.agg === "count" ? 0 : null) : raw;
       out[`$p:${index}`] =
-        shape === undefined
-          ? row[`$p:${innerIndex.get(index)!}`] ?? null
-          : valueMaps[index]!.get(
-              row[`$p:${outerIndex.get(shape.outerColumn)!}`],
-            ) ?? null;
+        overGroupValue(adapter, entry.value, scalarOf(entry.value).table, base) ?? null;
     });
     return out;
   });
@@ -396,12 +437,14 @@ const execute = async (
   const select = request.kind === "select" ? request.query : undefined;
   const conditionsCarry = hasScalar(query.conditions);
   const orderCarries =
-    "order" in query && query.order.some((entry) => "scalar" in entry);
+    "order" in query &&
+    query.order.some((entry) => Query.Operand.hasScalar(entry.operand));
   const includesCarry =
     select !== undefined && select.includes.some(nodeHasScalar);
   const scalarEntries =
-    select?.projection?.entries.some((entry) => "scalar" in entry.value) ===
-    true;
+    select?.projection?.entries.some((entry) =>
+      Query.Operand.hasScalar(entry.value),
+    ) === true;
   if (!conditionsCarry && !orderCarries && !includesCarry && !scalarEntries)
     return next(request);
   // Refusals and classification run BEFORE any round trip (the gate
@@ -419,12 +462,13 @@ const execute = async (
         `covers scalar conditions and projection entries on the statement ` +
         `itself. ${ROUTE_OUT}`,
     );
-  validate(query.table, query.conditions);
+  validate(context.adapter, query.table, query.conditions);
   if (scalarEntries)
     for (const entry of select!.projection!.entries)
-      if ("scalar" in entry.value) {
-        const shape = classify(entry.value.scalar, query.table);
+      if (Query.Operand.hasScalar(entry.value)) {
+        const shape = classify(scalarOf(entry.value), query.table);
         if (typeof shape === "string") throw new Error(shape);
+        Lower.assertEvaluable(context.adapter, entry.value, NAME);
       }
   if (!context.adapter.group)
     throw new Error(
@@ -434,10 +478,10 @@ const execute = async (
         `native \`scalarSubqueries\`.`,
     );
   const conditions = conditionsCarry
-    ? await rewriteConditions(context.run, query.table, query.conditions)
+    ? await rewriteConditions(context.adapter, context.run, query.table, query.conditions)
     : query.conditions;
   if (select !== undefined && scalarEntries)
-    return projectedPlan(context.run, select, conditions);
+    return projectedPlan(context.adapter, context.run, select, conditions);
   return next({ ...request, query: { ...query, conditions } } as Adapter.Request);
 };
 

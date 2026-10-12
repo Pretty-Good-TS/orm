@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import type {
   DeleteQueryBuilder,
   DeleteResult,
@@ -16,42 +16,37 @@ import type {
 } from "kysely";
 import {
   stateOf,
-  type ColumnValues,
+  type DeclaredColumns,
   type InstOf,
   type TableOf,
 } from "../model/Relation.js";
+import Derivation from "../model/Derivation.js";
+import type Column from "../model/Column.js";
+import CustomCondition from "../query/CustomCondition.js";
+import Json from "../query/Json.js";
 import type { ColumnsMatch } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
 import Adapter from "../query/Adapter.js";
 import Polymorphic from "../query/Polymorphic.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import TemporalValues from "../query/Temporal.js";
 
-// A plain-object condition value means JSON semantic equality (a jsonb
-// column): serialize it — Postgres infers the parameter's type from the
-// compared column and parses the text as jsonb.
-const isJsonObject = (value: unknown): value is object =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof Date);
-
-/** One value crossing into the driver. Condition values arrive in WIRE
- * form — the builders encode through the column at the door (Column.encode),
- * so a temporal value is already canonical ISO text, which Postgres casts to
- * the column's type. Plain objects → jsonb text, everything else raw. A
- * Temporal instance reaching here is a contract violation (hand-built IR
- * carrying an instance where the IR is plain JSON) and is refused rather
- * than JSON.stringified into a quoted string the database would reject
- * with a less useful error. */
-const encodeValue = (value: unknown): unknown => {
+/** One value crossing into the driver, in WIRE form already: the builders
+ * encode through the column at the door (Column.encode), so a temporal
+ * value is canonical ISO text and a json value is canonical JSON text, both
+ * of which Postgres parses for the compared column's type. Nothing is
+ * recognized by shape here. A Temporal instance is a contract violation
+ * (hand-built IR carrying an instance where the IR is plain JSON) and is
+ * refused by name rather than JSON.stringified into a quoted string the
+ * database would reject with a less useful error. */
+const bindValue = (value: unknown): unknown => {
   if (TemporalValues.is(value))
     throw new Error(
       `KyselyAdapter: a Temporal value reached the adapter unencoded. The ` +
         `IR carries wire forms (ISO text) — encode through the column at ` +
         `the door (Column.encode), or pass the text.`,
     );
-  return isJsonObject(value) ? JSON.stringify(value) : value;
+  return value;
 };
 
 /** IR ops with a direct kysely binary operator — the shared spine of the
@@ -84,15 +79,39 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
     ? { not: qualify(table, condition.not) }
     : "exists" in condition
     ? condition // inner columns live in the SUBQUERY's scope
-    : "scalar" in condition
-    ? condition // no own column (the outer-ref arm compiles qualified)
     : "native" in condition
     ? condition
     : "custom" in condition
-    ? condition // no own column; args are opaque to qualification
+    ? qualifyCustom(table, condition)
     : "scope" in condition
     ? condition // wire-only by-name arm; no own column (compile refuses it)
-    : { ...condition, column: `${table}.${condition.column}` };
+    : "operand" in condition
+    ? // A scalar leaf's own conditions live in the subquery's scope and the
+      // outer-ref arm compiles qualified; mapColumn touches column leaves only.
+      {
+        ...condition,
+        operand: Query.Operand.mapColumn(condition.operand, (name) => `${table}.${name}`),
+      }
+    : condition;
+
+// A custom condition's args are opaque to qualification except the ones
+// its definition declares as column names (`columns`): those are
+// qualified with the table or alias like a bare column leaf. The
+// definition rides the condition in process; a rehydrated core condition
+// resolves by wire name through the built-in table.
+const qualifyCustom = (
+  table: string,
+  condition: Extract<Query.Condition, { readonly custom: string }>
+): Query.Condition => {
+  const definition =
+    CustomCondition.of(condition) ?? CustomCondition.builtins.get(condition.custom);
+  const columns = definition?.columns;
+  if (columns === undefined || columns.length === 0) return condition;
+  const args = { ...(condition.args as { readonly [key: string]: unknown }) };
+  for (const key of columns)
+    if (typeof args[key] === "string") args[key] = `${table}.${args[key]}`;
+  return { ...condition, args };
+};
 
 // An aliased composition (`filterAs`) binds the model's table under another
 // name, so outer references INSIDE exists subqueries that point at the
@@ -120,22 +139,18 @@ const aliasOuterRefs = (
           ),
         },
       }
-    : "scalar" in condition
-    ? // Both scalar arms: outer refs INSIDE the scalar's chain follow the
-      // alias, and the scalar-vs-outer-column arm's own outerTable does too.
+    : "operand" in condition
+    ? // Outer refs INSIDE a scalar leaf's chain follow the alias, and the
+      // arm's own outerTable does too.
       {
         ...("outerColumn" in condition && condition.outerTable === from
           ? { ...condition, outerTable: to }
           : condition),
-        scalar: {
-          ...condition.scalar,
-          conditions: condition.scalar.conditions.map((c) =>
-            aliasOuterRefs(from, to, c)
-          ),
-        },
+        operand: Query.Operand.mapScalar(condition.operand, (scalar) => ({
+          ...scalar,
+          conditions: scalar.conditions.map((c) => aliasOuterRefs(from, to, c)),
+        })),
       }
-    : "outerColumn" in condition && condition.outerTable === from
-    ? { ...condition, outerTable: to }
     : condition;
 
 /** Table names an adapter's `DB` schema declares. */
@@ -199,6 +214,14 @@ export type NativePredicate<DB, T extends keyof DB> = (
   sql: Sql
 ) => Expression<SqlBool>;
 
+/** A value expression in this adapter's form, the derivation twin of
+ * `NativePredicate`: a function of the expression builder and the `sql`
+ * tag, so a binding can compose its child the same way. */
+export type NativeExpression<DB, T extends keyof DB> = (
+  eb: ExpressionBuilder<DB, T>,
+  sql: Sql
+) => Expression<any>;
+
 // The model ↔ schema seam (Naming.ColumnsMatch), verified at the composition
 // site: every model column must exist in the DB table (snake_cased) with a
 // compatible type. Comparison is against kysely's `Selectable` projection,
@@ -214,7 +237,7 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
   : string extends TableOf<R>
   ? unknown
   : TableOf<R> extends Tables<DB>
-  ? ColumnsMatch<ColumnValues<InstOf<R>>, Selectable<DB[TableOf<R> & keyof DB]>>
+  ? ColumnsMatch<DeclaredColumns<InstOf<R>>, Selectable<DB[TableOf<R> & keyof DB]>>
   : {
       "the relation's table is not in this adapter's DB schema": TableOf<R>;
     };
@@ -227,7 +250,7 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // interval equality. The matcher compares durations by written form, and
 // Postgres compares by magnitude (`'1 mon' = '30 days'`), so a Postgres
 // dialect should override duration `eq`/`neq`/`in` to `compare === 0`
-// once `Plugin.matcher` exists (docs/designing/derived-values.md).
+// once `Plugin.matcher` exists (docs/designing/plugin-matcher.md).
 //
 // `DB` is the app's kysely schema. Register the instantiated type once
 // (`declare module "@repo/orm" { interface Registry { adapter:
@@ -238,32 +261,161 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
  * inferred): the dialect decides the adapter's dialect-dependent
  * capabilities. Postgres orders durations (its `interval` type); MySQL and
  * SQLite store them as text and cannot. */
-export type Dialect = "postgres" | "mysql" | "sqlite";
+export type Dialect = Adapter.Dialect;
 
-/** The capabilities a dialect implies. The SQL features every dialect
- * supports are flat `true`; `orderableDurations` is the one that varies,
- * so a `KyselyAdapter<DB, "postgres">` carries it and the others do not. */
-export type DialectCapabilities<D extends Dialect> = {
+/** The capabilities a dialect implies, plus the one the developer can
+ * declare. The SQL features every dialect supports are flat `true`;
+ * `orderableDurations` follows the dialect; `jsonEquality` is true where
+ * the database compares json by value (Postgres, MySQL) and otherwise only
+ * under the `canonicalJson` declaration (json.md "Equality by dialect").
+ * A registration that names no dialect (the `Dialect` union) is unknown,
+ * so both dialect-dependent flags read false there. */
+export type DialectCapabilities<
+  D extends Dialect,
+  Declared extends KyselyAdapter.Declarations = {},
+> = {
   readonly correlatedSubqueries: true;
   readonly nativeConditions: true;
   readonly scalarSubqueries: true;
   readonly orderableDurations: [D] extends ["postgres"] ? true : false;
+  readonly jsonEquality: [D] extends ["postgres" | "mysql"]
+    ? true
+    : [Declared] extends [{ readonly canonicalJson: true }]
+      ? true
+      : false;
 };
 
-const dialectCapabilities = <D extends Dialect>(
+const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.Declarations>(
   dialect: D,
-): DialectCapabilities<D> =>
+  declared: Declared,
+): DialectCapabilities<D, Declared> =>
   ({
     correlatedSubqueries: true,
     nativeConditions: true,
     scalarSubqueries: true,
     orderableDurations: dialect === "postgres",
-  }) as DialectCapabilities<D>;
+    jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
+  }) as DialectCapabilities<D, Declared>;
+
+/** Core's derivations, bound for this adapter and mounted as its default
+ * plugin set: the same path a third-party package takes, so the extension
+ * point is exercised by its own author (derived-values.md). `among` is the
+ * position of a value in a literal list, 0-based, NULL on a miss:
+ * Postgres has `array_position` (1-based, hence the `- 1`), with the array
+ * cast to the list's element type (bound parameters are untyped and would
+ * otherwise resolve to text[]); the other dialects take the portable CASE,
+ * which is NULL on a miss by itself. */
+const coreDerivations = (
+  dialect: Dialect
+): Adapter.Plugin<NativePredicate<any, any>, NativeExpression<any, any>> => ({
+  name: "orm.derivations",
+  derivations: [
+    Adapter.Derivations.binder<NativeExpression<any, any>>().define(
+      Derivation.among,
+      ({ list }) =>
+        (of) =>
+        (eb, sqlTag) =>
+          dialect === "postgres"
+            ? sqlTag`(array_position(array[${sqlTag.join(list)}]::${sqlTag.raw(
+                typeof list[0] === "boolean"
+                  ? "boolean[]"
+                  : typeof list[0] === "number"
+                    ? "integer[]"
+                    : "text[]"
+              )}, ${of(eb, sqlTag)}) - 1)`
+            : sqlTag`(case ${of(eb, sqlTag)} ${sqlTag.join(
+                list.map((value, index) => sqlTag`when ${value} then ${index}`),
+                sqlTag` `
+              )} end)`
+    ),
+  ],
+});
+
+/** The adapter's kind-to-type table for Postgres: what a derivation's
+ * declared output kind casts to. Closed; a kind absent here has no SQL
+ * read (json: a subtree, which `at` refuses this slice). */
+const postgresTypes: { readonly [kind in Column.Kind]?: string } = {
+  int16: "smallint",
+  int32: "integer",
+  int64: "bigint",
+  float32: "real",
+  float64: "double precision",
+  numeric: "numeric",
+  text: "text",
+  boolean: "boolean",
+  instant: "timestamptz",
+  plainDateTime: "timestamp",
+  plainDate: "date",
+  plainTime: "time",
+  duration: "interval",
+};
+
+/** The spelling of an aggregate's declared kind per dialect, for the cast
+ * `aggregateExpression` emits: Postgres from its full type table; the
+ * other dialects name only the two kinds an aggregate can declare beyond
+ * its operand's own (int64 for count and integer sums, float64 for float
+ * sums and every avg). The MySQL and SQLite names are untested here. */
+const castTypes: { readonly [dialect in Dialect]: { readonly [kind in Column.Kind]?: string } } = {
+  postgres: postgresTypes,
+  mysql: { int64: "signed", float64: "double" },
+  sqlite: { int64: "integer", float64: "real" },
+};
+
+/** Core's json predicates, bound for Postgres and mounted as a default
+ * plugin beside `orm.derivations` (json.md grain 2). `at` is `#>>` with
+ * the path bound as a text array, then the cast the kind names; the
+ * other dialects carry no bindings yet, so they refuse by name at
+ * statement entry (derived-values.md "Refusal"). */
+const coreJson = (
+  dialect: Dialect,
+): Adapter.Plugin<NativePredicate<any, any>, NativeExpression<any, any>> => ({
+  name: "orm.json",
+  // `contains` is jsonb `@>` over the canonical needle text; `has` is
+  // jsonb `?` (the literal `?` in the template is SQL, kysely binds `$n`).
+  conditions:
+    dialect !== "postgres"
+      ? []
+      : [
+          Adapter.Conditions.binder<NativePredicate<any, any>>().custom(
+            Json.contains,
+            ({ column, value }) =>
+              (eb, sqlTag) =>
+                sqlTag<SqlBool>`${eb.ref(column)} @> ${value}::jsonb`,
+          ),
+          Adapter.Conditions.binder<NativePredicate<any, any>>().custom(
+            Json.has,
+            ({ column, key }) =>
+              (eb, sqlTag) =>
+                sqlTag<SqlBool>`${eb.ref(column)} ? ${key}`,
+          ),
+        ],
+  derivations:
+    dialect !== "postgres"
+      ? []
+      : [
+          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
+            Json.at,
+            ({ path }, kind) =>
+              (of) =>
+              (eb, sqlTag) => {
+                const type = postgresTypes[kind];
+                if (type === undefined)
+                  throw new Error(
+                    `KyselyAdapter: orm.json.at cannot read a ${kind} value; name a scalar field.`,
+                  );
+                return sqlTag`(${of(eb, sqlTag)} #>> array[${sqlTag.join(
+                  path.map((step) => String(step)),
+                )}]::text[])::${sqlTag.raw(type)}`;
+              },
+          ),
+        ],
+});
 
 export class KyselyAdapter<
   DB = any,
   D extends Dialect = Dialect,
-> extends Adapter.Base<NativePredicate<any, any>> {
+  Declared extends KyselyAdapter.Declarations = {},
+> extends Adapter.Base<NativePredicate<any, any>, NativeExpression<any, any>> {
   /** The custom-condition authoring surface (`KyselyAdapter.Condition.custom`)
    * — the inherited machinery typed to THIS adapter's predicate form: a
    * binding's compile is `(args) => (eb, sql) => Expression<SqlBool>`, i.e.
@@ -274,26 +426,40 @@ export class KyselyAdapter<
     NativePredicate<any, any>
   >();
 
+  /** The derivation authoring surface (`KyselyAdapter.Derivation.define`),
+   * typed to this adapter's expression form: `(args) => (of) => (eb, sql)
+   * => Expression`. Mounting, collision refusal, and resolution live on
+   * `Adapter.Base`. */
+  static readonly Derivation = Adapter.Derivations.binder<
+    NativeExpression<any, any>
+  >();
+
   /** The declared dialect — the source of this adapter's dialect-dependent
    * capabilities (see `capabilities`). */
   readonly dialect: D;
 
   constructor(
     readonly db: Kysely<DB>,
-    options: KyselyAdapter.Options<D>,
+    options: KyselyAdapter.Options<D, Declared>,
   ) {
-    super(options);
+    super(options, [coreDerivations(options.dialect), coreJson(options.dialect)]);
     this.dialect = options.dialect;
-    this.capabilities = dialectCapabilities(options.dialect);
+    this.capabilities = dialectCapabilities(options.dialect, options);
   }
+
+  /** The inherited options field, narrowed to this adapter's own options
+   * type (required, with `dialect` and the declarations), so a transaction
+   * rebuilds an adapter with the same declarations. */
+  protected declare readonly options: KyselyAdapter.Options<D, Declared>;
 
   /** Subqueries compile inline — uncorrelated IN by the IR contract (no
    * lower-uncorrelated-subqueries plugin needed), correlated EXISTS and
    * scalar subqueries by capability — and forwarded native predicates are
    * this adapter's own callbacks (compile calls them with an expression
    * builder and the `sql` tag). `orderableDurations` follows the dialect
-   * (Postgres orders intervals; the others store durations as text). */
-  readonly capabilities: DialectCapabilities<D>;
+   * (Postgres orders intervals; the others store durations as text), and
+   * `jsonEquality` follows the dialect plus the `canonicalJson` declaration. */
+  readonly capabilities: DialectCapabilities<D, Declared>;
 
   /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
    * `RelationFilter(As)` project — this is what types `Model.query`,
@@ -413,16 +579,6 @@ export class KyselyAdapter<
     if ("and" in condition)
       return eb.and(condition.and.map((c) => this.compile(eb, c)));
     if ("not" in condition) return eb.not(this.compile(eb, condition.not));
-    if ("subquery" in condition) {
-      const { table, select, conditions } = condition.subquery;
-      // `select IS NOT NULL` is the Query.Subquery contract (NOT IN over a
-      // NULL-carrying list selects nothing — the plans must not diverge).
-      const inner = this.withConditions(
-        this.raw.selectFrom(table).select(select),
-        conditions
-      ).where(select, "is not", null);
-      return eb(condition.column, "in", inner);
-    }
     if ("exists" in condition)
       return eb.exists(
         this.withConditions(
@@ -430,38 +586,6 @@ export class KyselyAdapter<
           condition.exists.conditions
         )
       );
-    if ("scalar" in condition) {
-      const scalar = this.compileScalar(condition.scalar);
-      // Scalar-vs-outer-column: the outer side must be qualified explicitly
-      // (same rule as the outer-ref arm below).
-      const rhs =
-        "outerColumn" in condition
-          ? eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
-          : undefined;
-      if (condition.op === "isNull")
-        return eb(scalar, "is", null) as Expression<SqlBool>;
-      if (condition.op === "in") {
-        if (rhs !== undefined)
-          throw new Error(
-            `KyselyAdapter: operator "in" is not supported with a column ` +
-              `reference.`
-          );
-        const values = ("value" in condition ? condition.value : []) as readonly unknown[];
-        return values.length === 0
-          ? eb.lit(false)
-          : (eb(scalar, "in", values.map(encodeValue)) as Expression<SqlBool>);
-      }
-      const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
-      if (!operator)
-        throw new Error(
-          `KyselyAdapter: unsupported operator "${String(condition.op)}".`
-        );
-      return eb(
-        scalar,
-        operator,
-        rhs ?? encodeValue("value" in condition ? condition.value : null)
-      ) as Expression<SqlBool>;
-    }
     if ("native" in condition)
       // A forwarded predicate authored against THIS adapter's surface
       // (Condition.native, typed via the Registry): call it where a hand-written
@@ -472,24 +596,6 @@ export class KyselyAdapter<
       // resolved value IS a native predicate — executed exactly like the
       // arm above.
       return this.customPredicate(condition)(eb, sql);
-    if ("outerColumn" in condition) {
-      // Column-vs-column against an enclosing scope; the outer side must be
-      // qualified explicitly (unqualified names resolve to the innermost
-      // FROM). NULL data compares to UNKNOWN natively — nothing to add.
-      // (`in`/`isNull` can't take a column reference — the lookup miss is
-      // the rejection; decoded-over-HTTP IR makes the guard reachable.)
-      const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
-      if (!operator)
-        throw new Error(
-          `KyselyAdapter: operator "${String(condition.op)}" is not ` +
-            `supported with a column reference.`
-        );
-      return eb(
-        condition.column,
-        operator,
-        eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
-      );
-    }
     if ("scope" in condition)
       // A by-name scope arm is WIRE-ONLY IR (forwarded-scopes.md): produced
       // at a forwarding edge, resolved by the receiving edge's lower-scopes
@@ -501,22 +607,60 @@ export class KyselyAdapter<
           `wire-only — mount the lower-scopes plugin ` +
           `(@repo/orm/plugins/lower-scopes) on the executing adapter.`
       );
-    const { column, op, value } = condition;
-    // `isNull` is the IR's only IS NULL form (builders normalize `.eq(null)`
-    // to it at build time); an eq/neq that somehow arrives with a null value
-    // gets SQL's own semantics (`= NULL` → UNKNOWN), no courtesy rewrite.
-    // `in []` compiles to FALSE; the rest is one operator lookup (plain
-    // objects mean JSON equality — isJsonObject already excludes Date and
-    // arrays).
-    if (op === "isNull") return eb(column, "is", null);
-    if (op === "in")
-      return (value as readonly unknown[]).length === 0
-        ? eb.lit(false)
-        : eb(column, "in", (value as readonly unknown[]).map(encodeValue));
-    const operator = OPERATORS[op];
-    if (!operator)
-      throw new Error(`KyselyAdapter: unsupported operator "${String(op)}".`);
-    return eb(column, operator, encodeValue(value));
+    if ("operand" in condition) {
+      const left = this.compileOperand(eb, condition.operand);
+      if ("subquery" in condition) {
+        const { table, select, conditions } = condition.subquery;
+        // `select IS NOT NULL` is the Query.Subquery contract (NOT IN over a
+        // NULL-carrying list selects nothing; the plans must not diverge).
+        const inner = this.withConditions(
+          this.raw.selectFrom(table).select(select),
+          conditions
+        ).where(select, "is not", null);
+        return eb(left, "in", inner);
+      }
+      // Operand-vs-outer-column: the outer side must be qualified explicitly
+      // (unqualified names resolve to the innermost FROM). NULL data compares
+      // to UNKNOWN natively; nothing to add.
+      const rhs =
+        "outerColumn" in condition
+          ? eb.ref(`${condition.outerTable}.${condition.outerColumn}`)
+          : undefined;
+      // `isNull` is the IR's only IS NULL form (builders normalize `.eq(null)`
+      // to it at build time); an eq/neq that somehow arrives with a null
+      // value gets SQL's own semantics (`= NULL` is UNKNOWN), no courtesy
+      // rewrite. `in []` compiles to FALSE; the rest is one operator lookup.
+      if (condition.op === "isNull")
+        return eb(left, "is", null) as Expression<SqlBool>;
+      if (condition.op === "in") {
+        if (rhs !== undefined)
+          throw new Error(
+            `KyselyAdapter: operator "in" is not supported with a column ` +
+              `reference.`
+          );
+        const values = ("value" in condition ? condition.value : []) as readonly unknown[];
+        return values.length === 0
+          ? eb.lit(false)
+          : (eb(left, "in", values.map(bindValue)) as Expression<SqlBool>);
+      }
+      const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
+      if (!operator)
+        throw new Error(
+          rhs !== undefined
+            ? `KyselyAdapter: operator "${String(condition.op)}" is not ` +
+                `supported with a column reference.`
+            : `KyselyAdapter: unsupported operator "${String(condition.op)}".`
+        );
+      return eb(
+        left,
+        operator,
+        rhs ?? bindValue("value" in condition ? condition.value : null)
+      ) as Expression<SqlBool>;
+    }
+    throw new Error(
+      `KyselyAdapter: no compilation for a condition shaped ` +
+        `${JSON.stringify(Object.keys(condition))}.`
+    );
   }
 
   private withConditions<QB extends { where: any }>(
@@ -534,19 +678,90 @@ export class KyselyAdapter<
    * conditions (outer refs compile through the ordinary condition arms; the
    * enclosing statement's FROM provides their scope). Usable wherever
    * kysely takes an expression: comparisons and ORDER BY. */
+  /** An aggregate expression cast to its declared kind where the dialect's
+   * natural result differs from it: count, sum, and avg always; min and
+   * max never (their kind is the operand's own). The type name comes from
+   * the dialect's closed table, so the result decodes through the declared
+   * kind on every driver (derived-values.md "Aggregate kinds"). */
+  private aggregateExpression(
+    eb: ExpressionBuilder<any, any>,
+    agg: {
+      readonly agg: Query.Aggregate.Verb;
+      readonly operand?: Query.LocalOperand;
+      readonly kind?: Column.Kind;
+    }
+  ): Expression<any> {
+    const bare: Expression<any> =
+      agg.operand === undefined
+        ? eb.fn.countAll()
+        : (eb.fn as any)[agg.agg](this.compileOperand(eb, agg.operand));
+    if (agg.agg === "min" || agg.agg === "max" || agg.kind === undefined) return bare;
+    const type = castTypes[this.dialect][agg.kind];
+    if (type === undefined) return bare;
+    return this.dialect === "postgres"
+      ? sql`${bare}::${sql.raw(type)}`
+      : sql`cast(${bare} as ${sql.raw(type)})`;
+  }
+
   private compileScalar(scalar: Query.Scalar): Expression<any> {
     const from = this.raw.selectFrom(scalar.table);
     const select = scalar.select;
     const selected =
       "agg" in select
         ? from.select((eb: ExpressionBuilder<any, any>) =>
-            (select.agg === "count"
-              ? eb.fn.countAll()
-              : (eb.fn as any)[select.agg](select.column)
-            ).as("value")
+            (this.aggregateExpression(eb, select) as any).as("value")
           )
-        : from.select(select.column);
+        : from.select((eb: ExpressionBuilder<any, any>) =>
+            (this.compileOperand(eb, select.operand) as any).as("value")
+          );
     return this.withConditions(selected, scalar.conditions);
+  }
+
+  /** ORDER BY over operands. An entry without `nulls` takes the dialect's
+   * own placement. One with it spells NULLS FIRST/LAST out on Postgres and
+   * SQLite (the sql tag, since kysely's builder has no surface for it on
+   * the peer floor; the raw fragments are fixed words from the IR's closed
+   * unions). MySQL has no such syntax, so the flag becomes an `IS NULL`
+   * sort key ahead of the entry: descending puts the NULL rows first. */
+  private applyOrder<QB extends SelectQueryBuilder<any, any, any>>(
+    qb: QB,
+    order: readonly Query.OrderEntry[]
+  ): QB {
+    for (const entry of order) {
+      const expression = (eb: ExpressionBuilder<any, any>) =>
+        this.compileOperand(eb, entry.operand);
+      if (entry.nulls === undefined) {
+        qb = qb.orderBy(expression, entry.direction) as QB;
+        continue;
+      }
+      const compiled = expression(expressionBuilder());
+      qb = (
+        this.dialect === "mysql"
+          ? qb
+              .orderBy(sql`(${compiled} is null)`, entry.nulls === "first" ? "desc" : "asc")
+              .orderBy(compiled, entry.direction)
+          : qb.orderBy(
+              sql`${compiled} ${sql.raw(entry.direction)} nulls ${sql.raw(entry.nulls)}`
+            )
+      ) as QB;
+    }
+    return qb;
+  }
+
+  /** An operand as a kysely expression: a column is a reference, a scalar
+   * is the subquery expression, a derived node is its mounted binding
+   * applied to the compiled child. The fold builds the expression in the
+   * adapter's native form and applies it once. */
+  private compileOperand(
+    eb: ExpressionBuilder<any, any>,
+    operand: Query.StatementOperand
+  ): Expression<any> {
+    const expression = Query.Operand.fold<NativeExpression<any, any>>(operand, {
+      column: (name) => (builder) => builder.ref(name),
+      scalar: (scalar) => () => this.compileScalar(scalar),
+      derived: (inner, node) => this.derivedExpression(node, inner),
+    });
+    return expression(eb, sql);
   }
 
   async select(query: Query.Select): Promise<readonly Adapter.Row[]> {
@@ -562,20 +777,12 @@ export class KyselyAdapter<
         ? this.raw.selectFrom(query.table).selectAll()
         : this.raw.selectFrom(query.table).select((eb) =>
             projection.entries.map((entry, index) =>
-              "column" in entry.value
-                ? eb.ref(entry.value.column).as(`$p:${index}`)
-                : (this.compileScalar(entry.value.scalar) as any).as(
-                    `$p:${index}`,
-                  ),
+              (this.compileOperand(eb, entry.value) as any).as(`$p:${index}`),
             ),
           );
     if (projection?.distinct) qb = qb.distinct();
     qb = this.withConditions(qb, query.conditions);
-    for (const entry of query.order)
-      qb =
-        "scalar" in entry
-          ? qb.orderBy(this.compileScalar(entry.scalar), entry.direction)
-          : qb.orderBy(entry.column, entry.direction);
+    qb = this.applyOrder(qb, query.order);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
     const rows = await qb.execute();
@@ -630,11 +837,11 @@ export class KyselyAdapter<
         }));
         for (const { row } of parsed) row[node.key] = null;
         for (const target of node.targets) {
-          // Delimited refs carry ids as text; restore the native type.
+          // Single-column refs carry the id as text (delimited) or as JSON
+          // (a bigint as its string); restore the native type. The columns
+          // layout's id column is already native.
           const idOf = (ref: Polymorphic.Parsed) =>
-            node.ref.layout === "delimited"
-              ? Polymorphic.convertId(target.idKind, ref.id)
-              : ref.id;
+            node.ref.layout === "columns" ? ref.id : Polymorphic.convertId(target.idKind, ref.id);
           const mine = parsed.filter(({ ref }) => ref?.type === target.type);
           const keys = [...new Set(mine.map(({ ref }) => idOf(ref!)))];
           if (keys.length === 0) continue;
@@ -676,31 +883,28 @@ export class KyselyAdapter<
           row[node.key] = byId.get(row[node.foreignKey]) ?? null;
       } else {
         // With `via` (single-column polymorphic member on the target) the
-        // join values are whole refs computed from the owner's type + id;
-        // otherwise plain ids. Grouping keys go through Polymorphic.key so
-        // JSON refs collide semantically, matching jsonb equality.
+        // join values are whole refs computed from the owner's type + id,
+        // in wire form (canonical json text for the json layout); otherwise
+        // plain ids. Grouping keys go through Polymorphic.key so json refs
+        // collide by value, matching jsonb equality.
         const via = node.via;
         const parentKey = (row: Record<string, unknown>): unknown => {
           const id = row["id"];
           if (id === null || id === undefined) return undefined;
           return via
-            ? Polymorphic.key(Polymorphic.refValue(via.ref, via.type, id))
+            ? Polymorphic.key(via.ref, Polymorphic.refValue(via.ref, via.type, id))
             : id;
         };
         const childKey = (child: Record<string, unknown>): unknown =>
           via
-            ? Polymorphic.key(child[node.foreignKey])
+            ? Polymorphic.key(via.ref, child[node.foreignKey])
             : child[node.foreignKey];
         const inValues = [
           ...new Set(
             rows
               .map((row) => row["id"])
               .filter((id) => id !== null && id !== undefined)
-              .map((id) => {
-                if (!via) return id;
-                const ref = Polymorphic.refValue(via.ref, via.type, id);
-                return via.ref.layout === "json" ? JSON.stringify(ref) : ref;
-              })
+              .map((id) => (via ? Polymorphic.refValue(via.ref, via.type, id) : id))
           ),
         ];
         const children =
@@ -739,21 +943,25 @@ export class KyselyAdapter<
    * (pg returns count/sum as strings) decode client-side through the entry
    * codecs — this method returns rows verbatim. */
   async group(query: Query.Group): Promise<readonly Adapter.Row[]> {
-    const aggExpr = (
-      eb: ExpressionBuilder<any, any>,
-      agg: { readonly agg: string; readonly column?: string },
-    ) =>
-      agg.column === undefined
-        ? eb.fn.countAll()
-        : (eb.fn as any)[agg.agg](agg.column);
+    const aggExpr = (eb: ExpressionBuilder<any, any>, agg: Query.GroupAggregate) =>
+      this.aggregateExpression(eb, agg);
+    // Keys come back under their positional alias (`$g:<index>`), the
+    // projection precedent: a derived key has no column name to carry.
     let qb = this.raw.selectFrom(query.table).select((eb) => [
-      ...query.keys,
+      ...query.keys.map((key, index) =>
+        (this.compileOperand(eb, key) as any).as(`$g:${index}`),
+      ),
       ...Object.entries(query.aggregates).map(([alias, agg]) =>
-        aggExpr(eb, agg).as(alias),
+        (aggExpr(eb, agg) as any).as(alias),
       ),
     ]);
     qb = this.withConditions(qb, query.conditions);
-    if (query.keys.length > 0) qb = qb.groupBy([...query.keys]);
+    // GROUP BY the output positions (`GROUP BY 1, 2`, standard on every
+    // dialect here): repeating a derived key's expression would bind its
+    // parameters a second time, and Postgres matches grouping expressions
+    // structurally, placeholders included.
+    if (query.keys.length > 0)
+      qb = qb.groupBy(query.keys.map((_key, index) => sql.lit(index + 1)));
     for (const having of query.having)
       qb = qb.having((eb) => {
         const expr = aggExpr(eb, having);
@@ -761,13 +969,13 @@ export class KyselyAdapter<
         if (having.op === "in")
           return (having.value as readonly unknown[]).length === 0
             ? eb.lit(false)
-            : eb(expr, "in", (having.value as readonly unknown[]).map(encodeValue));
+            : eb(expr, "in", (having.value as readonly unknown[]).map(bindValue));
         const operator = OPERATORS[having.op as keyof typeof OPERATORS];
         if (!operator)
           throw new Error(
             `KyselyAdapter: unsupported having operator "${String(having.op)}".`,
           );
-        return eb(expr, operator, encodeValue(having.value));
+        return eb(expr, operator, bindValue(having.value));
       });
     return qb.execute();
   }
@@ -778,11 +986,7 @@ export class KyselyAdapter<
     if (query.limit !== undefined || query.offset !== undefined) {
       let inner = this.raw.selectFrom(query.table).selectAll();
       inner = this.withConditions(inner, query.conditions);
-      for (const entry of query.order)
-        inner =
-          "scalar" in entry
-            ? inner.orderBy(this.compileScalar(entry.scalar), entry.direction)
-            : inner.orderBy(entry.column, entry.direction);
+      inner = this.applyOrder(inner, query.order);
       if (query.limit !== undefined) inner = inner.limit(query.limit);
       if (query.offset !== undefined) inner = inner.offset(query.offset);
       const row = await this.raw
@@ -801,8 +1005,7 @@ export class KyselyAdapter<
 
   async update(query: Query.Update): Promise<number> {
     // Change values arrive in wire form (encoded at the door, like
-    // condition values); plain objects stay raw (kysely/pg already serialize
-    // json columns).
+    // condition values): json changes are canonical text already.
     let qb = this.raw.updateTable(query.table).set({ ...query.changes });
     qb = this.withConditions(qb, query.conditions);
     const result = await qb.executeTakeFirst();
@@ -823,17 +1026,26 @@ export class KyselyAdapter<
     return this.db
       .transaction()
       .execute((trx) =>
-        fn(new KyselyAdapter(trx, { ...this.options, dialect: this.dialect })),
+        fn(new KyselyAdapter(trx, this.options)),
       );
   }
 }
 
 export namespace KyselyAdapter {
+  /** What the developer may declare about the database beyond its dialect.
+   * `canonicalJson`: every json value stored is canonical text
+   * (`Json.canonical`), which the ORM guarantees for its own writes and
+   * the developer vouches for everything else; it lights `jsonEquality` on
+   * a byte-comparing dialect. Declared, never sniffed, like `dialect`. */
+  export type Declarations = { readonly canonicalJson?: true };
+
   /** Construction options: the base plugin/condition options plus the
-   * required `dialect` declaration that fixes the adapter's capabilities. */
-  export type Options<D extends Dialect> = Adapter.Base.Options<
-    NativePredicate<any, any>
-  > & {
+   * required `dialect` declaration that fixes the adapter's capabilities,
+   * and the optional declarations that extend them. */
+  export type Options<
+    D extends Dialect,
+    Declared extends Declarations = {},
+  > = Adapter.Base.Options<NativePredicate<any, any>, NativeExpression<any, any>> & {
     readonly dialect: D;
-  };
+  } & Declared;
 }

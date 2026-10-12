@@ -18,10 +18,10 @@ describe("typed preloads", () => {
     const loaded = await User.includes({ paymentMethods: {} }).first();
     // synchronous AND awaitable
     expectTypeOf(loaded!.paymentMethods[0]!.kind).toEqualTypeOf<
-      "card" | "bank"
+      Column.Branded<"card" | "bank", "text">
     >();
     const awaited = await loaded!.paymentMethods;
-    expectTypeOf(awaited[0]!.kind).toEqualTypeOf<"card" | "bank">();
+    expectTypeOf(awaited[0]!.kind).toEqualTypeOf<Column.Branded<"card" | "bank", "text">>();
   });
 
   test("only the included branch resolves; siblings stay lazy", async () => {
@@ -36,7 +36,7 @@ describe("typed preloads", () => {
     }).first();
     expectTypeOf(
       user!.paymentMethods[0]!.charges[0]!.amount,
-    ).toEqualTypeOf<number>();
+    ).toEqualTypeOf<Column.Branded<number, "int32">>();
     // @ts-expect-error — paymentMethod on charges was not included
     void user!.paymentMethods[0]!.charges[0]!.paymentMethod.id;
   });
@@ -67,7 +67,7 @@ describe("typed preloads", () => {
   test("belongsTo includes are non-optional; hasOne includes are optional", async () => {
     const charge = await Charge.includes({ paymentMethod: {} }).first();
     expectTypeOf(charge!.paymentMethod.id).toEqualTypeOf<
-      number & Brand.Brand<"PaymentMethod.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
     >();
     const user = await User.includes({ profile: {} }).first();
     expectTypeOf(user!.profile).toMatchTypeOf<
@@ -75,7 +75,7 @@ describe("typed preloads", () => {
     >();
     // @ts-expect-error — hasOne can be absent; must narrow before access
     void user!.profile.bio;
-    if (user!.profile) expectTypeOf(user!.profile.bio).toEqualTypeOf<string | null>();
+    if (user!.profile) expectTypeOf(user!.profile.bio).toEqualTypeOf<Column.Branded<string, "text"> | null>();
   });
 
   test("record.include accumulates the tree", async () => {
@@ -126,7 +126,7 @@ describe("typed preloads", () => {
     // loaded members are synchronous; the scope-call surface is just empty
     const shelf = (await Shelf.includes({ items: { label: {} } }).first())!;
     expectTypeOf(shelf.items[0]!.id).toEqualTypeOf<
-      number & Brand.Brand<"Item.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"Item.id">
     >();
     // @ts-expect-error — no scopes exist on the target
     void shelf.items.anything();
@@ -150,6 +150,6 @@ describe("typed preloads", () => {
     }).first();
     expectTypeOf(
       booking!.bookable.bookings[0]!.bookable.bookings[0]!.bookable.id,
-    ).toEqualTypeOf<number & Brand.Brand<"Bookable.id">>();
+    ).toEqualTypeOf<Column.Branded<number, "int32"> & Brand.Brand<"Bookable.id">>();
   });
 });

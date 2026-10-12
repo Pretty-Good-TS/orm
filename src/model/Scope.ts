@@ -1,3 +1,4 @@
+import type Column from "./Column.js";
 import type Orm from "../Orm.js";
 import type Query from "../query/Query.js";
 import type { relTypes } from "./Relation.js";
@@ -136,7 +137,7 @@ namespace Scope {
       | true
       | ([DefInst<D>] extends [never]
           ? object
-          : { readonly [K in keyof DefInst<D>]?: DefInst<D>[K] });
+          : { readonly [K in keyof DefInst<D>]?: Column.Untagged<DefInst<D>[K]> });
   };
 
   type NarrowsCheck<D, O> = O extends { readonly narrows: infer ND extends object }

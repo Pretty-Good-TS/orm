@@ -22,16 +22,16 @@ describe("polymorphic associations", () => {
     const note = (await Note.includes({ subject: {} }).first())!;
     // common columns are directly accessible on the union
     expectTypeOf(note.subject.id).toEqualTypeOf<
-      (number & Brand.Brand<"User.id">) | (number & Brand.Brand<"PaymentMethod.id">)
+      (Column.Branded<number, "int32"> & Brand.Brand<"User.id">) | (Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">)
     >();
     // @ts-expect-error — email exists on only one branch: narrow first
     void note.subject.email;
     if (Model.is(note.subject, User)) {
-      expectTypeOf(note.subject.email).toEqualTypeOf<string>();
+      expectTypeOf(note.subject.email).toEqualTypeOf<Column.Branded<string, "text">>();
       // the record type survives whole — associations still there
       void note.subject.paymentMethods.cards();
     } else {
-      expectTypeOf(note.subject.kind).toEqualTypeOf<"card" | "bank">();
+      expectTypeOf(note.subject.kind).toEqualTypeOf<Column.Branded<"card" | "bank", "text">>();
     }
     // still awaitable when loaded
     const awaited = await note.subject;
@@ -44,7 +44,7 @@ describe("polymorphic associations", () => {
     // not shrink. Model.is is the exact form.
     const note = (await Note.includes({ subject: {} }).first())!;
     if (note.subject instanceof User) {
-      expectTypeOf(note.subject.email).toEqualTypeOf<string>();
+      expectTypeOf(note.subject.email).toEqualTypeOf<Column.Branded<string, "text">>();
     }
   });
 
@@ -101,7 +101,7 @@ describe("polymorphic associations", () => {
     const bare = user.notes;
     // @ts-expect-error — the bare member is a larger set than was loaded
     void bare[0];
-    expectTypeOf((await user.notes)[0]!.body).toEqualTypeOf<string>();
+    expectTypeOf((await user.notes)[0]!.body).toEqualTypeOf<Column.Branded<string, "text">>();
   });
 
   test("polymorphic members are not criteria columns", () => {

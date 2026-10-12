@@ -127,6 +127,13 @@ new KyselyAdapter<AppDatabase>(db, { plugins: [geo] });
   `JSON.stringify`), so the matcher needs no registration step at all:
   `supports()` and evaluation follow the reference to `matches`. Define
   it, use it — derived serving works.
+- **`columns` names the args that hold a column name** (2026-10-11):
+  `Condition.custom(name)<Args>({ matches, columns: ["column"] })` tells
+  adapters which args are database column names of the condition's own
+  table, so `filter`/`filterAs` qualify them under a join or an alias like
+  a bare column leaf; every other arg stays opaque. Core's json predicates
+  declare it and register as built-ins (`CustomCondition.builtins`) so a
+  condition rehydrated from JSON still qualifies by wire name.
 - **`matches` lives at the declaration**, not in a config channel, because
   in-memory semantics are dialect-independent (only compilation is
   per-adapter) — and this makes opacity STATIC: a definition without

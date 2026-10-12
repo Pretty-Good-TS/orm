@@ -150,6 +150,7 @@ describe("adapter plugins", () => {
 // `string` — a legible stand-in for a native-predicate form, so binding
 // resolution asserts on plain values.
 class RestishAdapter extends Adapter.Base<string> {
+  readonly capabilities = { jsonEquality: true } as const;
   constructor(
     private readonly fake: FakeAdapter,
     options?: Adapter.Base.Options<string>,

@@ -58,16 +58,52 @@ class PGliteDriver implements Driver {
 // Temporal codecs parse directly. Identity parsers for the four temporal
 // OIDs (date, time, timestamp, timestamptz) override PGlite's default
 // `(t) => new Date(t)`, so core never sees a JS Date. The reference adapter
-// exercising this is what lets core drop its Date-tolerance entirely.
-const temporalTextParsers = {
+// exercising this is what lets core drop its Date-tolerance entirely. Json
+// rides the same route (json.md): the column decodes canonical text, and a
+// parsed object reaching decode is refused.
+const textParsers = {
   1082: (value: string) => value, // date
   1083: (value: string) => value, // time
   1114: (value: string) => value, // timestamp (without time zone)
   1184: (value: string) => value, // timestamptz
+  114: (value: string) => value, // json
+  3802: (value: string) => value, // jsonb
 };
 
+/** A PGlite client configured the reference way (temporal and json
+ * columns as text). */
+export const pgliteClient = (): PGlite => new PGlite({ parsers: textParsers });
+
+/** A dialect over `base` whose driver records every statement's SQL text
+ * into `into` before running it: what tests that pin emitted SQL use. */
+export const capturingDialect = (base: Dialect, into: string[]): Dialect => ({
+  ...base,
+  createDriver: () => {
+    const driver = base.createDriver();
+    return {
+      ...driver,
+      init: () => driver.init(),
+      beginTransaction: (c, s) => driver.beginTransaction(c, s),
+      commitTransaction: (c) => driver.commitTransaction(c),
+      rollbackTransaction: (c) => driver.rollbackTransaction(c),
+      releaseConnection: (c) => driver.releaseConnection(c),
+      destroy: () => driver.destroy(),
+      acquireConnection: async () => {
+        const connection = await driver.acquireConnection();
+        return {
+          executeQuery: <R>(compiled: CompiledQuery) => {
+            into.push(compiled.sql);
+            return connection.executeQuery<R>(compiled);
+          },
+          streamQuery: () => connection.streamQuery(CompiledQuery.raw(""), 1),
+        };
+      },
+    };
+  },
+});
+
 export const pgliteDialect = (
-  client = new PGlite({ parsers: temporalTextParsers }),
+  client = pgliteClient(),
 ): Dialect => ({
   createAdapter: () => new PostgresAdapter(),
   createDriver: () => new PGliteDriver(client),

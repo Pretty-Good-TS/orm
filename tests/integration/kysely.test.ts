@@ -1,10 +1,14 @@
 import { PGlite } from "@electric-sql/pglite";
+import { Schema, SchemaGetter } from "effect";
 import { Kysely, sql, type SqlBool } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { pgliteDialect } from "../helpers/PGliteDialect.js";
+import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Derivation from "../../src/model/Derivation.js";
+import Derived from "../../src/query/Derived.js";
+import type Query from "../../src/query/Query.js";
 import {
   pglite as pglitePreset,
   translateDriverDates,
@@ -18,6 +22,7 @@ import Preload from "../../src/model/Preload.js";
 import Condition from "../../src/model/Condition.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Json from "../../src/query/Json.js";
 import Orm from "../../src/Orm.js";
 import {
   Charge,
@@ -34,6 +39,9 @@ import {
 // no server, no Node-only APIs in core).
 let db: Kysely<any>;
 let adapter: KyselyAdapter<any, "postgres">;
+/** The same database through a driver that records emitted SQL. */
+let capturing: KyselyAdapter<any, "postgres">;
+const capturedSql: string[] = [];
 
 const resetTables = async () => {
   await db.deleteFrom("notes").execute();
@@ -50,7 +58,12 @@ const resetTables = async () => {
 };
 
 beforeAll(async () => {
-  db = new Kysely({ dialect: pgliteDialect() });
+  const client = pgliteClient();
+  db = new Kysely({ dialect: pgliteDialect(client) });
+  capturing = new KyselyAdapter(
+    new Kysely({ dialect: capturingDialect(pgliteDialect(client), capturedSql) }),
+    { dialect: "postgres" },
+  );
   await sql`create table users (
     id integer primary key,
     email text not null,
@@ -99,6 +112,13 @@ beforeAll(async () => {
     id integer primary key,
     organization_id integer not null references organizations(id),
     feature_id integer not null references features(id)
+  )`.execute(db);
+  await sql`create table docs (
+    id integer primary key,
+    data jsonb not null,
+    blob jsonb,
+    label jsonb not null,
+    settings jsonb
   )`.execute(db);
   adapter = new KyselyAdapter(db, { dialect: "postgres" });
   await resetTables();
@@ -566,6 +586,46 @@ describe("kysely + PGlite integration", () => {
       .find(2))!;
     expect(Model.is(badge.subject, PolyOwner)).toBe(true);
     expect(badge.subject.name).toBe("b");
+    // The has side matches a ref stored in another key order: the lookup
+    // binds canonical text and jsonb compares by value; preload serving
+    // parses both sides by the implicit column's json kind.
+    const ownerTwo = (await PolyOwner.on(adapter).includes({ badges: {} }).find(2))!;
+    expect(ownerTwo.badges.map((b) => b.label)).toEqual(["silver"]);
+  });
+
+  test("a bigint id under the json layout is stored as a JSON string and restored on real SQL", async () => {
+    class BigOwner extends Model.define("BigOwner", "big_owners", {
+      id: Column.Int64.bigint,
+      name: Column.String,
+    }).base() {
+      badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
+    }
+    class BigBadge extends Model.define("BigBadge", "big_badges", {
+      id: Column.Int32,
+      label: Column.String,
+    }).base() {
+      subject = Association.belongsTo([BigOwner], { layout: "json" });
+    }
+    const big = "9007199254740993"; // 2^53 + 1: a JSON number would round it
+    await sql`create table big_owners (id bigint primary key, name text not null)`.execute(db);
+    await sql`create table big_badges (
+      id integer primary key,
+      subject_ref jsonb,
+      label text not null
+    )`.execute(db);
+    await sql`insert into big_owners (id, name) values (${sql.raw(big)}, 'L')`.execute(db);
+    await sql`insert into big_badges (id, subject_ref, label) values (1, ${`{"id":"${big}","type":"BigOwner"}`}, 'gold')`.execute(
+      db,
+    );
+    const badge = (await BigBadge.on(adapter).find(1))!;
+    const subject = await badge.subject;
+    expect(Model.is(subject, BigOwner) && subject.id === BigInt(big)).toBe(true);
+    const owner = (await BigOwner.on(adapter).find(BigInt(big)))!;
+    expect((await owner.badges).map((b) => b.label)).toEqual(["gold"]);
+    const served = (await BigBadge.on(adapter).includes({ subject: {} }).find(1))!;
+    expect(Model.is(served.subject, BigOwner) && served.subject.name).toBe("L");
+    const withBadges = (await BigOwner.on(adapter).includes({ badges: {} }).find(BigInt(big)))!;
+    expect(withBadges.badges.map((b) => b.id)).toEqual([1]);
   });
 
   test("`as`-declared associations filter by the type column in SQL", async () => {
@@ -969,6 +1029,76 @@ class NativeOwner extends Model.define("NativeOwner", "users", {
   paymentMethods = Association.hasMany(FtsPaymentMethod);
 }
 
+describe("NULL placement on real SQL", () => {
+  afterEach(async () => {
+    await resetTables();
+  });
+
+  // The seeded notes: subject_id 1, 1, 1, 2 and one NULL (id 5). Postgres
+  // sorts NULLs last ascending and first descending; the `nulls` flag
+  // overrides; FakeAdapter mirrors both under its default dialect.
+  test("the dialect default and the nulls flag agree with FakeAdapter", async () => {
+    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      (await relation.all()).map((n) => n.id);
+    const bySubject = (adapter: Adapter, direction: "asc" | "desc" = "asc") =>
+      Note.on(adapter).order((n) => n.subjectId, direction).order((n) => n.id);
+    expect(await ids(bySubject(adapter))).toEqual([1, 2, 3, 4, 5]);
+    expect(await ids(bySubject(adapter, "desc"))).toEqual([5, 4, 1, 2, 3]);
+    expect(
+      await ids(
+        Note.on(adapter)
+          .order((n) => n.subjectId, "asc", { nulls: "first" })
+          .order((n) => n.id),
+      ),
+    ).toEqual([5, 1, 2, 3, 4]);
+    const fake = new FakeAdapter(seed());
+    expect(await ids(bySubject(fake))).toEqual([1, 2, 3, 4, 5]);
+    expect(await ids(bySubject(fake, "desc"))).toEqual([5, 4, 1, 2, 3]);
+    expect(
+      await ids(
+        Note.on(fake)
+          .order((n) => n.subjectId, "asc", { nulls: "first" })
+          .order((n) => n.id),
+      ),
+    ).toEqual([5, 1, 2, 3, 4]);
+  });
+});
+
+describe("NULL placement on a MySQL-declared adapter", () => {
+  // MySQL has no NULLS FIRST/LAST syntax; the adapter emulates the flag
+  // with an `IS NULL` sort key ahead of the entry. The emulation is plain
+  // SQL, so PGlite executes it, and the captured statement pins that no
+  // NULLS keyword was emitted.
+  test("the nulls flag becomes an IS NULL key, never the NULLS keyword", async () => {
+    const captured: unknown[] = [];
+    const spied = db.withPlugin({
+      transformQuery: (args) => {
+        captured.push(args.node);
+        return args.node;
+      },
+      transformResult: async (args) => args.result,
+    });
+    const mysql = new KyselyAdapter(spied, { dialect: "mysql" });
+    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      (await relation.all()).map((n) => n.id);
+    expect(
+      await ids(
+        Note.on(mysql)
+          .order((n) => n.subjectId, "asc", { nulls: "first" })
+          .order((n) => n.id),
+      ),
+    ).toEqual([5, 1, 2, 3, 4]);
+    expect(JSON.stringify(captured.at(-1))).not.toMatch(/nulls/i);
+    expect(
+      await ids(
+        Note.on(mysql)
+          .order((n) => n.subjectId, "desc", { nulls: "last" })
+          .order((n) => n.id),
+      ),
+    ).toEqual([4, 1, 2, 3, 5]);
+  });
+});
+
 describe("forwarded native predicates on real SQL", () => {
   test("a native scope filters in the database, eb and sql-tag forms alike", async () => {
     const heavy = await FtsPaymentMethod.on(adapter)
@@ -1208,7 +1338,391 @@ describe("custom conditions on real SQL", () => {
   });
 });
 
+// A derivation's dialect-independent half and its kysely binding, mounted
+// through the one extension entry like custom-condition bindings.
+const twice = Derivation.define("test.twice", [Column.Int32, Column.Int64.number])<{
+  readonly by: number;
+}>((value, { by }) => value * by).output(Column.Int64.number);
+const twiceKysely = KyselyAdapter.Derivation.define(
+  twice,
+  ({ by }) => (of) => (eb, sqlTag) => sqlTag`(${of(eb, sqlTag)} * ${by})`,
+);
+const twiceDerivations = { name: "test.twice-derivations", derivations: [twiceKysely] };
+const amountTwice = (by: number): Query.StatementOperand =>
+  Derived.node(twice[Derived.ref], { by }, { column: "amount" }, "int32", Column.Int64.number, "test");
+
+describe("custom conditions declaring their column args", () => {
+  test("an arg named in `columns` is qualified under a join and an alias", async () => {
+    const kindIs = Condition.custom("test.kindIs")<{ column: string; kind: string }>({
+      matches: (row, { column, kind }) => row[column] === kind,
+      columns: ["column"],
+    });
+    const binding = KyselyAdapter.Condition.custom(
+      kindIs,
+      ({ column, kind }) =>
+        (eb, sqlTag) =>
+          sqlTag<SqlBool>`${eb.ref(column)} = ${kind}`,
+    );
+    const mounted = new KyselyAdapter(db, {
+      dialect: "postgres",
+      plugins: [{ name: "test.kindIs", conditions: [binding] }],
+    });
+    // `kind` exists on both sides of the self-join: unqualified it is ambiguous
+    const joined = await db
+      .selectFrom("payment_methods")
+      .innerJoin("payment_methods as other", "other.id", "payment_methods.id")
+      .where(mounted.filter(PaymentMethod.where(kindIs({ column: "kind", kind: "bank" }))))
+      .select("payment_methods.id")
+      .orderBy("payment_methods.id")
+      .execute();
+    expect(joined.map((r: any) => r.id)).toEqual([3, 4]);
+    const aliased = await db
+      .selectFrom("payment_methods as pm")
+      .where(mounted.filter(PaymentMethod.where(kindIs({ column: "kind", kind: "card" })), "pm"))
+      .select("pm.id")
+      .orderBy("pm.id")
+      .execute();
+    expect(aliased.map((r: any) => r.id)).toEqual([1, 2]);
+  });
+});
+
+describe("derivations on real SQL", () => {
+  test("a mounted binding compiles a derived operand in where and order", async () => {
+    const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    // hand-built IR: no builder emits a third-party derivation yet
+    const rows = await Lower.select(mounted, {
+      type: "select",
+      model: "Charge",
+      table: "charges",
+      conditions: [{ operand: amountTwice(2), op: "gte", value: 100 }],
+      order: [{ operand: amountTwice(-1), direction: "asc" }],
+      includes: [],
+    });
+    expect(rows.map((r) => r.id)).toEqual([1, 2]);
+  });
+
+  test("an unmounted derivation is refused loudly, naming it", async () => {
+    await expect(
+      Lower.select(adapter, {
+        type: "select",
+        model: "Charge",
+        table: "charges",
+        conditions: [{ operand: amountTwice(2), op: "gte", value: 100 }],
+        order: [],
+        includes: [],
+      }),
+    ).rejects.toThrow(/no binding mounted for the derivation "test\.twice"/);
+  });
+
+  test("refuses two different definitions under one wire name at mount", () => {
+    const impostor = Derivation.define("test.twice", Column.Int32)<{
+      readonly by: number;
+    }>().output(Column.Int64.number);
+    const impostorBinding = KyselyAdapter.Derivation.define(impostor, () => (of) => of);
+    expect(
+      () =>
+        new KyselyAdapter(db, {
+          dialect: "postgres",
+          plugins: [twiceDerivations, { name: "test.impostor", derivations: [impostorBinding] }],
+        }),
+    ).toThrow(/two different derivations.*"test\.twice".*"test\.twice-derivations" and "test\.impostor"/s);
+  });
+
+  const kindAmong = (list: readonly string[]): Query.StatementOperand =>
+    Derived.node(Derivation.among[Derived.ref], { list }, { column: "kind" }, "text", Column.Int32, "test");
+
+  test("among is mounted by default: 0-based position, NULL on a miss", async () => {
+    const rows = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [],
+      order: [
+        { operand: kindAmong(["card", "bank"]), direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      includes: [],
+    });
+    expect(rows.map((r) => r.id)).toEqual([1, 2, 3, 4]);
+    const reversed = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [{ operand: kindAmong(["bank", "card"]), op: "eq", value: 0 }],
+      order: [{ operand: { column: "id" }, direction: "asc" }],
+      includes: [],
+    });
+    expect(reversed.map((r) => r.id)).toEqual([3, 4]);
+    // a value outside the list is NULL: it fails every comparison, and
+    // sorts by the dialect's NULL placement (Postgres: last ascending)
+    const partial = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [],
+      order: [
+        { operand: kindAmong(["bank"]), direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      includes: [],
+    });
+    expect(partial.map((r) => r.id)).toEqual([3, 4, 1, 2]);
+    const none = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [{ operand: kindAmong(["bank"]), op: "gte", value: 0 }],
+      order: [{ operand: { column: "id" }, direction: "asc" }],
+      includes: [],
+    });
+    expect(none.map((r) => r.id)).toEqual([3, 4]);
+  });
+
+  test("among over boolean and integer columns: the Postgres array takes the list's type", async () => {
+    const betaAmong = Derived.node(
+      Derivation.among[Derived.ref],
+      { list: [true, false] },
+      { column: "beta" },
+      "boolean",
+      Column.Int32,
+      "test",
+    );
+    const features = await Lower.select(adapter, {
+      type: "select",
+      model: "Feature",
+      table: "features",
+      conditions: [],
+      order: [
+        { operand: betaAmong, direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      includes: [],
+    });
+    expect(features.map((r) => r.id)).toEqual([2, 1, 3]);
+    const countAmong = Derived.node(
+      Derivation.among[Derived.ref],
+      { list: [2, 10, 7] },
+      { column: "charges_count" },
+      "int32",
+      Column.Int32,
+      "test",
+    );
+    const methods = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [],
+      order: [
+        { operand: countAmong, direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      includes: [],
+    });
+    // charges_count 0 (id 2) is outside the list: NULL, last ascending
+    expect(methods.map((r) => r.id)).toEqual([3, 1, 4, 2]);
+  });
+
+  test("dropping the defaults drops among, and the refusal names it", async () => {
+    const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
+    await expect(
+      Lower.select(bare, {
+        type: "select",
+        model: "PaymentMethod",
+        table: "payment_methods",
+        conditions: [],
+        order: [{ operand: kindAmong(["card", "bank"]), direction: "asc" }],
+        includes: [],
+      }),
+    ).rejects.toThrow(/no binding mounted for the derivation "orm\.list\.among"/);
+  });
+});
+
+// Column.declarationOrder on real SQL: the same two fixtures as the
+// FakeAdapter suite (tests/runtime/declaration-order.test.ts), declared
+// privately like the custom-condition models above.
+class OrderedPaymentMethod extends Model.define(
+  "OrderedPaymentMethod",
+  "payment_methods",
+  {
+    id: Column.Int32,
+    kind: Column.Literal("card", "bank").pipe(Column.declarationOrder),
+    status: Column.Literal("ok", "expired"),
+    chargesCount: Column.Int32,
+  },
+).base() {}
+
+class OrderedNote extends Model.define("OrderedNote", "notes", {
+  id: Column.Int32,
+  subjectType: Column.Nullable(
+    Column.Literal("PaymentMethod", "User").pipe(Column.declarationOrder),
+  ),
+  body: Column.String,
+}).base() {}
+
+describe("derived positions on real SQL", () => {
+  const twiceNode = (of: Query.StatementOperand, by: number) =>
+    JSON.parse(
+      JSON.stringify({ derived: { of, name: "test.twice", args: { by }, kind: "int64" } }),
+    ) as unknown;
+
+  test("a derived group key buckets by the derived value and decodes through the output column", async () => {
+    const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const groups = await Charge.on(mounted)
+      .groupBy((c) => twice(c.amount, { by: 2 }))
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect([...groups.keys()].sort((a, b) => a! - b!)).toEqual([50, 100, 200]);
+    expect(groups.get(200)).toEqual({ n: 1 });
+    const byTuple = await PaymentMethod.on(mounted)
+      .groupBy((pm) => [pm.kind, twice(pm.chargesCount, { by: 1 })])
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect(byTuple.get(["card", 10])).toEqual({ n: 1 });
+  });
+
+  test("aggregates over a derivation carry the declared kind and fold the derived value", async () => {
+    const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const groups = await Charge.on(mounted)
+      .groupBy((c) => c.paymentMethodId)
+      .aggregate((g) => ({
+        total: g.sum((c) => twice(c.amount, { by: 2 })),
+        top: g.max((c) => twice(c.amount, { by: 2 })),
+      }))
+      .having((g) => g.sum((c) => twice(c.amount, { by: 2 })).gt(100))
+      .all();
+    expect(groups.get(1)).toEqual({ total: 300, top: 200 });
+    expect(groups.get(3)).toBeUndefined();
+    expect(await Charge.on(mounted).sum((c) => twice(c.amount, { by: 2 }))).toBe(350);
+  });
+
+  test("scalars: inside a singular path's select, inside a plural pick, and over an aggregate", async () => {
+    const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const inside = await Charge.on(mounted)
+      .where((c) => twice(c.paymentMethod.chargesCount, { by: 2 }).gte(20))
+      .order((c) => c.id)
+      .all();
+    expect(inside.map((c) => c.id)).toEqual([1, 2]);
+    const plural = await PaymentMethod.on(mounted)
+      .where((pm) => pm.charges.sum((c) => twice(c.amount, { by: 2 })).gte(300))
+      .all();
+    expect(plural.map((pm) => pm.id)).toEqual([1]);
+    const over = await PaymentMethod.on(mounted)
+      .where((pm) => twice(pm.charges.count(), { by: 10 }).gte(pm.chargesCount))
+      .order((pm) => twice(pm.charges.count(), { by: -1 }))
+      .order((pm) => pm.id)
+      .all();
+    expect(over.map((pm) => pm.id)).toEqual([1, 3, 2]);
+    void twiceNode;
+  });
+
+  test("projection: derived entries decode through their output column; distinct dedupes", async () => {
+    const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const rows = await Charge.on(mounted)
+      .select((c) => ({
+        id: c.id,
+        twice: twice(c.amount, { by: 2 }),
+        n: twice(c.paymentMethod.chargesCount, { by: 1 }),
+      }))
+      .order((c) => c.id)
+      .all();
+    expect(rows).toEqual([
+      { id: 1, twice: 200, n: 10 },
+      { id: 2, twice: 100, n: 10 },
+      { id: 3, twice: 50, n: 2 },
+    ]);
+    const over = await PaymentMethod.on(mounted)
+      .select((pm) => ({ id: pm.id, over: twice(pm.charges.count(), { by: 10 }) }))
+      .order((pm) => pm.id)
+      .all();
+    expect(over).toEqual([
+      { id: 1, over: 20 },
+      { id: 2, over: 0 },
+      { id: 3, over: 10 },
+      { id: 4, over: 0 },
+    ]);
+    const distinct = await Charge.on(mounted)
+      .select((c) => ({ pm: twice(c.paymentMethodId, { by: 1 }) }))
+      .distinct()
+      .all();
+    expect(distinct.map((r) => r.pm).sort()).toEqual([1, 3]);
+  });
+});
+
+describe("Column.declarationOrder on real SQL", () => {
+  afterEach(async () => {
+    await resetTables();
+  });
+
+  test("order and gt agree with FakeAdapter", async () => {
+    const sqlRows = await OrderedPaymentMethod.on(adapter)
+      .order((pm) => pm.kind)
+      .order((pm) => pm.id)
+      .all();
+    const fake = new FakeAdapter(seed(), { models: [OrderedPaymentMethod] });
+    const fakeRows = await OrderedPaymentMethod.on(fake)
+      .order((pm) => pm.kind)
+      .order((pm) => pm.id)
+      .all();
+    expect(sqlRows.map((pm) => pm.id)).toEqual([1, 2, 3, 4]);
+    expect(fakeRows.map((pm) => pm.id)).toEqual(sqlRows.map((pm) => pm.id));
+    const after = await OrderedPaymentMethod.on(adapter)
+      .where((pm) => pm.kind.gt("card"))
+      .order((pm) => pm.id)
+      .all();
+    expect(after.map((pm) => pm.id)).toEqual([3, 4]);
+  });
+
+  test("a declared-order column with NULLs sorts by the dialect rule on both executors", async () => {
+    await db
+      .insertInto("notes")
+      .values({ id: 9, subject_type: null, subject_id: null, body: "n" })
+      .execute();
+    const sqlIds = (
+      await OrderedNote.on(adapter)
+        .order((n) => n.subjectType)
+        .order((n) => n.id)
+        .all()
+    ).map((n) => n.id);
+    const fake = new FakeAdapter(
+      { notes: await db.selectFrom("notes").selectAll().execute() },
+      { models: [OrderedNote] },
+    );
+    const fakeIds = (
+      await OrderedNote.on(fake)
+        .order((n) => n.subjectType)
+        .order((n) => n.id)
+        .all()
+    ).map((n) => n.id);
+    expect(fakeIds).toEqual(sqlIds);
+    expect(sqlIds).toEqual([2, 1, 3, 4, 5, 9]);
+  });
+});
+
 describe("aggregation on real SQL", () => {
+  test("count, sum, and avg carry their declared kind and decode through it", async () => {
+    // int8 comes back from the driver as text or a bigint depending on the
+    // parser; the cast plus the Int64.number decode makes that invisible.
+    const whole = await PaymentMethod.on(capturing).sum((pm) => pm.chargesCount);
+    expect(whole).toBe(19);
+    expect(typeof whole).toBe("number");
+    expect(await PaymentMethod.on(capturing).avg((pm) => pm.chargesCount)).toBe(4.75);
+    const grouped = await PaymentMethod.on(capturing)
+      .groupBy((pm) => pm.kind)
+      .aggregate((g) => ({
+        n: g.count(),
+        total: g.sum((pm) => pm.chargesCount),
+        mean: g.avg((pm) => pm.chargesCount),
+        top: g.max((pm) => pm.chargesCount),
+      }))
+      .all();
+    expect(grouped.get("card")).toEqual({ n: 2, total: 10, mean: 5, top: 10 });
+    const sql = capturedSql.at(-1)!;
+    expect(sql).toMatch(/count\(\*\)::bigint/);
+    expect(sql).toMatch(/sum\("charges_count"\)::bigint/);
+    expect(sql).toMatch(/avg\("charges_count"\)::double precision/);
+    expect(sql).not.toMatch(/max\("charges_count"\)::/);
+  });
+
   test("whole-relation verbs decode pg's string aggregates", async () => {
     // pg returns sum(int) as bigint and avg as numeric — strings on the
     // wire; the entry codecs land them as numbers.
@@ -1282,6 +1796,16 @@ describe("aggregation on real SQL", () => {
 });
 
 describe("association scalars on real SQL", () => {
+  test("a count scalar compares as int64 and decodes to a number", async () => {
+    const rows = await PaymentMethod.on(capturing)
+      .select((pm) => ({ n: pm.charges.count() }))
+      .order((pm) => pm.id)
+      .all();
+    expect(rows.map((r) => r.n)).toEqual([2, 0, 1, 0]);
+    expect(rows.every((r) => typeof r.n === "number")).toBe(true);
+    expect(capturedSql.at(-1)!).toMatch(/count\(\*\)::bigint/);
+  });
+
   test("aggregate filters: values, own-column comparisons, empty-set NULLs", async () => {
     expect(
       (
@@ -1770,6 +2294,7 @@ describe("forwarded scopes on real SQL", () => {
     });
     const hop = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
     const client: Adapter = {
+      capabilities: backend.capabilities,
       select: (q) => Lower.select(backend, hop(q)),
       count: (q) => Lower.count(backend, hop(q)),
       update: (q) => Lower.update(backend, hop(q)),
@@ -1794,11 +2319,295 @@ describe("wire-form contract at the binder", () => {
         model: "User",
         table: "users",
         conditions: [
-          { column: "email", op: "eq", value: Temporal.Instant.from("2026-01-01T00:00:00Z") },
+          { operand: { column: "email" }, op: "eq", value: Temporal.Instant.from("2026-01-01T00:00:00Z") },
         ],
         order: [],
         includes: [],
       }),
     ).rejects.toThrow(/unencoded/);
+  });
+});
+
+describe("json columns", () => {
+  const InstantText = Schema.String.pipe(
+    Schema.decodeTo(Schema.instanceOf(Temporal.Instant), {
+      decode: SchemaGetter.transform((text: string) => Temporal.Instant.from(text)),
+      encode: SchemaGetter.transform((instant: Temporal.Instant) => instant.toString()),
+    }),
+  );
+  class Doc extends Model.define("Doc", "docs", {
+    id: Column.Int32,
+    data: Column.Json(
+      Schema.Struct({ tags: Schema.Array(Schema.String), weight: Schema.optional(Schema.Number) }),
+    ),
+    blob: Column.Nullable(Column.Json(Schema.Json)).pipe(Column.jsonNullAsNull),
+    label: Column.Json(Schema.String),
+    settings: Column.Nullable(Column.Json(Schema.Struct({ at: InstantText }))),
+  }).base() {}
+
+  afterEach(async () => {
+    await db.deleteFrom("docs").execute();
+  });
+
+  const insert = async (rows: readonly { [column: string]: unknown }[]) => {
+    for (const row of rows) await db.insertInto("docs").values(row).execute();
+  };
+
+  test("round trip: text parsers hand canonical text back and the column decodes it", async () => {
+    await insert([
+      {
+        id: 1,
+        data: '{"weight": 1, "tags": ["a"]}',
+        blob: null,
+        label: '"hello"',
+        settings: '{"at": "2026-01-01T00:00:00Z"}',
+      },
+    ]);
+    const doc = (await Doc.on(adapter).find(1))!;
+    expect(doc.data).toEqual({ tags: ["a"], weight: 1 });
+    expect(doc.blob).toBeNull();
+    expect(doc.label).toBe("hello");
+    expect(doc.settings!.at.toString()).toBe("2026-01-01T00:00:00Z");
+  });
+
+  test("equality binds canonical text and jsonb compares by value", async () => {
+    await insert([
+      { id: 1, data: '{"weight": 1, "tags": ["a"]}', label: '"x"' },
+      { id: 2, data: '{"tags": ["a"], "weight": 1}', label: '"y"' },
+      { id: 3, data: '{"tags": ["b"]}', label: '"x"' },
+    ]);
+    const same = await Doc.on(adapter)
+      .where((d) => d.data.eq({ weight: 1, tags: ["a"] }))
+      .all();
+    expect(same.map((d) => d.id)).toEqual([1, 2]);
+    // a top-level json string: the ambiguity case, bound as "\"x\""
+    const xs = await Doc.on(adapter)
+      .where((d) => d.label.eq("x"))
+      .all();
+    expect(xs.map((d) => d.id)).toEqual([1, 3]);
+    const some = await Doc.on(adapter)
+      .where((d) => d.data.in([{ tags: ["b"] }, { tags: ["zzz"] }]))
+      .all();
+    expect(some.map((d) => d.id)).toEqual([3]);
+    expect((await Doc.on(adapter).where({ data: { tags: ["b"] } }).all()).map((d) => d.id)).toEqual(
+      [3],
+    );
+  });
+
+  test("updateAll writes canonical text and the row reads back equal", async () => {
+    await insert([{ id: 1, data: '{"tags": []}', label: '"x"' }]);
+    await Doc.on(adapter).where({ id: 1 }).updateAll({ blob: { z: 1, y: [2, { b: null }] } });
+    const doc = (await Doc.on(adapter).find(1))!;
+    expect(doc.blob).toEqual({ y: [2, { b: null }], z: 1 });
+    const raw = await sql<{ blob: string }>`select blob::text as blob from docs where id = 1`.execute(
+      db,
+    );
+    expect(JSON.parse(raw.rows[0]!.blob)).toEqual({ y: [2, { b: null }], z: 1 });
+  });
+
+  test("groups bucket by value across key order", async () => {
+    await insert([
+      { id: 1, data: '{"weight": 1, "tags": ["a"]}', label: '"x"' },
+      { id: 2, data: '{"tags": ["a"], "weight": 1}', label: '"x"' },
+      { id: 3, data: '{"tags": ["b"]}', label: '"x"' },
+    ]);
+    const groups = await Doc.on(adapter)
+      .groupBy((d) => d.data)
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect([...groups.values()].map((v) => v.n).sort()).toEqual([1, 2]);
+    expect(groups.get({ tags: ["a"], weight: 1 })).toEqual({ n: 2 });
+  });
+
+  test("a struct's temporal field matches by ISO text on both executors", async () => {
+    await insert([
+      { id: 1, data: '{"tags": []}', label: '"x"', settings: '{"at": "2026-01-01T00:00:00Z"}' },
+      { id: 2, data: '{"tags": []}', label: '"x"', settings: null },
+    ]);
+    const rows = await Doc.on(adapter)
+      .where((d) => d.settings.eq({ at: Temporal.Instant.from("2026-01-01T00:00:00+00:00") }))
+      .all();
+    expect(rows.map((d) => d.id)).toEqual([1]);
+  });
+
+  test("at filters and orders by a path on both executors, nulls placed by the flag", async () => {
+    await insert([
+      {
+        id: 1,
+        data: '{"tags":["a","b"],"weight":3}',
+        label: '"x"',
+        settings: '{"at":"2026-01-01T00:00:00Z"}',
+      },
+      { id: 2, data: '{"tags":["c"],"weight":1}', label: '"y"', settings: '{"at":"2026-02-01T00:00:00Z"}' },
+      { id: 3, data: '{"tags":[]}', label: '"x"', settings: null },
+    ]);
+    const fake = new FakeAdapter(
+      { docs: await db.selectFrom("docs").selectAll().execute() },
+      { models: [Doc] },
+    );
+    for (const executor of [adapter, fake]) {
+      const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+        (await relation.all()).map((d) => d.id);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at("weight").gt(2)))).toEqual([1]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at("tags", -1).eq("b")))).toEqual([1]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at("tags", "0" as any).eq("c")))).toEqual([2]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at("weight").isNull()))).toEqual([3]);
+      // the codec field compares as its encoded text; the stored texts are
+      // canonical UTC, so text order is instant order here
+      expect(
+        await ids(
+          Doc.on(executor).where((d) =>
+            d.settings.at("at").gt(Temporal.Instant.from("2026-01-15T00:00:00Z")),
+          ),
+        ),
+      ).toEqual([2]);
+      expect(
+        await ids(Doc.on(executor).order((d) => d.data.at("weight")).order((d) => d.id)),
+      ).toEqual([2, 1, 3]);
+      expect(
+        await ids(
+          Doc.on(executor)
+            .order((d) => d.data.at("weight"), "desc", { nulls: "first" })
+            .order((d) => d.id),
+        ),
+      ).toEqual([3, 1, 2]);
+      expect(await ids(Doc.on(executor).where((d) => d.blob.at("k").eq("1")))).toEqual([]);
+    }
+  });
+
+  test("a numeric string reads as the number; text the cast cannot read raises on Postgres and is UNKNOWN in the matcher", async () => {
+    await insert([
+      { id: 1, data: '{"tags":[]}', label: '"x"', blob: '{"w":"3"}' },
+      { id: 2, data: '{"tags":[]}', label: '"x"', blob: '{"w":"abc"}' },
+    ]);
+    const weight = (executor: typeof adapter | FakeAdapter) =>
+      Doc.on(executor).where((d) => Json.at.output(Column.Int32)(d.blob, { path: ["w"] }).gte(3));
+    expect((await weight(adapter).where({ id: 1 }).all()).map((d) => d.id)).toEqual([1]);
+    await expect(weight(adapter).all()).rejects.toThrow(/invalid input syntax/);
+    const fake = new FakeAdapter(
+      { docs: await db.selectFrom("docs").selectAll().execute() },
+      { models: [Doc] },
+    );
+    expect((await weight(fake).all()).map((d) => d.id)).toEqual([1]);
+  });
+
+  test("number spellings and numeric order read the same on both executors", async () => {
+    await insert([
+      { id: 1, data: '{"tags":[]}', label: '"x"', blob: '{"n":1.0,"p":"10"}' },
+      { id: 2, data: '{"tags":[]}', label: '"x"', blob: '{"n":1e2,"p":"9"}' },
+      { id: 3, data: '{"tags":[]}', label: '"x"', blob: '{"n":1.50,"p":9.50}' },
+      { id: 4, data: '{"tags":[]}', label: '"x"', blob: '{"n":1e-2,"p":"-1"}' },
+      { id: 5, data: '{"tags":[]}', label: '"x"', blob: '{"n":-0,"p":"1e1"}' },
+      { id: 6, data: '{"tags":[]}', label: '"x"', blob: '{"n":12345678901234567890}' },
+    ]);
+    const fake = new FakeAdapter(
+      { docs: await db.selectFrom("docs").selectAll().execute() },
+      { models: [Doc] },
+    );
+    const read = async (executor: typeof adapter | FakeAdapter, text: string) =>
+      (await Doc.on(executor).where((d) => d.blob.at("n").eq(text)).all()).map(
+        (d) => d.id,
+      );
+    for (const text of ["1.0", "1", "100", "1.50", "1.5", "0.01", "0", "-0", "12345678901234567890"])
+      expect({ text, ids: await read(fake, text) }).toEqual({ text, ids: await read(adapter, text) });
+    const order = async (executor: typeof adapter | FakeAdapter) =>
+      (
+        await Doc.on(executor)
+          .where((d) => Json.at.output(Column.Numeric())(d.blob, { path: ["p"] }).isNotNull())
+          .order((d) => Json.at.output(Column.Numeric())(d.blob, { path: ["p"] }))
+          .all()
+      ).map((d) => d.id);
+    expect(await order(fake)).toEqual(await order(adapter));
+    expect(await order(adapter)).toEqual([4, 2, 3, 1, 5]);
+  });
+
+  test("dropping the default set refuses at by name at statement entry", async () => {
+    await insert([{ id: 1, data: '{"tags":[],"weight":3}', label: '"x"' }]);
+    const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
+    await expect(Doc.on(bare).where((d) => d.data.at("weight").gt(1)).all()).rejects.toThrow(
+      /no binding mounted for the derivation "orm\.json\.at"/,
+    );
+  });
+
+  test("contains and has agree with the matcher on the quirk table, row by row", async () => {
+    await insert([
+      { id: 1, data: '{"tags":["a","b"],"weight":1}', label: '"x"', blob: '{"a":1,"b":{"c":2,"d":3}}' },
+      { id: 2, data: '{"tags":[]}', label: '"y"', blob: "[1,2,[1,3]]" },
+      { id: 3, data: '{"tags":["c"]}', label: '"x"', blob: '{"a":[1,2]}' },
+      { id: 4, data: '{"tags":[]}', label: '"a"', blob: "1" },
+      { id: 5, data: '{"tags":[]}', label: '"b"', blob: '["a","b"]' },
+      { id: 6, data: '{"tags":[]}', label: '"c"', blob: null },
+    ]);
+    const fake = new FakeAdapter(
+      { docs: await db.selectFrom("docs").selectAll().execute() },
+      { models: [Doc] },
+    );
+    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      (await relation.all()).map((d) => d.id);
+    const needles: readonly unknown[] = [
+      { b: { c: 2 } }, {}, { a: "1" }, { a: 1.0 }, [3, 1], [1, 1], [], [[1, 3]], [1, 3], [[1]], 1, "b", { a: 1 }, [1],
+    ];
+    for (const needle of needles) {
+      const sqlIds = await ids(Doc.on(adapter).where((d) => d.blob.contains(needle as any)).order((d) => d.id));
+      const fakeIds = await ids(Doc.on(fake).where((d) => d.blob.contains(needle as any)).order((d) => d.id));
+      expect({ needle, fakeIds }).toEqual({ needle, fakeIds: sqlIds });
+    }
+    for (const key of ["a", "b", "c", "1", "tags"]) {
+      const sqlIds = await ids(Doc.on(adapter).where((d) => d.blob.has(key)).order((d) => d.id));
+      const fakeIds = await ids(Doc.on(fake).where((d) => d.blob.has(key)).order((d) => d.id));
+      expect({ key, fakeIds }).toEqual({ key, fakeIds: sqlIds });
+      const sqlLabel = await ids(Doc.on(adapter).where((d) => d.label.has(key)).order((d) => d.id));
+      const fakeLabel = await ids(Doc.on(fake).where((d) => d.label.has(key)).order((d) => d.id));
+      expect({ key, fakeLabel }).toEqual({ key, fakeLabel: sqlLabel });
+    }
+    // The headline quirks, pinned by value so a wrong table fails loudly:
+    expect((await ids(Doc.on(adapter).where((d) => d.blob.contains(1)))).sort()).toEqual([2, 4]);
+    expect(await ids(Doc.on(adapter).where((d) => d.blob.contains({ a: 1 })))).toEqual([1]);
+    expect(await ids(Doc.on(adapter).where((d) => d.blob.contains([[1, 3]])))).toEqual([2]);
+    expect(await ids(Doc.on(adapter).where((d) => d.blob.contains([1, 3])))).toEqual([]);
+    expect(await ids(Doc.on(adapter).where((d) => d.label.has("a")))).toEqual([4]);
+    expect(await ids(Doc.on(adapter).where((d) => d.data.contains({ tags: ["b"] })))).toEqual([1]);
+    expect(await ids(Doc.on(adapter).where((d) => d.data.has("weight")))).toEqual([1]);
+  });
+
+  test("contains and has qualify their column, so composed filters survive a join and an alias", async () => {
+    await insert([
+      { id: 1, data: '{"tags":["a","b"]}', label: '"x"' },
+      { id: 2, data: '{"tags":["c"]}', label: '"y"' },
+    ]);
+    // `data` exists on both sides of the self-join: unqualified it is ambiguous
+    const joined = await db
+      .selectFrom("docs")
+      .innerJoin("docs as other", "other.id", "docs.id")
+      .where(adapter.filter(Doc.where((d) => d.data.contains({ tags: ["b"] }))))
+      .where(adapter.filter(Doc.where((d) => d.data.has("tags"))))
+      .select("docs.id")
+      .execute();
+    expect(joined.map((r: any) => r.id)).toEqual([1]);
+    const aliased = await db
+      .selectFrom("docs as d")
+      .where(adapter.filter(Doc.where((d) => d.data.contains({ tags: ["c"] })), "d"))
+      .where(adapter.filter(Doc.where((d) => d.label.has("y")), "d"))
+      .select("d.id")
+      .execute();
+    expect(aliased.map((r: any) => r.id)).toEqual([2]);
+  });
+
+  test("dropping the default set refuses contains and has by name", async () => {
+    await insert([{ id: 1, data: '{"tags":[]}', label: '"x"' }]);
+    const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
+    await expect(Doc.on(bare).where((d) => d.data.contains({})).all()).rejects.toThrow(
+      /"orm\.json\.contains"/,
+    );
+    await expect(Doc.on(bare).where((d) => d.data.has("tags")).all()).rejects.toThrow(
+      /"orm\.json\.has"/,
+    );
+  });
+
+  test("a stored json null reads as null under jsonNullAsNull and is refused otherwise", async () => {
+    await insert([{ id: 1, data: '{"tags": []}', label: '"x"', blob: "null" }]);
+    expect((await Doc.on(adapter).find(1))!.blob).toBeNull();
+    await db.updateTable("docs").set({ label: "null" }).where("id", "=", 1).execute();
+    await expect(Doc.on(adapter).find(1)).rejects.toThrow(/stored top-level json null/);
   });
 });

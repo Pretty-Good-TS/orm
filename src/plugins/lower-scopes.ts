@@ -1,5 +1,5 @@
 import type Adapter from "../query/Adapter.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import { scopeChainConditions } from "../model/Relation.js";
 
 // The RESOLVING edge of forwarded scopes (forwarded-scopes.md): the backend
@@ -49,11 +49,10 @@ const hasArm = (cs: readonly Query.Condition[]): boolean =>
           ? hasArm([c.not])
           : "exists" in c
             ? hasArm(c.exists.conditions)
-            : "scalar" in c
-              ? hasArm(c.scalar.conditions)
-              : "subquery" in c
-                ? hasArm(c.subquery.conditions)
-                : "scope" in c,
+            : "operand" in c
+              ? hasArm(Query.Operand.scalarConditions(c.operand)) ||
+                ("subquery" in c && hasArm(c.subquery.conditions))
+              : "scope" in c,
   );
 
 const nodeHasArm = (node: Query.IncludeNode): boolean =>
@@ -63,11 +62,11 @@ const nodeHasArm = (node: Query.IncludeNode): boolean =>
       (hasArm(node.conditions) || node.children.some(nodeHasArm));
 
 const orderHasArm = (order: readonly Query.OrderEntry[]): boolean =>
-  order.some((entry) => "scalar" in entry && hasArm(entry.scalar.conditions));
+  order.some((entry) => hasArm(Query.Operand.scalarConditions(entry.operand)));
 
 const projectionHasArm = (projection: Query.Select["projection"]): boolean =>
-  (projection?.entries ?? []).some(
-    (entry) => "scalar" in entry.value && hasArm(entry.value.scalar.conditions),
+  (projection?.entries ?? []).some((entry) =>
+    hasArm(Query.Operand.scalarConditions(entry.value)),
   );
 
 const requestHasArm = (request: Adapter.Request): boolean => {
@@ -119,13 +118,13 @@ const condition = (models: Models, c: Query.Condition): Query.Condition => {
         conditions: c.subquery.conditions.map((m) => condition(models, m)),
       },
     };
-  if ("scalar" in c)
+  if ("operand" in c && Query.Operand.hasScalar(c.operand))
     return {
       ...c,
-      scalar: {
-        ...c.scalar,
-        conditions: c.scalar.conditions.map((m) => condition(models, m)),
-      },
+      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
+        ...scalar,
+        conditions: scalar.conditions.map((m) => condition(models, m)),
+      })),
     };
   return c;
 };
@@ -136,13 +135,13 @@ const conditions = (
 ): readonly Query.Condition[] => cs.map((c) => condition(models, c));
 
 const orderEntry = (models: Models, entry: Query.OrderEntry): Query.OrderEntry =>
-  "scalar" in entry
+  Query.Operand.hasScalar(entry.operand)
     ? {
         ...entry,
-        scalar: {
-          ...entry.scalar,
-          conditions: conditions(models, entry.scalar.conditions),
-        },
+        operand: Query.Operand.mapScalar(entry.operand, (scalar) => ({
+          ...scalar,
+          conditions: conditions(models, scalar.conditions),
+        })),
       }
     : entry;
 
@@ -152,15 +151,13 @@ const projection = (
 ): NonNullable<Query.Select["projection"]> => ({
   ...p,
   entries: p.entries.map((entry) =>
-    "scalar" in entry.value
+    Query.Operand.hasScalar(entry.value)
       ? {
           ...entry,
-          value: {
-            scalar: {
-              ...entry.value.scalar,
-              conditions: conditions(models, entry.value.scalar.conditions),
-            },
-          },
+          value: Query.Operand.mapScalar(entry.value, (scalar) => ({
+            ...scalar,
+            conditions: conditions(models, scalar.conditions),
+          })),
         }
       : entry,
   ),

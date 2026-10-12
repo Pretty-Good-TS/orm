@@ -1,7 +1,7 @@
 # Plugin.matcher: one extension channel (plan)
 
 Status: DESIGN, not implemented. Date: 2026-10-09. Split out of
-[derived-values.md](derived-values.md), which needs one facet of it and
+[derived-values.md](../implemented/derived-values.md), which needs one facet of it and
 nothing else.
 
 ## Problem
@@ -50,6 +50,14 @@ export type Plugin<P = any, E = P> = {
   };
 };
 ```
+
+The `derivations` evaluator table exists today (2026-10-10) as
+`Matcher.Extension.derivations`, beside `ops` and `conditions.custom`, and
+folds into the facet with them. `Matcher.OpEvaluator`'s context hands an
+override the column (`{ column?: Column.Any }`) rather than a kind string,
+so an override reads the kind, the comparator, and the encoder through
+`Column` like every other surface (landed in derived-values slice 2,
+2026-10-11, with `Matcher.Instance.operandColumn` beside `operandKind`).
 
 The adapter's `matcher` option narrows to `{ columns?, tables? }`, or is
 renamed to say that is all it carries. Resolution is "defaults, then the

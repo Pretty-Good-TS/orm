@@ -303,6 +303,6 @@ statement or ships unconditional (decide with `EXPLAIN` fixtures);
 whether rung 3's per-node choice stays a direction heuristic (hasMany
 inline, belongsTo batch) or needs adapter configuration; whether its
 payload decode reuses `Column.Json`'s driver-tolerant plumbing
-([json.md](json.md) grain 1) or stays adapter-local; where the shared
+([json.md](../implemented/json.md) grain 1) or stays adapter-local; where the shared
 executor lives (a core export beside `Lower`, vs an `Adapter.Base`
 helper — names provisional, audit the surfaces in context at build).

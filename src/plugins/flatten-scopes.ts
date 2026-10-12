@@ -1,5 +1,5 @@
 import type Adapter from "../query/Adapter.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 
 // The convenience opt-out from scope grouping (forwarded-scopes.md): a
 // parity-preserving NORMALIZATION for any consumer that wants the
@@ -45,10 +45,13 @@ const condition = (c: Query.Condition): Query.Condition => {
         conditions: c.subquery.conditions.map(condition),
       },
     };
-  if ("scalar" in c)
+  if ("operand" in c && Query.Operand.hasScalar(c.operand))
     return {
       ...c,
-      scalar: { ...c.scalar, conditions: c.scalar.conditions.map(condition) },
+      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
+        ...scalar,
+        conditions: scalar.conditions.map(condition),
+      })),
     };
   return c;
 };
@@ -60,13 +63,13 @@ const conditions = (
 /** Scalar ORDER entries carry target-side filters — the same per-position
  * walk every conditions consumer owes (the projection build's lesson). */
 const orderEntry = (entry: Query.OrderEntry): Query.OrderEntry =>
-  "scalar" in entry
+  Query.Operand.hasScalar(entry.operand)
     ? {
         ...entry,
-        scalar: {
-          ...entry.scalar,
-          conditions: conditions(entry.scalar.conditions),
-        },
+        operand: Query.Operand.mapScalar(entry.operand, (scalar) => ({
+          ...scalar,
+          conditions: conditions(scalar.conditions),
+        })),
       }
     : entry;
 
@@ -75,15 +78,13 @@ const projection = (
 ): NonNullable<Query.Select["projection"]> => ({
   ...p,
   entries: p.entries.map((entry) =>
-    "scalar" in entry.value
+    Query.Operand.hasScalar(entry.value)
       ? {
           ...entry,
-          value: {
-            scalar: {
-              ...entry.value.scalar,
-              conditions: conditions(entry.value.scalar.conditions),
-            },
-          },
+          value: Query.Operand.mapScalar(entry.value, (scalar) => ({
+            ...scalar,
+            conditions: conditions(scalar.conditions),
+          })),
         }
       : entry,
   ),

@@ -1,5 +1,5 @@
 import type Adapter from "../query/Adapter.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 
 // The client-side plan for uncorrelated subqueries, as statement middleware
 // (`Adapter.Plugin`). An adapter that cannot compile `Query.Subquery`
@@ -25,10 +25,26 @@ const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
           ? hasSubquery([condition.not])
           : "exists" in condition
             ? hasSubquery(condition.exists.conditions)
-            : "scalar" in condition
-              ? hasSubquery(condition.scalar.conditions)
-              : "subquery" in condition,
+            : "operand" in condition
+              ? "subquery" in condition ||
+                hasSubquery(Query.Operand.scalarConditions(condition.operand))
+              : false,
   );
+
+const operandHasSubquery = (operand: Query.StatementOperand): boolean =>
+  hasSubquery(Query.Operand.scalarConditions(operand));
+
+/** The scalar leaf's conditions lowered in place (its uncorrelated
+ * subqueries are context-free), the operand otherwise untouched. */
+const loweredOperand = async (
+  run: Adapter.Execute,
+  operand: Query.StatementOperand,
+): Promise<Query.StatementOperand> => {
+  if (!Query.Operand.hasScalar(operand)) return operand;
+  const scalar = (Query.Operand.leaf(operand) as { scalar: Query.Scalar }).scalar;
+  const lowered = { ...scalar, conditions: await conditions(run, scalar.conditions) };
+  return Query.Operand.mapScalar(operand, () => lowered);
+};
 
 const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
@@ -81,20 +97,12 @@ const condition = async (
   // gates on `scalarSubqueries` instead), but an uncorrelated subquery
   // nested inside its chain (an aggregate's `some()`-style filter) is still
   // context-free and lowers in place, exactly as inside `exists`.
-  if ("scalar" in c)
-    return {
-      ...c,
-      scalar: {
-        ...c.scalar,
-        conditions: await conditions(run, c.scalar.conditions),
-      },
-    };
-  if ("subquery" in c)
-    return {
-      column: c.column,
-      op: "in",
-      value: await values(run, c.subquery),
-    };
+  if ("operand" in c) {
+    const operand = await loweredOperand(run, c.operand);
+    if ("subquery" in c)
+      return { operand, op: "in", value: await values(run, c.subquery) };
+    return operand === c.operand ? c : { ...c, operand };
+  }
   return c;
 };
 
@@ -111,10 +119,7 @@ const conditions = async (
 const projectionHasSubquery = (
   projection: Query.Select["projection"],
 ): boolean =>
-  (projection?.entries ?? []).some(
-    (entry) =>
-      "scalar" in entry.value && hasSubquery(entry.value.scalar.conditions),
-  );
+  (projection?.entries ?? []).some((entry) => operandHasSubquery(entry.value));
 
 const projection = async (
   run: Adapter.Execute,
@@ -123,19 +128,8 @@ const projection = async (
   ...p,
   entries: await Promise.all(
     p.entries.map(async (entry) =>
-      "scalar" in entry.value && hasSubquery(entry.value.scalar.conditions)
-        ? {
-            ...entry,
-            value: {
-              scalar: {
-                ...entry.value.scalar,
-                conditions: await conditions(
-                  run,
-                  entry.value.scalar.conditions,
-                ),
-              },
-            },
-          }
+      operandHasSubquery(entry.value)
+        ? { ...entry, value: await loweredOperand(run, entry.value) }
         : entry,
     ),
   ),
@@ -171,7 +165,7 @@ const node = async (
 const knownEmpty = (cs: readonly Query.Condition[]): boolean =>
   cs.some(
     (c) =>
-      "column" in c &&
+      "operand" in c &&
       !("subquery" in c) &&
       !("outerColumn" in c) &&
       c.op === "in" &&

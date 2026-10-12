@@ -79,18 +79,24 @@ namespace Condition {
     // second inferred parameter would silently take its default.
     function declare<Args extends object = Record<string, never>>(definition: {
       readonly matches: CustomCondition.Evaluator<Args>;
+      /** The arg keys holding a database column name of the condition's
+       * own table, qualified by adapters under joins and aliases. */
+      readonly columns?: readonly (keyof Args & string)[];
     }): Custom<Args>;
     function declare<Args extends object = Record<string, never>>(
       definition?: {
         readonly matches?: undefined;
+        readonly columns?: readonly (keyof Args & string)[];
       },
     ): Custom<Args, true>;
     function declare<Args extends object>(definition?: {
       readonly matches?: CustomCondition.Evaluator<Args>;
+      readonly columns?: readonly (keyof Args & string)[];
     }): unknown {
       const shared: CustomCondition.Definition<Args> = {
         name,
         ...(definition?.matches ? { matches: definition.matches } : {}),
+        ...(definition?.columns ? { columns: definition.columns } : {}),
       };
       const construct = (args: Args) =>
         ({

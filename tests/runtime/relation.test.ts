@@ -4,7 +4,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
-import { PaymentMethod, User, seed } from "../helpers/models.js";
+import { Note, PaymentMethod, User, seed } from "../helpers/models.js";
 import { configureAdapter } from "../helpers/registry.js";
 
 describe("relation IR building", () => {
@@ -18,13 +18,13 @@ describe("relation IR building", () => {
       .where({ email: "a@x.com", role: ["admin", "member"] })
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "email", op: "eq", value: "a@x.com" },
-      { column: "role", op: "in", value: ["admin", "member"] },
+      { operand: { column: "email" }, op: "eq", value: "a@x.com" },
+      { operand: { column: "role" }, op: "in", value: ["admin", "member"] },
     ]);
     const { Profile } = await import("../helpers/models.js");
     await Profile.on(adapter).where({ bio: null }).all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "bio", op: "isNull", value: null },
+      { operand: { column: "bio" }, op: "isNull", value: null },
     ]);
   });
 
@@ -32,7 +32,7 @@ describe("relation IR building", () => {
     const maybeEmail: string | undefined = undefined;
     await User.on(adapter).where({ email: maybeEmail, role: "admin" }).all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "role", op: "eq", value: "admin" },
+      { operand: { column: "role" }, op: "eq", value: "admin" },
     ]);
   });
 
@@ -42,13 +42,13 @@ describe("relation IR building", () => {
       .where((p) => p.bio.eq(null))
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "bio", op: "isNull", value: null },
+      { operand: { column: "bio" }, op: "isNull", value: null },
     ]);
     await Profile.on(adapter)
       .where((p) => p.bio.neq(null))
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { not: { column: "bio", op: "isNull", value: null } },
+      { not: { operand: { column: "bio" }, op: "isNull", value: null } },
     ]);
   });
 
@@ -107,7 +107,7 @@ describe("relation IR building", () => {
   test("snake_cases property names into IR column names", async () => {
     await PaymentMethod.on(adapter).where({ chargesCount: 3 }).all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "charges_count", op: "eq", value: 3 },
+      { operand: { column: "charges_count" }, op: "eq", value: 3 },
     ]);
   });
 
@@ -118,9 +118,9 @@ describe("relation IR building", () => {
       .where((pm) => pm.id.in([1, 2, 3]))
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "charges_count", op: "gt", value: 5 },
-      { column: "kind", op: "neq", value: "bank" },
-      { column: "id", op: "in", value: [1, 2, 3] },
+      { operand: { column: "charges_count" }, op: "gt", value: 5 },
+      { operand: { column: "kind" }, op: "neq", value: "bank" },
+      { operand: { column: "id" }, op: "in", value: [1, 2, 3] },
     ]);
   });
 
@@ -136,11 +136,11 @@ describe("relation IR building", () => {
     expect(adapter.lastSelect().conditions).toEqual([
       {
         or: [
-          { column: "kind", op: "eq", value: "card" },
+          { operand: { column: "kind" }, op: "eq", value: "card" },
           {
             and: [
-              { column: "status", op: "eq", value: "ok" },
-              { not: { column: "charges_count", op: "lte", value: 1 } },
+              { operand: { column: "status" }, op: "eq", value: "ok" },
+              { not: { operand: { column: "charges_count" }, op: "lte", value: 1 } },
             ],
           },
         ],
@@ -154,7 +154,7 @@ describe("relation IR building", () => {
       .where((p) => p.bio.isNotNull())
       .all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { not: { column: "bio", op: "isNull", value: null } },
+      { not: { operand: { column: "bio" }, op: "isNull", value: null } },
     ]);
   });
 
@@ -165,7 +165,7 @@ describe("relation IR building", () => {
       .offset(10)
       .all();
     const select = adapter.lastSelect();
-    expect(select.order).toEqual([{ column: "email", direction: "desc" }]);
+    expect(select.order).toEqual([{ operand: { column: "email" }, direction: "desc" }]);
     expect(select.limit).toBe(5);
     expect(select.offset).toBe(10);
   });
@@ -173,17 +173,17 @@ describe("relation IR building", () => {
   test("first/last default to primary-key order; last inverts explicit order", async () => {
     await User.on(adapter).first();
     expect(adapter.lastSelect().order).toEqual([
-      { column: "id", direction: "asc" },
+      { operand: { column: "id" }, direction: "asc" },
     ]);
     await User.on(adapter).last();
     expect(adapter.lastSelect().order).toEqual([
-      { column: "id", direction: "desc" },
+      { operand: { column: "id" }, direction: "desc" },
     ]);
     const last = await User.on(adapter)
       .order((u) => u.email)
       .last();
     expect(adapter.lastSelect().order).toEqual([
-      { column: "email", direction: "desc" },
+      { operand: { column: "email" }, direction: "desc" },
     ]);
     expect(last!.email).toBe("b@x.com");
   });
@@ -192,13 +192,13 @@ describe("relation IR building", () => {
     const one = await User.on(adapter).find(2);
     expect(one!.email).toBe("b@x.com");
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "eq", value: 2 },
+      { operand: { column: "id" }, op: "eq", value: 2 },
     ]);
     expect(adapter.lastSelect().limit).toBe(1);
     const many = await User.on(adapter).find(1, 2);
     expect(many.map((u) => u.id)).toEqual([1, 2]);
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      { operand: { column: "id" }, op: "in", value: [1, 2] },
     ]);
   });
 
@@ -213,8 +213,8 @@ describe("relation IR building", () => {
     // One annexed `and` group per scope call (forwarded-scopes.md); the
     // JSON view sheds the annex, like a wire hop.
     expect(json(adapter.lastSelect().conditions)).toEqual([
-      { and: [{ column: "role", op: "eq", value: "admin" }] },
-      { and: [{ column: "email", op: "eq", value: "a@x.com" }] },
+      { and: [{ operand: { column: "role" }, op: "eq", value: "admin" }] },
+      { and: [{ operand: { column: "email" }, op: "eq", value: "a@x.com" }] },
     ]);
   });
 
@@ -235,13 +235,13 @@ describe("relation IR building", () => {
     expect(update).toMatchObject({
       type: "update",
       table: "payment_methods",
-      conditions: [{ column: "kind", op: "eq", value: "card" }],
+      conditions: [{ operand: { column: "kind" }, op: "eq", value: "card" }],
       changes: { charges_count: 0 },
     });
     await PaymentMethod.on(adapter).where({ status: "expired" }).deleteAll();
     const del = adapter.calls.find((c) => c.method === "delete")!.query;
     expect(del.conditions).toEqual([
-      { column: "status", op: "eq", value: "expired" },
+      { operand: { column: "status" }, op: "eq", value: "expired" },
     ]);
   });
 
@@ -285,5 +285,38 @@ describe("relation IR building", () => {
     expect(() => Model.scopes(Broken)).toThrow(
       /circular import — move that call out of module scope/
     );
+  });
+});
+
+describe("NULL placement in order()", () => {
+  // Notes with a null subject_id: on Postgres NULLs sort last ascending and
+  // first descending; MySQL and SQLite do the opposite. The in-memory
+  // executor mirrors the DECLARED dialect (Adapter.nullsFirst), and the
+  // `nulls` flag overrides it.
+  const rows = () => ({
+    ...seed(),
+    notes: [
+      { id: 1, subject_type: "User", subject_id: 2, body: "a" },
+      { id: 2, subject_type: null, subject_id: null, body: "b" },
+      { id: 3, subject_type: "User", subject_id: 1, body: "c" },
+    ],
+  });
+
+  test("defaults to the declared dialect's placement", async () => {
+    const pg = new FakeAdapter(rows());
+    expect((await Note.on(pg).order((n) => n.subjectId).all()).map((n) => n.id)).toEqual([3, 1, 2]);
+    expect((await Note.on(pg).order((n) => n.subjectId, "desc").all()).map((n) => n.id)).toEqual([2, 1, 3]);
+    const sqlite = new FakeAdapter(rows(), { dialect: "sqlite" });
+    expect((await Note.on(sqlite).order((n) => n.subjectId).all()).map((n) => n.id)).toEqual([2, 3, 1]);
+    expect((await Note.on(sqlite).order((n) => n.subjectId, "desc").all()).map((n) => n.id)).toEqual([1, 3, 2]);
+  });
+
+  test("the nulls flag overrides the dialect default and rides the IR", async () => {
+    const pg = new FakeAdapter(rows());
+    const relation = Note.on(pg).order((n) => n.subjectId, "asc", { nulls: "first" });
+    expect((await relation.all()).map((n) => n.id)).toEqual([2, 3, 1]);
+    expect(pg.calls.at(-1)).toMatchObject({
+      query: { order: [{ operand: { column: "subject_id" }, direction: "asc", nulls: "first" }] },
+    });
   });
 });

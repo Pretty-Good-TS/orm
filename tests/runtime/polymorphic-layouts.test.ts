@@ -3,6 +3,8 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
+import Reflect_ from "../../src/model/Reflect.js";
+import Polymorphic from "../../src/query/Polymorphic.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
 class Owner extends Model.define("Owner", "owners", {
@@ -18,6 +20,7 @@ class Widget extends Model.define("Widget", "widgets", {
   label: Column.String,
 }).base() {
   stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
+  badges = Association.hasMany(Badge, { as: (b) => b.subject });
 }
 
 class Sticker extends Model.define("Sticker", "stickers", {
@@ -39,6 +42,20 @@ class Badge extends Model.define("Badge", "badges", {
   subject = Association.belongsTo([Owner, Widget], { layout: "json" });
 }
 
+class Ledger extends Model.define("Ledger", "ledgers", {
+  id: Column.Int64.bigint,
+  name: Column.String,
+}).base() {
+  badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
+}
+
+class BigBadge extends Model.define("BigBadge", "big_badges", {
+  id: Column.Int32,
+  label: Column.String,
+}).base() {
+  subject = Association.belongsTo([Ledger, Owner], { layout: "json" });
+}
+
 const seed = () => ({
   owners: [
     { id: 1, name: "a" },
@@ -52,9 +69,9 @@ const seed = () => ({
     { id: 4, subject_ref: null, label: "orphan" },
   ],
   badges: [
-    { id: 1, subject_ref: { type: "Owner", id: 1 }, label: "gold" },
-    // key order must not matter (jsonb semantics)
-    { id: 2, subject_ref: { id: "w-1", type: "Widget" }, label: "silver" },
+    { id: 1, subject_ref: '{"id":1,"type":"Owner"}', label: "gold" },
+    // stored with another key order: json compares by value, like jsonb
+    { id: 2, subject_ref: '{"type": "Widget", "id": "w-1"}', label: "silver" },
     { id: 3, subject_ref: null, label: "unassigned" },
   ],
 });
@@ -62,7 +79,9 @@ const seed = () => ({
 describe("polymorphic storage layouts", () => {
   let adapter: FakeAdapter;
   beforeEach(() => {
-    adapter = new FakeAdapter(seed());
+    // `models` gives the matcher the column kinds: the json-layout ref
+    // column is a json column, so whole-ref equality parses both sides.
+    adapter = new FakeAdapter(seed(), { models: [Owner, Widget, Sticker, Badge] });
   });
   afterEach(() => {
     Orm.configure({ polymorphic: undefined });
@@ -76,7 +95,7 @@ describe("polymorphic storage layouts", () => {
       expect(owner).toBeInstanceOf(Owner);
       // the id parsed out of "Owner:1" was converted to a NUMBER
       expect(adapter.lastSelect().conditions).toEqual([
-        { column: "id", op: "eq", value: 1 },
+        { operand: { column: "id" }, op: "eq", value: 1 },
       ]);
       const onWidget = (await Sticker.on(adapter).find(3))!;
       adapter.calls = [];
@@ -84,7 +103,7 @@ describe("polymorphic storage layouts", () => {
       expect(widget).toBeInstanceOf(Widget);
       // string ids stay strings
       expect(adapter.lastSelect().conditions).toEqual([
-        { column: "id", op: "eq", value: "w-1" },
+        { operand: { column: "id" }, op: "eq", value: "w-1" },
       ]);
     });
 
@@ -111,7 +130,7 @@ describe("polymorphic storage layouts", () => {
       const stickers = await owner.stickers;
       expect(stickers.map((s) => s.id)).toEqual([1, 2]);
       expect(adapter.lastSelect().conditions).toEqual([
-        { column: "subject_ref", op: "eq", value: "Owner:1" },
+        { operand: { column: "subject_ref" }, op: "eq", value: "Owner:1" },
       ]);
       const preloaded = (await Owner.on(adapter)
         .includes({ stickers: {} })
@@ -141,12 +160,12 @@ describe("polymorphic storage layouts", () => {
   });
 
   describe("json", () => {
-    test("lazy loads read the object ref, ids keep their JSON type", async () => {
+    test("lazy loads read the json ref text, ids keep their JSON type", async () => {
       const gold = (await Badge.on(adapter).find(1))!;
       adapter.calls = [];
       expect(await gold.subject).toBeInstanceOf(Owner);
       expect(adapter.lastSelect().conditions).toEqual([
-        { column: "id", op: "eq", value: 1 },
+        { operand: { column: "id" }, op: "eq", value: 1 },
       ]);
       const silver = (await Badge.on(adapter).find(2))!;
       expect(await silver.subject).toBeInstanceOf(Widget);
@@ -160,18 +179,18 @@ describe("polymorphic storage layouts", () => {
       expect(badges[2]!.subject).toBeUndefined();
     });
 
-    test("has sides compare refs semantically (key order never matters)", async () => {
+    test("has sides compare refs by value (key order never matters)", async () => {
       const owner = (await Owner.on(adapter).find(1))!;
       adapter.calls = [];
       const badges = await owner.badges;
       expect(badges.map((b) => b.label)).toEqual(["gold"]);
-      // the lazy condition is a whole-object eq, served by the matcher's
-      // JSON semantic equality
+      // the lazy condition is a whole-ref eq carrying canonical text,
+      // served by the matcher's json-kind equality
       expect(adapter.lastSelect().conditions).toEqual([
         {
-          column: "subject_ref",
+          operand: { column: "subject_ref" },
           op: "eq",
-          value: { type: "Owner", id: 1 },
+          value: '{"id":1,"type":"Owner"}',
         },
       ]);
       const preloaded = (await Owner.on(adapter)
@@ -179,6 +198,63 @@ describe("polymorphic storage layouts", () => {
         .find(1))!;
       adapter.calls = [];
       expect(preloaded.badges.map((b) => b.label)).toEqual(["gold"]);
+      expect(adapter.calls).toHaveLength(0);
+    });
+
+    test("the implicit ref column is a json column, computed once per layout", () => {
+      const meta = Reflect_.of(Badge);
+      const columns = meta.columnsByName;
+      expect(Column.info(columns["subject_ref"]!).kind).toBe("json");
+      // Read again: the same map, not a rebuild per read (the matcher reads
+      // it per row).
+      expect(meta.columnsByName).toBe(columns);
+    });
+
+    test("reading the column map resolves the global layout once per read", () => {
+      class Twice extends Model.define("TwiceRef", "twice", { id: Column.Int32 }).base() {
+        first = Association.belongsTo([Owner, Widget], { layout: "json" });
+        second = Association.belongsTo([Owner, Widget], { layout: "json" });
+      }
+      const meta = Reflect_.of(Twice);
+      const saved = Object.getOwnPropertyDescriptor(Orm.config, "polymorphic");
+      let reads = 0;
+      Object.defineProperty(Orm.config, "polymorphic", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          reads += 1;
+          return undefined;
+        },
+      });
+      try {
+        void meta.columnsByName;
+        reads = 0;
+        for (let i = 0; i < 5; i += 1) void meta.columnsByName;
+        // one read decides whether the memo still holds; the per-association
+        // resolution runs only on a rebuild
+        expect(reads).toBe(5);
+      } finally {
+        delete (Orm.config as { polymorphic?: unknown }).polymorphic;
+        if (saved !== undefined) Object.defineProperty(Orm.config, "polymorphic", saved);
+      }
+    });
+
+    test("a malformed stored ref is refused by name on the has side too", async () => {
+      const local = new FakeAdapter(
+        { ...seed(), badges: [{ id: 9, subject_ref: "not json", label: "x" }] },
+        { models: [Owner, Widget, Sticker, Badge] },
+      );
+      await expect(Owner.on(local).includes({ badges: {} }).find(1)).rejects.toThrow(
+        /Malformed polymorphic reference "not json" in column "subject_ref"/,
+      );
+    });
+
+    test("the has side matches a ref stored in another key order", async () => {
+      const widget = (await Widget.on(adapter).find("w-1"))!;
+      expect((await widget.badges).map((b) => b.label)).toEqual(["silver"]);
+      const preloaded = (await Widget.on(adapter).includes({ badges: {} }).find("w-1"))!;
+      adapter.calls = [];
+      expect(preloaded.badges.map((b) => b.label)).toEqual(["silver"]);
       expect(adapter.calls).toHaveLength(0);
     });
   });
@@ -219,5 +295,59 @@ describe("polymorphic storage layouts", () => {
       const sticker = (await Sticker.on(adapter).find(1))!;
       expect(await sticker.subject).toBeInstanceOf(Owner);
     });
+  });
+});
+
+describe("bigint ids under the json layout", () => {
+  const big = "9007199254740993"; // 2^53 + 1: a JSON number would round it
+  const adapter = () =>
+    new FakeAdapter(
+      {
+        ledgers: [{ id: BigInt(big), name: "L" }],
+        owners: [{ id: 1, name: "a" }],
+        big_badges: [
+          { id: 1, subject_ref: `{"id":"${big}","type":"Ledger"}`, label: "gold" },
+          { id: 2, subject_ref: '{"id":1,"type":"Owner"}', label: "silver" },
+        ],
+      },
+      { models: [Ledger, Owner, BigBadge] },
+    );
+
+  test("the ref stores the id as a JSON string and restores it as a bigint", async () => {
+    const a = adapter();
+    const ledger = (await Ledger.on(a).find(BigInt(big)))!;
+    const routed = await ledger.badges;
+    expect(routed.map((b) => b.label)).toEqual(["gold"]);
+    expect(a.lastSelect().conditions[0]).toMatchObject({
+      operand: { column: "subject_ref" },
+      op: "eq",
+      value: `{"id":"${big}","type":"Ledger"}`,
+    });
+    const badge = (await BigBadge.on(a).find(1))!;
+    const subject = await badge.subject;
+    expect(Model.is(subject, Ledger) && subject.id === BigInt(big)).toBe(true);
+    expect(a.lastSelect().conditions[0]).toMatchObject({
+      operand: { column: "id" },
+      op: "eq",
+      value: BigInt(big),
+    });
+  });
+
+  test("convertId reads a bigint id from its string or a safe integer and refuses the rest by name", () => {
+    expect(Polymorphic.convertId("bigint", "12")).toBe(12n);
+    expect(Polymorphic.convertId("bigint", 12)).toBe(12n);
+    expect(Polymorphic.convertId("bigint", 12n)).toBe(12n);
+    // a JSON number beyond 2^53 has already lost precision in JSON.parse
+    expect(() => Polymorphic.convertId("bigint", 9007199254740993)).toThrow(/cannot be read as a bigint/);
+    expect(() => Polymorphic.convertId("bigint", "abc")).toThrow(/cannot be read as a bigint/);
+    expect(() => Polymorphic.convertId("bigint", 1.5)).toThrow(/cannot be read as a bigint/);
+  });
+
+  test("preloading resolves the bigint target on the has side and the belongs side", async () => {
+    const a = adapter();
+    const [gold] = await BigBadge.on(a).includes({ subject: {} }).where({ id: 1 }).all();
+    expect(Model.is(gold!.subject, Ledger) && gold!.subject.name).toBe("L");
+    const withBadges = (await Ledger.on(a).includes({ badges: {} }).find(BigInt(big)))!;
+    expect(withBadges.badges.map((b) => b.id)).toEqual([1]);
   });
 });

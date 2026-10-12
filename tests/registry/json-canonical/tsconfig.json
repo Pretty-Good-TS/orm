@@ -1,0 +1,14 @@
+{
+  // The "sqlite" dialect WITH the canonicalJson declaration, which opens
+  // json equality again; its own tsc program because the Registry
+  // augmentation merges program-wide. The undeclared state is
+  // ../json-undeclared. Compiled by tests/registry/registry.test.ts.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude, see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}

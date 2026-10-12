@@ -1,9 +1,14 @@
 import { Schema } from "effect";
+import type * as Brand from "effect/Brand";
 import { RecordTuple } from "record-tuple";
 import TemporalValues from "../query/Temporal.js";
 import type Adapter from "../query/Adapter.js";
 import Column from "./Column.js";
 import CustomCondition from "../query/CustomCondition.js";
+import Json from "../query/Json.js";
+import Derivation from "./Derivation.js";
+import Derived from "../query/Derived.js";
+import type JsonShape from "./JsonShape.js";
 import Lower from "../query/Lower.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
@@ -177,6 +182,14 @@ export type ColumnValues<Inst> = {
     : never]: Column.Untagged<Inst[K]>;
 };
 
+/** The model's column types as DECLARED, tags and brands intact: what the
+ * schema seam (Naming.ColumnsMatch) compares against the DB table, since a
+ * json column is known there by its reserved `orm/json` brand, which
+ * `ColumnValues` strips along with identity tags. */
+export type DeclaredColumns<Inst> = {
+  [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: Inst[K];
+};
+
 /** Criteria shorthand: AND of equalities (arrays mean `in`, null means
  * `is null`). Keys are object-literal keys against a homomorphic projection,
  * so they rename with the column definitions. */
@@ -273,32 +286,213 @@ export type OrderableValue =
 
 // Order gate: a non-orderable duration ref carries this REQUIRED marker,
 // which the `order` pick floor (SomeOrderableRef) rejects while grouping
-// (SomeColumnRef, by value) does not. Present only for a Duration column
-// when the dialect cannot order it.
+// (SomeColumnRef, by value) does not. Present for a Duration column when
+// the dialect cannot order it, and for every json column.
 declare const unorderableSym: unique symbol;
+
+// The type-level half of the json equality capability (json.md "Equality by
+// dialect"): whether the REGISTERED adapter compares whole json values by
+// value. Read program-wide off `Orm.DefaultAdapter` like CanOrderDurations.
+export type CanCompareJson = Orm.DefaultAdapter extends {
+  readonly capabilities: { readonly jsonEquality: true };
+}
+  ? true
+  : false;
+
+// A json column's value type carries the reserved `orm/json` brand
+// (Column.Json); the ref surface reads it, never the TypeScript shape, so
+// `Column.Json(Schema.String)` is not a text column.
+// Asked the other way round: `KindOf` of a plain value is `never`, which
+// extends everything; `"json"` extends it only when it IS the json kind.
+type IsJson<V> = "json" extends Column.KindOf<V> ? true : false;
+
+// Present on every json ref: keeps json out of numeric and min/max picks,
+// which the value type alone would admit (`string & Brand` extends string).
+declare const jsonRefSym: unique symbol;
+// Present on a json ref only while the registered dialect cannot compare
+// json by value: group and distinct floors reject it, and the equality
+// methods return the refusal below instead of a where expression.
+declare const jsonGateSym: unique symbol;
+
+// Present on a DERIVED ref (`at`): a column ref whose operand is a
+// derivation over a column rather than the column itself. Accepted by
+// `where` (its own methods) and `order`; every other pick floor excludes
+// it this slice (derived-values.md adoption steps 3 to 5), and `RefOf`
+// excludes it so a derived ref is never a comparison value.
+declare const derivedSym: unique symbol;
+
+// The kind a ref yields, as a covariant phantom read off its value brand:
+// what an application's input check sees (`InputRef`), since every
+// operator and the value anchor take the UNTAGGED type.
+declare const refKind: unique symbol;
+
+/** A derived ref: the operator block of a `ColumnRef` over the output
+ * column's type, nullable always (an absent path is NULL), carrying the
+ * derived marker REQUIRED where `ColumnRef` forbids it, so it is not a
+ * `ColumnRef` (never a `RefOf` value, never a column pick) while offering
+ * the same operators. No property name. `Root` is where the input was
+ * rooted: a scalar-rooted derived ref carries the scalar marker too, so
+ * it stays out of own-column positions the way a scalar ref does.
+ * `Opaque` rides from a definition without `evaluate` into every
+ * comparison's where expression. */
+export type DerivedRef<
+  V,
+  Root extends "column" | "scalar" = "column",
+  Opaque extends boolean = false,
+  Kind = Column.KindOf<V>,
+> = {
+  readonly [refValue]?: (value: Column.Untagged<V | null>) => Column.Untagged<V | null>;
+  // Widened to `any` where a derived ref is matched by base type (the
+  // numeric and ordered pick floors), as ColumnRef's is in RefOf.
+  readonly [refKind]?: Kind;
+  readonly [derivedSym]: true;
+} & (Root extends "scalar"
+  ? {
+      readonly [scalarSym]: Query.Scalar;
+      readonly [scalarValue]?: (value: Column.Untagged<V | null>) => Column.Untagged<V | null>;
+    }
+  : { readonly [scalarSym]?: never }) &
+  RefOperators<V | null, Opaque>;
+
+/** What an application accepts: any ref (column, derived, scalar) whose
+ * kind, read off its value brand, is one of the input columns' kinds.
+ * A ref with no brand to read (a count or sum scalar) passes here and is
+ * checked at construction. */
+export type InputRef<In> = {
+  readonly [refKind]?: Column.KindOf<In>;
+  eq(value: never): unknown;
+};
+
+/** Where an application's result is rooted: with its input (an `any`
+ * input reads as column-rooted rather than as both). */
+export type RootOf<R> = 0 extends 1 & R
+  ? "column"
+  : R extends { readonly [scalarSym]: Query.Scalar }
+    ? "scalar"
+    : "column";
+
+export type SomeDerivedRef = { readonly [derivedSym]: true };
+export type SomeOrderableDerivedRef = SomeDerivedRef & { readonly [unorderableSym]?: never };
+
+// The refusal a gated equality method RETURNS instead of a where
+// expression (Orm.TypeError, the ecosystem shape): the mistake reads where
+// the expression is consumed, and hover shows the sentence. Unregistered
+// programs land here too, by design: the capability is read off the
+// registered adapter, and an app that has not registered its adapter type
+// has not said what its database can do.
+type JsonEqualityRefused = Orm.TypeError<
+  "The registered adapter does not support json equality. Register your adapter type in the Registry, or declare canonicalJson: true on a dialect that stores json as text"
+>;
 
 /** A column reference of the same base value type, for correlated
  * comparisons (`pm.kind.eq(u.preferredKind)`) — nullability may differ on
  * either side; comparisons touching NULL data are SQL UNKNOWN. */
 export type RefOf<V> =
-  | ColumnRef<V>
-  | ColumnRef<NonNullable<V>>
-  | ColumnRef<NonNullable<V> | null>;
+  | ColumnRef<V, unknown, any>
+  | ColumnRef<NonNullable<V>, unknown, any>
+  | ColumnRef<NonNullable<V> | null, unknown, any>;
 
 // Comparison VALUE arguments take the untagged type, like criteria values.
-type Comparable<V> = {
-  gt(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
-  gte(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
-  lt(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
-  lte(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
+/** A where expression, opaque when the ref it came from is (a derived
+ * ref over a definition without `evaluate`). */
+type Where<Opaque extends boolean> = Opaque extends true ? WhereExpr & OpaqueWhereExpr : WhereExpr;
+
+type Comparable<V, Opaque extends boolean = false> = {
+  gt(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
+  gte(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
+  lt(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
+  lte(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
 };
 
-// A duration column is orderable only when the dialect can order durations;
-// every other column always is. Feeds both the `order` gate marker below and
-// stays in step with the Comparable arm.
-type IsOrderable<V> = NonNullable<V> extends Temporal.Duration
-  ? CanOrderDurations
-  : true;
+// A json column is never orderable; a duration column is orderable only
+// when the dialect can order durations; every other column always is. Feeds
+// both the `order` gate marker below and stays in step with the Comparable
+// arm.
+type IsOrderable<V> =
+  IsJson<V> extends true
+    ? false
+    : NonNullable<V> extends Temporal.Duration
+      ? CanOrderDurations
+      : true;
+
+// The equality trio every column ref offers, and its gated twin: the json
+// arm takes the twin while the registered dialect cannot compare json by
+// value, so `eq` returns the refusal where the where callback is consumed.
+type Equality<V, Opaque extends boolean = false> = {
+  eq(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
+  neq(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
+  in(values: readonly Column.Untagged<V>[]): Where<Opaque>;
+};
+
+type GatedEquality<V> = {
+  eq(value: Column.Untagged<V> | RefOf<V>): JsonEqualityRefused;
+  neq(value: Column.Untagged<V> | RefOf<V>): JsonEqualityRefused;
+  in(values: readonly Column.Untagged<V>[]): JsonEqualityRefused;
+  readonly [jsonGateSym]: true;
+};
+
+// The json sugar's types (json.md "json is json"): everything reads the
+// column's schema through JsonShape, the walk the runtime mirrors on the
+// AST, so a path is typed by the leaf's decoded type and kinded by its
+// encoded JSON primitive, and nothing on the sugar takes a column.
+
+/** The ref a path yields: the leaf's decoded type (the value member: an
+ * optional or nullable field's absence is the ref's own null), kinded by
+ * its encoded JSON primitive; a subtree is refused by type. */
+type PathRef<N, Opaque extends boolean> = N extends Schema.Top
+  ? JsonShape.Leaf<N> extends "subtree"
+    ? Orm.TypeError<"This path yields a json value; extracting a subtree is not supported yet, name a scalar field">
+    : JsonShape.Leaf<N> extends "text" | "float64" | "boolean"
+      ? DerivedRef<Exclude<N["Type"], null | undefined>, "column", Opaque, JsonShape.Leaf<N>>
+      : Orm.TypeError<"The schema says nothing scalar at this path">
+  : Orm.TypeError<"The schema says nothing scalar at this path">;
+
+type TypedAt<S extends Schema.Top, Opaque extends boolean> = {
+  at<K1 extends JsonShape.Keys<S>>(k1: K1): PathRef<JsonShape.NodeAt<S, K1>, Opaque>;
+  at<K1 extends JsonShape.Keys<S>, K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>>(
+    k1: K1,
+    k2: K2,
+  ): PathRef<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, Opaque>;
+  at<
+    K1 extends JsonShape.Keys<S>,
+    K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>,
+    K3 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>>,
+  >(
+    k1: K1,
+    k2: K2,
+    k3: K3,
+  ): PathRef<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>, Opaque>;
+  at<
+    K1 extends JsonShape.Keys<S>,
+    K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>,
+    K3 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>>,
+    K4 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>>,
+  >(
+    k1: K1,
+    k2: K2,
+    k3: K3,
+    k4: K4,
+  ): PathRef<
+    JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>, K4>,
+    Opaque
+  >;
+};
+
+/** A freeform column: any path, read as text. */
+type FreeformAt<Opaque extends boolean> = {
+  at(
+    ...path: readonly [string | number, ...(string | number)[]]
+  ): DerivedRef<string, "column", Opaque, "text">;
+};
+
+type JsonPredicates<S extends Schema.Top, Opaque extends boolean = false> = {
+  /** jsonb `@>`: the column contains the needle (json.md grain 2's quirk
+   * table; the matcher mirrors Postgres). */
+  contains(needle: JsonShape.Needle<S>): Where<Opaque>;
+  /** jsonb `?`: a top-level key of an object, an element of a string
+   * array, or the string scalar itself. */
+  has(key: string): Where<Opaque>;
+} & (JsonShape.IsFreeform<S> extends true ? FreeformAt<Opaque> : TypedAt<S, Opaque>);
 
 /** A typed column reference: operators are methods, so each column type
  * determines its available operator set. Comparison operators also accept
@@ -309,36 +503,65 @@ type IsOrderable<V> = NonNullable<V> extends Temporal.Duration
  * `scalarSym` key is what keeps a ScalarRef (which carries it REQUIRED)
  * out of every own-column position — structural width alone would let a
  * scalar ref satisfy this shape. */
-export type ColumnRef<V, K = unknown> = {
+export type ColumnRef<V, K = unknown, Kind = Column.KindOf<V>> = {
   // The anchor holds the untagged type: identity tags never participate
   // in ref-vs-ref matching (`chargesCount.gt(pm.id)` compares two number
-  // columns), only base value types do.
+  // columns), only base value types do. The kind phantom is widened to
+  // `any` where a ref is matched by base type (`RefOf`), so an int32 ref
+  // still compares against an int64 one; only an application reads it.
   readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
   readonly [refName]?: K;
+  readonly [refKind]?: Kind;
   readonly [scalarSym]?: never;
-  eq(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
-  neq(value: Column.Untagged<V> | RefOf<V>): WhereExpr;
-  in(values: readonly Column.Untagged<V>[]): WhereExpr;
-} & (NonNullable<V> extends number
-  ? Comparable<NonNullable<V>>
-  : NonNullable<V> extends string
-    ? Comparable<NonNullable<V>> & {
-        like(pattern: string | RefOf<string>): WhereExpr;
+  readonly [derivedSym]?: never;
+} & RefOperators<V, false>;
+
+/** The operator block by value type, shared by `ColumnRef` and
+ * `DerivedRef`: equality (gated for json), comparison by kind family,
+ * `like` on text, the json predicates on a json value, the null tests on
+ * a nullable value, and the order gate marker. */
+type RefOperators<V, Opaque extends boolean = false> = (IsJson<V> extends true
+  ? // A json column: equality by value when the dialect has it, never an
+    // order, never a comparison, never `like`, whatever shape the schema has.
+    (CanCompareJson extends true ? Equality<V, Opaque> : GatedEquality<V>) &
+      JsonPredicates<Column.JsonSchemaOf<V>, Opaque> & {
+        readonly [jsonRefSym]: true;
+        readonly [unorderableSym]: true;
       }
-    : NonNullable<V> extends OrderableValue
-      ? Comparable<NonNullable<V>>
-      : {}) &
-  (null extends V ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {}) &
-  // Order gate: a non-orderable duration carries the marker `order` rejects.
-  (IsOrderable<V> extends true ? {} : { readonly [unorderableSym]: true });
+  : Equality<V, Opaque> &
+      (NonNullable<V> extends number
+        ? Comparable<NonNullable<V>, Opaque>
+        : NonNullable<V> extends string
+          ? Comparable<NonNullable<V>, Opaque> & {
+              like(pattern: string | RefOf<string>): Where<Opaque>;
+            }
+          : NonNullable<V> extends OrderableValue
+            ? Comparable<NonNullable<V>, Opaque>
+            : {}) &
+      // Order gate: a non-orderable duration carries the marker `order` rejects.
+      (IsOrderable<V> extends true ? {} : { readonly [unorderableSym]: true })) &
+  (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {});
 
 /** What a group/aggregate pick must return: any OWN-column ref
  * (contravariant floor of every ColumnRef — do not use ColumnRef<any>,
  * whose conditionals collapse). Scalar refs are excluded by the
- * optional-`never` key: group keys and aggregate picks are own columns. */
+ * optional-`never` key: group keys and aggregate picks are own columns.
+ * `eq` returns `unknown` here, not WhereExpr: a gated json ref's `eq`
+ * returns the refusal and must still count as a column ref for `select`;
+ * only the method's presence is load-bearing. */
 export type SomeColumnRef = {
-  eq(value: never): WhereExpr;
+  eq(value: never): unknown;
   readonly [scalarSym]?: never;
+  readonly [derivedSym]?: never;
+};
+
+/** The group floor: own-column refs the dialect can bucket by value. A
+ * json ref under a byte-comparing dialect carries the gate marker and is
+ * refused here, as it is for distinct. */
+export type SomeGroupableRef = {
+  eq(value: never): unknown;
+  readonly [scalarSym]?: never;
+  readonly [jsonGateSym]?: never;
 };
 
 /** The `order` pick floor: a column ref that is ORDERABLE — SomeColumnRef
@@ -369,13 +592,31 @@ export type SomeOrderableScalarRef = SomeScalarRef & {
 export type ColumnPick<K> = {
   readonly [refName]?: K;
   readonly [scalarSym]?: never;
-  eq(value: never): WhereExpr;
+  readonly [derivedSym]?: never;
+  eq(value: never): unknown;
 };
 
-/** What a `sum`/`avg` pick must return: a number column. Identity tags
- * are ignored (the anchor is untagged): a tag guards assignment, not
- * arithmetic, so `sum((pm) => pm.id)` stays legal. */
-export type NumericRef = RefOf<number>;
+/** What a `sum`/`avg` pick must return: a number column that is not a
+ * json column of number shape. Identity tags are ignored (the anchor is
+ * untagged): a tag guards assignment, not arithmetic, so
+ * `sum((pm) => pm.id)` stays legal. */
+export type NumericRef = (RefOf<number> | DerivedRef<number, "column", any, any>) & {
+  readonly [jsonRefSym]?: never;
+};
+
+/** The min/max pick: a column ref or a column-rooted derived ref whose
+ * values have an order, so never a json ref (json has no order, whatever
+ * shape its schema has) and never a scalar. A structural floor with one
+ * anchor, so V infers from either ref family (a union of the two aliases
+ * gives inference two candidates and it falls back to the constraint). */
+export type OrderedColumnRef<V> = IsJson<V> extends true
+  ? never
+  : {
+      readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
+      readonly [scalarSym]?: never;
+      readonly [jsonRefSym]?: never;
+      eq(value: never): unknown;
+    };
 
 // Invariance phantom for ScalarRef's value type (the refValue trick).
 declare const scalarValue: unique symbol;
@@ -400,17 +641,22 @@ export type ScalarRef<T> = {
   readonly [scalarSym]: Query.Scalar;
   // Untagged anchor, like ColumnRef's.
   readonly [scalarValue]?: (value: Column.Untagged<T>) => Column.Untagged<T>;
-  eq(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-  neq(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-  in(values: readonly Column.Untagged<NonNullable<T>>[]): WhereExpr;
-} & (IsOrderable<T> extends true
-  ? {
-      gt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-      gte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-      lt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-      lte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+  readonly [refKind]?: Column.KindOf<T>;
+} & (IsJson<T> extends true
+  ? // A json column reached through a singular path: gated like an own column.
+    (CanCompareJson extends true ? Equality<NonNullable<T>> : GatedEquality<NonNullable<T>>) & {
+      readonly [jsonRefSym]: true;
+      readonly [unorderableSym]: true;
     }
-  : { readonly [unorderableSym]: true }) &
+  : Equality<NonNullable<T>> &
+      (IsOrderable<T> extends true
+        ? {
+            gt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+            gte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+            lt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+            lte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
+          }
+        : { readonly [unorderableSym]: true })) &
   (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
 
 /** Association members in the expression builder: existence filters.
@@ -470,13 +716,13 @@ export type PluralAggregates<TI> = {
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<number | null>;
   min<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
-  ): ScalarRef<NonNullable<V> | null>;
+  ): ScalarRef<Column.Untagged<NonNullable<V>> | null>;
   max<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
-  ): ScalarRef<NonNullable<V> | null>;
+  ): ScalarRef<Column.Untagged<NonNullable<V>> | null>;
 };
 
 type PluralAssociation = {
@@ -583,9 +829,9 @@ type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
 > extends {
   readonly row: infer Row;
 }
-  ? unknown extends ColumnsMatch<ColumnValues<Inst>, Row>
+  ? unknown extends ColumnsMatch<DeclaredColumns<Inst>, Row>
     ? F
-    : ColumnsMatch<ColumnValues<Inst>, Row>
+    : ColumnsMatch<DeclaredColumns<Inst>, Row>
   : F;
 
 // =========================== the Relation ================================
@@ -631,11 +877,11 @@ export type AggRefs<Inst> = {
   sum(pick: (refs: WhereRefs<Inst>) => NumericRef): AggRef<number | null>;
   avg(pick: (refs: WhereRefs<Inst>) => NumericRef): AggRef<number | null>;
   min<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
-  ): AggRef<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V>,
+  ): AggRef<Column.Untagged<NonNullable<V>> | null>;
   max<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
-  ): AggRef<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V>,
+  ): AggRef<Column.Untagged<NonNullable<V>> | null>;
 };
 
 /** What a groupBy pick may return: one column ref (bare key), a tuple of
@@ -643,9 +889,9 @@ export type AggRefs<Inst> = {
  * same-typed tuple components can transpose silently at a `get` site; the
  * object pick is for when that matters). */
 export type GroupPick =
-  | SomeColumnRef
-  | readonly SomeColumnRef[]
-  | { readonly [alias: string]: SomeColumnRef };
+  | SomeGroupableRef
+  | readonly SomeGroupableRef[]
+  | { readonly [alias: string]: SomeGroupableRef };
 
 // Group keys drop identity tags (Column.Untagged): a bucket key is a lookup
 // handle, `groups.get(1)` must accept the literal, and a record's own
@@ -733,7 +979,7 @@ type ObjectEntries<Inst, I, N, O, KeyAcc = {}, NAcc = {}> = [
  * RecordTuple.Map's own contract; the ORM only constructs the union). */
 export type BucketEntries<Inst, I, N, R> = R extends readonly unknown[]
   ? TupleEntries<Inst, I, N, R>
-  : R extends SomeColumnRef
+  : R extends SomeGroupableRef
     ? BareEntries<Inst, I, N, RefValueOf<R>, RefNameOf<R>>
     : ObjectEntries<Inst, I, N, R>;
 
@@ -741,7 +987,7 @@ export type BucketEntries<Inst, I, N, R> = R extends readonly unknown[]
  * rows are the same shape for every key, so nothing distributes. */
 export type GroupKeyOf<R> = R extends readonly unknown[]
   ? { readonly [P in keyof R]: RefValueOf<R[P]> }
-  : R extends SomeColumnRef
+  : R extends SomeGroupableRef
     ? RefValueOf<R>
     : { [A in keyof R]: RefValueOf<R[A]> };
 
@@ -788,8 +1034,16 @@ export interface AggregatedRelation<Inst, K, V> {
  * (the IR aliases positionally — `$p:<index>`), so they carry no collision
  * or rename obligation. */
 export type ProjectionPick = {
-  readonly [key: string]: SomeColumnRef | SomeScalarRef;
+  readonly [key: string]: SomeColumnRef | SomeScalarRef | SomeDerivedRef;
 };
+
+// Whether a projection carries a json entry the registered dialect cannot
+// compare by value (the gate marker): `distinct` returns the refusal then.
+type HasGatedJson<R> = {
+  [K in keyof R]: R[K] extends { readonly [jsonGateSym]: true } ? true : never;
+}[keyof R] extends never
+  ? false
+  : true;
 
 // ScalarRef's value type, recovered from the invariance phantom (RefValueOf's
 // twin for the scalar brand).
@@ -812,9 +1066,12 @@ export type ProjectedValue<N, E> = E extends {
   readonly [scalarSym]: Query.Scalar;
 }
   ? ScalarValueOf<E>
-  : RefNameOf<E> extends keyof N
-    ? N[RefNameOf<E> & keyof N]
-    : RefValueOf<E>;
+  : // A derived entry has no property name to narrow by: its value type.
+    [RefNameOf<E>] extends [never]
+    ? RefValueOf<E>
+    : RefNameOf<E> extends keyof N
+      ? N[RefNameOf<E> & keyof N]
+      : RefValueOf<E>;
 
 /** Projected rows: one flat homomorphic mapped type over the pick's return.
  * Entry types are FINAL at the world switch — bare `where` never
@@ -824,12 +1081,19 @@ export type ProjectedRow<N, R> = {
   readonly [K in keyof R]: ProjectedValue<N, R[K]>;
 };
 
+/** What `find` takes: the primary key's plain type (`id` — the
+ * hardcoded-PK gap applies unchanged), tags and brands stripped so a
+ * literal flows in; a bigint id takes a bigint, a string id a string. */
+export type IdOf<Inst> = "id" extends keyof Inst
+  ? Column.Untagged<Inst["id" & keyof Inst]>
+  : number | string;
+
 /** `ids()` result element: the primary key's type (`id` — the hardcoded-PK
  * gap applies unchanged), narrowed by `N` like any projected entry. */
 export type IdValue<Inst, N> = "id" extends keyof N
   ? N["id" & keyof N]
   : "id" extends keyof Inst
-    ? Inst["id" & keyof Inst]
+    ? Column.Unkinded<Inst["id" & keyof Inst]>
     : number | string;
 
 /**
@@ -855,14 +1119,21 @@ export interface ProjectedRelation<Inst, N, R> {
   /** The order surface is unchanged, scalar entries included; ordering by
    * an unselected column is fine — SQL allows it. */
   order(
-    pick: (refs: WhereRefs<Inst>) => SomeOrderableRef | SomeOrderableScalarRef,
+    pick: (
+      refs: WhereRefs<Inst>,
+    ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
+    options?: { readonly nulls?: "first" | "last" },
   ): ProjectedRelation<Inst, N, R>;
   limit(count: number): ProjectedRelation<Inst, N, R>;
   offset(count: number): ProjectedRelation<Inst, N, R>;
-  /** SQL DISTINCT over the projected tuples (NULLs equal; jsonb semantic
-   * equality) — meaningful only here, so this is the only place it exists. */
-  distinct(): ProjectedRelation<Inst, N, R>;
+  /** SQL DISTINCT over the projected tuples (NULLs equal; json by value
+   * where the dialect compares it so) — meaningful only here, so this is
+   * the only place it exists. Over a projection carrying a json entry the
+   * dialect cannot compare, returns the refusal instead. */
+  distinct(): HasGatedJson<R> extends true
+    ? Orm.TypeError<"The registered adapter does not support distinct over a json column. Register your adapter type in the Registry, or declare canonicalJson: true on a dialect that stores json as text">
+    : ProjectedRelation<Inst, N, R>;
   all(): Promise<ProjectedRow<N, R>[]>;
 }
 
@@ -912,10 +1183,13 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   /** Order by an own column — or by an association scalar (an aggregate
    * over a plural member, a singular path's column): the pick surface is
    * `where`'s refs. Rows with no scalar value (empty set, missing row)
-   * take the dialect's NULL placement. */
+   * take the dialect's NULL placement unless `nulls` says otherwise. */
   order(
-    pick: (refs: WhereRefs<Inst>) => SomeOrderableRef | SomeOrderableScalarRef,
+    pick: (
+      refs: WhereRefs<Inst>,
+    ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
+    options?: { readonly nulls?: "first" | "last" },
   ): Relation<Inst, Scopes, I, N, T>;
   limit(count: number): Relation<Inst, Scopes, I, N, T>;
   offset(count: number): Relation<Inst, Scopes, I, N, T>;
@@ -936,8 +1210,8 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * `db.selectFrom("users as u").where(User.admins().filterAs("u"))`
    * qualifies the conditions with `u` instead of the table. */
   readonly filterAs: RelationFilterAs<Orm.DefaultAdapter, T, Inst>;
-  find(id: number | string): Promise<Result<Inst, I, N> | undefined>;
-  find(...ids: readonly (number | string)[]): Promise<Result<Inst, I, N>[]>;
+  find(id: IdOf<Inst>): Promise<Result<Inst, I, N> | undefined>;
+  find(...ids: readonly IdOf<Inst>[]): Promise<Result<Inst, I, N>[]>;
   findBy<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
   ): Promise<Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined>;
@@ -955,11 +1229,11 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   sum(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
   avg(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
   min<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
   max<V extends string | number | OrderableValue | null>(
-    pick: (refs: WhereRefs<Inst>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
   /** Group these — a bare, tuple, or object pick of own columns keys the
    * result (structurally: RecordTuple.deep). What's asked next decides what
    * runs: `.all()` keeps records (buckets), `.aggregate(...)` collapses. */
@@ -978,7 +1252,7 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   /** One value, unwrapped — chain-terminating like `count()`: a single ref
    * (column, singular path, or aggregate), narrowed by `N` like every
    * projected entry. */
-  pluck<E extends SomeColumnRef | SomeScalarRef>(
+  pluck<E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     pick: (refs: WhereRefs<Inst>) => E,
   ): Promise<ProjectedValue<N, E>[]>;
   /** `pluck` of the primary key (`id` — the hardcoded-PK gap applies here
@@ -1124,6 +1398,17 @@ export const stateOf = (relation: unknown): State | undefined =>
 const columnSym = Symbol("orm.columnRef");
 const propSym = Symbol("orm.columnRef.prop");
 const scopeSym = Symbol("orm.columnRef.scope");
+/** A DERIVED ref's operand (`at`): never beside columnSym, so every pick
+ * that requires a column ref refuses it by name, and `order` reads it. */
+const operandSym = Symbol("orm.derivedRef.operand");
+/** On every ref: the kind it yields (undefined when undeclared), the
+ * column it decodes and encodes through (undefined for count/sum/avg
+ * scalars), and the outer-reference classifier its comparisons use. What
+ * `applyDerivation` reads, so a derived ref inherits its input's root and
+ * rules without re-deriving them. */
+const refKindSym = Symbol("orm.ref.kind");
+const refSchemaSym = Symbol("orm.ref.schema");
+const outerRefSym = Symbol("orm.ref.outerRef");
 // Also the ScalarRef type's REQUIRED brand key (a scalar ref carries the
 // built Query.Scalar under it; own-column positions carry it `?: never`).
 const scalarSym = Symbol("orm.scalarRef");
@@ -1220,7 +1505,7 @@ const existsRef = (
     const inner: Query.Condition[] = !negateInner
       ? raw
       : raw.length === 0
-        ? [{ column: "id", op: "in", value: [] }]
+        ? [{ operand: { column: "id" }, op: "in", value: [] }]
         : [{ not: raw.length === 1 ? raw[0]! : { and: raw } }];
     const correlated = hasOuterRefs(inner, scope.table);
     // The IR carries no aliases, so a correlated reference to a table that
@@ -1250,7 +1535,7 @@ const existsRef = (
             table: targetMeta.table,
             conditions: [
               {
-                column: "id",
+                operand: { column: "id" },
                 op: "eq",
                 outerColumn: foreignKey,
                 outerTable: scope.table,
@@ -1261,7 +1546,7 @@ const existsRef = (
         };
       }
       return {
-        column: foreignKey,
+        operand: { column: foreignKey },
         op: "in",
         subquery: {
           model: targetMeta.name,
@@ -1306,7 +1591,7 @@ const existsRef = (
             table: targetMeta.table,
             conditions: [
               {
-                column: "id",
+                operand: { column: "id" },
                 op: "eq",
                 outerColumn: last.outFk,
                 outerTable: last.table,
@@ -1324,7 +1609,7 @@ const existsRef = (
               table: hop.table,
               conditions: [
                 {
-                  column: hop.inFk,
+                  operand: { column: hop.inFk },
                   op: "eq",
                   outerColumn: previous.outFk,
                   outerTable: previous.table,
@@ -1340,7 +1625,7 @@ const existsRef = (
             table: hops[0]!.table,
             conditions: [
               {
-                column: hops[0]!.inFk,
+                operand: { column: hops[0]!.inFk },
                 op: "eq",
                 outerColumn: "id",
                 outerTable: scope.table,
@@ -1365,10 +1650,10 @@ const existsRef = (
           model: hop.model,
           table: hop.table,
           select: hop.inFk,
-          conditions: [{ column: hop.outFk, op: "in", subquery }],
+          conditions: [{ operand: { column: hop.outFk }, op: "in", subquery }],
         };
       }
-      return { column: "id", op: "in", subquery };
+      return { operand: { column: "id" }, op: "in", subquery };
     }
     const routing = Reflect_.asRouting(model, association, target);
     if (routing?.via)
@@ -1391,7 +1676,7 @@ const existsRef = (
           table: targetMeta.table,
           conditions: [
             {
-              column: foreignKey,
+              operand: { column: foreignKey },
               op: "eq",
               outerColumn: "id",
               outerTable: scope.table,
@@ -1403,7 +1688,7 @@ const existsRef = (
       };
     }
     return {
-      column: "id",
+      operand: { column: "id" },
       op: "in",
       subquery: {
         model: targetMeta.name,
@@ -1423,7 +1708,7 @@ const existsRef = (
       ? {
           or: [
             {
-              column: Reflect_.belongsToForeignKey(key, association),
+              operand: { column: Reflect_.belongsToForeignKey(key, association) },
               op: "isNull",
               value: null,
             },
@@ -1601,7 +1886,7 @@ const buildScalar = (
     const above = levels[index + 1]!;
     const conditions: Query.Condition[] = [
       {
-        column: above.prevColumn,
+        operand: { column: above.prevColumn },
         op: "eq",
         outerColumn: above.thisColumn,
         outerTable: above.table,
@@ -1609,7 +1894,7 @@ const buildScalar = (
       ...(index === 0
         ? [
             {
-              column: level.thisColumn,
+              operand: { column: level.thisColumn },
               op: "eq" as const,
               outerColumn: level.prevColumn,
               outerTable: scope.table,
@@ -1632,7 +1917,7 @@ const buildScalar = (
       ...(levels.length === 1
         ? [
             {
-              column: terminal.thisColumn,
+              operand: { column: terminal.thisColumn },
               op: "eq" as const,
               outerColumn: terminal.prevColumn,
               outerTable: scope.table,
@@ -1652,6 +1937,16 @@ const buildScalar = (
  * it IS an enclosing-scope ref); one level out stays legal; anything else
  * is refused, and either accepted table gets the shadow check against the
  * scalar's own chain. */
+/** On a path scalar ref whose terminal column declares its order: the
+ * refusal `order()` and the positional comparisons raise. Lowering a scalar
+ * SELECT through `among` is a later adoption step (derived-values.md), and
+ * comparing the literal text meanwhile would be silent wrongness. */
+/** On a ref over a declaration-ordered column (own, or reached through a
+ * singular path): a thunk building the operand `order()` sorts by, the
+ * column lowered through `among` (own: the derived node; path: the scalar
+ * with the derivation pushed inside its select). */
+const positionalSym = Symbol("orm.ref.positional");
+
 const scalarRef = (
   scope: RefScope,
   parent: RefScope | undefined,
@@ -1661,16 +1956,28 @@ const scalarRef = (
    * min/max compares against a value in that column's domain, encoded at
    * the door like every condition value. */
   targetColumns: { readonly [column: string]: Column.Any },
+  /** Present when the selected column declares its order: the literal list
+   * and the positional operand gt/lt and `order()` lower through, exactly
+   * as `operatorsFor` takes it for an own column. */
+  positional?: Positional,
 ): any => {
   const select = node.select;
+  const selectColumn =
+    "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
   const schema =
-    "column" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
-      ? targetColumns[select.column]
+    "operand" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
+      ? selectColumn !== undefined
+        ? targetColumns[selectColumn]
+        : "derived" in select.operand
+          ? Derived.outputOf(select.operand.derived)
+          : undefined
       : undefined;
+  const operand: Query.StatementOperand = { scalar: node };
   const classifyOuter = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
+    if (operandSym in value) throw new Error(derivedValueRefusal(value));
     // Same silent-serialization hazard as outerRef's guard: a second
     // scalar ref would otherwise ride into the IR as a literal `value`.
     // Scalar-vs-scalar has no IR form (deferred, scalar.md).
@@ -1703,34 +2010,21 @@ const scalarRef = (
       );
     return { outerColumn: (value as any)[columnSym], outerTable };
   };
-  const cmp =
-    (op: Query.Op) =>
-    (value: unknown = null): Query.Condition => {
-      const outer = classifyOuter(value);
-      return outer
-        ? { scalar: node, op, ...outer }
-        : {
-            scalar: node,
-            op,
-            value:
-              op === "in" && Array.isArray(value)
-                ? value.map((v) => Column.encode(schema, v))
-                : Column.encode(schema, value),
-          };
-    };
   return {
     [scalarSym]: node,
-    eq: cmp("eq"),
-    neq: cmp("neq"),
-    gt: cmp("gt"),
-    gte: cmp("gte"),
-    lt: cmp("lt"),
-    lte: cmp("lte"),
-    in: cmp("in"),
-    isNull: (): Query.Condition => ({ scalar: node, op: "isNull", value: null }),
-    isNotNull: (): Query.Condition => ({
-      not: { scalar: node, op: "isNull", value: null },
-    }),
+    [refKindSym]:
+      "agg" in select
+        ? select.kind
+        : schema === undefined
+          ? undefined
+          : Column.info(schema).kind,
+    [refSchemaSym]: schema,
+    [outerRefSym]: classifyOuter,
+    ...(positional === undefined ? {} : { [positionalSym]: positional.operand }),
+    // The one operator block (a column's and a scalar's rules agree: values
+    // encode through the schema at the door, a declared order lowers
+    // gt/lt to positions, eq/neq with null become the isNull op).
+    ...operatorsFor(operand, schema, classifyOuter, positional),
   };
 };
 
@@ -1773,7 +2067,7 @@ const pluralAggregates = (
       Reflect_.of(target).columnsByName,
     );
   };
-  const pickColumn = (pick: unknown, verb: string): string => {
+  const pickColumn = (pick: unknown, verb: string): AggregablePick => {
     if (typeof pick !== "function")
       throw new Error(
         `"${path}".${verb}(...) on ${owner} takes a column pick, got ` +
@@ -1787,23 +2081,21 @@ const pluralAggregates = (
           `then build the scalar.`,
       );
     const picked = (pick as (refs: any) => any)(whereRefs(target));
-    if (picked === null || typeof picked !== "object" || !(columnSym in picked))
-      throw new Error(
-        `"${path}".${verb}(...) on ${owner} must pick a column reference ` +
-          `on the target (association members cannot aggregate).`,
-      );
-    return (picked as any)[columnSym] as string;
+    return aggregablePick(target, picked, `"${path}".${verb}(...) on ${owner}`);
+  };
+  const aggregate = (
+    verb: Exclude<Query.Aggregate.Verb, "count">,
+    pick: unknown,
+  ): Query.Scalar["select"] => {
+    const { operand, kind } = pickColumn(pick, verb);
+    return { agg: verb, operand, kind: Query.Aggregate.kindOf(verb, kind) };
   };
   return {
-    count: (filter?: unknown) => ref("count", { agg: "count" }, filter),
-    sum: (pick: unknown, filter?: unknown) =>
-      ref("sum", { agg: "sum", column: pickColumn(pick, "sum") }, filter),
-    avg: (pick: unknown, filter?: unknown) =>
-      ref("avg", { agg: "avg", column: pickColumn(pick, "avg") }, filter),
-    min: (pick: unknown, filter?: unknown) =>
-      ref("min", { agg: "min", column: pickColumn(pick, "min") }, filter),
-    max: (pick: unknown, filter?: unknown) =>
-      ref("max", { agg: "max", column: pickColumn(pick, "max") }, filter),
+    count: (filter?: unknown) => ref("count", { agg: "count", kind: "int64" }, filter),
+    sum: (pick: unknown, filter?: unknown) => ref("sum", aggregate("sum", pick), filter),
+    avg: (pick: unknown, filter?: unknown) => ref("avg", aggregate("avg", pick), filter),
+    min: (pick: unknown, filter?: unknown) => ref("min", aggregate("min", pick), filter),
+    max: (pick: unknown, filter?: unknown) => ref("max", aggregate("max", pick), filter),
   };
 };
 
@@ -1857,21 +2149,91 @@ const pathRef = (
           stepLevels(step.source, step.key, step.association, what),
         );
         assertNoShadow(scope, levels, what);
+        const column = Reflect_.snakeCase(prop);
+        const node = buildScalar(scope, levels, { operand: { column } }, []);
+        const declared = declaredOrder(target, prop);
+        // A declaration-ordered column through a path: the positional
+        // forms push `among` INSIDE the select (one row, the same value;
+        // the select then carries the output kind).
+        const positional: Positional | undefined =
+          declared === undefined
+            ? undefined
+            : {
+                literals: declared.literals,
+                operand: () => ({
+                  scalar: {
+                    ...node,
+                    select: { operand: orderedOperand(target, prop, column, what) },
+                  },
+                }),
+                what,
+                prop,
+              };
         return scalarRef(
           scope,
           parent,
-          buildScalar(
-            scope,
-            levels,
-            { column: Reflect_.snakeCase(prop) },
-            [],
-          ),
+          node,
           levels.map((level) => level.table),
           Reflect_.of(target).columnsByName,
+          positional,
         );
       },
     },
   );
+
+/** A column's declaration-order facts, when it declares one: the literal
+ * list and the kind `among` reads. Undefined for every other column. */
+const declaredOrder = (
+  model: any,
+  prop: string,
+):
+  | {
+      readonly literals: readonly (string | number | boolean)[];
+      readonly kind: Column.Kind;
+    }
+  | undefined => {
+  const schema = Reflect_.of(model).columns[prop];
+  if (schema === undefined) return undefined;
+  const info = Column.info(schema);
+  return info.order === "declaration" &&
+    info.literals !== undefined &&
+    info.kind !== undefined
+    ? { literals: info.literals, kind: info.kind }
+    : undefined;
+};
+
+/** The order-shaped operand of an own column: `among` over it when the
+ * column declares its order, else the column itself. */
+const orderedOperand = (
+  model: any,
+  prop: string,
+  column: string,
+  what: string,
+): Query.LocalOperand => {
+  const declared = declaredOrder(model, prop);
+  if (declared === undefined) return { column };
+  return Derived.node(
+    Derivation.among[Derived.ref],
+    { list: declared.literals },
+    { column },
+    declared.kind,
+    Column.Int32,
+    what,
+  );
+};
+
+/** min/max over a declaration-ordered column would return a position, not
+ * the literal, and reconstructing the row's value is a different query
+ * shape; the honest answer is a refusal (custom-columns.md applies the
+ * same rule to path sort keys). */
+const refuseDeclaredAggregate = (model: any, prop: string, verb: string): void => {
+  if ((verb === "min" || verb === "max") && declaredOrder(model, prop) !== undefined)
+    throw new Error(
+      `${verb} over "${prop}" is refused: the column declares its order ` +
+        `(Column.declarationOrder), and ${verb} would return a position, ` +
+        `not the literal.`,
+    );
+};
 
 const whereRefs = (model: any, parent?: RefScope): any => {
   const token: RefScope["token"] = {};
@@ -1885,6 +2247,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
+    if (operandSym in value) throw new Error(derivedValueRefusal(value));
     // A scalar ref as a comparison VALUE would silently serialize the ref
     // object into the IR. Comparisons live on the scalar's own methods;
     // scalar-vs-scalar has no IR form (deferred, scalar.md).
@@ -1942,59 +2305,241 @@ const whereRefs = (model: any, parent?: RefScope): any => {
           });
         }
         const column = Reflect_.snakeCase(prop);
-        // Values cross into the IR in WIRE form, encoded through the column
-        // at the door (a temporal value becomes ISO text): the IR is plain
-        // JSON, and no adapter or matcher recognizes rich values by sight.
         const schema = Reflect_.of(model).columns[prop];
-        const encode = (value: unknown) => Column.encode(schema, value);
-        const op =
-          (op: Query.Op) =>
-          (value: unknown = null): Query.Condition => {
-            const outer = outerRef(value);
-            if (outer) return { column, op, ...outer };
-            return {
-              column,
-              op,
-              value:
-                op === "in" && Array.isArray(value) ? value.map(encode) : encode(value),
-            };
-          };
-        return {
+        const declared = declaredOrder(model, prop);
+        const what = `"${prop}" on ${Reflect_.of(model).name}`;
+        const positional: Positional | undefined =
+          declared === undefined
+            ? undefined
+            : {
+                literals: declared.literals,
+                operand: () => orderedOperand(model, prop, column, what),
+                what,
+                prop,
+              };
+        const operators = operatorsFor({ column }, schema, outerRef, positional);
+        const base = {
           [columnSym]: column,
           [propSym]: prop,
           [scopeSym]: token,
-          // eq/neq with null normalize to the `isNull` op HERE, at build
-          // time — SQL `= NULL` is never true, which is never what the
-          // caller meant. This is the IR's ONLY IS NULL form: executors
-          // apply no eq-null rewrite, so a hand-authored eq-null keeps SQL's
-          // UNKNOWN semantics. (Ref arguments are checked first; ref
-          // comparisons follow SQL null semantics.)
-          eq: (value: unknown = null): Query.Condition => {
-            const outer = outerRef(value);
-            if (outer) return { column, op: "eq", ...outer };
-            return value === null
-              ? { column, op: "isNull", value: null }
-              : { column, op: "eq", value: encode(value) };
-          },
-          neq: (value: unknown = null): Query.Condition => {
-            const outer = outerRef(value);
-            if (outer) return { column, op: "neq", ...outer };
-            return value === null
-              ? { not: { column, op: "isNull", value: null } }
-              : { column, op: "neq", value: encode(value) };
-          },
-          gt: op("gt"),
-          gte: op("gte"),
-          lt: op("lt"),
-          lte: op("lte"),
-          in: op("in"),
-          like: op("like"),
-          isNull: () => ({ column, op: "isNull", value: null }),
-          isNotNull: () => ({ not: { column, op: "isNull", value: null } }),
+          ...(positional === undefined ? {} : { [positionalSym]: positional.operand }),
+          [refKindSym]: schema === undefined ? undefined : Column.info(schema).kind,
+          [refSchemaSym]: schema,
+          [outerRefSym]: outerRef,
+          ...operators,
         };
+        const jsonSugar =
+          schema !== undefined && Column.info(schema).kind === "json"
+            ? jsonPredicatesFor(model, prop, base, schema)
+            : {};
+        return { ...base, ...jsonSugar };
       },
     },
   );
+};
+
+type OuterRef = (value: unknown) => { outerColumn: string; outerTable: string } | undefined;
+
+/** A declaration-ordered column's facts for its operators: the literal
+ * list (the value side lowers to its index at the door) and a thunk for
+ * the positional operand the order-shaped surfaces use. */
+type Positional = {
+  readonly literals: readonly (string | number | boolean)[];
+  readonly operand: () => Query.StatementOperand;
+  readonly what: string;
+  readonly prop: string;
+};
+
+/** A derived ref handed to an operator as its VALUE: refused by name
+ * (comparisons live on the derived ref's own methods). */
+const derivedValueRefusal = (value: object): string => {
+  const operand = (value as any)[operandSym] as Query.StatementOperand;
+  const name = "derived" in operand ? operand.derived.name : "a scalar's derivation";
+  return `A derived ref (${name}) cannot be a comparison value; compare it on its own methods.`;
+};
+
+/** The runtime of an applicable definition (Derivation.Defined): a derived
+ * ref over any ref whose kind is in the definition's input, rooted where
+ * the input is rooted (derived-values.md "The authoring surface"). A
+ * derived input chains, keeping its root; an aggregate scalar is wrapped
+ * (max(f(x)) differs from f(max(x))); a singular path's column takes the
+ * derivation INSIDE the select (one row, the same value either way, and
+ * the select then carries the output kind). The result inherits its
+ * input's outer-reference classifier, so a scalar-rooted derived ref
+ * compares against its own builder's columns as the scalar does. */
+export const applyDerivation = (
+  definition: Derived.Definition<any>,
+  outputColumn: Column.Any,
+  ref: unknown,
+  args: unknown,
+  what: string,
+): any => {
+  if (ref === null || typeof ref !== "object" || !(outerRefSym in ref))
+    throw new Error(
+      `${what}: the first argument must be a column ref, a derived ref, or an ` +
+        `association scalar from the builder callback (r.column, ` +
+        `r.association.count()).`,
+    );
+  const input = ref as any;
+  const kind = input[refKindSym] as Column.Kind | undefined;
+  const classifier = input[outerRefSym] as OuterRef;
+  const build = (of: Query.StatementOperand) =>
+    Derived.node(definition, args, of, kind, outputColumn, what);
+  let operand: Query.StatementOperand;
+  let scalar: Query.Scalar | undefined;
+  if (operandSym in input) {
+    operand = build(input[operandSym]);
+    scalar = input[scalarSym];
+  } else if (scalarSym in input) {
+    const node = input[scalarSym] as Query.Scalar;
+    if ("agg" in node.select) {
+      operand = build({ scalar: node });
+      scalar = node;
+    } else {
+      const inner = Derived.node(definition, args, node.select.operand, kind, outputColumn, what);
+      scalar = { ...node, select: { operand: inner } };
+      operand = { scalar };
+    }
+  } else operand = build({ column: input[columnSym] as string });
+  return {
+    [operandSym]: operand,
+    [refKindSym]: Column.info(outputColumn).kind,
+    [refSchemaSym]: outputColumn,
+    [outerRefSym]: classifier,
+    ...(scalar === undefined ? {} : { [scalarSym]: scalar }),
+    ...operatorsFor(operand, outputColumn, classifier),
+  };
+};
+
+/** The operator methods of one operand over one column schema. Values
+ * cross into the IR in WIRE form, encoded through the schema at the door
+ * (a temporal value becomes ISO text): the IR is plain JSON, and no
+ * adapter or matcher recognizes rich values by sight. eq/neq with null
+ * normalize to the `isNull` op HERE, at build time — SQL `= NULL` is
+ * never true, which is never what the caller meant; this is the IR's ONLY
+ * IS NULL form (executors apply no eq-null rewrite). A declaration-ordered
+ * column lowers gt/lt to positions, the value side at the door: leaving
+ * them as text comparison on a column whose author declared an order
+ * would be silent wrongness. A column ref and a derived ref share this
+ * block; what differs is the operand and the symbols around it. */
+const operatorsFor = (
+  operand: Query.StatementOperand,
+  schema: Column.Any | undefined,
+  outerRef: OuterRef,
+  positional?: Positional,
+) => {
+  const encode = (value: unknown) => Column.encode(schema, value);
+  const op =
+    (op: Query.Op) =>
+    (value: unknown = null): Query.Condition => {
+      const outer = outerRef(value);
+      if (outer) return { operand, op, ...outer };
+      return {
+        operand,
+        op,
+        value: op === "in" && Array.isArray(value) ? value.map(encode) : encode(value),
+      };
+    };
+  const byPosition =
+    (op: Query.Op) =>
+    (value: unknown = null): Query.Condition => {
+      if (outerRef(value) !== undefined)
+        throw new Error(
+          `${positional!.what}: comparing a declaration-ordered column against ` +
+            `another column isn't supported; compare against a literal.`,
+        );
+      const index = positional!.literals.indexOf(value as string | number | boolean);
+      if (index === -1)
+        throw new Error(
+          `${positional!.what}: ${JSON.stringify(value)} is not one of the declared ` +
+            `literals of "${positional!.prop}" (${positional!.literals.join(", ")}).`,
+        );
+      return { operand: positional!.operand(), op, value: index };
+    };
+  const compare = positional === undefined ? op : byPosition;
+  return {
+    eq: (value: unknown = null): Query.Condition => {
+      const outer = outerRef(value);
+      if (outer) return { operand, op: "eq", ...outer };
+      return value === null
+        ? { operand, op: "isNull", value: null }
+        : { operand, op: "eq", value: encode(value) };
+    },
+    neq: (value: unknown = null): Query.Condition => {
+      const outer = outerRef(value);
+      if (outer) return { operand, op: "neq", ...outer };
+      return value === null
+        ? { not: { operand, op: "isNull", value: null } }
+        : { operand, op: "neq", value: encode(value) };
+    },
+    gt: compare("gt"),
+    gte: compare("gte"),
+    lt: compare("lt"),
+    lte: compare("lte"),
+    in: op("in"),
+    like: op("like"),
+    isNull: () => ({ operand, op: "isNull", value: null }),
+    isNotNull: () => ({ not: { operand, op: "isNull", value: null } }),
+  };
+};
+
+/** The json sugar on a json column ref (json.md grain 2): `at`, a derived
+ * ref over the path derivation whose output column comes from the schema
+ * at the path or the explicit last argument; `contains` and `has`, the
+ * core custom conditions with the needle encoded at the door. */
+/** The output column for a json path, built once per leaf node (the
+ * node is memoized per column and path by Column.jsonFieldAt). */
+const pathOutputs = new WeakMap<Column.Any, Column.Any>();
+const pathOutputOf = (field: {
+  readonly node: Column.Any;
+  readonly kind: "text" | "float64" | "boolean";
+}): Column.Any => {
+  const cached = pathOutputs.get(field.node);
+  if (cached) return cached;
+  const encode = Schema.encodeUnknownSync(field.node as any) as (value: unknown) => unknown;
+  const output = field.node.annotate({ "orm/kind": field.kind, "orm/encode": encode });
+  pathOutputs.set(field.node, output);
+  return output;
+};
+
+const jsonPredicatesFor = (
+  model: any,
+  prop: string,
+  /** The json column's own ref (symbols and operators): what `at` applies
+   * the path derivation to. */
+  base: object,
+  schema: Column.Any,
+) => {
+  const column = (base as any)[columnSym] as string;
+  const owner = Reflect_.of(model).name;
+  const what = `at on "${prop}" of ${owner}`;
+  return {
+    at: (...path: readonly (string | number)[]) => {
+      if (path.length === 0) throw new Error(`${what} needs at least one path step.`);
+      const shown = path.join(".");
+      const field = Column.jsonFieldAt(schema, path);
+      if (field === "subtree")
+        throw new Error(
+          `${what}: path "${shown}" yields a json value; extracting a subtree is not ` +
+            `supported yet, name a scalar field.`,
+        );
+      if (field === undefined)
+        throw new Error(`${what}: the schema says nothing about path "${shown}".`);
+      // The derivation's output is the leaf itself, given the wire kind its
+      // encoded side is and the leaf's own encode, so a comparison value
+      // encodes through the codec at the door and a result decodes back
+      // through it. A freeform path reads as text.
+      const output = field === "freeform" ? Column.String : pathOutputOf(field);
+      return applyDerivation(Derived.at, output, base, { path }, what);
+    },
+    contains: (needle: unknown) => {
+      const encode = Column.info(schema).encodeSubset;
+      if (encode === undefined)
+        throw new Error(`contains on "${prop}" of ${owner}: not a json column.`);
+      return Json.contains({ column, value: encode(needle) });
+    },
+    has: (key: string) => Json.has({ column, key }),
+  };
 };
 
 const criteriaConditions = (
@@ -2005,15 +2550,21 @@ const criteriaConditions = (
     // An explicitly-undefined value means "not provided" (optional request
     // params), never `= undefined` — the entry contributes no filter. null
     // means IS NULL. Values are encoded through the column at the door
-    // (wire form in the IR), like the ref builders do.
+    // (wire form in the IR), like the ref builders do. An array means `in`
+    // over its members, except on a json column, where an array is one
+    // json value (a json `in` is the ref form, `d.col.in([...])`): the
+    // criteria type admits the array as a value there, so the runtime
+    // must read it the same way.
     .filter(([, value]) => value !== undefined)
     .map(([prop, value]) => {
       const column = Reflect_.snakeCase(prop);
       const schema = Reflect_.of(model).columns[prop];
-      if (value === null) return { column, op: "isNull", value: null };
-      if (Array.isArray(value))
-        return { column, op: "in", value: value.map((v) => Column.encode(schema, v)) };
-      return { column, op: "eq", value: Column.encode(schema, value) };
+      const operand: Query.StatementOperand = { column };
+      if (value === null) return { operand, op: "isNull", value: null };
+      const json = schema !== undefined && Column.info(schema).kind === "json";
+      if (Array.isArray(value) && !json)
+        return { operand, op: "in", value: value.map((v) => Column.encode(schema, v)) };
+      return { operand, op: "eq", value: Column.encode(schema, value) };
     });
 
 const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
@@ -2072,19 +2623,62 @@ export const resolveAggregatePick = (
   target: any,
   pick: unknown,
   what: string,
-): { column: string; prop: string } => {
+  verb: string,
+): AggregablePick => {
   if (typeof pick !== "function")
     throw new Error(`${what} takes a column pick, got ${JSON.stringify(pick)}.`);
   const picked = (pick as (refs: any) => any)(whereRefs(target));
-  if (picked === null || typeof picked !== "object" || !(columnSym in picked))
+  return aggregablePick(target, picked, what);
+};
+
+/** What an aggregate pick resolved to: a column (with its property, for
+ * serving and decoding) or a derivation over one (no property; it decodes
+ * through its output column). A scalar-rooted derived ref is refused: an
+ * aggregate over an association scalar has no group form. */
+export type AggregablePick = {
+  readonly operand: Query.LocalOperand;
+  readonly kind: Column.Kind | undefined;
+  readonly prop?: string;
+  readonly column?: string;
+  readonly schema?: Column.Any;
+};
+
+export const aggregablePick = (model: any, ref: unknown, verb: string): AggregablePick => {
+  const name = Reflect_.of(model).name;
+  if (ref !== null && typeof ref === "object" && operandSym in ref && !(scalarSym in ref)) {
+    const schema = (ref as any)[refSchemaSym] as Column.Any;
+    return {
+      operand: (ref as any)[operandSym] as Query.LocalOperand,
+      kind: (ref as any)[refKindSym] as Column.Kind | undefined,
+      schema,
+    };
+  }
+  if (ref === null || typeof ref !== "object" || !(columnSym in ref))
     throw new Error(
-      `${what} must pick a column reference on the target (association ` +
-        `members cannot aggregate).`,
+      `${verb} on model ${name} must pick a column reference or a ` +
+        `derivation over one (association scalars cannot aggregate).`,
     );
+  const prop = (ref as any)[propSym] as string;
+  refuseDeclaredAggregate(model, prop, verb);
+  const schema = Reflect_.of(model).columns[prop];
   return {
-    column: (picked as any)[columnSym] as string,
-    prop: (picked as any)[propSym] as string,
+    operand: { column: (ref as any)[columnSym] as string },
+    kind: schema === undefined ? undefined : Column.info(schema).kind,
+    prop,
+    column: (ref as any)[columnSym] as string,
+    schema,
   };
+};
+
+/** The declared kind of an aggregate over a model's own column, through
+ * the core table (Query.Aggregate.kindOf). */
+export const aggregateKind = (
+  model: any,
+  agg: Query.Aggregate.Verb,
+  prop: string,
+): Column.Kind | undefined => {
+  const schema = Reflect_.of(model).columns[prop];
+  return Query.Aggregate.kindOf(agg, schema === undefined ? undefined : Column.info(schema).kind);
 };
 
 /** The serving identity of one aggregate demand: verb, column, and the
@@ -2382,7 +2976,14 @@ const resolveAggregates = (
     const picked =
       entry.agg === "count"
         ? undefined
-        : resolveAggregatePick(target, entry.pick, what);
+        : resolveAggregatePick(target, entry.pick, what, entry.agg);
+    if (picked !== undefined && picked.prop === undefined)
+      throw new Error(
+        `${what}: a derived pick cannot be served; an aggregate preload's ` +
+          `served overload is keyed on a column name (derived-values.md). ` +
+          `Compute it on a relation instead: Target.on(adapter).where(...).` +
+          `${entry.agg}(...).`,
+      );
     let set: readonly Scope.RuntimeEntry[] = [];
     let inner: Query.Condition[] = [];
     if (entry.expr != null) {
@@ -2402,8 +3003,12 @@ const resolveAggregates = (
     assertNoShadow(scope, levels, what);
     const select: Query.Scalar["select"] =
       entry.agg === "count"
-        ? { agg: "count" }
-        : { agg: entry.agg, column: picked!.column };
+        ? { agg: "count", kind: "int64" }
+        : {
+            agg: entry.agg,
+            operand: { column: picked!.column! },
+            kind: aggregateKind(target, entry.agg, picked!.prop!),
+          };
     const scalar = buildScalar(scope, levels, select, inner);
     const serveKey = aggregateServeKey(entry.agg, picked?.column, set);
     if (resolved.has(serveKey)) continue;
@@ -2413,8 +3018,12 @@ const resolveAggregates = (
     const alias = `$agg:${key}:${resolved.size}`;
     const spec: Query.GroupAggregate =
       picked === undefined
-        ? { agg: entry.agg }
-        : { agg: entry.agg, column: picked.column };
+        ? { agg: entry.agg, kind: "int64" }
+        : {
+            agg: entry.agg,
+            operand: { column: picked.column! },
+            kind: aggregateKind(target, entry.agg, picked.prop!),
+          };
     resolved.set(serveKey, {
       agg: entry.agg,
       ...(picked === undefined ? {} : { column: picked.column }),
@@ -2701,9 +3310,19 @@ export const decodeAggregate = (
   prop: string | undefined,
   raw: unknown,
 ): unknown => {
-  if (agg.agg === "count") return Number(raw ?? 0);
+  if (agg.agg === "count") return Column.decode(Column.ofKind("int64"), raw ?? 0);
   if (raw === null || raw === undefined) return null;
-  if (agg.agg === "sum" || agg.agg === "avg") return Number(raw);
+  if (agg.agg === "sum" || agg.agg === "avg")
+    // No declared kind (a numeric column, older IR): no cast was emitted,
+    // so a driver's numeric text is read as the number it denotes.
+    return agg.kind === undefined
+      ? (Column.numberOf("float64", raw) ?? raw)
+      : Column.decode(Column.ofKind(agg.kind), raw);
+  // min/max over a derivation: the column's domain is the output column.
+  if (agg.operand !== undefined && "derived" in agg.operand) {
+    const output = Derived.outputOf(agg.operand.derived);
+    return output === undefined ? raw : Column.decode(output, raw);
+  }
   return columnDecoder(model, prop!)(raw);
 };
 
@@ -2758,24 +3377,45 @@ type ResolvedGroupPick = {
   readonly shape: "bare" | "tuple" | "object";
   readonly entries: readonly {
     readonly alias: string | undefined;
-    readonly prop: string;
-    readonly column: string;
+    /** The key operand (a column or a derivation over one); its value
+     * comes back under the positional alias `$g:<index>`. */
+    readonly operand: Query.LocalOperand;
+    readonly decode: (raw: unknown) => unknown;
+    /** The property a bare column key reads off a loaded record (the
+     * buckets form); a derived key has none and is evaluated instead. */
+    readonly prop: string | undefined;
   }[];
 };
 
 /** Classifies a groupBy pick's runtime shape. The shape is a client-side
- * reshape concern only — the IR carries the ordered column names and
+ * reshape concern only — the IR carries the ordered key operands and
  * nothing else. */
 const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPick => {
   const picked = pick(whereRefs(model));
   const entry = (ref: any, alias: string | undefined) => {
+    if (ref !== null && typeof ref === "object" && operandSym in ref && !(scalarSym in ref)) {
+      const output = ref[refSchemaSym] as Column.Any;
+      return {
+        alias,
+        operand: ref[operandSym] as Query.LocalOperand,
+        decode: (raw: unknown) =>
+          raw === null || raw === undefined ? null : Column.decode(output, raw),
+        prop: undefined,
+      };
+    }
     if (ref === null || typeof ref !== "object" || !(columnSym in ref))
       throw new Error(
         `groupBy on model ${Reflect_.of(model).name}: group keys are own ` +
-          `column references (association members and computed values ` +
-          `cannot key a group).`,
+          `column references or derivations over them (association ` +
+          `members and scalars cannot key a group).`,
       );
-    return { alias, prop: ref[propSym] as string, column: ref[columnSym] as string };
+    const prop = ref[propSym] as string;
+    return {
+      alias,
+      operand: { column: ref[columnSym] as string },
+      decode: columnDecoder(model, prop),
+      prop,
+    };
   };
   if (Array.isArray(picked)) {
     if (picked.length === 0)
@@ -2785,7 +3425,8 @@ const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPi
       );
     return { shape: "tuple", entries: picked.map((ref) => entry(ref, undefined)) };
   }
-  if (columnSym in picked) return { shape: "bare", entries: [entry(picked, undefined)] };
+  if (columnSym in picked || operandSym in picked)
+    return { shape: "bare", entries: [entry(picked, undefined)] };
   const entries = Object.entries(picked).map(([alias, ref]) => entry(ref, alias));
   if (entries.length === 0)
     throw new Error(
@@ -2811,15 +3452,18 @@ const groupKeyOf = (pick: ResolvedGroupPick, values: readonly unknown[]): unknow
  * conditions). */
 const aggRefsFor = (model: any) => {
   const refs = whereRefs(model);
-  const make = (agg: Query.GroupAggregate["agg"], column?: string, prop?: string) => {
+  const make = (
+    agg: Query.GroupAggregate["agg"],
+    picked?: { operand: Query.LocalOperand; kind: Column.Kind | undefined; prop?: string; schema?: Column.Any },
+  ) => {
     const spec: Query.GroupAggregate =
-      column === undefined ? { agg } : { agg, column };
+      picked === undefined
+        ? { agg, kind: "int64" }
+        : { agg, operand: picked.operand, kind: Query.Aggregate.kindOf(agg, picked.kind) };
+    const prop = picked?.prop;
     // min/max compare in the column's domain: encode at the door like any
     // condition value. count/sum/avg are numeric already.
-    const schema =
-      prop !== undefined && (agg === "min" || agg === "max")
-        ? Reflect_.of(model).columns[prop]
-        : undefined;
+    const schema = agg === "min" || agg === "max" ? picked?.schema : undefined;
     const cmp =
       (op: Query.Op) =>
       (value: unknown): unknown => ({
@@ -2847,31 +3491,14 @@ const aggRefsFor = (model: any) => {
     if (typeof pick !== "function")
       throw new Error(`${verb} takes a column pick, got ${JSON.stringify(pick)}.`);
     const ref = (pick as (refs: any) => any)(refs);
-    if (ref === null || typeof ref !== "object" || !(columnSym in ref))
-      throw new Error(
-        `${verb} on model ${Reflect_.of(model).name} must pick a column ` +
-          `reference (association members cannot aggregate).`,
-      );
-    return ref;
+    return aggregablePick(model, ref, verb);
   };
   return {
     count: () => make("count"),
-    sum: (pick: unknown) => {
-      const ref = pickColumn(pick, "sum");
-      return make("sum", ref[columnSym], ref[propSym]);
-    },
-    avg: (pick: unknown) => {
-      const ref = pickColumn(pick, "avg");
-      return make("avg", ref[columnSym], ref[propSym]);
-    },
-    min: (pick: unknown) => {
-      const ref = pickColumn(pick, "min");
-      return make("min", ref[columnSym], ref[propSym]);
-    },
-    max: (pick: unknown) => {
-      const ref = pickColumn(pick, "max");
-      return make("max", ref[columnSym], ref[propSym]);
-    },
+    sum: (pick: unknown) => make("sum", pickColumn(pick, "sum")),
+    avg: (pick: unknown) => make("avg", pickColumn(pick, "avg")),
+    min: (pick: unknown) => make("min", pickColumn(pick, "min")),
+    max: (pick: unknown) => make("max", pickColumn(pick, "max")),
   };
 };
 
@@ -2928,27 +3555,29 @@ const propForColumn = (model: any, column: string): string => {
  * codec (`| null`: NULL means empty set / no row on some hop). */
 const decodeScalar = (root: any, scalar: Query.Scalar, raw: unknown): unknown => {
   const select = scalar.select;
+  const column =
+    "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
   if ("agg" in select) {
-    if (select.agg === "count" || select.agg === "sum" || select.agg === "avg")
+    // count/sum/avg decode through their declared kind; min/max over a
+    // derivation through its output column (decodeAggregate's own branch).
+    if (select.agg === "count" || select.agg === "sum" || select.agg === "avg" || column === undefined)
       return decodeAggregate(root, select, undefined, raw);
     const target = modelByName(root, scalar.model);
-    return decodeAggregate(
-      target,
-      select,
-      propForColumn(target, select.column),
-      raw,
-    );
+    return decodeAggregate(target, select, propForColumn(target, column), raw);
   }
   if (raw === null || raw === undefined) return null;
+  if (column === undefined) {
+    // A derived singular select: the value is the output column's.
+    const output = Derived.outputOf((select.operand as { derived: object }).derived);
+    return output === undefined ? raw : Column.decode(output, raw);
+  }
   const target = modelByName(root, scalar.model);
-  return columnDecoder(target, propForColumn(target, select.column))(raw);
+  return columnDecoder(target, propForColumn(target, column))(raw);
 };
 
 type ResolvedProjectionEntry = {
   readonly key: string;
-  readonly value:
-    | { readonly column: string }
-    | { readonly scalar: Query.Scalar };
+  readonly value: Query.StatementOperand;
   readonly decode: (raw: unknown) => unknown;
 };
 
@@ -2961,6 +3590,16 @@ const resolveProjectionEntry = (
   ref: unknown,
   what: string,
 ): ResolvedProjectionEntry => {
+  // A derived entry (either root): its operand, decoded through the output
+  // column it carries.
+  if (ref !== null && typeof ref === "object" && operandSym in ref) {
+    const output = (ref as any)[refSchemaSym] as Column.Any;
+    return {
+      key,
+      value: (ref as any)[operandSym] as Query.StatementOperand,
+      decode: (raw) => (raw === null || raw === undefined ? null : Column.decode(output, raw)),
+    };
+  }
   if (ref !== null && typeof ref === "object" && scalarSym in ref) {
     const scalar = (ref as any)[scalarSym] as Query.Scalar;
     return {
@@ -3024,6 +3663,9 @@ const invert = (order: readonly Query.OrderEntry[]): Query.OrderEntry[] =>
   order.map((entry) => ({
     ...entry,
     direction: entry.direction === "asc" ? "desc" : "asc",
+    ...(entry.nulls === undefined
+      ? {}
+      : { nulls: entry.nulls === "first" ? "last" : "first" }),
   }));
 
 export const create = (model: any, seed?: Partial<State>): any => {
@@ -3054,17 +3696,27 @@ export const create = (model: any, seed?: Partial<State>): any => {
   // `first`/`last` need a deterministic row when no order was given; primary
   // key order is the ActiveRecord convention.
   const defaultedOrder = (): readonly Query.OrderEntry[] =>
-    state.order.length > 0 ? state.order : [{ column: "id", direction: "asc" }];
+    state.order.length > 0
+      ? state.order
+      : [{ operand: { column: "id" }, direction: "asc" }];
 
   const orderEntryOf = (
     pick: (refs: any) => any,
     direction: "asc" | "desc",
+    nulls?: "first" | "last",
   ): Query.OrderEntry => {
     const picked = pick(whereRefs(model));
+    const placement = nulls === undefined ? {} : { nulls };
+    // A declaration-ordered column (own or through a path) sorts by the
+    // positional operand; then a derived ref, a scalar, a bare column.
+    if (picked !== null && typeof picked === "object" && positionalSym in picked)
+      return { operand: picked[positionalSym](), direction, ...placement };
+    if (picked !== null && typeof picked === "object" && operandSym in picked)
+      return { operand: picked[operandSym], direction, ...placement };
     if (picked !== null && typeof picked === "object" && scalarSym in picked)
-      return { scalar: picked[scalarSym], direction };
+      return { operand: { scalar: picked[scalarSym] }, direction, ...placement };
     if (picked !== null && typeof picked === "object" && columnSym in picked)
-      return { column: picked[columnSym], direction };
+      return { operand: { column: picked[columnSym] }, direction, ...placement };
     throw new Error(
       `order on model ${Reflect_.of(model).name} picks a column ref or an ` +
         `association scalar (an aggregate over a plural member, or a ` +
@@ -3122,9 +3774,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
         entries,
         distinct,
       ),
-    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") =>
+    order: (
+      pick: (refs: any) => any,
+      direction: "asc" | "desc" = "asc",
+      options?: { readonly nulls?: "first" | "last" },
+    ) =>
       projected(
-        { ...pstate, order: [...pstate.order, orderEntryOf(pick, direction)] },
+        {
+          ...pstate,
+          order: [...pstate.order, orderEntryOf(pick, direction, options?.nulls)],
+        },
         entries,
         distinct,
       ),
@@ -3145,7 +3804,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
   });
 
   const groupQuery = (
-    keys: readonly string[],
+    keys: readonly Query.LocalOperand[],
     aggregates: Query.Group["aggregates"],
     having: readonly Query.GroupHaving[],
   ): Query.Group => {
@@ -3180,12 +3839,26 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // all) and the partition happens here — exactly the rows the ungrouped
     // .all() would load, reshaped. SQL GROUP BY never runs for this form.
     all: async () => {
+      const adapter = resolveAdapter(state);
+      const meta = Reflect_.of(model);
+      // A derived key is evaluated over each record's wire row through the
+      // matcher (the path derived preload serving takes); an opaque
+      // derivation is refused by name before any row loads.
+      for (const e of pick.entries)
+        if (e.prop === undefined)
+          Lower.assertEvaluable(adapter, e.operand, `groupBy on model ${meta.name}`);
       const records = await runAll(state);
       const map = new RecordTuple.Map<any>();
       for (const record of records) {
         const key = groupKeyOf(
           pick,
-          pick.entries.map((e) => assertGroupKeyValue(record[e.prop])),
+          pick.entries.map((e) =>
+            assertGroupKeyValue(
+              e.prop === undefined
+                ? e.decode(Lower.operandOver(adapter, e.operand, meta.rowOf(record), meta.table))
+                : record[e.prop],
+            ),
+          ),
         );
         const bucket = map.get(key);
         if (bucket) bucket.push(record);
@@ -3208,13 +3881,12 @@ export const create = (model: any, seed?: Partial<State>): any => {
             `aggregate entry "${alias}" is not an aggregate ref — build ` +
               `entries from the callback's builder (g.count(), g.sum(...), ...).`,
           );
-        // Result rows are flat (key columns by name + aggregates by alias),
-        // so an alias shadowing a key column would be ambiguous. Refuse.
-        if (pick.entries.some((e) => e.column === alias))
+        // Result rows are flat (keys under `$g:<index>` plus aggregates by
+        // alias), so an alias in the key namespace would be ambiguous.
+        if (alias.startsWith("$g:"))
           throw new Error(
-            `aggregate alias "${alias}" collides with group-key column ` +
-              `"${alias}" — result rows carry key columns by name and ` +
-              `aggregates by alias in one flat row; pick another alias.`,
+            `aggregate alias "${alias}" is reserved for group keys (result ` +
+              `rows carry keys under "$g:<index>"); pick another alias.`,
           );
         aggregates[alias] = (ref as any)[aggSym];
         aggProps[alias] = (ref as any)[aggPropSym];
@@ -3232,29 +3904,26 @@ export const create = (model: any, seed?: Partial<State>): any => {
               `having takes a comparison built from the callback's builder ` +
                 `(e.g. (g) => g.count().gte(2)).`,
             );
-          const { agg, column, op, value } = expr as any;
+          const { agg, operand, op, value } = expr as any;
           return aggregated([
             ...having,
-            { agg, ...(column === undefined ? {} : { column }), op, value },
+            { agg, ...(operand === undefined ? {} : { operand }), op, value },
           ]);
         },
         all: async () => {
           const rows = await Lower.group(
             resolveAdapter(state),
             groupQuery(
-              pick.entries.map((e) => e.column),
+              pick.entries.map((e) => e.operand),
               aggregates,
               having,
             ),
           );
-          const decoders = pick.entries.map((e) => columnDecoder(model, e.prop));
           const map = new RecordTuple.Map<any>();
           for (const row of rows) {
             const key = groupKeyOf(
               pick,
-              pick.entries.map((e, i) =>
-                assertGroupKeyValue(decoders[i]!(row[e.column])),
-              ),
+              pick.entries.map((e, i) => assertGroupKeyValue(e.decode(row[`$g:${i}`]))),
             );
             const value: { [alias: string]: unknown } = {};
             for (const [alias, aggSpec] of Object.entries(aggregates))
@@ -3292,8 +3961,14 @@ export const create = (model: any, seed?: Partial<State>): any => {
     narrow: () => relation,
     includes: (tree: unknown) =>
       chain({ includes: mergeIncludes(state.includes, tree) }),
-    order: (pick: (refs: any) => any, direction: "asc" | "desc" = "asc") =>
-      chain({ order: [...state.order, orderEntryOf(pick, direction)] }),
+    order: (
+      pick: (refs: any) => any,
+      direction: "asc" | "desc" = "asc",
+      options?: { readonly nulls?: "first" | "last" },
+    ) =>
+      chain({
+        order: [...state.order, orderEntryOf(pick, direction, options?.nulls)],
+      }),
     limit: (count: number) => chain({ limit: count }),
     offset: (count: number) => chain({ offset: count }),
 
@@ -3307,7 +3982,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
               ...state,
               conditions: [
                 ...state.conditions,
-                { column: "id", op: "eq", value: ids[0] },
+                { operand: { column: "id" }, op: "eq", value: ids[0] },
               ],
             },
             { limit: 1 },
@@ -3316,7 +3991,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
             ...state,
             conditions: [
               ...state.conditions,
-              { column: "id", op: "in", value: ids },
+              { operand: { column: "id" }, op: "in", value: ids },
             ],
           }),
     findBy: (criteria: object) => relation.where(criteria).first(),

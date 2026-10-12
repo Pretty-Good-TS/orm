@@ -1,5 +1,5 @@
 import type Adapter from "../query/Adapter.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import Column from "../model/Column.js";
 import Reflect_ from "../model/Reflect.js";
 // Side-effect: installs the Temporal global (and registers its kinds). The
@@ -110,22 +110,22 @@ const convert = (
       : zoned.toPlainTime();
 };
 
-/** A model's convertible temporal columns as `[databaseColumnName, kind]`.
- * `interval`/`duration` is deliberately excluded (see the module note). */
+/** The kinds this plugin converts. `interval`/`duration` is deliberately
+ * excluded (see the module note). */
+const convertible = (kind: Kind | undefined): Kind | undefined =>
+  kind === "instant" || kind === "plainDateTime" || kind === "plainDate" || kind === "plainTime"
+    ? kind
+    : undefined;
+
+/** A model's convertible temporal columns as `[databaseColumnName, kind]`. */
 const temporalColumns = (
   cls: { readonly modelName: string },
 ): readonly (readonly [string, Kind])[] => {
   const meta = Reflect_.of(cls);
   const out: [string, Kind][] = [];
   for (const [prop, column] of meta.columnNames) {
-    const kind = Column.info(meta.columns[prop]!).kind;
-    if (
-      kind === "instant" ||
-      kind === "plainDateTime" ||
-      kind === "plainDate" ||
-      kind === "plainTime"
-    )
-      out.push([column, kind]);
+    const kind = convertible(Column.info(meta.columns[prop]!).kind);
+    if (kind !== undefined) out.push([column, kind]);
   }
   return out;
 };
@@ -186,6 +186,30 @@ export const translateDriverDates = (
     }
   };
 
+  // Group rows carry their keys under `$g:<index>`: a bare column key
+  // converts by that column's kind, a derived key by the node's declared
+  // kind; aggregates (their own aliases) are skipped.
+  const walkGroup = (
+    rows: readonly Adapter.Row[],
+    modelName: string,
+    keys: readonly Query.LocalOperand[],
+  ): void => {
+    const cols = new Map(columnsFor(modelName));
+    const kinds = keys.map((key) => {
+      const column = Query.Operand.columnName(key);
+      if (column !== undefined) return cols.get(column);
+      return convertible("derived" in key ? key.derived.kind : undefined);
+    });
+    for (const row of rows) {
+      const mutable = row as { [key: string]: unknown };
+      kinds.forEach((kind, index) => {
+        const alias = `$g:${index}`;
+        if (kind !== undefined && alias in mutable)
+          mutable[alias] = convert(mutable[alias], kind, options, `${modelName}.${alias}`);
+      });
+    }
+  };
+
   return {
     name: "translate-driver-dates",
     execute: (async (
@@ -196,9 +220,7 @@ export const translateDriverDates = (
       if (request.kind === "select")
         walk(result as Adapter.Row[], request.query.model, request.query.includes);
       else if (request.kind === "group")
-        // Group rows carry the key columns by name (an aggregate's own alias
-        // is not a model column, so it is skipped); no include tree.
-        walk(result as Adapter.Row[], request.query.model, []);
+        walkGroup(result as Adapter.Row[], request.query.model, request.query.keys);
       return result;
     }) as Adapter.Plugin["execute"],
   };

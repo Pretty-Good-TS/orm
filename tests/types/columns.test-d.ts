@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import type { Schema } from "effect";
 import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
@@ -79,7 +80,7 @@ describe("column metadata types", () => {
       ran: Column.Duration,
     }).base() {}
     const job = (await Job.first())!;
-    expectTypeOf(job.ran).toEqualTypeOf<Temporal.Duration>();
+    expectTypeOf(job.ran).toEqualTypeOf<Column.Branded<Temporal.Duration, "duration">>();
     // equality is always offered (storage + by-value equality, any dialect)
     void Job.where((j) => j.ran.eq(Temporal.Duration.from("PT1H")));
     void Job.where((j) => j.ran.neq(Temporal.Duration.from("PT1H")));
@@ -156,14 +157,34 @@ describe("column metadata types", () => {
       amount: Column.Numeric(12, 2),
     }).base() {}
     const row = (await Ledger.first())!;
-    expectTypeOf(row.safe).toEqualTypeOf<number>();
-    expectTypeOf(row.full).toEqualTypeOf<bigint>();
-    expectTypeOf(row.ratio).toEqualTypeOf<number>();
+    expectTypeOf(row.safe).toEqualTypeOf<Column.Branded<number, "int64">>();
+    expectTypeOf(row.full).toEqualTypeOf<Column.Branded<bigint, "int64">>();
+    expectTypeOf(row.ratio).toEqualTypeOf<Column.Branded<number, "float64">>();
     // a numeric column is exact-decimal text, never a lossy JS number
-    expectTypeOf(row.amount).toEqualTypeOf<string>();
+    expectTypeOf(row.amount).toEqualTypeOf<Column.Branded<string, "numeric">>();
     // @ts-expect-error — Int64 is not a schema; its decode mode is chosen
     // explicitly (Column.Int64.number / Column.Int64.bigint)
     void Model.define("Bad", "bads", { id: Column.Int32, n: Column.Int64 });
+  });
+});
+
+describe("find takes the model's id type", () => {
+  class Big extends Model.define("BigFind", "bigs", { id: Column.Int64.bigint }).base() {}
+  class Named extends Model.define("NamedFind", "nameds", { id: Column.String }).base() {}
+  test("a bigint id, a string id, and a number id each accept their own type only", () => {
+    void Big.find(1n);
+    void Big.find(1n, 2n);
+    void Big.where({ id: 1n }).find(1n);
+    void Named.find("w-1");
+    void User.find(1);
+    // @ts-expect-error a bigint id is not a number
+    void Big.find(1);
+    // @ts-expect-error a string id is not a number
+    void Named.find(1);
+    // @ts-expect-error a number id is not a string
+    void User.find("1");
+    // @ts-expect-error on the relation form too
+    void Big.where({ id: 1n }).find(1);
   });
 });
 
@@ -173,7 +194,7 @@ declare const foreignId: number & Brand.Brand<"Organization.id">;
 describe("identity tags", () => {
   test("ids carry the automatic tag; untagged values still flow in", async () => {
     const user = (await User.first())!;
-    expectTypeOf(user.id).toEqualTypeOf<number & Brand.Brand<"User.id">>();
+    expectTypeOf(user.id).toEqualTypeOf<Column.Branded<number, "int32"> & Brand.Brand<"User.id">>();
     // tagged values are still plain numbers to everything downstream
     const asNumber: number = user.id;
     void asNumber;
@@ -211,5 +232,28 @@ describe("identity tags", () => {
     void User.where((u) =>
       u.paymentMethods.some((pm) => pm.userId.eq(u.id)),
     );
+  });
+});
+
+describe("kind brands", () => {
+  test("every constructor's value type names its kind", () => {
+    expectTypeOf<Column.KindOf<typeof Column.Int32.Type>>().toEqualTypeOf<"int32">();
+    expectTypeOf<Column.KindOf<typeof Column.Float64.Type>>().toEqualTypeOf<"float64">();
+    expectTypeOf<Column.KindOf<typeof Column.String.Type>>().toEqualTypeOf<"text">();
+    expectTypeOf<Column.KindOf<typeof Column.Instant.Type>>().toEqualTypeOf<"instant">();
+    expectTypeOf<Column.KindOf<number>>().toEqualTypeOf<never>();
+    // Nullable and tags leave the kind readable; Untagged strips it
+    expectTypeOf<
+      Column.KindOf<Schema.NullOr<typeof Column.Int32>["Type"]>
+    >().toEqualTypeOf<"int32">();
+    expectTypeOf<Column.KindOf<Column.Untagged<typeof Column.Int32.Type>>>().toEqualTypeOf<never>();
+    expectTypeOf<Column.Untagged<typeof Column.Int32.Type>>().toEqualTypeOf<number>();
+  });
+
+  test("a record field carries the brand; criteria do not", () => {
+    void User.where((u) => u.id.eq(1)); // a plain literal is accepted at the door
+    void User.where({ email: "a@x.com" });
+    expectTypeOf<Column.KindOf<User["email"]>>().toEqualTypeOf<"text">();
+    expectTypeOf<Column.KindOf<User["id"]>>().toEqualTypeOf<"int32">(); // beside its tag
   });
 });

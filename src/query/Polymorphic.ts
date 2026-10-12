@@ -1,3 +1,4 @@
+import Json from "./Json.js";
 import type Query from "./Query.js";
 
 // Reading and constructing polymorphic references across the three storage
@@ -47,7 +48,8 @@ namespace Polymorphic {
         id: value.slice(at + ref.delimiter.length),
       };
     }
-    // json — drivers return parsed objects for jsonb, text for plain json.
+    // json: canonical text from the ORM's own writes and the configured
+    // driver; a parsed object from a hand-seeded row still reads.
     const parsed =
       typeof value === "string"
         ? (() => {
@@ -72,38 +74,61 @@ namespace Polymorphic {
     };
   };
 
-  /** The stored value referencing (type, id) under a SINGLE-COLUMN layout —
-   * what an `as` has-side matches against. */
+  /** The stored value referencing (type, id) under a SINGLE-COLUMN layout,
+   * in WIRE form: delimited text, or canonical json text (the json column
+   * rule, json.md), which is what an `as` has-side matches against. */
   export const refValue = (
     ref: Extract<Query.PolymorphicRef, { column: string }>,
     type: string,
     id: unknown,
   ): unknown =>
-    ref.layout === "delimited" ? `${type}${ref.delimiter}${String(id)}` : { type, id };
+    ref.layout === "delimited"
+      ? `${type}${ref.delimiter}${String(id)}`
+      : // JSON holds no bigint: a bigint id is written as its decimal string,
+        // and `convertId` restores it through the target's id kind.
+        Json.canonical({ type, id: typeof id === "bigint" ? id.toString() : id });
 
-  /** Restores a delimited ref's text id to the target's native id type. */
+  /** Restores a single-column ref's id to the target's native id type:
+   * delimited text, or the json string a bigint id was written as. */
   export const convertId = (
-    idKind: "number" | "string",
+    idKind: "number" | "bigint" | "string",
     id: unknown,
-  ): unknown => (idKind === "number" ? Number(id) : String(id));
+  ): unknown =>
+    idKind === "number" ? Number(id) : idKind === "bigint" ? bigintId(id) : String(id);
 
-  // Canonical string form for map keys: JSON layouts compare semantically
-  // (key order canonicalizes, like jsonb), so grouping keys must too.
-  const canonical = (value: unknown): unknown =>
-    typeof value === "object" && value !== null && !Array.isArray(value)
-      ? Object.fromEntries(
-          Object.keys(value as object)
-            .sort()
-            .map((k) => [k, canonical((value as { [k: string]: unknown })[k])]),
-        )
-      : Array.isArray(value)
-        ? value.map(canonical)
-        : value;
+  /** A bigint id from its decimal string (what the json layout writes) or
+   * a safe integer. A JSON number beyond 2^53 has already lost precision
+   * in JSON.parse, and anything else is not an id: refused by name. */
+  const bigintId = (id: unknown): bigint => {
+    if (typeof id === "bigint") return id;
+    const refuse = () => {
+      throw new Error(
+        `Polymorphic reference id ${JSON.stringify(id)} cannot be read as a bigint; ` +
+          `write a bigint id as its decimal string.`,
+      );
+    };
+    if (typeof id === "number" && !Number.isSafeInteger(id)) return refuse();
+    try {
+      return BigInt(id as string | number);
+    } catch {
+      return refuse();
+    }
+  };
 
-  /** A grouping key under which equal refs collide regardless of layout:
-   * delimited strings pass through; JSON objects key by sorted-key JSON. */
-  export const key = (value: unknown): string =>
-    typeof value === "string" ? value : JSON.stringify(canonical(value));
+  /** A grouping key under which equal refs collide: delimited text as is;
+   * json by the canonical text of the ref it reads (`read`, so stored text
+   * in any spacing or key order, a hand-seeded object, and corruption all
+   * get the same treatment the lazy path gives them: a malformed ref is
+   * refused by name). An absent ref keys as json null, which no owner's
+   * key ever equals. */
+  export const key = (
+    ref: Extract<Query.PolymorphicRef, { column: string }>,
+    value: unknown,
+  ): string => {
+    if (ref.layout === "delimited") return String(value);
+    const parsed = read(ref, { [ref.column]: value });
+    return Json.canonical(parsed === null ? null : { type: parsed.type, id: parsed.id });
+  };
 }
 
 export default Polymorphic;

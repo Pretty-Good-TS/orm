@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import { PaymentMethod, User } from "../helpers/models.js";
 
@@ -24,7 +25,7 @@ describe("composable preload specs", () => {
     const user = (await User.includes(pageSpec).first())!;
     void page(user);
     void card(user);
-    expectTypeOf(user.profile?.bio).toEqualTypeOf<string | null | undefined>();
+    expectTypeOf(user.profile?.bio).toEqualTypeOf<Column.Branded<string, "text"> | null | undefined>();
   });
 
   test("component loads do not satisfy the composed demand", async () => {

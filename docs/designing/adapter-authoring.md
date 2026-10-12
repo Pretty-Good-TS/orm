@@ -62,7 +62,7 @@ shouldn't own it.
 3. **Single-source `encodeValue`.** Temporal→ISO text and plain
    object→jsonb text are house PARITY semantics — the matcher's
    mirror image — not a dialect choice. One core home, every adapter
-   binds identically. Interlock: [json.md](json.md) grain 1 already
+   binds identically. Interlock: [json.md](../implemented/json.md) grain 1 already
    plans to edit `encodeValue` (the top-level-array fiat); landing that
    fix in the shared home fixes every adapter at once instead of one.
 4. **A condition-fold skeleton.** `compile`'s recursion

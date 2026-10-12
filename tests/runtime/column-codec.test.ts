@@ -51,6 +51,17 @@ describe("Column.compare", () => {
     expect(Column.compare("duration", "PT90M", "PT2H")).toBe(-1);
   });
 
+  test("numeric orders as a decimal, not as text", () => {
+    expect("10" < "9").toBe(true);
+    expect(Column.compare("numeric", "10", "9")).toBe(1);
+    expect(Column.compare("numeric", "1.50", "1.5")).toBe(0);
+    expect(Column.compare("numeric", "-1", "0.5")).toBe(-1);
+    expect(Column.compare("numeric", "0.01", "1e-2")).toBe(0);
+    expect(Column.compare("numeric", "-0", "0")).toBe(0);
+    expect(Column.compare("numeric", 9.5, "10")).toBe(-1);
+    expect(Column.compare("numeric", "abc", "1")).toBeUndefined();
+  });
+
   test("malformed temporal text and mismatched primitives are UNKNOWN", () => {
     expect(Column.compare("plainDate", "not a date", "2026-01-01")).toBeUndefined();
     expect(Column.compare(undefined, 1, "1")).toBeUndefined();
@@ -67,8 +78,8 @@ describe("door encoding: the IR carries wire forms", () => {
       .where({ ran: [Temporal.Duration.from("P1M"), null] })
       .all();
     const [gt, inList] = adapter.lastSelect().conditions;
-    expect(gt).toEqual({ column: "at", op: "gt", value: "2026-01-01T00:00:00Z" });
-    expect(inList).toEqual({ column: "ran", op: "in", value: ["P1M", null] });
+    expect(gt).toEqual({ operand: { column: "at" }, op: "gt", value: "2026-01-01T00:00:00Z" });
+    expect(inList).toEqual({ operand: { column: "ran" }, op: "in", value: ["P1M", null] });
   });
 
   test("updateAll changes are encoded through the column", async () => {

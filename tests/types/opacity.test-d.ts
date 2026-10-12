@@ -206,7 +206,7 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
     // @ts-expect-error — a narrows-TAGGED scope with an opaque body still marks
     void u.methods.tagged()[0];
     // ...while its declared narrowing is intact on the lazy result
-    expectTypeOf((await u.methods.tagged())[0]!.kind).toEqualTypeOf<"card">();
+    expectTypeOf((await u.methods.tagged())[0]!.kind).toEqualTypeOf<Column.Branded<"card", "text">>();
   });
 
   test("exact identity is scope name + LITERAL args", async () => {

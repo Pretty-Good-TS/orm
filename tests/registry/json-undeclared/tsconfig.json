@@ -1,0 +1,16 @@
+{
+  // A Registry augmentation merges program-wide, so the "sqlite" dialect
+  // state WITHOUT a canonicalJson declaration, which must BLOCK json
+  // equality at compile time, needs its own tsc program. The main suite
+  // registers "postgres" (tests/types/json.test-d.ts); the declared state
+  // is ../json-canonical. Compiled by tests/registry/registry.test.ts via
+  // `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude, see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}

@@ -135,7 +135,7 @@ const makeEdges = (options?: {
     delete: (q) => Lower.delete_(backend, hop(q)),
     // A forwarding adapter declares what its BACKEND executes; natives come
     // from the forward-scopes contribution instead (the cure).
-    capabilities: { correlatedSubqueries: true, scalarSubqueries: true },
+    capabilities: { correlatedSubqueries: true, scalarSubqueries: true, jsonEquality: true },
     plugins: [forwardScopes()],
   };
   return { backend, client, seen };
@@ -222,7 +222,7 @@ describe("group emission and the annex", () => {
     // JSON.stringify sheds the symbol-keyed annex cleanly — the wire view
     // is the plain group
     expect(JSON.parse(JSON.stringify(group))).toEqual({
-      and: [{ column: "kind", op: "eq", value: "bank" }],
+      and: [{ operand: { column: "kind" }, op: "eq", value: "bank" }],
     });
   });
 
@@ -312,7 +312,7 @@ describe("the two-edge round trip", () => {
     // annexed-group emission (annex shed here by the json view only)
     expect(seen).toHaveLength(2);
     expect(json(seen[1]!.query.conditions)).toEqual([
-      { and: [{ column: "kind", op: "eq", value: "bank" }] },
+      { and: [{ operand: { column: "kind" }, op: "eq", value: "bank" }] },
     ]);
   });
 
@@ -324,7 +324,7 @@ describe("the two-edge round trip", () => {
       .all();
     expect(seen[0]!.query.conditions).toEqual([
       { scope: { name: "ok", args: [] }, model: "WirePM" },
-      { column: "charges_count", op: "gt", value: 0 },
+      { operand: { column: "charges_count" }, op: "gt", value: 0 },
     ]);
   });
 
@@ -413,7 +413,7 @@ describe("the two-edge round trip", () => {
       .all();
     expect(users.map((u) => u.id)).toEqual([1, 2]); // backend bank-counts: 1 and 1
     const condition = seen[0]!.query.conditions[0]! as any;
-    expect(condition.scalar.conditions).toContainEqual({
+    expect(condition.operand.scalar.conditions).toContainEqual({
       scope: { name: "featured", args: [] },
       model: "WirePM",
     });
@@ -426,7 +426,7 @@ describe("the two-edge round trip", () => {
       .all();
     expect(users.map((u) => u.id)).toEqual([1, 2]); // ok-counts: 2 vs 0
     const entry = (seen[0]!.query as Query.Select).order[0]! as any;
-    expect(entry.scalar.conditions).toContainEqual({
+    expect(entry.operand.scalar.conditions).toContainEqual({
       scope: { name: "ok", args: [] },
       model: "WirePM",
     });
@@ -477,7 +477,7 @@ describe("the forward-scopes refusal matrix", () => {
     // client semantics (its complete meaning) — no backend authority
     expect(rows.map((r) => r.id)).toEqual([1, 3]);
     expect(seen[0]!.query.conditions).toEqual([
-      { and: [{ column: "status", op: "eq", value: "ok" }] },
+      { and: [{ operand: { column: "status" }, op: "eq", value: "ok" }] },
     ]);
   });
 
@@ -512,8 +512,8 @@ describe("flatten-scopes", () => {
     expect(b.map((pm) => pm.id)).toEqual(a.map((pm) => pm.id));
     // no json() here — the plugin itself stripped the annexes
     expect(flat.lastSelect().conditions).toEqual([
-      { column: "kind", op: "eq", value: "card" },
-      { column: "status", op: "eq", value: "ok" },
+      { operand: { column: "kind" }, op: "eq", value: "card" },
+      { operand: { column: "status" }, op: "eq", value: "ok" },
     ]);
   });
 
@@ -524,7 +524,7 @@ describe("flatten-scopes", () => {
       .where((u) => u.paymentMethods.some(PaymentMethod.scopes.cards))
       .all();
     expect((flat.lastSelect().conditions[0] as any).subquery.conditions).toEqual(
-      [{ column: "kind", op: "eq", value: "card" }],
+      [{ operand: { column: "kind" }, op: "eq", value: "card" }],
     );
     // `every` negates the group under NOT
     await User.on(flat)
@@ -532,7 +532,7 @@ describe("flatten-scopes", () => {
       .all();
     expect(
       (flat.lastSelect().conditions[0] as any).not.subquery.conditions,
-    ).toEqual([{ not: { column: "kind", op: "eq", value: "card" } }]);
+    ).toEqual([{ not: { operand: { column: "kind" }, op: "eq", value: "card" } }]);
     // OR include expressions: one group per branch, each unwrapped
     await User.on(flat)
       .includes({
@@ -546,8 +546,8 @@ describe("flatten-scopes", () => {
     expect(node.conditions).toEqual([
       {
         or: [
-          { column: "kind", op: "eq", value: "card" },
-          { column: "kind", op: "eq", value: "bank" },
+          { operand: { column: "kind" }, op: "eq", value: "card" },
+          { operand: { column: "kind" }, op: "eq", value: "bank" },
         ],
       },
     ]);
@@ -569,8 +569,8 @@ describe("flatten-scopes", () => {
     expect(flat.lastSelect().conditions).toEqual([
       {
         and: [
-          { column: "kind", op: "eq", value: "card" },
-          { column: "status", op: "eq", value: "ok" },
+          { operand: { column: "kind" }, op: "eq", value: "card" },
+          { operand: { column: "status" }, op: "eq", value: "ok" },
         ],
       },
     ]);

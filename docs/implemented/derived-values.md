@@ -1,10 +1,15 @@
-# Derived values: the operand tree (plan)
+# Derived values: the operand tree
 
-Status: DESIGN, not implemented. Date: 2026-08-01, rewritten 2026-10-09. A
-dependency for [custom-columns.md](custom-columns.md). Narrows
-[json.md](json.md) grain 2. Advances the "Operator breadth" slice of
-[gaps.md](../gaps.md) §4. The matcher consolidation that rode in the first
-cut now lives in [plugin-matcher.md](plugin-matcher.md).
+Status: **BUILT** in two slices (2026-10-10 and 2026-10-11): step zero
+through adoption step 5, every position in the operand table, with PGlite
+and matcher parity; the records are "As built, slice 1" and "As built,
+slice 2" below. Date: 2026-08-01, rewritten 2026-10-09. What is held out
+and where it now lives is listed under "Adoption". A dependency for
+[custom-columns.md](../designing/custom-columns.md), now met. Narrowed
+[json.md](json.md) grain 2, built in json slice 2. Advanced
+the "Operator breadth" slice of [gaps.md](../gaps.md) §4. The matcher
+consolidation that rode in the first cut lives in
+[plugin-matcher.md](../designing/plugin-matcher.md), still a design.
 
 *Rewritten 2026-10-09. The first cut kept the column name as a string
 special case beside the new node, admitted a subquery as a derivation
@@ -28,7 +33,7 @@ unrelated:
 - grouping by month means grouping by a value the IR cannot name
 - `min`/`max` over any derived value is refused
 - a custom column whose sort key is a component of its storage cannot be
-  ordered ([custom-columns.md](custom-columns.md))
+  ordered ([custom-columns.md](../designing/custom-columns.md))
 
 Seven cases, one cause. This plan adds the missing node, and mounts core's
 own derivations through the same extension point a third party would use.
@@ -37,7 +42,7 @@ The first cut also listed `Duration` magnitude off Postgres here. It is
 not solved by this design: a portable magnitude expression over ISO text
 does not exist, and the companion-column route needs a DDL layer this
 library does not have. It stays where
-[driver-dates.md](driver-dates.md) left it.
+[driver-dates.md](../designing/driver-dates.md) left it.
 
 ## What already exists (build on, don't rebuild)
 
@@ -168,10 +173,13 @@ export type GroupAggregate = {
 
 export type Group = {
   ...
-  /** Ordered; a derived key comes back under a synthesized alias. */
+  /** Ordered; every key comes back under its positional alias `$g:<index>`. */
   readonly keys: readonly LocalOperand[];
 };
 ```
+
+`Scalar.select`'s aggregate form carries the same `kind` as
+`GroupAggregate`; the two are one shape.
 
 Projection entries keep their shape with `value: StatementOperand`.
 `Update.changes` is untouched: computed writes are on the far side of
@@ -238,26 +246,55 @@ scalar leaf exists at statement level.
 ## The definition contract
 
 ```ts
-export const at = Derivation.define("orm.json.at")<{
+export const at = Derivation.define("orm.json.at", Column.Json(Schema.Json))<{
   readonly path: readonly (string | number)[];
-  readonly kind: Column.Kind;
-}>({
-  input: ["json"],
-  kind: (args) => args.kind,
-  evaluate: (value, { path }) => walk(value, path),
-});
+}>((text, { path }) => walk(text, path));
 
-export const among = Derivation.define("orm.list.among")<{
-  readonly list: readonly (string | number | boolean)[];
-}>({
-  input: ["text", "int16", "int32", "int64", "boolean"],
-  kind: "int32",
-  evaluate: (value, { list }) => index(list, value),
-});
+export const among = Derivation.define("orm.list.among", [
+  Column.String,
+  Column.Boolean,
+  Column.Int16,
+  Column.Int32,
+  Column.Int64,
+])<{ readonly list: readonly (string | number | boolean)[] }>(
+  (value, { list }) => index(list, value),
+).output(Column.Int32);
+
+export const twice = Derivation.define("app.twice", [Column.Int32, Column.Int64])<{
+  readonly by: number;
+}>((value, { by }) => value * by).output(Column.Int64);
 ```
 
 The declarer is `define`, not `custom`: a condition is `custom` because
 built-in conditions exist beside it, and every derivation is a definition.
+The shape reads top down as name and inputs, arguments and behavior,
+result:
+
+- **`define(name, input)<Args>(evaluate?)`.** `Args` is the one explicit
+  type parameter, which is why the rest arrives in separate calls: an
+  explicit type argument switches inference off for its whole call, so
+  the input columns sit with the name and the output column in a call of
+  its own. `input` is one column or a list of them, in the same
+  vocabulary as `.output`, and `Defined.input` exposes those columns; the
+  kind strings stay inside `Derived` and the IR. The evaluator's `value`
+  is typed from the input list (`number` above), its third argument is
+  the node's output column (`at`'s cast reads its kind; an output applied
+  at the use is in neither the args nor the definition), and `evaluate`
+  is optional (below). With no arguments, `Args` defaults to the empty
+  record and the application takes none.
+- **`.output(column)`, at the definition or at the use.** A derivation
+  whose result kind is fixed applies it once in the definition
+  (`among`); one whose result depends on the use (`at`, where the path
+  decides) leaves it off, and the caller applies it:
+  `at.output(Column.Int32)(r.data, { path: ["weight"] })`. One operation,
+  two timings, the same applicable value either way; the output kind is
+  read from that column and there is no separate kind argument. The
+  types enforce it: a definition without an output is not applicable and
+  offers only `.output`. `at.output(Column.Int32)` is an ordinary value a
+  caller can keep.
+- **The defined value is applicable**, the way a custom condition is:
+  `twice(r.amount, { by: 2 })` returns a derived ref over `r.amount`.
+  See "The authoring surface" for what it accepts and returns.
 
 Three rules, enforced by the framework rather than trusted to authors:
 
@@ -265,7 +302,16 @@ Three rules, enforced by the framework rather than trusted to authors:
    refuses a derivation whose `of` yields a kind outside `input`, naming
    both, so a kind-unsound tree never exists. The kind of `of` is known at
    every node: a column from its schema, a derived node from itself, a
-   scalar from its declared select kind.
+   scalar from its declared select kind (the aggregate table below). The
+   same check holds at the type level: every column constructor brands its
+   value type with its kind (`orm/int32`, the generalization of the json
+   column's `orm/json` brand; `Column.KindOf<V>` reads it and
+   `Column.Untagged` strips it at value doors as it strips tags), so
+   `[Column.Int32, Column.Int64]` constrains the input ref to those two
+   brands and a `Float64` ref fails to compile. The construction check
+   covers refs the types cannot see (`any`, a rehydrated node). Record
+   fields show the brand on hover, as tagged ids and json fields already
+   do; nothing else does.
 2. **Strict null.** The framework returns null for a null input without
    calling `evaluate`, matching SQL's strict functions. Evaluators never
    see null. An evaluator returns `undefined` for SQL UNKNOWN on a
@@ -281,10 +327,12 @@ Three rules, enforced by the framework rather than trusted to authors:
 **`evaluate` is optional, and absence is opacity.** A plugin derivation
 with no in-memory equivalent (`ts_rank`, a locale-aware `lower`) declares
 no evaluator. The declarer's overloads mirror `Condition.custom`: without
-`evaluate` the definition is opaque, a ref derived through it builds
-opaque where-expressions (`WhereExpr & OpaqueWhereExpr`), so a scope using
-one loses derived preload serving statically, and the matcher reports the
-node unsupported so serving degrades to a lazy query. Opacity is a
+`evaluate` the definition is opaque (`Defined<Args, Out, true>`), the
+derived ref it produces carries the flag (`DerivedRef<V, Root, Opaque>`,
+with the shared operator block taking it as a parameter and `ColumnRef`
+passing `false`), so its comparisons are `WhereExpr & OpaqueWhereExpr`, a
+scope using one loses derived preload serving statically, and the matcher
+reports the node unsupported so serving degrades to a lazy query. Opacity is a
 property of conditions only, as today: order, group, and select positions
 never serve from memory. Core's two derivations always carry evaluators,
 and the three rules above apply whenever one is present.
@@ -294,15 +342,26 @@ the composition of two is a composition of functions. The testing
 obligation is per derivation at the leaf plus one generic composition
 suite for the machinery, not per derivation per position per source.
 
-**The ref carries more than the wire does.** In process, a derived ref
-also carries the output column schema (the `Column.Int32` an author
-passed, or the field schema indexed from a validated struct) under a
-symbol-keyed annex, the way a custom condition carries its definition
-under `CustomCondition.ref`. The door needs it to encode comparison values
-(`Column.encode` takes a column, and `Int64.number` and `Int64.bigint`
-share a kind), and select, group, and min/max positions need it to decode
-results. The wire carries `kind` only; the schema never leaves the
-process.
+**The node carries more than the wire does.** In process, a derived node
+also carries its output column schema (the `.output` column, the one
+passed at the call, or the field schema indexed from a validated struct)
+under a symbol-keyed annex beside `Derived.ref`, read through
+`Derived.outputOf(node)`. The application needs it to encode comparison
+values (`Column.encode` takes a column, and `Int64.number` and
+`Int64.bigint` share a kind), and every position that decodes a derived
+value (a projection entry, a scalar select, a group key) reads it off the
+operand it holds, with no schema threaded from the ref that built it. The
+wire carries `kind` only; the schema never leaves the process, and a node
+rehydrated from JSON has none (an HTTP adapter's concern, with no such
+adapter yet).
+
+**Core's definitions live in `query/Derived.ts`.** The built-in table a
+rehydrated core node resolves through must be populated by the module the
+matcher depends on, and `Derived` cannot import the public namespace
+without a cycle. So `Derived` holds `among` and `at` as plain definition
+objects and registers them, and `Derivation` wraps them into applicable
+values. Declaring them through `Derivation.define` would read better and
+reintroduce the import-order bug.
 
 ## Aggregate kinds
 
@@ -324,7 +383,14 @@ drift is normalized at the boundary rather than described in a footnote:
 
 The kind is the cast and the input-kind channel; results decode to a JS
 number as they do today (the `Int64.number` reading of `int64`), so the
-return types of `count`, `sum`, and `avg` do not change. `numeric` columns
+return types of `count`, `sum`, and `avg` do not change. The table lives
+once, beside the IR (`Query.Aggregate.kindOf(agg, operandKind)`), and the
+builder, the matcher, FakeAdapter, and the scalar plugin all read it. The
+adapter casts where the dialect's natural result differs from the declared
+kind: `count`, `sum`, and `avg` always, `min` and `max` never, since their
+kind is the operand's own and a cast to it is noise at best and, for json
+or a duration, a cast the dialect may not have. The `min`/`max` SQL stays
+byte-identical. `numeric` columns
 are not aggregable today (`NumericRef` excludes a string-typed column) and
 stay out until a decimal representation exists (Column.ts, `Numeric`);
 when it does, `sum` and `avg` of `numeric` yield `numeric` and decode
@@ -365,7 +431,9 @@ Query.Operand.fold(operand, {
 
 ## Core's derivations
 
-Two, shipped as ordinary definitions with no special treatment anywhere:
+Two, shipped as ordinary definitions with no special treatment anywhere
+(their definition objects live in `query/Derived.ts` for the import-order
+reason above; `Derivation.among` and `Json.at` are the applicable values):
 
 - **`at`** lowers to `col #>> '{a,b}'` with the path bound as a parameter
   on Postgres, `col ->> '$.a.b'` on MySQL, and `json_extract(col, '$.a.b')`
@@ -381,53 +449,96 @@ Two, shipped as ordinary definitions with no special treatment anywhere:
 
 ## The authoring surface
 
-**`at` returns a ref, not a condition.** Every position already takes a
-pick over refs, so one spelling works in all of them and nothing
-downstream needs teaching:
+**Applying a definition returns a ref, not a condition.** Every position
+already takes a pick over refs, so one spelling works in all of them and
+nothing downstream needs teaching:
 
 ```ts
-SomeModel.where((r) => r.data.at("weight", Column.Int32).gt(3))
-SomeModel.order((r) => r.data.at("weight", Column.Int32), "desc")
-SomeModel.groupBy((r) => r.data.at("weight", Column.Int32)).aggregate(...)
-SomeModel.select((r) => [r.id, r.data.at("weight", Column.Int32)])
+SomeModel.where((r) => twice(r.amount, { by: 2 }).gt(3))
+SomeModel.order((r) => twice(r.amount, { by: 2 }), "desc")
+SomeModel.groupBy((r) => twice(r.amount, { by: 2 })).aggregate(...)
+SomeModel.select((r) => [r.id, twice(r.amount, { by: 2 })])
+SomeModel.where((r) => r.data.at("weight").gt(3))   // the json sugar, same machinery
 ```
 
-- **A derived ref is a `ColumnRef<T | null>`** whose annex holds an operand
-  instead of a column name. Nullable always: an absent path is NULL, so
-  the honest type offers `isNull`. Numeric operators appear on it and the
-  `unorderableSym` gate applies exactly as it does to an own column.
-- **Chaining is the ref's own type.** `at(..., Column.Instant)` yields a
-  temporal ref, and a temporal ref has `part` once that derivation exists.
-  Derivation methods live in one `Operators<V>` block keyed by kind
-  family, which `ColumnRef` and `ScalarRef` both intersect, so a new
-  family is added in one place and the two ref kinds stay symmetric.
-- **Family is preserved.** `ColumnRef.at` returns a `ColumnRef`,
-  `ScalarRef.at` returns a `ScalarRef`. The existing `scalarSym` exclusion
-  keeps subquery-rooted trees out of group keys and aggregate picks, which
-  is now a per-position adoption choice rather than a structural need, and
-  it is also what keeps a `LocalOperand` local: refs inside a scalar's
-  pick are own-column refs by the same exclusion.
+- **The application accepts any ref whose kind is in `input`**: an own
+  column, a derived ref, or an association scalar. Chaining is applying
+  a definition to a derived ref, `twice(twice(r.amount, a), b)`; there is
+  no per-family method block to maintain. `at` keeps its typed-path sugar
+  on json refs and is one caller of the same machinery.
+- **A derived ref is the column operator block over `T | null`.**
+  Nullable always: an absent path and a null input are NULL, so the honest
+  type offers `isNull`. Comparison, `like`, and the order gate follow the
+  output kind exactly as they do for an own column; equality on a json
+  output is gated by the dialect like a json column.
+- **Two roots, one type per root.** A column or derived input yields a
+  column-rooted ref, accepted everywhere an own column is accepted except
+  as a comparison value. A scalar input yields a scalar-rooted ref carrying
+  `scalarSym` too, so `where`, `order`, and projection accept it and group
+  keys and aggregate picks refuse it structurally, the rule that already
+  keeps scalars out of those positions. The scalar-rooted type is one type
+  whichever IR shape the runtime chose (below); the type says what the
+  value is rooted in, not how it was spelled.
 - **A derived ref is excluded from `RefOf`.** It carries a required
   `derivedSym`, and `RefOf<V>` takes the optional-`never` form, the same
   trick that keeps a `ScalarRef` out of own-column positions. So
-  `r.x.gt(r.data.at(...))` does not compile, because the IR has no
+  `r.x.gt(twice(r.y, ...))` does not compile, because the IR has no
   column-vs-column arm in one scope.
+- **Outer references follow the input.** A column ref refuses a same-scope
+  column as a comparison value and accepts one from the enclosing builder;
+  a scalar ref accepts its own builder's columns (`count > threshold`). A
+  derived ref inherits its input's classifier, so
+  `twice(r.charges.count()).gt(r.threshold)` keeps the scalar rule and
+  `twice(r.amount).gt(r.other)` keeps the column refusal.
+- **Applying to a singular path pushes inside.** A scalar whose select is
+  a bare column (a singular association's column) has at most one row, so
+  a derivation over it is the same value inside the select
+  (`scalar(select: derived(of: column))`) or outside
+  (`derived(of: scalar)`): one row gives `f(v)` both ways, no row gives an
+  empty subquery inside and `f(NULL)` outside, which strict null makes
+  NULL too, and two rows raise either way. The equivalence rests on rule
+  2; a non-strict binding (`coalesce(of, 0)`) would differ here, and it
+  already diverges from the matcher in every position. The builder emits
+  the inside form because it is the SQL a person would write and the
+  select then carries the output kind directly, so decoding and kind
+  lookups never look through a wrapper. A derivation over an aggregate
+  scalar wraps outside, since `max(f(x))` and `f(max(x))` differ. Both
+  yield the scalar-rooted ref.
+- **Aggregate preloads refuse a derived pick; record handles never serve
+  one.** Serving identity is (verb, column name, scope set) at both the
+  runtime key and the served-overload phantom; an operand needs a
+  canonical identity of its own before it can be served, which is
+  aggregate-preloads.md's question. `Preload.aggregate` refuses a derived
+  pick naming the position, because its served overload is a type-level
+  promise it could not keep; a record handle verb with a derived pick
+  skips the serving lookup and runs the lazy query. The relation's
+  `sum`/`avg`/`min`/`max`, the plural aggregate picks, group keys, and
+  the buckets form (`groupBy(...).all()`, which evaluates a derived key
+  over each loaded record's wire row through the matcher, as derived
+  preload serving does) all accept one. The buckets form therefore
+  refuses an opaque derivation by name; it moves onto a Select-level
+  annotation arm when one exists, which lifts that restriction
+  ([annotations.md](../designing/annotations.md), revisit note 2026-10-11).
 
-**The kind argument disappears for validated columns.**
-`Column.Json(Schema.Struct({ weight: Column.Int32 }))` carries the field
-schema at the path, so both the kind and the value type come from indexing
-the struct:
+**The output column disappears on the json sugar.**
+`Column.Json(Schema.Struct({ weight: Schema.Number }))` carries the field
+schema at the path, so both the value type and the wire kind come from
+walking the schema (a json number reads as float64, a string as text, a
+boolean as boolean, a codec leaf as its decoded type); a database cast
+on top is the plain application with an output column:
 
 ```ts
-r.data.at("weight")                 // validated base: derived
-r.data.at("weight", Column.Int32)   // phantom or bare Json: declared
+r.data.at("weight")                                    // the schema's leaf: float64
+r.blob.at("weight")                                    // Column.Json(Schema.Json): text
+at.output(Column.Int32)(r.data, { path: ["weight"] })  // the plain application: a cast
 ```
 
-json.md deferred typed paths on recursion budget, and that concern was
-arbitrary phantom `T`. Indexing a declared struct is not that, so validated
-columns get typed paths cheaply while phantom ones keep the explicit form.
-An explicit kind that disagrees with the struct's field is refused at the
-call.
+Every json column has a schema (json.md, revised 2026-10-10: the phantom
+and bare forms are gone), so typed paths are always schema indexing. A
+struct supplies the key union and the output column schema; the freeform
+`Schema.Json` supplies neither, so its paths are untyped and the output
+schema is explicit. An explicit kind that disagrees with the struct's
+field is refused at the call.
 
 **`among` is a column declaration, not a query spelling.** Declaration
 order is only sometimes meaningful, so it is opt-in, and the natural place
@@ -484,22 +595,57 @@ by how much each teaches before the next:
    placement rule (below). Custom columns need this step.
 3. **`Group.keys` and `GroupAggregate`.** Grouping by a derivation and
    `sum`/`min`/`max` over one, with declared aggregate kinds and the
-   adapter casts. A derived key comes back under a synthesized alias
-   (`$g:<index>`, positional, the `$p:<index>` precedent including the
-   Postgres 63-byte rule) and the client reshapes. The aggregate returns
-   the derived value, not the row's column value, which is the honest
+   adapter casts. Every key comes back under its positional alias
+   (`$g:<index>`, the `$p:<index>` rule including the Postgres 63-byte
+   limit), bare columns included: one addressing rule rather than two in
+   one row, and a derived key over a column that is also a bare key cannot
+   collide. The client reshape reads by index; a derived key decodes
+   through the output column on its node. The aggregate returns the
+   derived value, not the row's column value, which is the honest
    semantics and the reason custom columns refuse `min`/`max` over a sort
-   key.
+   key. Positional keys reach `translate-driver-dates`, which finds a
+   key's kind by its column name today and must map the alias back to the
+   key operand instead.
 4. **Scalars.** `LocalOperand` in `Scalar.select` (derivations through a
    singular association, aggregates over a derivation), then the scalar
-   leaf under a derivation at statement level, then chaining on refs. The
-   generic composition suite lands here.
+   leaf under a derivation at statement level. The generic composition
+   suite lands here. The scalar plugin folds a derivation over an
+   aggregate by evaluating the chain over the group row (the scalar leaf
+   swapped for the group's value column, `Query.Operand.replaceLeaf`)
+   through one shared seam, "evaluate an operand over a fetched row
+   through the adapter's matcher", which refuses an opaque derivation by
+   name before any round trip; `lower-projection` uses the same seam for
+   a column-rooted derived entry and keeps its scalar refusal.
 5. **Projection entries and distinct.** Last, because the projection
    contract carries its own alias and shape rules.
 
 Custom columns need step 2. json.md grain 2 needs step 1. `at` also needs
 json.md grain 1 (the json kind and text wire form); `among` needs nothing
 outside this design.
+
+**All built.** Step zero, the plugin API, steps 1 and 2, and `among`
+landed in slice 1 (2026-10-10); `at` landed in json slice 2 on that
+surface; steps 3, 4, and 5 and the applicable definition landed in slice
+2 (2026-10-11). Nothing in this design is scheduled. What remains is held
+out by name, and each piece belongs to another design:
+
+- **Aggregate preloads over a derived pick** are refused: serving
+  identity is a column name, and an operand identity for serving is an
+  aggregate-preloads question. Record handle verbs with a derived pick
+  run lazily instead.
+- **The buckets form with an opaque derivation** is refused; it lifts
+  with the Select-level annotation arm in
+  [annotations.md](../designing/annotations.md) (revisit note 2026-10-11).
+- **The type-level `min`/`max` refusal** for declaration-ordered columns
+  is runtime only; it rides the orderability brand in
+  [custom-columns.md](../designing/custom-columns.md).
+- **json subtree extraction** (`at` yielding a json value) is a json
+  follow-up ([json.md](json.md)).
+- **`Plugin.matcher`** is its own design,
+  [plugin-matcher.md](../designing/plugin-matcher.md).
+
+New derivations (the list under "Derivations worth considering next") are
+definitions plus bindings on the surface that exists, not adoption steps.
 
 ## The plugin API this requires
 
@@ -531,20 +677,24 @@ needs three additions:
     disruption, but it types the new facet less than the old one.
 
 ```ts
-const plugin = Adapter.Plugin.derivations(
-  Adapter.Derivations.binder<E>()(at, ({ path, kind }) => (of) =>
-    sql`(${of} #>> ${path})::${sql.raw(cast(kind))}`),
-);
+const plugin = {
+  name: "orm.json",
+  derivations: [
+    KyselyAdapter.Derivation.define(at, ({ path }, kind) => (of) => (eb, sql) =>
+      sql`(${of(eb, sql)} #>> ${path})::${sql.raw(cast(kind))}`),
+  ],
+};
 ```
 
 `cast` is a closed table from `Column.Kind` to the dialect's type name, so
 the only raw text is a known identifier, and the path binds as a
-parameter.
+parameter. A binding's compile receives the node's output kind beside the
+args, since an output applied at the use is not in the args.
 
 ### What belongs in a plugin
 
 These derivations are admitted by the three-clause test recorded in
-[plugins.md](../implemented/plugins.md) ("What belongs in a plugin"): path
+[plugins.md](plugins.md) ("What belongs in a plugin"): path
 emission is a translation rather than a semantic core, a missing binding
 is refused by name rather than failing silently, and another adapter would
 bind the same derivation differently.
@@ -553,7 +703,7 @@ The test lives there rather than here because it outlives this design and
 gets asked every time an extension point looks tempting. Two consequences
 of it are worked through in this thread's other docs: outbound value
 encoding stays in core, at the door, on clause 2
-([custom-columns.md](custom-columns.md) has the three failure modes), and
+([custom-columns.md](../designing/custom-columns.md) has the three failure modes), and
 Temporal comparison stays in core on clause 1.
 
 ### What this design needs from `Plugin.matcher`
@@ -562,7 +712,7 @@ One thing: a by-name evaluator table for derivations, the twin of
 `conditions.custom`, so a third-party derivation rehydrated from JSON can
 be evaluated on the receiving side. The facet itself, and the folding of
 the adapter's separate `matcher` option into it, is its own design
-([plugin-matcher.md](plugin-matcher.md)) with its own first consumers.
+([plugin-matcher.md](../designing/plugin-matcher.md)) with its own first consumers.
 
 ## Refusal, and where availability lives
 
@@ -583,12 +733,12 @@ with no configuration; a third-party derivation resolves through the
 degrades to a lazy query, the custom-condition rule.
 
 **The honest cost: availability moves from compile time to runtime.**
-`SomeModel.order((r) => r.data.at("weight", Column.Int32))` compiles
+`SomeModel.order((r) => r.data.at("weight"))` compiles
 against any adapter and throws loudly on one without the binding. A
 consumer taking the `plugins` option's function form and dropping defaults
 opts into that, which json.md already accepted as a stated responsibility
 for predicates. **Interlock with
-[typed-capabilities.md](typed-capabilities.md)**: tuple-typed plugin
+[typed-capabilities.md](../designing/typed-capabilities.md)**: tuple-typed plugin
 contributions are exactly what would put this back at the type level, and
 this design makes that one more valuable than it was.
 
@@ -664,7 +814,7 @@ becomes a core derivation used by an ordinary condition:
 ```
 
 through the existing op set, with parity from the shared evaluator instead
-of a per-definition `matches`. Only `contains` and `hasKey` remain custom
+of a per-definition `matches`. Only `contains` and `has` remain custom
 conditions, which is correct: `@>` and `?` carry Postgres-specific quirks
 worth pinning in a definition. Route 3 stays the plan for those two and
 gets exercised on the cases that need it.
@@ -690,18 +840,17 @@ nothing to hold out.
 - **Arrays as an IR primitive.** The two array-shaped wants are unrelated:
   a literal list as an argument is `among`'s `list`, and Postgres array
   columns are a column type with their own gaps.md entry.
-- **Path unions over arbitrary phantom types.** json.md (revised
-  2026-10-09) types phantom paths by variadic tuple indexing, bounded by
-  arity; validated structs are indexed through their schema. Neither is
-  template-literal recursion, which stays out.
+- **Path unions over arbitrary phantom types.** Moot since json.md
+  (revised 2026-10-10) dropped the phantom form: every json column has a
+  schema to index. Template-literal recursion stays out.
 - **`Duration` magnitude off Postgres.** See the opening section.
 
 ## Type probe (2026-10-09)
 
 The ref shapes above were probed against the real `ColumnRef`,
 `ScalarRef`, `RefOf`, `WhereRefs`, and the order and group floors without
-touching src (`tests/types/__derived-probe.test-d.ts`, kept as the record
-the way `__probe.test-d.ts` is). All of it holds: a shared `Operators<V>`
+touching src, in a scratch type test that was deleted once it had
+answered (the real pins land with the types). All of it holds: a shared `Operators<V>`
 block intersected per column keeps the invariance anchor and both floors;
 derived refs are nullable, typed off their output, chain through their
 own family (`at(..., Instant).part("month")`), satisfy the order and group
@@ -710,6 +859,156 @@ floors, and are refused on the value side of a comparison through the
 positions; opacity on an evaluator-less derivation reaches
 `BuildOpaqueN`; nothing leaks `any`. A thirty-column instance type with
 json and temporal members added no measurable time to the full typecheck.
+
+## As built, slice 1 (2026-10-10)
+
+Step zero, the derivation contract, the adapter binding facet, `among`,
+`Column.declarationOrder`, and dialect NULL placement. Not yet: `at` and
+everything json (waits on json.md grain 1), derived group keys and their
+alias, declared aggregate kinds, scalar leaves under derivations in the
+builders, chaining methods on refs, and the type-level `min`/`max`
+refusal for declared-order columns (runtime refusal only; the brand is
+custom-columns.md's second cut).
+
+- The IR: `Query.Operand<Leaf>`, `LocalOperand`, `StatementOperand`,
+  `Derived<O>`; three operand condition arms; `OrderEntry.nulls`;
+  `Group.keys` still column names. Helpers: `Query.Operand.fold`, `leaf`,
+  `columnName`, `hasScalar`, `mapColumn`, `mapScalar`.
+- The contract: `Derivation.define(name)<Args>({ input, kind, evaluate? })`
+  (`define`, not `custom`: no built-in derivations exist beside it);
+  `Derived.node` checks the input kind at construction; `Derived.evaluate`
+  owns strict null and carries UNKNOWN as null. `Matcher.Extension.derivations`
+  is the by-name override table; core's definitions resolve from
+  `Derived.builtins` after a JSON round trip. The declared type is
+  `Derivation.Defined<Args, Opaque>`, the `Condition.Custom` shape: the
+  output kind is a runtime fact of the definition, because an explicit
+  `<Args>` leaves nothing for TypeScript to infer a kind parameter from,
+  and a derived ref's static type comes from the column schema named at
+  the use site anyway (the annex above).
+- The facet: `Plugin.derivations`, `Adapter.Derivations.binder<E>()`,
+  `Adapter.Base<P, E = P>` with `derivedExpression`; kysely's
+  `NativeExpression` and `KyselyAdapter.Derivation.define`; `among` bound
+  in `coreDerivations(dialect)` as the default set (`array_position - 1`
+  on Postgres, a CASE elsewhere).
+- `Column.declarationOrder`: `order()` and `gt`/`gte`/`lt`/`lte` lower
+  through `among` (value side to its index at the door; a value outside
+  the list and a column-vs-column comparison are refused), `min`/`max`
+  refused at runtime at every pick site, `eq`/`neq`/`in`/`like`/criteria
+  and group keys by value. `Column.Literal` now records `literals` in
+  `Column.info`; `declarationOrder` refuses non-literal columns and
+  integer literal unions (no declared kind).
+- NULL placement: `Adapter.Dialect` and `Adapter.nullsFirst(dialect,
+  direction)`; FakeAdapter takes a `dialect` option (default postgres);
+  `order(pick, direction, { nulls })` overrides, and `invert` flips the
+  flag. Kysely spells NULLS FIRST/LAST through the `sql` tag (kysely 0.29
+  has order-by modifiers for it, but the peer floor is 0.27).
+
+json.md slice 2 (2026-10-11) built `at` on this contract: the first
+derived ref on the builder surface (`DerivedRef<V>` over a shared
+`RefOperators<V>` block, `derivedSym`, the `order` picks accepting it and
+every other pick excluding it until steps 3 to 5), and the kysely
+adapter's first kind-to-type table (`postgresTypes`). The static
+`Model.order` gained the `nulls` option it had missed here.
+
+## As built, slice 2 (2026-10-11)
+
+Applying definitions, aggregate kinds and casts, positional group keys,
+derived group keys and aggregates, scalar selects through paths and
+aggregates over derivations, derived-over-aggregate comparisons, projection
+entries, the two plugin cures, and the matcher's column context. Not yet:
+json subtree extraction, the type-level `min`/`max` refusal for
+declaration-ordered columns, aggregate preloads over a derived pick
+(refused by name), `Plugin.matcher`.
+
+- **The evaluator receives the output column** as its third argument and
+  the binding's compile the output kind as its second: an output applied
+  at the use is in neither the args nor the definition, `at`'s cast needs
+  it on both sides, and an adapter's vocabulary is kinds where an
+  author's is columns.
+- **Kind brands on every column's value type** (`orm/<kind>`, read by
+  `Column.KindOf<V>`, which distributes over unions) give the application
+  its compile-time input check. `Untagged` strips them at every value
+  door as it strips tags; `ids()` strips the kind brand only (the new
+  `Column.Unkinded`), so an id stays an id. `min`/`max` results and the
+  `narrows` declaration strip through `Untagged` (a max of a tagged id
+  loses its tag, which nothing pinned). Revised 2026-10-12 (json.md
+  "json is json"): a column constructor is refused inside a json schema,
+  so nothing under a json value is branded and `DeepUntagged` is gone;
+  `at` reads the schema's leaf at both levels and takes no column.
+  Record fields show the brand and nothing else does; `IsJson` asks
+  `"json" extends KindOf<V>`, since `KindOf` of a plain value is `never`.
+- **The application reads the kind off a phantom**, `refKind`, carried by
+  every ref family (every operator and the value anchor take the untagged
+  type, so nothing else could see the brand). It is `ColumnRef`'s third
+  and `DerivedRef`'s fourth type parameter, widened to `any` where a ref
+  is matched by base type (`RefOf`, the numeric and ordered pick floors),
+  so an int32 ref still compares against an int64 one. `RootOf<any>` is
+  `"column"`. The min/max pick floor is a structural shape with one
+  anchor: a union of the two ref aliases gave inference two candidates
+  and fell back to the constraint.
+- **`Json.at` is a pending definition**; the typed-path sugar is its
+  typed application over the column's schema (no column argument, the
+  leaf decides the kind), and `Json.at.output(Column.Int32)(r.data, {
+  path })` is the plain one, a cast. `Derivation.pending(definition)` is how core wraps a
+  definition object from `query/Derived.ts`. `Json.at` is built on first
+  access: Derivation.ts reaches Json.ts through Relation.ts, so a
+  top-level call ran before `Derivation` had evaluated whenever that
+  module was the entry. The canonical-text helpers moved to a leaf,
+  `query/JsonText.ts`, so Column.ts never loads the model layer.
+- **Refs carry their kind, schema, and outer-reference classifier under
+  symbols** (`refKindSym`, `refSchemaSym`, `outerRefSym`), which is what
+  lets an application inherit its input's root and rules without
+  re-deriving them. A declaration-ordered column (own, or through a
+  singular path) carries `positionalSym`, the operand `order()` sorts by;
+  the path form pushes `among` inside the select, and `declaredPathSym`'s
+  refusal is gone.
+- **`Column.ofKind`** names the canonical column per kind, used where only
+  a kind is known: aggregate results, rehydrated nodes, the matcher's
+  context. **Numeric kinds compare by the number their wire form
+  denotes** (`Column.numberOf`: a number, a bigint, or numeric text) in
+  `Column.compare` and the matcher's equality, because node-postgres
+  renders int8 as text and `Int64.number` already decodes it; a numeric
+  kind's non-numeric text compares UNKNOWN.
+- **Aggregate casts** (`count`, `sum`, `avg`; never `min`/`max`) are
+  emitted through a per-dialect type table; PGlite returns numbers for
+  int8 and float8 after the cast. Kysely groups by output position
+  (`GROUP BY 1, 2`): repeating a derived key's expression binds its
+  parameters again, and Postgres matches grouping expressions
+  structurally, placeholders included. An aggregate alias in the `$g:`
+  namespace is refused; a key's column name is a free alias now.
+- **One pick resolver**, `aggregablePick`, serves group aggregates, plural
+  scalars, whole-relation verbs, preloads, and handles: a column with its
+  property, or a column-rooted derivation with its output schema; a
+  scalar-rooted derived ref is refused by name.
+- **The buckets form** (`groupBy(...).all()`) keys a derived entry by
+  evaluating it over each loaded record's wire row through the matcher
+  (`Lower.operandOver`), the path derived preload serving already takes;
+  an opaque derivation is refused by name before any row loads
+  (`Lower.assertEvaluable`). It moves onto a Select-level annotation arm
+  when one exists (annotations.md, revisit note 2026-10-11), which lifts
+  that restriction.
+- **Record handle verbs with a derived pick are never served**: they skip
+  the serving lookup and run the lazy query. Only `Preload.aggregate`
+  refuses a derived pick, because its served overload is a type-level
+  promise keyed on a column name.
+- **The scalar plugin** folds a derivation over the group value through
+  `Lower.operandOver` with the scalar leaf replaced by the group row's
+  `value`; its comparison context is the matcher's `operandColumn` of the
+  whole operand (the derivation's output column, else the aggregate's
+  declared kind), and an absent group folds over SQL's empty-set value
+  (count 0, else NULL) before the chain applies. `normalizeAgg` is gone.
+  `lower-projection` evaluates column-rooted derived entries the same
+  way and keeps the scalar refusal. The seam reuses one matcher per
+  adapter (`Lower.matcherOf`, keyed on the adapter's extension object),
+  and `Column.ofKind` hands out one canonical column per kind, since both
+  are asked per row.
+- **The review pass** also fixed `Decimal.compare` mis-ordering zero,
+  `jsonFieldAt` typing a multi-member union as its first member (refused
+  now: the caller names the output column), `jsonNullAsNull` dropping the
+  wrapper's own annotations, translate-driver-dates dropping a derived
+  zoneless key silently (it now converts, or refuses, like a column key),
+  and the by-name json special case in kysely's qualifier, replaced by the
+  `columns` facet every custom condition may declare.
 
 ## What remains a cost
 
@@ -723,6 +1022,10 @@ where `at` is introduced.
 
 ## Sequencing & testing obligations
 
+*Met: every obligation below is pinned in `tests/runtime/derivation.test.ts`,
+`tests/runtime/derived-positions.test.ts`, the derivation type tests, and
+the PGlite twins in `tests/integration/kysely.test.ts`.*
+
 Step zero first, as its own reviewable change. The plugin API additions
 come next, since everything else mounts through them. Adoption steps 1 and
 2 are separately shippable; each later step is its own piece.
@@ -733,12 +1036,25 @@ come next, since everything else mounts through them. Adoption steps 1 and
 - **The definition contract**: a derivation over a column of the wrong
   kind is refused at construction naming both kinds; a null input never
   reaches `evaluate`; an evaluator's `undefined` becomes null for the next
-  node; and one generic composition suite exercises a derivation over an
-  own column, a singular-path scalar, an aggregate scalar, and another
-  derivation, with each core derivation tested once at the leaf.
-- **Aggregate kinds**: the table pinned per dialect against PGlite, and
-  the scalar plugin's old comparison caveat deleted with a test showing
-  why it no longer applies.
+  node; and one generic composition suite exercises a test derivation
+  (`twice`, and `twice` chained) in every position: where, order, group
+  key, group aggregate, having, scalar select through a path, aggregate
+  over a derivation, derived over an aggregate scalar, projection,
+  distinct. Each core derivation is tested once at the leaf plus its
+  position-specific pins (`among` through a path, `at` as a group key
+  under the json gate), never as a derivations-times-positions matrix.
+- **The application's types**: the input ref constrained by the listed
+  columns, `evaluate`'s value typed from them, `.output` required before
+  the value is applicable, at the definition or at the use,
+  an argument-less definition applied with one argument, the derived ref
+  out of `RefOf`, the scalar-rooted ref out of group and aggregate picks,
+  the aggregate-preload and handle picks refusing a derived ref.
+- **Aggregate kinds**: the table pinned per dialect against PGlite
+  (`count`, `sum`, `avg` cast; `min`, `max` SQL unchanged), the `int64`
+  result pinned through the `Int64.number` decode on PGlite rather than
+  the `Number(raw)` shim that hides what the driver hands back for `int8`,
+  and the scalar plugin's old comparison caveat deleted with a test
+  showing both sides are wire forms of the declared kind.
 - **The plugin API, proven by core's own use**: `Plugin.derivations`
   mounting, the `Base<P, E>` generalization compiling against an adapter
   that binds nothing (defaults intact), and the mount-time collision
@@ -762,8 +1078,13 @@ come next, since everything else mounts through them. Adoption steps 1 and
 - **`declarationOrder`**: `order`, `gt`/`lt` on both engines agree with
   declaration order; `min`/`max` refused at the type level; `eq`/`in`/group
   unchanged.
-- **Group aliasing**: a derived key round-trips under `$g:<index>` and
-  reshapes to the caller's pick shape.
+- **Group aliasing**: every key round-trips under `$g:<index>`, reshapes
+  to the bare, tuple, and object pick shapes, and a derived key decodes
+  through the output column on its node.
+- **The matcher's operator context** hands overrides the column
+  (`{ column?: Column.Any }`) rather than a kind string, the same
+  vocabulary as the rest of the authoring surface; an app override reads
+  the kind through `Column.info` and pins it.
 - **NULL placement**: the dialect table pinned for all three, the matcher
   mirroring the registered dialect, and the `nulls` flag overriding it.
 - **Plugin survival**: the seven plugins (`lower-projection`,
@@ -771,8 +1092,9 @@ come next, since everything else mounts through them. Adoption steps 1 and
   `flatten-scopes`, `lower-uncorrelated-subqueries`,
   `translate-driver-dates`) each pass a statement carrying a derived
   operand through unchanged, or refuse it loudly. `translate-driver-dates`
-  walks rows by column name and kind, so a derived temporal in a select or
-  group position on a Date-minting driver falls through to core's loud
-  refusal, which is the safe partial cure.
+  walks group keys through their positional aliases (bare keys by column
+  name, derived keys by the node's kind); a derived temporal in a select
+  or projection position on a Date-minting driver falls through to core's
+  loud refusal, which is the safe partial cure.
 - **The cast difference** pinned as an expected divergence in where,
   order, and group positions.

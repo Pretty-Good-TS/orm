@@ -29,7 +29,7 @@ describe("polymorphic associations", () => {
       await note!.subject;
       const query = adapter.lastSelect();
       expect(query.table).toBe("payment_methods");
-      expect(query.conditions).toEqual([{ column: "id", op: "eq", value: 1 }]);
+      expect(query.conditions).toEqual([{ operand: { column: "id" }, op: "eq", value: 1 }]);
       expect(query.limit).toBe(1);
     });
 
@@ -128,8 +128,8 @@ describe("polymorphic associations", () => {
       const query = adapter.lastSelect();
       expect(query.table).toBe("notes");
       expect(query.conditions).toEqual([
-        { column: "subject_id", op: "eq", value: 1 },
-        { column: "subject_type", op: "eq", value: "User" },
+        { operand: { column: "subject_id" }, op: "eq", value: 1 },
+        { operand: { column: "subject_type" }, op: "eq", value: "User" },
       ]);
     });
 
@@ -147,7 +147,7 @@ describe("polymorphic associations", () => {
       if (node.kind === "polymorphicBelongsTo" || node.kind === "aggregate") throw new Error("wrong kind");
       expect(node.foreignKey).toBe("subject_id");
       expect(node.conditions).toEqual([
-        { column: "subject_type", op: "eq", value: "User" },
+        { operand: { column: "subject_type" }, op: "eq", value: "User" },
       ]);
       adapter.calls = [];
       expect(user.notes.map((n) => n.id)).toEqual([1, 3]);

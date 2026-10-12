@@ -4,6 +4,7 @@ import * as Define_ from "./model/Define.js";
 // rows-only guard); safe: Record.ts never imports back into Model.ts.
 import * as Record_ from "./model/Record.js";
 import type * as Relation_ from "./model/Relation.js";
+import type * as Serialize_ from "./model/Serialize.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
 
@@ -133,6 +134,11 @@ namespace Model {
   > = Relation_.Relation<Inst, Scopes, I, N, Table>;
 
   export type RecordType<Inst, I = {}> = Record_.RecordType<Inst, I>;
+
+  /** What `record.toJSON()` returns for a record loaded with `I`: columns
+   * with Temporal and bigint values as strings, loaded branches recursed,
+   * nothing else. `Model.Serialized<User, { posts: {} }>`. */
+  export type Serialized<Inst, I = {}> = Serialize_.Serialized<Inst, I>;
 
   export type Includes<Inst> = Record_.Includes<Inst>;
 

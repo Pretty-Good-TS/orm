@@ -37,4 +37,12 @@ describe("adapter registry", () => {
   test("a non-duration-ordering dialect blocks the duration comparison surface", () => {
     compiles("tests/registry/dialect-durations");
   });
+
+  test("a byte-comparing dialect blocks json equality until canonicalJson is declared", () => {
+    compiles("tests/registry/json-undeclared");
+  });
+
+  test("declaring canonicalJson on a byte-comparing dialect opens json equality", () => {
+    compiles("tests/registry/json-canonical");
+  });
 });

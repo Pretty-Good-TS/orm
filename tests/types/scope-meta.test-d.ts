@@ -68,8 +68,8 @@ describe("scope metadata", () => {
       .base() {}
 
     const narrowed = (await Both.ok().first())!;
-    expectTypeOf(narrowed.status).toEqualTypeOf<"ok">();
+    expectTypeOf(narrowed.status).toEqualTypeOf<Column.Branded<"ok", "text">>();
     const plain = (await Both.listed().first())!;
-    expectTypeOf(plain.status).toEqualTypeOf<"ok" | "expired">();
+    expectTypeOf(plain.status).toEqualTypeOf<Column.Branded<"ok" | "expired", "text">>();
   });
 });

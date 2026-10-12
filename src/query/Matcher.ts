@@ -1,5 +1,6 @@
 import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
+import Derived from "./Derived.js";
 import Query from "./Query.js";
 import TemporalValues from "./Temporal.js";
 
@@ -25,11 +26,15 @@ namespace Matcher {
   export type OpEvaluator = (
     columnValue: unknown,
     conditionValue: unknown,
-    /** The column's declared kind when the `columns` hook knows it. Values
-     * are WIRE forms (rows as an adapter hands them back, condition values
-     * encoded at the door), so ordering needs the kind to be right: ISO
-     * text does not sort as temporal values do. Equality never needs it. */
-    context?: { readonly kind?: Column.Kind },
+    /** The column the left side decodes and compares through, when known:
+     * the `columns` hook's schema for a column, the output column of a
+     * derived node (or the kind's canonical column after a JSON round
+     * trip), the declared kind's column for an aggregate. Values are WIRE
+     * forms (rows as an adapter hands them back, condition values encoded
+     * at the door), so ordering reads `Column.compare` through this: ISO
+     * text does not sort as temporal values do. Equality needs it for
+     * json, whose wire text compares by value. */
+    context?: { readonly column?: Column.Any },
   ) => boolean | undefined;
 
   export type Extension = {
@@ -71,6 +76,16 @@ namespace Matcher {
         readonly [name: string]: CustomCondition.Evaluator<any>;
       };
     };
+    /**
+     * Evaluator overrides for derivations, by wire name, the twin of
+     * `conditions.custom`: for definitions you don't own, or nodes
+     * rehydrated from JSON whose definition never traveled. Core's own
+     * derivations resolve from a built-in table with no configuration. An
+     * override wins over the definition's own `evaluate`.
+     */
+    readonly derivations?: {
+      readonly [name: string]: Derived.Evaluator<any>;
+    };
   };
 
   export type Instance = {
@@ -97,6 +112,27 @@ namespace Matcher {
       row: { readonly [column: string]: unknown },
       table?: string,
     ): unknown;
+    /** One operand's wire-form value for a row: a column read, a scalar
+     * through the tables hook, a derivation through its evaluator. What
+     * in-memory adapters sort and project by. */
+    operand(
+      operand: Query.StatementOperand,
+      row: { readonly [column: string]: unknown },
+      table?: string,
+    ): unknown;
+    /** The declared kind an operand yields, read through the `columns`
+     * hook: a column's own kind, a derived node's declared kind, a scalar's
+     * from its select (a singular column or min/max carries that column's
+     * kind; count, sum, avg are numeric, undefined here). What in-memory
+     * adapters order and fold min/max by. */
+    operandKind(operand: Query.StatementOperand, table?: string): Column.Kind | undefined;
+    /** The column an operand's value decodes and compares through (what
+     * `operandKind` reads its kind from): what an in-memory adapter hands
+     * an operator evaluator as its context. */
+    operandColumn(operand: Query.StatementOperand, table?: string): Column.Any | undefined;
+    /** Whether one derived node has an evaluator here (an override by wire
+     * name, the definition's own, or core's built-in table). */
+    evaluable(node: Query.Derived<unknown>): boolean;
     /** Whether every condition can be evaluated by this instance — the
      * degrade-gracefully probe: preload serving falls back to a lazy query
      * (never throws mid-property-access) when a derived subset would need an
@@ -154,6 +190,28 @@ namespace Matcher {
   const equal = (a: unknown, b: unknown): boolean =>
     isJsonComposite(a) || isJsonComposite(b) ? jsonEqual(a, b) : a === b;
 
+  // A json column's wire form is canonical text; equality is by VALUE
+  // (jsonb `=`), so both sides parse before `jsonEqual`. Malformed text
+  // stays text, so a corrupt row compares unequal rather than throwing
+  // mid-filter. Without the kind, text is text.
+  const parsedJson = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      return value;
+    }
+  };
+  // Equality by kind: json by value; a numeric kind by the number its wire
+  // form denotes (a driver may render int8 as text); everything else by
+  // the primitives.
+  const equalByKind = (a: unknown, b: unknown, kind: Column.Kind | undefined): boolean => {
+    if (kind === "json") return jsonEqual(parsedJson(a), parsedJson(b));
+    const left = Column.numberOf(kind, a);
+    if (left !== undefined) return left === Column.numberOf(kind, b);
+    return equal(a, b);
+  };
+
   // Ordering needs the column's kind (Column.compare): temporal wire text
   // parses back and compares through the type's own total order; everything
   // else, and an unknown kind, compares as the primitives do.
@@ -169,28 +227,34 @@ namespace Matcher {
     return new RegExp(`^${escaped.replace(/%/g, "[\\s\\S]*").replace(/_/g, "[\\s\\S]")}$`);
   };
 
+  /** The kind behind an evaluator's context, for the defaults' tables. */
+  const kindIn = (context?: { readonly column?: Column.Any }): Column.Kind | undefined =>
+    context?.column === undefined ? undefined : Column.info(context.column).kind;
+
   export const defaults: { readonly [op: string]: OpEvaluator } = {
-    eq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : equal(a, b)),
-    neq: (a, b) => (isNullish(a) || isNullish(b) ? undefined : !equal(a, b)),
+    eq: (a, b, context) =>
+      isNullish(a) || isNullish(b) ? undefined : equalByKind(a, b, kindIn(context)),
+    neq: (a, b, context) =>
+      isNullish(a) || isNullish(b) ? undefined : !equalByKind(a, b, kindIn(context)),
     gt: (a, b, context) => {
-      const order = compare(a, b, context?.kind);
+      const order = compare(a, b, kindIn(context));
       return order === undefined ? undefined : order > 0;
     },
     gte: (a, b, context) => {
-      const order = compare(a, b, context?.kind);
+      const order = compare(a, b, kindIn(context));
       return order === undefined ? undefined : order >= 0;
     },
     lt: (a, b, context) => {
-      const order = compare(a, b, context?.kind);
+      const order = compare(a, b, kindIn(context));
       return order === undefined ? undefined : order < 0;
     },
     lte: (a, b, context) => {
-      const order = compare(a, b, context?.kind);
+      const order = compare(a, b, kindIn(context));
       return order === undefined ? undefined : order <= 0;
     },
     // SQL IN: true on a match; UNKNOWN when the column is NULL (unless the
     // list is empty) or when there is no match but the list contains NULL.
-    in: (a, b) => {
+    in: (a, b, context) => {
       if (!Array.isArray(b)) return false;
       if (isNullish(a)) return b.length === 0 ? false : undefined;
       let sawNull = false;
@@ -199,7 +263,7 @@ namespace Matcher {
           sawNull = true;
           continue;
         }
-        if (equal(a, candidate)) return true;
+        if (equalByKind(a, candidate, kindIn(context))) return true;
       }
       return sawNull ? undefined : false;
     },
@@ -219,25 +283,84 @@ namespace Matcher {
   ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
     const customs: { [name: string]: CustomCondition.Evaluator<any> } = {};
+    const derivations: { [name: string]: Derived.Evaluator<any> } = {};
     let tables: Extension["tables"];
     let columns: Extension["columns"];
     for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
       if (extension?.conditions?.custom)
         Object.assign(customs, extension.conditions.custom);
+      if (extension?.derivations)
+        Object.assign(derivations, extension.derivations);
       if (extension?.tables) tables = extension.tables;
       if (extension?.columns) columns = extension.columns;
     }
 
-    /** The declared kind of `table.column`, when the hook knows the table. */
-    const kindOf = (
+
+    /** The column an operand's value decodes and compares through: a
+     * column's schema from the hook, a derived node's output column (or
+     * its kind's canonical column after a JSON round trip), a scalar's from
+     * its select (an aggregate's declared kind, a singular column's own). */
+    const operandColumn = (
+      operand: Query.StatementOperand,
       table: string | undefined,
-      column: string,
+    ): Column.Any | undefined =>
+      Query.Operand.fold<Column.Any | undefined>(operand, {
+        column: (name) =>
+          table === undefined || columns === undefined ? undefined : columns(table)?.[name],
+        scalar: (scalar) => {
+          const select = scalar.select;
+          if ("agg" in select)
+            return select.kind === undefined
+              ? "operand" in select && (select.agg === "min" || select.agg === "max")
+                ? operandColumn(select.operand, scalar.table)
+                : undefined
+              : Column.ofKind(select.kind);
+          return operandColumn(select.operand, scalar.table);
+        },
+        derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node.kind),
+      });
+
+    /** The declared kind an operand yields, through `operandColumn`. */
+    const operandKind = (
+      operand: Query.StatementOperand,
+      table: string | undefined,
     ): Column.Kind | undefined => {
-      if (table === undefined || columns === undefined) return undefined;
-      const schema = columns(table)?.[column];
-      return schema === undefined ? undefined : Column.info(schema).kind;
+      const column = operandColumn(operand, table);
+      return column === undefined ? undefined : Column.info(column).kind;
     };
+
+    /** A derivation's evaluator: the override by wire name wins, then the
+     * definition the node carries in process, then core's built-in table
+     * (a rehydrated core node). */
+    const derivationEvaluator = (
+      node: Query.Derived<unknown>,
+    ): Derived.Evaluator<any> | undefined =>
+      derivations[node.name] ??
+      Derived.of(node)?.evaluate ??
+      Derived.builtins.get(node.name)?.evaluate;
+
+    /** An operand's wire-form value for the current frame. */
+    const operandValue = (
+      operand: Query.StatementOperand,
+      stack: readonly Frame[],
+    ): unknown =>
+      Query.Operand.fold<unknown>(operand, {
+        column: (name) => stack[stack.length - 1]!.row[name],
+        scalar: (scalar) => scalarValue(scalar, stack),
+        derived: (inner, node) => {
+          const evaluator = derivationEvaluator(node);
+          if (!evaluator)
+            throw new Error(
+              `The derivation "${node.name}" has no in-memory semantics ` +
+                `here: its definition carries no \`evaluate\` (or never ` +
+                `traveled) and no override is configured. Add \`evaluate\` ` +
+                `at the Derivation.define declaration, or configure ` +
+                `Orm.configure({ matcher: { derivations: { "${node.name}": ... } } }).`,
+            );
+          return Derived.evaluate(node, inner, evaluator);
+        },
+      });
 
     const needTables = () => {
       if (!tables)
@@ -293,6 +416,12 @@ namespace Matcher {
         ),
       );
       const select = scalar.select;
+      // The selected operand's value for one matched row: a column read or
+      // a derivation over one, evaluated in the scalar's own frame.
+      const valueOf = (row: Frame["row"]): unknown =>
+        "operand" in select
+          ? operandValue(select.operand, [...stack, { table: scalar.table, row }])
+          : undefined;
       if (!("agg" in select)) {
         if (matches.length > 1)
           throw new Error(
@@ -301,12 +430,10 @@ namespace Matcher {
               `association path must yield at most one (SQL raises the ` +
               `same error; fix the data or the association's cardinality).`,
           );
-        return matches.length === 0 ? null : (matches[0]![select.column] ?? null);
+        return matches.length === 0 ? null : (valueOf(matches[0]!) ?? null);
       }
       if (select.agg === "count") return matches.length;
-      const values = matches
-        .map((row) => row[select.column])
-        .filter((value) => !isNullish(value));
+      const values = matches.map(valueOf).filter((value) => !isNullish(value));
       if (values.length === 0) return null;
       if (select.agg === "sum")
         return values.reduce((a: any, b: any) => a + b, 0);
@@ -314,10 +441,10 @@ namespace Matcher {
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
-      // min/max order like the comparison evaluators: by the column's
+      // min/max order like the comparison evaluators: by the operand's
       // declared kind when known, else by `<` (the same stand-in
       // FakeAdapter's ORDER BY and group fold use).
-      const kind = kindOf(scalar.table, select.column);
+      const kind = operandKind(select.operand, scalar.table);
       const before = (x: unknown, y: unknown) => {
         const order = Column.compare(kind, x, y);
         return order !== undefined ? order < 0 : (x as any) < (y as any);
@@ -355,25 +482,6 @@ namespace Matcher {
         const v = evaluate3(condition.not, stack);
         return v === undefined ? undefined : !v;
       }
-      // Before the scalar branch: subquery/outerColumn conditions also carry
-      // `column` + `op`, and the plain evaluators would silently misread
-      // their missing `value` — mis-selecting instead of failing.
-      if ("subquery" in condition) {
-        const sub = condition.subquery;
-        // Null projections are excluded by the IR contract; then it is the
-        // ordinary IN evaluation (respecting an overridden `in`, 3VL intact).
-        const values = needTables()(sub.table)
-          .filter((candidate) =>
-            sub.conditions.every(
-              (c) =>
-                evaluate3(c, [...stack, { table: sub.table, row: candidate }]) ===
-                true,
-            ),
-          )
-          .map((candidate) => candidate[sub.select])
-          .filter((value) => !isNullish(value));
-        return ops["in"]!(row[condition.column], values);
-      }
       if ("exists" in condition) {
         const target = condition.exists;
         // EXISTS is two-valued: a row either passes the inner WHERE or not.
@@ -384,51 +492,6 @@ namespace Matcher {
               true,
           ),
         );
-      }
-      // The scalar arms MUST precede the outerColumn branch: the
-      // scalar-vs-outer-column arm carries `outerColumn` but no `column`,
-      // so the branch below would read `row[undefined]` and silently
-      // evaluate UNKNOWN — mis-selecting instead of comparing.
-      if ("scalar" in condition) {
-        const value = scalarValue(condition.scalar, stack);
-        const other =
-          "outerColumn" in condition
-            ? // The scalar compares against a column of the scope it SITS
-              // in (a builder's own column — the useful case) or one level
-              // out, so resolution starts at the CURRENT frame, unlike
-              // plain outer refs (which always point outward from inside a
-              // subquery frame).
-              resolveOuter(stack, condition.outerTable, condition.outerColumn, stack.length - 1)
-            : condition.value;
-        const evaluator = ops[condition.op];
-        if (!evaluator)
-          throw new Error(
-            `No in-memory evaluator registered for operator "${condition.op}". ` +
-              `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
-              `or through the adapter's \`matcher\` extension.`,
-          );
-        // A singular column or min/max carries that column's kind; count,
-        // sum, and avg are numeric.
-        const select = condition.scalar.select;
-        const kind =
-          "column" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
-            ? kindOf(condition.scalar.table, select.column)
-            : undefined;
-        return evaluator(value, other, { kind });
-      }
-      if ("outerColumn" in condition) {
-        // Row data compares with SQL semantics — a NULL datum is UNKNOWN,
-        // which every evaluator now yields natively (no eq-null special
-        // case exists to guard against).
-        const outerValue = resolveOuter(
-          stack,
-          condition.outerTable,
-          condition.outerColumn,
-          stack.length - 2,
-        );
-        return ops[condition.op]!(row[condition.column], outerValue, {
-          kind: kindOf(stack[stack.length - 1]!.table, condition.column),
-        });
       }
       if ("native" in condition)
         // Distinct from the register-an-evaluator errors below: no evaluator
@@ -468,7 +531,9 @@ namespace Matcher {
             `Arms are wire-only — mount the lower-scopes plugin ` +
             `(@repo/orm/plugins/lower-scopes) on the executing adapter.`,
         );
-      if ("column" in condition) {
+      if ("operand" in condition) {
+        const left = operandValue(condition.operand, stack);
+        const context = { column: operandColumn(condition.operand, stack[stack.length - 1]!.table) };
         const evaluator = ops[condition.op];
         if (!evaluator)
           throw new Error(
@@ -476,9 +541,42 @@ namespace Matcher {
               `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
               `or through the adapter's \`matcher\` extension.`,
           );
-        return evaluator(row[condition.column], condition.value, {
-          kind: kindOf(stack[stack.length - 1]!.table, condition.column),
-        });
+        if ("subquery" in condition) {
+          const sub = condition.subquery;
+          // Null projections are excluded by the IR contract; then it is
+          // the ordinary IN evaluation (respecting an overridden `in`, 3VL
+          // intact).
+          const values = needTables()(sub.table)
+            .filter((candidate) =>
+              sub.conditions.every(
+                (c) =>
+                  evaluate3(c, [...stack, { table: sub.table, row: candidate }]) ===
+                  true,
+              ),
+            )
+            .map((candidate) => candidate[sub.select])
+            .filter((value) => !isNullish(value));
+          return ops["in"]!(left, values, context);
+        }
+        if ("outerColumn" in condition) {
+          // A column leaf sits inside a subquery frame, so its outer scope
+          // starts one frame out; a scalar leaf sits in the scope it
+          // compares against (the builder's own table), so resolution
+          // starts at the current frame. The leaf decides. Row data
+          // compares with SQL semantics: a NULL datum is UNKNOWN, which
+          // every evaluator yields natively.
+          const from = Query.Operand.hasScalar(condition.operand)
+            ? stack.length - 1
+            : stack.length - 2;
+          const outerValue = resolveOuter(
+            stack,
+            condition.outerTable,
+            condition.outerColumn,
+            from,
+          );
+          return evaluator(left, outerValue, context);
+        }
+        return evaluator(left, condition.value, context);
       }
       throw new Error(
         `No in-memory evaluation for a condition shaped ` +
@@ -491,19 +589,9 @@ namespace Matcher {
       if ("or" in condition) return condition.or.every(supportsOne);
       if ("and" in condition) return condition.and.every(supportsOne);
       if ("not" in condition) return supportsOne(condition.not);
-      if ("subquery" in condition)
-        return (
-          tables !== undefined && condition.subquery.conditions.every(supportsOne)
-        );
       if ("exists" in condition)
         return (
           tables !== undefined && condition.exists.conditions.every(supportsOne)
-        );
-      if ("scalar" in condition)
-        return (
-          tables !== undefined &&
-          ops[condition.op] !== undefined &&
-          condition.scalar.conditions.every(supportsOne)
         );
       // Native predicates are NEVER supported here — see the evaluation error.
       if ("native" in condition) return false;
@@ -512,7 +600,23 @@ namespace Matcher {
           customs[condition.custom] !== undefined ||
           CustomCondition.of(condition)?.matches !== undefined
         );
-      if ("column" in condition) return ops[condition.op] !== undefined;
+      if ("operand" in condition) {
+        if (ops[condition.op] === undefined) return false;
+        const operandOk = (operand: Query.Operand<any>): boolean =>
+          Query.Operand.fold<boolean>(operand, {
+            column: () => true,
+            scalar: (scalar) =>
+              tables !== undefined &&
+              (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
+              scalar.conditions.every(supportsOne),
+            derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
+          });
+        const leafOk = operandOk(condition.operand);
+        if (!leafOk) return false;
+        if ("subquery" in condition)
+          return tables !== undefined && condition.subquery.conditions.every(supportsOne);
+        return true;
+      }
       return false; // unknown kinds: evaluation would throw
     };
 
@@ -524,6 +628,10 @@ namespace Matcher {
           (condition) => evaluate3(condition, [{ table, row }]) === true,
         ),
       scalar: (scalar, row, table) => scalarValue(scalar, [{ table, row }]),
+      operand: (operand, row, table) => operandValue(operand, [{ table, row }]),
+      operandKind: (operand, table) => operandKind(operand, table),
+      operandColumn: (operand, table) => operandColumn(operand, table),
+      evaluable: (node) => derivationEvaluator(node) !== undefined,
       supports: (conditions) => conditions.every(supportsOne),
     };
   };

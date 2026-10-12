@@ -1,5 +1,6 @@
 import Adapter from "./Adapter.js";
-import type Query from "./Query.js";
+import Matcher from "./Matcher.js";
+import Query from "./Query.js";
 
 // The statement seam between the library and adapters. Every portable
 // statement core executes passes through here: the capability GATES run
@@ -24,22 +25,26 @@ namespace Lower {
   // reason: the condition is a function for one specific adapter's builder —
   // no other executor can ever stand in.
 
+  /** Conditions nested under one condition: subquery and exists bodies,
+   * and the conditions of any scalar leaf in the operand. */
+  const nested = (c: Query.Condition): readonly Query.Condition[] =>
+    "or" in c
+      ? c.or
+      : "and" in c
+        ? c.and
+        : "not" in c
+          ? [c.not]
+          : "exists" in c
+            ? c.exists.conditions
+            : "operand" in c
+              ? [
+                  ...("subquery" in c ? c.subquery.conditions : []),
+                  ...Query.Operand.scalarConditions(c.operand),
+                ]
+              : [];
+
   const hasExists = (conditions: readonly Query.Condition[]): boolean =>
-    conditions.some((c) =>
-      "or" in c
-        ? hasExists(c.or)
-        : "and" in c
-          ? hasExists(c.and)
-          : "not" in c
-            ? hasExists([c.not])
-            : "exists" in c
-              ? true
-              : "scalar" in c
-                ? hasExists(c.scalar.conditions)
-                : "subquery" in c
-                  ? hasExists(c.subquery.conditions)
-                  : false,
-    );
+    conditions.some((c) => "exists" in c || hasExists(nested(c)));
 
   const nodeHasExists = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
@@ -48,21 +53,7 @@ namespace Lower {
         (hasExists(node.conditions) || node.children.some(nodeHasExists));
 
   const hasNative = (conditions: readonly Query.Condition[]): boolean =>
-    conditions.some((c) =>
-      "or" in c
-        ? hasNative(c.or)
-        : "and" in c
-          ? hasNative(c.and)
-          : "not" in c
-            ? hasNative([c.not])
-            : "exists" in c
-              ? hasNative(c.exists.conditions)
-              : "scalar" in c
-                ? hasNative(c.scalar.conditions)
-                : "subquery" in c
-                  ? hasNative(c.subquery.conditions)
-                  : "native" in c,
-    );
+    conditions.some((c) => "native" in c || hasNative(nested(c)));
 
   const nodeHasNative = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
@@ -71,20 +62,10 @@ namespace Lower {
         (hasNative(node.conditions) || node.children.some(nodeHasNative));
 
   const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
-    conditions.some((c) =>
-      "or" in c
-        ? hasScalar(c.or)
-        : "and" in c
-          ? hasScalar(c.and)
-          : "not" in c
-            ? hasScalar([c.not])
-            : "exists" in c
-              ? hasScalar(c.exists.conditions)
-              : "scalar" in c
-                ? true
-                : "subquery" in c
-                  ? hasScalar(c.subquery.conditions)
-                  : false,
+    conditions.some(
+      (c) =>
+        ("operand" in c && Query.Operand.hasScalar(c.operand)) ||
+        hasScalar(nested(c)),
     );
 
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
@@ -100,8 +81,8 @@ namespace Lower {
     order: readonly Query.OrderEntry[] | undefined,
   ): readonly Query.Condition[] =>
     (order ?? []).flatMap((entry) =>
-      "scalar" in entry
-        ? [{ scalar: entry.scalar, op: "isNull", value: null } as Query.Condition]
+      Query.Operand.hasScalar(entry.operand)
+        ? [{ operand: entry.operand, op: "isNull", value: null } as Query.Condition]
         : [],
     );
 
@@ -113,14 +94,8 @@ namespace Lower {
     projection: Query.Select["projection"],
   ): readonly Query.Condition[] =>
     (projection?.entries ?? []).flatMap((entry) =>
-      "scalar" in entry.value
-        ? [
-            {
-              scalar: entry.value.scalar,
-              op: "isNull",
-              value: null,
-            } as Query.Condition,
-          ]
+      Query.Operand.hasScalar(entry.value)
+        ? [{ operand: entry.value, op: "isNull", value: null } as Query.Condition]
         : [],
     );
 
@@ -256,6 +231,54 @@ namespace Lower {
     adapter: Adapter,
     query: Query.Group,
   ): Promise<readonly Adapter.Row[]> => execute(adapter)({ kind: "group", query });
+
+  /** One matcher instance per adapter over its `matcher` extension,
+   * built on first use and reused: the client-side seams below run per
+   * row, and `Matcher.create` folds the extension's tables each time. The
+   * extension is an adapter's construction-time option, so the instance
+   * is invalidated only if that object is replaced. */
+  const matchers = new WeakMap<Adapter, { extension: unknown; instance: Matcher.Instance }>();
+  export const matcherOf = (adapter: Adapter): Matcher.Instance => {
+    const cached = matchers.get(adapter);
+    if (cached !== undefined && cached.extension === adapter.matcher) return cached.instance;
+    const instance = Matcher.create(adapter.matcher);
+    matchers.set(adapter, { extension: adapter.matcher, instance });
+    return instance;
+  };
+
+  /** A derivation the adapter's matcher cannot evaluate: no `evaluate`,
+   * no override, no built-in. Client-side plugins (and the buckets form of
+   * groupBy) ask BEFORE any round trip, so an opaque derivation is refused
+   * by name at statement entry. */
+  export const assertEvaluable = (
+    adapter: Adapter,
+    operand: Query.StatementOperand,
+    what: string,
+  ): void => {
+    const matcher = matcherOf(adapter);
+    Query.Operand.fold<void>(operand, {
+      column: () => undefined,
+      scalar: () => undefined,
+      derived: (_inner, node) => {
+        if (!matcher.evaluable(node))
+          throw new Error(
+            `${what}: the derivation "${node.name}" has no in-memory semantics ` +
+              `here (no evaluate, no override), so it cannot be computed ` +
+              `client-side. Execute through an adapter that binds it.`,
+          );
+      },
+    });
+  };
+
+  /** One operand's value over a fetched row through the adapter's matcher:
+   * what the client-side plugins project and compare with, and what the
+   * buckets form of groupBy keys a derived entry by. */
+  export const operandOver = (
+    adapter: Adapter,
+    operand: Query.StatementOperand,
+    row: Adapter.Row,
+    table: string,
+  ): unknown => matcherOf(adapter).operand(operand, row, table);
 
   export const update = (adapter: Adapter, query: Query.Update): Promise<number> =>
     execute(adapter)({ kind: "update", query });

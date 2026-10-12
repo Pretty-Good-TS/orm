@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Derivation from "../../src/model/Derivation.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import {
   pglite,
@@ -82,6 +83,51 @@ describe("translate-driver-dates", () => {
     await expect(Event.on(adapter).all()).rejects.toThrow(
       /no zone convention is declared for "plainDate"/,
     );
+  });
+
+  test("converts a plain temporal group key under its positional alias", async () => {
+    const adapter = new FakeAdapter(
+      {
+        events: [
+          { id: 1, at: new Date("2026-01-15T08:30:00.000Z"), on_day: "2026-01-15", wall: "2026-01-15 09:00:00" },
+          { id: 2, at: new Date("2026-01-15T08:30:00.000Z"), on_day: "2026-01-16", wall: "2026-01-15 09:00:00" },
+        ],
+      },
+      { plugins: [translateDriverDates({ models: [Event], ...pglite })] },
+    );
+    const groups = await Event.on(adapter)
+      .groupBy((e) => e.at)
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    const [key] = [...groups.keys()];
+    expect(key).toBeInstanceOf(Temporal.Instant);
+    expect(groups.get(Temporal.Instant.from("2026-01-15T08:30:00Z"))).toEqual({ n: 2 });
+  });
+
+  test("a derived temporal group key converts like a column key, and refuses with the same message", async () => {
+    const sameDay = Derivation.define("test.sameDay", Column.PlainDate)<Record<string, never>>(
+      (value) => value,
+    ).output(Column.PlainDate);
+    const rows = () => ({
+      events: [
+        { id: 1, at: "2026-01-15T08:30:00Z", on_day: new Date("2026-01-15T00:00:00.000Z"), wall: "2026-01-15 09:00:00" },
+      ],
+    });
+    const bare = new FakeAdapter(rows(), { plugins: [translateDriverDates({ models: [Event] })] });
+    await expect(
+      Event.on(bare)
+        .groupBy((e) => sameDay(e.onDay))
+        .aggregate((g) => ({ n: g.count() }))
+        .all(),
+    ).rejects.toThrow(/no zone convention is declared for "plainDate"/);
+    const preset = new FakeAdapter(rows(), {
+      plugins: [translateDriverDates({ models: [Event], ...pglite })],
+    });
+    const groups = await Event.on(preset)
+      .groupBy((e) => sameDay(e.onDay))
+      .aggregate((g) => ({ n: g.count() }))
+      .all();
+    expect(groups.get(Temporal.PlainDate.from("2026-01-15"))).toEqual({ n: 1 });
   });
 
   test("descends into plain include children", async () => {

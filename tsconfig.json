@@ -30,6 +30,8 @@
     "src/utils",
     "tests/registry/dialect-durations",
     "tests/registry/fixture",
+    "tests/registry/json-canonical",
+    "tests/registry/json-undeclared",
     "tests/registry/settings",
     "tests/registry/unregistered"
   ]

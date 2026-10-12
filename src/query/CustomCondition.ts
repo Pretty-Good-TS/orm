@@ -28,6 +28,11 @@ namespace CustomCondition {
   export interface Definition<Args> {
     readonly name: string;
     readonly matches?: Evaluator<Args>;
+    /** The arg keys that hold a DATABASE COLUMN NAME of the condition's
+     * own table: what an adapter qualifies with the table or alias when
+     * the condition is composed into a join (`filter`/`filterAs`). Every
+     * other arg is opaque to the adapter. */
+    readonly columns?: readonly string[];
     readonly [argsType]?: (args: Args) => Args;
   }
 
@@ -45,6 +50,16 @@ namespace CustomCondition {
    * wire name, and the matcher to configured overrides. */
   export const of = (value: object): Definition<any> | undefined =>
     (value as any)[ref];
+
+  /** Core's own definitions by wire name, for a condition that crossed a
+   * JSON boundary (no reference): what an adapter reads `columns` from
+   * then. Third-party definitions are not registered; their conditions
+   * resolve through the adapter's mounted bindings. */
+  const registry = new Map<string, Definition<any>>();
+  export const builtins: ReadonlyMap<string, Definition<any>> = registry;
+  export const register = (definition: Definition<any>): void => {
+    registry.set(definition.name, definition);
+  };
 }
 
 export { CustomCondition };

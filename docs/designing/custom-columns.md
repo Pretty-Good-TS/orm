@@ -16,10 +16,20 @@ That groundwork is BUILT for the temporal columns (see "The seams, as
 built"); the custom-column authoring surface is what remains.*
 
 Two dependencies, both independent designs that stand on their own merits:
-[json.md](json.md) grain 1 for the validated `Column.Json(schema)` form
-that struct bases use, and [derived-values.md](derived-values.md) for the
-IR node that sort keys lower to. Implemented as one feature once both are
-in place, not in pieces.
+[json.md](../implemented/json.md) grain 1 for the `Column.Json(schema)` form that struct
+bases use, and [derived-values.md](../implemented/derived-values.md) for the IR node that
+sort keys lower to. Both are built as of 2026-10-10; this design is
+implemented as one feature, not in pieces.
+
+*Revised 2026-10-12 with json.md "json is json": a json schema is a plain
+effect schema, so a struct base is written with plain schema nodes
+(`Schema.Number`, `Schema.String`), never a column constructor, which
+`Column.Json` now refuses at construction. The kind at a path is the
+leaf's encoded JSON primitive (a json number reads as float64, a string
+as text, a boolean as boolean), which is what the sort-key lowering
+casts to; a field needing another representation is a codec
+(`Schema.decodeTo`) inside the base. The examples and bullets below are
+updated in place.*
 
 Examples use the generic cast plus three worked types: `RRule` (a
 recurrence rule stored as text), `Money` (amount and currency stored as
@@ -50,9 +60,9 @@ one json value), and `Version` (major/minor/patch).
 - **Typed dialect capabilities** (`DialectCapabilities<D>`, the
   `orderableDurations` precedent) are the established way a comparison
   surface appears or disappears per dialect at compile time.
-- **`Column.Json(schema)`**, json.md grain 1's validated form, is the
-  base for every struct-shaped custom type here. It does not exist yet,
-  which is why this design is sequenced behind it.
+- **`Column.Json(schema)`**, json.md grain 1's one form, is the base for
+  every struct-shaped custom type here. Built 2026-10-10 (json.md "As
+  built, slice 1"), so this design is no longer sequenced behind it.
 
 ## The seams, as built (2026-10-09)
 
@@ -119,7 +129,7 @@ export const Rule = Column.custom(RRule, {
 // Struct base, ordered by one path.
 export const Price = Column.custom(Money, {
   base: Column.Json(
-    Schema.Struct({ amount: Column.Int64.number, currency: Column.String }),
+    Schema.Struct({ amount: Schema.Number, currency: Schema.String }),
   ),
   decode: ({ amount, currency }) => new Money(amount, currency),
   encode: (money) => ({ amount: money.amount, currency: money.currency }),
@@ -130,9 +140,9 @@ export const Price = Column.custom(Money, {
 export const Release = Column.custom(Version, {
   base: Column.Json(
     Schema.Struct({
-      major: Column.Int32,
-      minor: Column.Int32,
-      patch: Column.Int32,
+      major: Schema.Number,
+      minor: Schema.Number,
+      patch: Schema.Number,
     }),
   ),
   decode: ({ major, minor, patch }) => new Version(major, minor, patch),
@@ -141,17 +151,18 @@ export const Release = Column.custom(Version, {
 });
 ```
 
-The struct bases spell json.md grain 1's validated form verbatim. If that
+The struct bases spell json.md grain 1's `Column.Json(schema)` verbatim. If that
 grain adds an object shorthand for struct fields, these lose a wrapper and
 nothing else changes.
 
 - **`base` is a schema of the encoded shape**, not a storage hint. It
   types `decode`'s input and constrains `encode`'s return, so the
-  bijection is checked in both directions from one declaration. It
-  supplies the kind at every node, which is what the adapter needs to
-  emit a cast. And because a column is a schema, column constructors
-  compose inside the struct, so the kind vocabulary stays available at
-  depth.
+  bijection is checked in both directions from one declaration. A
+  scalar base is a column constructor and supplies its kind; a struct
+  base is a plain schema whose nodes are JSON primitives or codecs, and
+  the kind at a path is the leaf's encoded primitive, read the way
+  json.md's `at` reads it (revised 2026-10-12: no column constructor
+  inside a json schema).
 - **Validation comes with it.** The raw driver value decodes through the
   base schema first, so `decode` never sees malformed data and failures
   surface as ordinary column decode failures.
@@ -248,8 +259,10 @@ its stored form. Absent, the column is not orderable and the ref carries
   column therefore emits no new IR at all.
 - **Path pick** (`(stored) => stored.amount`) orders by a node of the
   base schema, and lowers to core's `orm.json.at` derivation
-  ([derived-values.md](derived-values.md)). The kind at that node supplies
-  the cast, so no `as` declaration is needed and none is offered.
+  ([derived-values.md](../implemented/derived-values.md)). The leaf's
+  encoded JSON primitive supplies the cast (float64, text, boolean), as
+  json.md's `at` reads it, so no `as` declaration is needed and none is
+  offered.
 - **Tuple pick** (`(stored) => [stored.major, stored.minor]`) orders
   lexicographically, and lowers to one order entry per component, all
   carrying the query's direction. `Version` is the case that earns it: no
@@ -267,7 +280,8 @@ Rules that follow:
   path or tuple sort key gives `order`, `gt`, and `lt` but refuses
   `min`/`max`, and the refusal is honest rather than a gap.
 - **Orderability is a property of the picked node's kind**, not the
-  base's. Numeric is exact between JS and SQL. Text inherits the
+  base's. A json number is a double on both sides (exact for integers
+  within 2^53, which `Money.amount` in cents is). Text inherits the
   collation gap `Column.String` already has. A json or struct node is
   refused at compile time, which is json.md grain 1's "jsonb ordering
   means nothing anyone intends" reached constructively: you never order a
@@ -341,7 +355,7 @@ Everything below arrives with struct bases.
   on SQLite, which stores json as TEXT. The matcher compares
   semantically, so this is a capability entry, not a footnote.
 - **Path extraction and its cast** belong to
-  [derived-values.md](derived-values.md), including the three spellings,
+  [derived-values.md](../implemented/derived-values.md), including the three spellings,
   the unmounted-binding refusal that stands in for a capability flag, and
   SQLite's silent cast difference. This feature inherits them rather than
   restating them.
@@ -370,23 +384,26 @@ these:
   would be refused by the wrong guard unless custom-type encoding happens
   first.
 - **Whole-value json equality is a typed dialect capability**
-  (`semanticJsonEquality`, json.md "Equality by dialect", revised
+  (`jsonEquality`, json.md "Equality by dialect", revised
   2026-10-09), which a struct-base custom column inherits: its equality is
   the base's, offered where the dialect normalizes (Postgres, MySQL) or
   the developer declares `canonicalJson`, refused at the type level
   otherwise.
 - **`Column.Json(schema)` becomes load-bearing**, not just the honest
-  option one keystroke away.
-- **Grain 2 narrows under [derived-values.md](derived-values.md).** Its
+  option one keystroke away. Since 2026-10-12 it refuses a column
+  constructor inside its schema, so struct bases are plain schemas and
+  conversion inside them is a codec; the custom column's own `decode`
+  and `encode` sit outside the json value, at the column.
+- **Grain 2 narrows under [derived-values.md](../implemented/derived-values.md).** Its
   `orm.json.at` predicate becomes an ordinary condition over a derived
-  value, leaving `contains` and `hasKey` as the two custom conditions that
+  value, leaving `contains` and `has` as the two custom conditions that
   genuinely need one. Recorded there and in json.md.
 
 ## Deliberately not doing
 
 - **The IR node sort keys lower to.** Path and tuple picks are
   unrepresentable in today's `Query.OrderEntry`, and the fix is
-  [derived-values.md](derived-values.md) rather than anything specified
+  [derived-values.md](../implemented/derived-values.md) rather than anything specified
   here. That design is justified by a cluster of gaps this feature is only
   one member of, so it is a dependency, not a rider. Identity picks need
   none of it.
@@ -422,10 +439,13 @@ these:
 
 ## Sequencing & testing obligations
 
-Blocked on json.md grain 1 (the validated `Column.Json(schema)` form) and
-on derived-values.md adoption step 2 (`OrderEntry` taking a derived operand).
-Neither is blocked on this design, and both are worth building on their
-own merits. Implement as one feature once they land: within it, the
+Both dependencies are met: json.md grain 1 (the validated
+`Column.Json(schema)` form) was built in json slice 1 (2026-10-10), and
+derived-values.md is built in full (step 2, `OrderEntry` taking a derived
+operand, in slice 1; the rest in slice 2, 2026-10-11). The "json is
+json" revision (2026-10-12, built) settles how a struct base is spelled
+and how a path's kind is read. Nothing blocks this design now.
+Implement as one feature once it lands: within it, the
 scalar-base seams come first because the struct-base work builds on them,
 but there is no intermediate release.
 

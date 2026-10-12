@@ -1,3 +1,4 @@
+import type * as Brand from "effect/Brand";
 import type Case from "../utils/Case.mts";
 import type TemporalValues from "../query/Temporal.js";
 
@@ -47,23 +48,33 @@ export type MissingColumns<Cols, Row> = {
     : K]: SnakeCase<K & string>;
 };
 /** Whether one model column's type is compatible with the DB's read type.
- * Plain rule: the model type must extend the DB type. Temporal columns get
- * the one extra arm: they DECODE from database TEXT, so a Temporal-typed
+ * Plain rule: the model type must extend the DB type. Temporal and json
+ * columns get the one extra arm: they DECODE from database TEXT, so such a
  * model column accepts a text-typed DB column (drivers are configured to
- * pass temporal columns through as text — see docs/designing/driver-dates.md;
- * a `Date`-typed DB column no longer decodes, so it is not accepted here) —
- * nullability still has to line up. */
-type ColumnCompatible<M, D> = [M] extends [D]
-  ? true
-  : [NonNullable<M>] extends [TemporalValues.Any]
-    ? [NonNullable<D>] extends [string]
-      ? null extends M
-        ? null extends D
-          ? true
-          : false
-        : true
+ * pass temporal and json columns through as text — see
+ * docs/designing/driver-dates.md and json.md; a `Date`-typed DB column no
+ * longer decodes, so it is not accepted here) — nullability still has to
+ * line up. A json column is known by its reserved `orm/json` brand, never
+ * by its TypeScript shape, and it is tested FIRST: its decoder reads text
+ * only, so an object-typed DB column (kysely's `JSONColumnType`) must be
+ * refused even though the model's shape would extend it. */
+type ColumnCompatible<M, D> = [NonNullable<M>] extends [Brand.Brand<"orm/json">]
+  ? TextBacked<M, D>
+  : [M] extends [D]
+    ? true
+    : [NonNullable<M>] extends [TemporalValues.Any]
+      ? TextBacked<M, D>
+      : false;
+
+/** A model column that decodes from database TEXT (temporal, json) accepts
+ * a string-typed DB column, nullability aligned. */
+type TextBacked<M, D> = [NonNullable<D>] extends [string]
+  ? null extends M
+    ? null extends D
+      ? true
       : false
-    : false;
+    : true
+  : false;
 
 export type MismatchedColumns<Cols, Row> = {
   [K in keyof Cols as SnakeCase<K & string> extends keyof Row

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
+import { decodeAggregate } from "../../src/model/Relation.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
@@ -33,7 +34,9 @@ describe("whole-relation aggregates", () => {
       table: "payment_methods",
       conditions: [],
       keys: [],
-      aggregates: { value: { agg: "sum", column: "charges_count" } },
+      aggregates: {
+        value: { agg: "sum", operand: { column: "charges_count" }, kind: "int64" },
+      },
       having: [],
     });
     expect(await PaymentMethod.on(adapter).avg((pm) => pm.chargesCount)).toBe(4.75);
@@ -46,7 +49,7 @@ describe("whole-relation aggregates", () => {
       10,
     );
     expect(json(lastGroup(adapter).conditions)).toEqual([
-      { and: [{ column: "kind", op: "eq", value: "card" }] },
+      { and: [{ operand: { column: "kind" }, op: "eq", value: "card" }] },
     ]);
   });
 
@@ -199,11 +202,11 @@ describe("aggregate — the collapse", () => {
       model: "PaymentMethod",
       table: "payment_methods",
       conditions: [],
-      keys: ["kind"],
+      keys: [{ column: "kind" }],
       aggregates: {
-        n: { agg: "count" },
-        total: { agg: "sum", column: "charges_count" },
-        worst: { agg: "min", column: "status" },
+        n: { agg: "count", kind: "int64" },
+        total: { agg: "sum", operand: { column: "charges_count" }, kind: "int64" },
+        worst: { agg: "min", operand: { column: "status" }, kind: "text" },
       },
       having: [],
     });
@@ -217,7 +220,7 @@ describe("aggregate — the collapse", () => {
       .groupBy((pm) => [pm.kind, pm.status])
       .aggregate((g) => ({ n: g.count() }))
       .all();
-    expect(lastGroup(adapter).keys).toEqual(["kind", "status"]);
+    expect(lastGroup(adapter).keys).toEqual([{ column: "kind" }, { column: "status" }]);
     expect(byTuple.get(["card", "expired"])).toEqual({ n: 1 });
     const byObject = await PaymentMethod.on(adapter)
       .groupBy((pm) => ({ k: pm.kind }))
@@ -233,7 +236,7 @@ describe("aggregate — the collapse", () => {
       .having((g) => g.sum((pm) => pm.chargesCount).gt(9))
       .all();
     expect(lastGroup(adapter).having).toEqual([
-      { agg: "sum", column: "charges_count", op: "gt", value: 9 },
+      { agg: "sum", operand: { column: "charges_count" }, op: "gt", value: 9 },
     ]);
     expect([...rows.keys()]).toEqual(["card"]);
     // an aggregate over no non-null data is null → UNKNOWN → filtered
@@ -255,7 +258,7 @@ describe("aggregate — the collapse", () => {
       .aggregate((g) => ({ n: g.count() }))
       .all();
     expect(json(lastGroup(adapter).conditions)).toEqual([
-      { and: [{ column: "status", op: "eq", value: "ok" }] },
+      { and: [{ operand: { column: "status" }, op: "eq", value: "ok" }] },
     ]);
     expect(rows.get("card")).toEqual({ n: 1 });
   });
@@ -269,12 +272,18 @@ describe("aggregate — the collapse", () => {
     expect(rows.size).toBe(0);
   });
 
-  test("an alias colliding with a key column is refused (flat result rows)", () => {
+  test("an alias in the key namespace is refused; a key's column name is free", async () => {
     expect(() =>
       PaymentMethod.on(adapter)
         .groupBy((pm) => pm.kind)
-        .aggregate((g) => ({ kind: g.count() })),
-    ).toThrow(/collides with group-key column/);
+        .aggregate((g) => ({ "$g:0": g.count() })),
+    ).toThrow(/"\$g:0" is reserved for group keys/);
+    // keys ride their positional alias, so an aggregate may reuse the name
+    const groups = await PaymentMethod.on(adapter)
+      .groupBy((pm) => pm.kind)
+      .aggregate((g) => ({ kind: g.count() }))
+      .all();
+    expect(groups.get("card")).toEqual({ kind: 2 });
   });
 
   test("an adapter without `group` refuses loudly, before any round trip", async () => {
@@ -303,9 +312,21 @@ describe("aggregate — the collapse", () => {
     const query = lastGroup(splitting);
     // the semi-join arrived as a literal in-list, not subquery IR
     expect(query.conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      { operand: { column: "id" }, op: "in", value: [1, 2] },
     ]);
     expect(rows.get("admin")).toEqual({ n: 1 });
     expect(rows.get("member")).toEqual({ n: 1 });
+  });
+});
+
+describe("decodeAggregate without a declared kind", () => {
+  test("sum and avg still read a driver's numeric text as a number", () => {
+    // A numeric column is not aggregable by the kind table, so the node
+    // carries no kind and the adapter emits no cast; pg hands the sum back
+    // as text, which must land as a number as it did before casts existed.
+    const spec = { agg: "sum" as const, operand: { column: "amount" } };
+    expect(decodeAggregate(PaymentMethod, spec, undefined, "15.50")).toBe(15.5);
+    expect(decodeAggregate(PaymentMethod, { ...spec, agg: "avg" }, undefined, "4.75")).toBe(4.75);
+    expect(decodeAggregate(PaymentMethod, spec, undefined, 7)).toBe(7);
   });
 });

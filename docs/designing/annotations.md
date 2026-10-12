@@ -1,7 +1,9 @@
 # Annotations: records with computed members (fork record)
 
 Status: FORK RECORDED 2026-07-11 — deliberately deferred; no contender
-is scheduled. Split out of [projection.md](../implemented/projection.md) during its
+is scheduled. Revisit note added 2026-10-11 (derived values): the
+"no Select arm" decision no longer holds for own-column derivations; see
+the note before Naming. Split out of [projection.md](../implemented/projection.md) during its
 2026-07-11 review: an annotation EXTENDS the record world — each record
 gains a named computed member — where projection LEAVES it, so the two
 were never one concept; they shared a doc only because both fill
@@ -49,7 +51,7 @@ the following two days changed the landscape:
   the spec face at roughly half the aggregate-preloads build on that
   machinery, and surfaced the structural risk: chosen aliases are the
   only spec element whose composition can CONFLICT rather than union.
-- **[json.md](json.md) grain 3** rules that verb-served aggregates do
+- **[json.md](../implemented/json.md) grain 3** rules that verb-served aggregates do
   NOT serialize (no key to appear under) — creating the one residual
   need nothing else fills: computed values in `toJSON` output.
 
@@ -149,8 +151,14 @@ instantiation cost.
 
 ## Triggers (decide when one fires)
 
-- **json.md grain 3 ships and real payloads want computed values
-  embedded** — grain 3's own revisit note (the AR `methods:` analogue)
+- **A derived group key under `groupBy(...).all()` that the matcher
+  cannot evaluate** (an opaque derivation), or any other want for a
+  database-computed own-column value beside a record: see the revisit
+  note below. Derived values made the Select arm both necessary and
+  cheap.
+
+- **json.md grain 3 ships (it did, 2026-10-12) and real payloads want
+  computed values embedded** — grain 3's own revisit note (the AR `methods:` analogue)
   and this fork are the same conversation.
 - **Serializer or UI code in anger**: long access chains or root-level
   computed values being hand-assembled, or an enumeration-driven
@@ -163,6 +171,66 @@ instantiation cost.
 The exploration's remaining trigger — "starting projection.md's
 `annotate` work" — is retired: projection ships the value world without
 annotations, by decision (2026-07-11).
+
+## Revisit note 2026-10-11: derived values give annotations a second job
+
+[derived-values.md](../implemented/derived-values.md) (built in two slices, 2026-10-10
+and 2026-10-11) changed one premise above. Every value position in the IR
+is now a uniform operand (`Query.StatementOperand`: a column or scalar
+leaf under zero or more derivations), and a derivation over an OWN
+column (`twice(r.amount, { by: 2 })`, `r.data.at("weight")`) is a first
+class value the database computes. That creates a need the 2026-07-11
+decision did not foresee.
+
+**The need.** The buckets form, `groupBy(key).all()`, loads records
+through the ordinary select and partitions them client-side by the
+key's value. For a column key the value is the record's own property.
+For a derived key there is no property: the value exists only if
+something computes it. Slice 2 computes it client-side, evaluating the
+key operand over each loaded record's wire row through the matcher
+(`Lower.operandOver` over `Reflect.rowOf(record)`), the path derived
+preload serving already takes. That works for every derivation that
+carries an evaluator and refuses, by name, an OPAQUE one (a definition
+with no `evaluate`, say a plugin's `ts_rank`), because nothing in
+process can compute it. The database could, if the select asked it to.
+
+**Why the decided execution does not cover it.** "Annotations lower to
+aggregate include nodes, `Select.computed` will not exist" assumed every
+annotation is a correlated `Query.Scalar` over an ASSOCIATION. A
+derivation over an own column is not: expressing it as a scalar would
+need a self-correlated singular subquery (`SELECT f(c2.amount) FROM
+charges c2 WHERE c2.id = charges.id`), which the IR cannot spell (it
+carries no aliases, and the builder refuses a correlated reference to a
+table that reappears inside the chain for exactly that reason). So the
+only honest home for "this value, computed by the database, beside the
+record" is a Select-level arm.
+
+**What that arm would be.** `Select.annotations: { entries: readonly
+StatementOperand[] }`, each entry coming back under a positional alias
+(`$a:<index>`, the `$p:<index>` and `$g:<index>` rule), stripped from
+the row before the record decodes and decoded through the entry's
+operand (the output column on a derived node's annex, a column's own
+codec, an aggregate's declared kind). Adapters: kysely adds the
+expressions to the select list; FakeAdapter evaluates them through the
+matcher, which it is. Core: the record decode sets the aliases aside;
+`Lower`'s gate walkers include the entries (a scalar leaf gates on
+`scalarSubqueries` like every scalar position); the six rewriting
+plugins pass the entries through or map their scalar leaves, as they do
+projection entries; `translate-driver-dates` learns the alias the way it
+learned `$g:<index>`. An aggregate scalar is a `StatementOperand`, so
+the arm subsumes the aggregate-include-node form for root-level
+annotations rather than competing with it; nested (per-include)
+annotations keep riding include nodes, where the parent's row is the
+scope.
+
+**What it changes above.** The buckets form moves onto this arm when it
+exists and the opaque restriction lifts; the "Aliases never touch SQL"
+decision holds (`$a:<index>` is synthesized); the typing decision holds
+(an intersection member); the "Execution: aggregate include nodes" line
+becomes "aggregate include nodes for nested annotations, the Select arm
+at the root". Nothing else is reopened. This is now the strongest
+trigger below: derived values make the arm cheaper (every consumer
+already folds an operand) and the first user is core itself.
 
 ## Naming (open, decide at build)
 

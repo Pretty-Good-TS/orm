@@ -47,7 +47,7 @@ describe("aggregate preloads", () => {
         table: "payment_methods",
         select: { agg: "count" },
         conditions: [
-          { column: "user_id", op: "eq", outerColumn: "id", outerTable: "users" },
+          { operand: { column: "user_id" }, op: "eq", outerColumn: "id", outerTable: "users" },
         ],
       },
     });
@@ -121,8 +121,8 @@ describe("aggregate preloads", () => {
     // The chain's conditions ride inside the scalar.
     const [node] = aggregateNodes(adapter.selects()[0]!);
     expect(json(node!.scalar.conditions)).toEqual([
-      { column: "user_id", op: "eq", outerColumn: "id", outerTable: "users" },
-      { and: [{ column: "kind", op: "eq", value: "bank" }] },
+      { operand: { column: "user_id" }, op: "eq", outerColumn: "id", outerTable: "users" },
+      { and: [{ operand: { column: "kind" }, op: "eq", value: "bank" }] },
     ]);
     adapter.calls = [];
     expect(user!.paymentMethods.byKind("bank").count().value).toBe(1);
@@ -282,7 +282,7 @@ describe("aggregate preloads", () => {
     expect(group.method).toBe("group");
     expect((group.query as Query.Group).keys).toEqual([]);
     expect((group.query as Query.Group).aggregates).toEqual({
-      value: { agg: "sum", column: "charges_count" },
+      value: { agg: "sum", operand: { column: "charges_count" }, kind: "int64" },
     });
     // Through: the semi-join keeps the count distinct-by-target.
     expect(await user!.organizations.count()).toBe(2);

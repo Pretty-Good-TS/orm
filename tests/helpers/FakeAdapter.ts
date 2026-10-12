@@ -2,7 +2,7 @@ import Adapter from "../../src/query/Adapter.js";
 import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
-import type Query from "../../src/query/Query.js";
+import Query from "../../src/query/Query.js";
 import TemporalValues from "../../src/query/Temporal.js";
 import Column from "../../src/model/Column.js";
 import Reflect_ from "../../src/model/Reflect.js";
@@ -34,7 +34,11 @@ export class FakeAdapter implements Adapter {
   capabilities: {
     readonly correlatedSubqueries: boolean;
     readonly scalarSubqueries: boolean;
+    /** Rows hold canonical text and the matcher compares json by value. */
+    readonly jsonEquality: true;
   };
+  /** The dialect whose NULL placement ORDER BY mirrors (Adapter.nullsFirst). */
+  readonly dialect: Adapter.Dialect;
   plugins?: readonly Adapter.Plugin[];
 
   constructor(
@@ -52,6 +56,8 @@ export class FakeAdapter implements Adapter {
       /** Statement middleware — a MOUNTING list like the real surfaces:
        * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`). */
       plugins?: readonly Adapter.PluginEntry[];
+      /** Declared, never sniffed; defaults to Postgres like the test rig. */
+      dialect?: Adapter.Dialect;
       capabilities?: {
         correlatedSubqueries?: boolean;
         scalarSubqueries?: boolean;
@@ -70,6 +76,7 @@ export class FakeAdapter implements Adapter {
         for (const [column, value] of Object.entries(row))
           if (TemporalValues.is(value)) row[column] = TemporalValues.encode(value);
     this.tables = tables;
+    this.dialect = options?.dialect ?? "postgres";
     const models = options?.models ?? [];
     let columnsByTable: Map<string, { readonly [column: string]: Column.Any }> | undefined;
     const columns = (table: string) => {
@@ -96,6 +103,7 @@ export class FakeAdapter implements Adapter {
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
       scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,
+      jsonEquality: true,
     };
     if (options?.capabilities?.group === false)
       Object.defineProperty(this, "group", { value: undefined });
@@ -127,39 +135,38 @@ export class FakeAdapter implements Adapter {
       matcher.evaluateAll(query.conditions, row, query.table),
     );
     for (const entry of [...query.order].reverse()) {
-      // A scalar entry orders by the per-row subquery value (the matcher
-      // evaluates it through the same tables hook as scalar conditions).
-      const valueOf =
-        "scalar" in entry
-          ? (row: Row) => matcher.scalar(entry.scalar, row, query.table)
-          : (row: Row) => row[entry.column];
-      // A scalar entry orders in its target column's domain (singular
-      // column or min/max); count/sum/avg are numeric.
-      const kind =
-        "scalar" in entry
-          ? "column" in entry.scalar.select &&
-            (!("agg" in entry.scalar.select) ||
-              entry.scalar.select.agg === "min" ||
-              entry.scalar.select.agg === "max")
-            ? this.kindOf(entry.scalar.table, entry.scalar.select.column)
-            : undefined
-          : this.kindOf(query.table, entry.column);
+      // Each row's key is computed ONCE (a scalar leaf is a per-row
+      // subquery through the tables hook; a derivation runs its evaluator),
+      // then the rows sort by key; the comparator never re-evaluates.
+      const keys = new Map<Row, unknown>(
+        rows.map((row) => [row, matcher.operand(entry.operand, row, query.table)]),
+      );
+      const valueOf = (row: Row) => keys.get(row);
+      // The entry orders in its operand's declared kind.
+      const kind = matcher.operandKind(entry.operand, query.table);
       rows = [...rows].sort((a, b) => {
         // ORDER BY over wire-form row values: by the column's declared kind
         // when `models` knows it (temporal text parses back and orders as
         // the values do); otherwise JS's polymorphic `<` coercion is the
         // deliberate stand-in for SQL comparison on the seeded fixtures.
-        // NULLs sort as +infinity (Postgres: NULLS LAST ascending, FIRST
-        // descending) — scalar values are NULL for every empty set, so
+        // NULLs take the declared dialect's placement unless the entry says
+        // otherwise; scalar values are NULL for every empty set, so
         // placement matters here.
         const l = valueOf(a) as any;
         const r = valueOf(b) as any;
+        const first =
+          entry.nulls === undefined
+            ? Adapter.nullsFirst(this.dialect, entry.direction)
+            : entry.nulls === "first";
         const lNull = l === null || l === undefined;
         const rNull = r === null || r === undefined;
-        const cmp =
-          lNull || rNull
-            ? (lNull ? 1 : 0) - (rNull ? 1 : 0)
-            : Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
+        if (lNull || rNull) {
+          if (lNull && rNull) return 0;
+          // `first` is about the final order, so it applies directly rather
+          // than through the direction flip below.
+          return (lNull ? -1 : 1) * (first ? 1 : -1);
+        }
+        const cmp = Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
         return entry.direction === "asc" ? cmp : -cmp;
       });
     }
@@ -183,10 +190,13 @@ export class FakeAdapter implements Adapter {
           const parsed = Polymorphic.read(node.ref, row);
           const branch =
             parsed && node.targets.find((target) => target.type === parsed.type);
+          // Single-column refs carry the id as text (delimited) or as JSON (a
+          // bigint as its string); restore the native type. The columns
+          // layout's id column is already native.
           const id = branch
-            ? node.ref.layout === "delimited"
-              ? Polymorphic.convertId(branch.idKind, parsed!.id)
-              : parsed!.id
+            ? node.ref.layout === "columns"
+              ? parsed!.id
+              : Polymorphic.convertId(branch.idKind, parsed!.id)
             : undefined;
           const match = branch
             ? (this.tables[branch.table] ?? []).find(
@@ -210,12 +220,12 @@ export class FakeAdapter implements Adapter {
           const via = node.via;
           const wanted =
             via && row["id"] != null
-              ? Polymorphic.key(Polymorphic.refValue(via.ref, via.type, row["id"]))
+              ? Polymorphic.key(via.ref, Polymorphic.refValue(via.ref, via.type, row["id"]))
               : undefined;
           const matches = candidates.filter((child) =>
             via
               ? wanted !== undefined &&
-                Polymorphic.key(child[node.foreignKey]) === wanted
+                Polymorphic.key(via.ref, child[node.foreignKey]) === wanted
               : child[node.foreignKey] === row["id"],
           );
           out[node.key] =
@@ -243,10 +253,7 @@ export class FakeAdapter implements Adapter {
     let rows = this.matchedOrdered(query).map((row) => {
       const out: Row = {};
       projection.entries.forEach((entry, index) => {
-        out[`$p:${index}`] =
-          "column" in entry.value
-            ? row[entry.value.column] ?? null
-            : matcher.scalar(entry.value.scalar, row, query.table);
+        out[`$p:${index}`] = matcher.operand(entry.value, row, query.table) ?? null;
       });
       return out;
     });
@@ -289,24 +296,43 @@ export class FakeAdapter implements Adapter {
                 .map((key) => [key, normalize((value as Row)[key])]),
             )
           : value;
+    const keys = query.keys;
+    // Each row's key values, evaluated once: a column read or a derivation
+    // through the matcher. Kept beside the bucket so the output row carries
+    // them under the positional alias.
+    const keyValues = new Map<string, readonly unknown[]>();
     const groups = new Map<string, Row[]>();
-    if (query.keys.length === 0)
+    if (keys.length === 0)
       // The whole-relation form: exactly one group, empty input included.
       groups.set("", rows);
-    else
+    else {
+      // A json key buckets by VALUE: its wire text parses before
+      // normalizing, so key order in the stored text does not split a
+      // group. The bucket's key value stays the stored text (the builder
+      // decodes it through the column). Kinds resolve once per statement.
+      const jsonKey = keys.map((k) => matcher.operandKind(k, query.table) === "json");
       for (const row of rows) {
-        const key = JSON.stringify(query.keys.map((k) => normalize(row[k]) ?? null));
+        const values = keys.map((k) => matcher.operand(k, row, query.table) ?? null);
+        const key = JSON.stringify(
+          values.map((value, i) => {
+            const parsed =
+              jsonKey[i] && typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+            return normalize(parsed) ?? null;
+          }),
+        );
         const group = groups.get(key);
         if (group) group.push(row);
-        else groups.set(key, [row]);
+        else {
+          groups.set(key, [row]);
+          keyValues.set(key, values);
+        }
       }
-    const aggregate = (
-      agg: { readonly agg: string; readonly column?: string },
-      groupRows: Row[],
-    ): unknown => {
-      if (agg.agg === "count" && agg.column === undefined) return groupRows.length;
+    }
+    const aggregate = (agg: Query.GroupAggregate, groupRows: Row[]): unknown => {
+      const operand = agg.operand;
+      if (agg.agg === "count" && operand === undefined) return groupRows.length;
       const values = groupRows
-        .map((row) => row[agg.column!])
+        .map((row) => matcher.operand(operand!, row, query.table))
         .filter((value) => value !== null && value !== undefined);
       if (agg.agg === "count") return values.length;
       if (values.length === 0) return null;
@@ -316,7 +342,7 @@ export class FakeAdapter implements Adapter {
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
-      const kind = this.kindOf(query.table, agg.column);
+      const kind = matcher.operandKind(operand!, query.table);
       const before = (x: unknown, y: unknown) => {
         const t = Column.compare(kind, x, y);
         return t !== undefined ? t < 0 : (x as any) < (y as any);
@@ -326,20 +352,20 @@ export class FakeAdapter implements Adapter {
       );
     };
     const out: Row[] = [];
-    for (const groupRows of groups.values()) {
+    for (const [groupKey, groupRows] of groups) {
       const passes = query.having.every((having) => {
         const evaluator = Matcher.defaults[having.op]!;
-        const kind =
+        const column =
           having.agg === "min" || having.agg === "max"
-            ? this.kindOf(query.table, having.column)
+            ? matcher.operandColumn(having.operand!, query.table)
             : undefined;
         return (
-          evaluator(aggregate(having, groupRows), having.value, { kind }) === true
+          evaluator(aggregate(having, groupRows), having.value, { column }) === true
         );
       });
       if (!passes) continue;
       const row: Row = {};
-      for (const key of query.keys) row[key] = groupRows[0]?.[key] ?? null;
+      keyValues.get(groupKey)?.forEach((value, i) => (row[`$g:${i}`] = value));
       for (const [alias, agg] of Object.entries(query.aggregates))
         row[alias] = aggregate(agg, groupRows);
       out.push(row);

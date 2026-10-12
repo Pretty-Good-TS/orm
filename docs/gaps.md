@@ -223,15 +223,20 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   carries the matcher-parity obligation — each one must be defined for
   in-memory evaluation too, or explicitly rejected by the matcher with the
   "register an evaluator" error. Update 2026-07-11: the JSON slice is
-  designed — [json.md](designing/json.md) grain 2 (`orm.json.*` custom
+  designed — [json.md](implemented/json.md) grain 2 (`orm.json.*` custom
   conditions, kysely bindings in the default plugin set, parity via
   `matches`). Update 2026-08-01: narrowed by
-  [derived-values.md](designing/derived-values.md), which gives the IR a
+  [derived-values.md](implemented/derived-values.md), which gives the IR a
   uniform operand tree (`at`, `among`) so path comparison rides the
-  existing op set and only `contains`/`hasKey` stay custom conditions.
+  existing op set and only `contains`/`has` stay custom conditions.
   That design also
   reaches the ordering, grouping, and aggregation slices of this entry,
-  and the literal-union declaration order under "Enum helpers".*
+  and the literal-union declaration order under "Enum helpers". Update
+  2026-10-11: derived values are BUILT in full (every position, parity on
+  PGlite and the matcher), json grain 2 (`at`, `contains`, `has`) with
+  them; a new operator is now a definition plus a binding
+  (`Derivation.define`), with the matcher-parity obligation carried by
+  the definition's `evaluate`.*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
@@ -293,23 +298,26 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   *inputs* safe but there is no serializer *output* helper. (A
   `toJSON` that walks loaded associations only — never lazy ones — would
   compose beautifully with the loadedness types.) *Update 2026-07-11:
-  designed — [json.md](designing/json.md) grain 3 (loaded-only walk,
+  designed — [json.md](implemented/json.md) grain 3 (loaded-only walk,
   typed `Serialized` output; include/except trees deliberately deferred
-  to a Column-annotation follow-up).*
+  to a Column-annotation follow-up).* *Update 2026-10-12: BUILT
+  ([json.md](implemented/json.md) "As built, slice 3"): `toJSON` on every
+  record, loaded-only, typed as `Model.Serialized`; the options tree
+  (only/except/methods) remains the follow-up.*
 - **Enum helpers** — AR `enum` generates predicates (`user.admin?`),
   bang-setters, and scopes per value. We have `Column.Literal` columns and
   criteria narrowing, but no generated helpers.
 - **JSON/serialized column helpers** — no `Model.Json` column type (users
   can pass any effect Schema, but nothing documented); AR `store`,
   Prisma `Json`, Drizzle `jsonb` are first-class. *Update 2026-07-11:
-  designed — [json.md](designing/json.md) grain 1 (`Column.Json` in
+  designed — [json.md](implemented/json.md) grain 1 (`Column.Json` in
   phantom/validated forms, jsonb-by-default, the array-binding fiat and
   rich-value refusal). Update 2026-10-09: revised from first principles;
   json is kind `"json"` with canonical text as its wire form (door
   encodes, adapter binds raw, driver hands text back), top-level null
   excluded, operators gated by a column brand, whole-value equality a
-  typed dialect capability (`semanticJsonEquality`, developer-liftable by
-  declaring `canonicalJson`), the array fiat gone.*
+  typed dialect capability (`jsonEquality`, developer-liftable by
+  declaring `canonicalJson`), the array fiat gone; 2026-10-10 the phantom and bare forms dropped, `Column.Json(schema)` is the one form with `Schema.Json` as the explicit freeform spelling. Update 2026-10-10: grain 1 BUILT (json.md "As built, slice 1"). Update 2026-10-11: grain 2 BUILT on the where and order positions (json.md "As built, slice 2"). Update 2026-10-12: "json is json" BUILT (json.md "Revised 2026-10-12" and its as-built section): a json schema is a plain effect schema, column constructors inside it are refused, conversion is the developer's codec, `at` takes no column and reads the leaf at both levels, bigint ids under the polymorphic json layout ride as JSON strings. Update 2026-10-12: grain 3 (`toJSON`) BUILT (json.md "As built, slice 3"); the design is complete and the doc moved to docs/implemented/.*
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
   gems). Blocked on default-scope semantics; plugin territory. *Update
   2026-07-06: the plugin mechanism itself is designed —
@@ -322,10 +330,14 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   [custom-columns.md](designing/custom-columns.md) (`Column.custom` as a
   bijection to a base column; the five value-dispatch seams; sort keys as
   stored paths). Sequenced behind two independent designs and implemented
-  as one feature once both land: [json.md](designing/json.md) grain 1 for
-  the validated `Column.Json(schema)` form, and
-  [derived-values.md](designing/derived-values.md) for the IR node sort
-  keys lower to.*
+  as one feature once both land: [json.md](implemented/json.md) grain 1 for
+  the `Column.Json(schema)` form, and
+  [derived-values.md](implemented/derived-values.md) for the IR node sort
+  keys lower to. Both built (derived values in full as of 2026-10-11), so
+  nothing blocks it. Update 2026-10-12: struct bases follow json.md's
+  "json is json" rule, plain schema nodes inside the base with the sort
+  key's kind read off the leaf's JSON primitive (custom-columns.md
+  "Revised 2026-10-12").*
 - **Identity map / unit of work** — MikroORM (and Hibernate-family) give
   one instance per row per context and flush-on-commit. Ours materializes
   fresh records per query (memoized identity only *within* a record's

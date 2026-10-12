@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import { User } from "../helpers/models.js";
 
@@ -12,7 +13,7 @@ const card = Preload.fn(cardSpec, (user) => user.profile?.bio);
 describe("Preload.fn", () => {
   test("the record argument is typed by the spec", async () => {
     const user = (await User.includes(cardSpec).first())!;
-    expectTypeOf(card(user)).toEqualTypeOf<string | null | undefined>();
+    expectTypeOf(card(user)).toEqualTypeOf<Column.Branded<string, "text"> | null | undefined>();
     const bare = (await User.first())!;
     // @ts-expect-error — nothing loaded
     void card(bare);

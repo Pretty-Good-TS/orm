@@ -324,6 +324,43 @@ support is not a capability flag: ignoring a signal is always safe.
   shape identical; the two behavior changes are laziness-related and
   enumerated in §2.
 
+## 9. Type-level refusals
+
+Recorded 2026-10-10 from the json design, general from the start.
+
+A surface the registered adapter cannot honor is refused at the TYPE
+level by RETURNING a refusal instead of its value, never by typing a
+parameter to reject. The refusal is one branded shape,
+`Orm.TypeError<Message>` (`{ readonly "~orm.typeError": Message }`),
+the shape the ecosystem converged on: Drizzle's `DrizzleTypeError` is a
+branded object carrying the message, returned by an unsupported chain
+step so the next call is the compile error; ArkType brands the message
+string itself. The message is a plain sentence naming the cure, in the
+register of "MySQL doesn't support RETURNING clause, use .$returningId()
+instead".
+
+Why a return type. It is what a reader of those libraries expects, it
+reads at the point of use (the arrow's return, the next chained call,
+the `where` argument), hover shows the sentence, and it composes with
+this rework: a terminal the type level refuses becomes
+`Pending<never, Orm.TypeError<...>>`, the E channel carrying the refusal
+and the success channel empty, so an Effect user sees it exactly where a
+runtime failure would appear and a promise user sees `await` refuse to
+type. A parameter typed to reject gives neither: the error points at the
+argument rather than the surface, and there is no E channel to carry it.
+
+Builder steps that can never be executed (a gated `eq`, a gated
+`distinct`) return `Orm.TypeError<...>` directly, in both worlds, since
+nothing effectful has happened yet. Pick FLOORS stay parameter
+constraints (`SomeOrderableRef`, `SomeGroupableRef`): a floor constrains
+what may be picked rather than withholding a surface, and the ecosystem
+constrains picks the same way.
+
+Follow-up, outside any current slice: the earlier ad hoc explanatory
+object types (`Adapter.NoSurface`, `Orm.DefaultAdapter`'s error arm, the
+`FilterArg` messages) migrate to `Orm.TypeError` so there is one shape to
+recognize.
+
 ## Explicitly not building
 
 - **An Effect-native adapter interface** (adapters returning Effects) —

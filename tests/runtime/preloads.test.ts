@@ -59,8 +59,8 @@ describe("preloads", () => {
     expect(json(node.conditions)).toEqual([
       {
         or: [
-          { and: [{ column: "kind", op: "eq", value: "card" }] },
-          { and: [{ column: "kind", op: "eq", value: "bank" }] },
+          { and: [{ operand: { column: "kind" }, op: "eq", value: "card" }] },
+          { and: [{ operand: { column: "kind" }, op: "eq", value: "bank" }] },
         ],
       },
     ]);

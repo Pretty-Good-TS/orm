@@ -2,13 +2,15 @@ import type Adapter from "../query/Adapter.js";
 import Lower from "../query/Lower.js";
 import Matcher from "../query/Matcher.js";
 import Polymorphic from "../query/Polymorphic.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
+import type Column from "./Column.js";
 import Association from "./Association.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
+import type { Serialized } from "./Serialize.js";
 // Function-level runtime cycle with Relation.ts (it materializes records; our
 // lazy handles compile scope chains through it). Safe: neither module touches
 // the other's bindings at module-evaluation time.
@@ -23,6 +25,7 @@ import {
   type ColumnPick,
   type ColumnRef,
   type NumericRef,
+  type OrderedColumnRef,
   type OrderableValue,
   type RefOf,
   type RelationQuery,
@@ -204,10 +207,10 @@ type BuilderVerbs<T extends Class, E> = {
   ): AggMarker<"avg", K, number | null, E, InstanceType<T>>;
   min<V extends MinMaxDomain, K>(
     pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
-  ): AggMarker<"min", K, NonNullable<V> | null, E, InstanceType<T>>;
+  ): AggMarker<"min", K, Column.Untagged<NonNullable<V>> | null, E, InstanceType<T>>;
   max<V extends MinMaxDomain, K>(
     pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
-  ): AggMarker<"max", K, NonNullable<V> | null, E, InstanceType<T>>;
+  ): AggMarker<"max", K, Column.Untagged<NonNullable<V>> | null, E, InstanceType<T>>;
 };
 
 /** The demand-builder parameter of `Preload.aggregate(Model, (p) => …)`:
@@ -237,7 +240,7 @@ export type AggregateBuilder<
       });
 
 type AggsOfValue<V> = V extends { readonly [aggKey]: infer G } ? G : never;
-type RecordPartOfValue<V> = V extends { readonly [aggKey]: any }
+export type RecordPartOfValue<V> = V extends { readonly [aggKey]: any }
   ? V extends { readonly [recordsKey]: infer R }
     ? R
     : never
@@ -247,7 +250,7 @@ type RecordPartOfValue<V> = V extends { readonly [aggKey]: any }
 // chained includes calls, left to right. Normalization happens where a
 // value meets a handle (and its runtime twin in Relation.mergeIncludes /
 // resolveIncludes), so every consumer below sees single-value forms.
-type NormalizeValue<IV> = IV extends readonly unknown[] ? FoldValues<IV> : IV;
+export type NormalizeValue<IV> = IV extends readonly unknown[] ? FoldValues<IV> : IV;
 type FoldValues<Vs extends readonly unknown[]> = Vs extends readonly [infer H]
   ? H
   : Vs extends readonly [infer H, infer H2, ...infer Rest]
@@ -301,11 +304,11 @@ type LazyAggSigs<TI> = {
   sum(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
   avg(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
   min<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
   max<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
 };
 
 /** When the chain's RECORDS are loaded, the in-memory fold serves every
@@ -314,11 +317,11 @@ type FoldedAggSigs<TI> = {
   sum(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
   avg(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
   min<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
-  ): Aggregate.Loaded<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
   max<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => ColumnRef<V, any>,
-  ): Aggregate.Loaded<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
 };
 
 /** The aggregate verb surface of one plural handle at one chain depth:
@@ -786,6 +789,10 @@ export type RecordType<Inst, I = {}> = {
   include<const I2 extends Includes<Inst>>(
     includes: I2 & Includes<Inst>,
   ): Promise<RecordType<Inst, MergeIncludes<I, I2>>>;
+  /** The JSON protocol method, typed by the include tree: columns, and
+   * every branch whose bare access is served, recursively (json.md
+   * grain 3). `JSON.stringify(record)` calls it. */
+  toJSON(): Serialized<Inst, I>;
 };
 
 // Filtering-only `as` remap: association keys survive unchanged, everything
@@ -1037,7 +1044,7 @@ type PreloadBranch = {
   readonly value: unknown;
 };
 
-type RecordState = {
+export type RecordState = {
   readonly cls: any;
   readonly adapter: Adapter;
   readonly row: Adapter.Row;
@@ -1126,6 +1133,9 @@ export const materialize = (
   for (const key of meta.associations.keys())
     Object.defineProperty(record, key, {
       configurable: true,
+      // The class field this replaces was enumerable; a handle is not data,
+      // so keys, spread, and the JSON protocol see columns only.
+      enumerable: false,
       get: () => handleFor(record, key, []),
     });
 
@@ -1346,8 +1356,8 @@ const handleConditions = (
       state.row[Reflect_.belongsToForeignKey(key, association)];
     conditions.push(
       foreignValue === null || foreignValue === undefined
-        ? { column: "id", op: "in", value: [] }
-        : { column: "id", op: "eq", value: foreignValue },
+        ? { operand: { column: "id" }, op: "in", value: [] }
+        : { operand: { column: "id" }, op: "eq", value: foreignValue },
     );
   } else {
     const id = record.id;
@@ -1360,7 +1370,9 @@ const handleConditions = (
     if (routing) conditions.push(...routing.ownerConditions(id));
     else
       conditions.push({
-        column: Reflect_.hasForeignKey(state.cls, key, association, target),
+        operand: {
+          column: Reflect_.hasForeignKey(state.cls, key, association, target),
+        },
         op: "eq",
         value: id,
       });
@@ -1399,16 +1411,16 @@ const throughCondition = (
     model: first!.model,
     table: first!.table,
     select: first!.outFk,
-    conditions: [{ column: first!.inFk, op: "eq", value: ownerId }],
+    conditions: [{ operand: { column: first!.inFk }, op: "eq", value: ownerId }],
   };
   for (const hop of rest)
     subquery = {
       model: hop.model,
       table: hop.table,
       select: hop.outFk,
-      conditions: [{ column: hop.inFk, op: "in", subquery }],
+      conditions: [{ operand: { column: hop.inFk }, op: "in", subquery }],
     };
-  return { column: "id", op: "in", subquery };
+  return { operand: { column: "id" }, op: "in", subquery };
 };
 
 /** The native anchor for a handle: the association's routing conditions plus
@@ -1561,7 +1573,7 @@ const lazyAggregate = async (
     association as Association.Targeted,
   );
   const picked =
-    agg === "count" ? undefined : resolveAggregatePick(target, pick, what);
+    agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
   const conditions: Query.Condition[] = [];
   if (
     association.kind === "hasManyThrough" ||
@@ -1601,7 +1613,11 @@ const lazyAggregate = async (
       order: [],
       includes: [],
     });
-  const spec: Query.GroupAggregate = { agg, column: picked!.column };
+  const spec: Query.GroupAggregate = {
+    agg,
+    operand: picked!.operand,
+    kind: Query.Aggregate.kindOf(agg, picked!.kind),
+  };
   const rows = await Lower.group(state.adapter, {
     type: "group",
     model: targetMeta.name,
@@ -1636,21 +1652,25 @@ const aggregateCall =
     const target = Association.syncTarget(association as Association.Targeted);
     if (target) {
       const picked =
-        agg === "count" ? undefined : resolveAggregatePick(target, pick, what);
-      const serveKey = aggregateServeKey(agg, picked?.column, chain);
-      const served = state.aggregates.get(key);
-      if (served !== undefined && served.has(serveKey))
-        return loadedValue(served.get(serveKey));
-      const branch = resolveServed(record, key, association, chain);
-      if (branch.served)
-        return loadedValue(
-          foldAggregate(
-            agg,
-            branch.value as readonly any[],
-            picked?.prop,
-            picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop],
-          ),
-        );
+        agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
+      // A derived pick is never served: serving identity is a column name
+      // (derived-values.md), so it goes straight to the lazy statement.
+      if (picked === undefined || picked.prop !== undefined) {
+        const serveKey = aggregateServeKey(agg, picked?.column, chain);
+        const served = state.aggregates.get(key);
+        if (served !== undefined && served.has(serveKey))
+          return loadedValue(served.get(serveKey));
+        const branch = resolveServed(record, key, association, chain);
+        if (branch.served)
+          return loadedValue(
+            foldAggregate(
+              agg,
+              branch.value as readonly any[],
+              picked?.prop,
+              picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop!],
+            ),
+          );
+      }
     }
     return lazyValue(() =>
       lazyAggregate(record, key, association, chain, agg, pick, what),
@@ -1798,13 +1818,15 @@ const lazyLoad = (
             `"${key}" on ${Reflect_.of(state.cls).name} — declared targets ` +
             `are [${targets.map((cls) => Reflect_.of(cls).name).join(", ")}].`,
         );
-      // Delimited refs carry the id as text; restore its native type so the
-      // condition compares identically in SQL and the in-memory matcher.
+      // Single-column refs carry the id as text (delimited) or as JSON (a
+      // bigint as its string); restore the native type so the condition
+      // compares identically in SQL and the in-memory matcher. The columns
+      // layout's id column is already native.
       const id =
-        ref.layout === "delimited"
-          ? Polymorphic.convertId(Reflect_.idKind(target), parsed.id)
-          : parsed.id;
-      conditions.push({ column: "id", op: "eq", value: id });
+        ref.layout === "columns"
+          ? parsed.id
+          : Polymorphic.convertId(Reflect_.idKind(target), parsed.id);
+      conditions.push({ operand: { column: "id" }, op: "eq", value: id });
     } else if (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
@@ -1886,7 +1908,7 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     type: "select",
     model: meta.name,
     table: meta.table,
-    conditions: [{ column: "id", op: "eq", value: id }],
+    conditions: [{ operand: { column: "id" }, op: "eq", value: id }],
     order: [],
     limit: 1,
     includes: Object.values(tree).flatMap((entry) => [

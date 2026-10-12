@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import Column from "../../src/model/Column.js";
 import { PaymentMethod, Profile, User } from "../helpers/models.js";
 
 // Aggregation types (aggregation.md): whole-relation verbs terminate the
@@ -44,8 +45,8 @@ describe("bucket types", () => {
   test("bare literal keys narrow the bucket's records", async () => {
     const groups = await PaymentMethod.groupBy((pm) => pm.kind).all();
     const cards = groups.get("card");
-    expectTypeOf(cards![0]!.kind).toEqualTypeOf<"card">();
-    expectTypeOf(groups.get("bank")![0]!.kind).toEqualTypeOf<"bank">();
+    expectTypeOf(cards![0]!.kind).toEqualTypeOf<Column.Branded<"card", "text">>();
+    expectTypeOf(groups.get("bank")![0]!.kind).toEqualTypeOf<Column.Branded<"bank", "text">>();
     // @ts-expect-error — only declared key values look up
     groups.get("wallet");
   });
@@ -53,28 +54,28 @@ describe("bucket types", () => {
   test("narrowing composes with scope narrows", async () => {
     const groups = await PaymentMethod.ok().groupBy((pm) => pm.kind).all();
     const cards = groups.get("card")!;
-    expectTypeOf(cards[0]!.kind).toEqualTypeOf<"card">();
-    expectTypeOf(cards[0]!.status).toEqualTypeOf<"ok">();
+    expectTypeOf(cards[0]!.kind).toEqualTypeOf<Column.Branded<"card", "text">>();
+    expectTypeOf(cards[0]!.status).toEqualTypeOf<Column.Branded<"ok", "text">>();
   });
 
   test("tuple picks key positionally and narrow every literal component", async () => {
     const groups = await PaymentMethod.groupBy((pm) => [pm.kind, pm.status]).all();
     const bucket = groups.get(["card", "ok"]);
-    expectTypeOf(bucket![0]!.kind).toEqualTypeOf<"card">();
-    expectTypeOf(bucket![0]!.status).toEqualTypeOf<"ok">();
+    expectTypeOf(bucket![0]!.kind).toEqualTypeOf<Column.Branded<"card", "text">>();
+    expectTypeOf(bucket![0]!.status).toEqualTypeOf<Column.Branded<"ok", "text">>();
   });
 
   test("object picks are the named form; the ref (not the alias) narrows", async () => {
     const groups = await PaymentMethod.groupBy((pm) => ({ k: pm.kind })).all();
     const bucket = groups.get({ k: "bank" });
-    expectTypeOf(bucket![0]!.kind).toEqualTypeOf<"bank">();
+    expectTypeOf(bucket![0]!.kind).toEqualTypeOf<Column.Branded<"bank", "text">>();
   });
 
   test("non-literal keys collapse to one uniform pair — no narrowing", async () => {
     const groups = await User.groupBy((u) => u.email).all();
     const bucket = groups.get("a@x.com");
-    expectTypeOf(bucket![0]!.email).toEqualTypeOf<string>();
-    expectTypeOf(bucket![0]!.role).toEqualTypeOf<"admin" | "member">();
+    expectTypeOf(bucket![0]!.email).toEqualTypeOf<Column.Branded<string, "text">>();
+    expectTypeOf(bucket![0]!.role).toEqualTypeOf<Column.Branded<"admin" | "member", "text">>();
   });
 
   test("group keys are column refs only", () => {

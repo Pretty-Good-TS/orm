@@ -215,7 +215,7 @@ modeling choice (store integer nanoseconds yourself), deferred until a real
 non-Postgres use case. The capability gate above makes that boundary a
 compile error rather than a silent mis-order.
 
-*Still not built after [derived-values.md](derived-values.md)
+*Still not built after [derived-values.md](../implemented/derived-values.md)
 (2026-08-01), and worth recording why, since that design supplies the half
 this rejection blamed.* A plugin-bound derivation is exactly the
 "autonomous lever" a comparison plugin lacked, so extensibility is no
@@ -443,8 +443,9 @@ Date left core. What landed:
   compares as an empty JSON object; hand-written `Schema.Date` columns are
   outside matching and grouping (groupBy still refuses a Date key — the one
   remaining way a Date reaches a record).
-- The kysely `isJsonObject` Date exclusion stays for the same reason in
-  the encode direction.
+- The kysely `isJsonObject` shape test was deleted 2026-10-10 when json
+  gained a declared wire form (json.md); the adapter binds raw and
+  refuses only an unencoded Temporal instance.
 - The `Date` arm left the min/max domains and the ColumnRef Comparable
   arm; `Naming.ColumnCompatible`'s temporal arm now accepts a text-typed DB
   column only (a Date-typed one no longer decodes), so temporal DB columns

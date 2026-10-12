@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
+import Lower from "../../src/query/Lower.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
@@ -75,14 +76,78 @@ describe("lower-scalar-aggregates: condition position", () => {
       model: "Charge",
       table: "charges",
       conditions: [],
-      keys: ["payment_method_id"],
-      aggregates: { value: { agg: "count" } },
+      keys: [{ column: "payment_method_id" }],
+      aggregates: { value: { agg: "count", kind: "int64" } },
       having: [],
     });
     // the outer statement executed NATIVELY, scalar-free
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1] },
+      { operand: { column: "id" }, op: "in", value: [1] },
     ]);
+  });
+
+  test("the splice compares through the aggregate's declared kind, whatever the raw form", async () => {
+    // A plugin below the cure hands group values back as TEXT (a driver's
+    // int8 rendering); both sides are wire forms of the declared int64, so
+    // "150" equals 150 through Column.ofKind("int64") (strict equality on
+    // the primitives would miss it).
+    const textual = {
+      name: "test.textual-aggregates",
+      execute: async (request: any, next: (r: any) => Promise<unknown>) => {
+        const result = await next(request);
+        return request.kind === "group"
+          ? (result as { value: unknown }[]).map((row) => ({ ...row, value: String(row.value) }))
+          : result;
+      },
+    };
+    const adapter = stripped({ plugins: [lowerScalarAggregates(), textual] });
+    const methods = await PaymentMethod.on(adapter)
+      .where((pm) => pm.charges.sum((c) => c.amount).eq(150))
+      .all();
+    expect(methods.map((m) => m.id)).toEqual([1]);
+  });
+
+  test("an aggregate with no declared kind still compares numeric text as a number", async () => {
+    const textual = {
+      name: "test.textual-aggregates",
+      execute: async (request: any, next: (r: any) => Promise<unknown>) => {
+        const result = await next(request);
+        return request.kind === "group"
+          ? (result as { value: unknown }[]).map((row) => ({ ...row, value: String(row.value) }))
+          : result;
+      },
+    };
+    const adapter = stripped({ plugins: [lowerScalarAggregates(), textual] });
+    // hand-built: a sum node without `kind`, as a numeric column or older IR yields
+    const rows = await Lower.select(adapter, {
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [
+        {
+          operand: {
+            scalar: {
+              model: "Charge",
+              table: "charges",
+              select: { agg: "sum", operand: { column: "amount" } },
+              conditions: [
+                {
+                  operand: { column: "payment_method_id" },
+                  op: "eq",
+                  outerColumn: "id",
+                  outerTable: "payment_methods",
+                },
+              ],
+            },
+          },
+          op: "eq",
+          value: 150,
+        },
+      ],
+      order: [],
+      includes: [],
+    });
+    expect(rows.map((r) => r.id)).toEqual([1]);
   });
 
   test("absent groups get SQL's empty-set value (count 0) via the NOT-IN arm", async () => {
@@ -94,8 +159,8 @@ describe("lower-scalar-aggregates: condition position", () => {
     expect(adapter.lastSelect().conditions).toEqual([
       {
         or: [
-          { column: "id", op: "in", value: [] },
-          { not: { column: "id", op: "in", value: [1, 3] } },
+          { operand: { column: "id" }, op: "in", value: [] },
+          { not: { operand: { column: "id" }, op: "in", value: [1, 3] } },
         ],
       },
     ]);

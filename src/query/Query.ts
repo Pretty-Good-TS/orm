@@ -4,6 +4,8 @@
 // explicitly non-portable (see its doc). Column names in the IR are database
 // column names (snake_case), not model property names; the translation
 // happens at IR-build time in model/.
+import type Column from "../model/Column.js";
+
 namespace Query {
   /** The scope call a condition group came from — on every group a scope
    * call emits, symbol-keyed (JSON.stringify sheds it cleanly; the
@@ -22,6 +24,37 @@ namespace Query {
     | "in"
     | "like"
     | "isNull";
+
+  /** One unary derivation over an operand (derived-values.md): `name` is
+   * the definition's wire identity, `args` its authored arguments (plain
+   * JSON, opaque to core), `kind` the kind this node yields, computed by
+   * the builder from the definition and carried on the wire so a consumer
+   * without the definition still knows the node's type. In process the
+   * node ALSO carries its definition under `Derived.ref` (symbol-keyed,
+   * invisible to JSON.stringify), the CustomCondition.ref discipline. */
+  export type Derived<O> = {
+    readonly of: O;
+    readonly name: string;
+    readonly args: unknown;
+    readonly kind: Column.Kind;
+  };
+
+  /** A value position: one leaf under zero or more derivations. Every node
+   * has exactly one child, so the tree is a chain, never an expression:
+   * `col * 2` is expressible, `col_a * col_b` is not, by the type. */
+  export type Operand<Leaf> =
+    | Leaf
+    | { readonly derived: Derived<Operand<Leaf>> };
+
+  /** Inside a subquery: a column of the subquery's own table. No scalar
+   * leaf, so a subquery cannot nest another one by construction (the
+   * correlated machinery reaches one level). */
+  export type LocalOperand = Operand<{ readonly column: string }>;
+
+  /** At statement level: a subquery is one more leaf. */
+  export type StatementOperand = Operand<
+    { readonly column: string } | { readonly scalar: Scalar }
+  >;
 
   /**
    * A single-column, UNCORRELATED subquery — the semi-join operand that
@@ -99,24 +132,30 @@ namespace Query {
     readonly model: string;
     readonly table: string;
     readonly select:
-      | { readonly column: string } // singular paths only
-      | { readonly agg: "count" } // count(*)
+      | { readonly operand: LocalOperand } // singular paths only
+      | { readonly agg: "count"; readonly kind?: Column.Kind } // count(*)
       | {
           readonly agg: "max" | "min" | "sum" | "avg";
-          readonly column: string;
+          readonly operand: LocalOperand;
+          /** The declared result kind (Aggregate.kindOf); adapters cast
+           * count, sum, and avg to it. */
+          readonly kind?: Column.Kind;
         };
     readonly conditions: readonly Condition[];
   };
 
   export type Condition =
-    | { readonly column: string; readonly op: Op; readonly value: unknown }
-    | { readonly column: string; readonly op: "in"; readonly subquery: Subquery }
+    | { readonly operand: StatementOperand; readonly op: Op; readonly value: unknown }
+    | { readonly operand: StatementOperand; readonly op: "in"; readonly subquery: Subquery }
     | {
-        /** Column-vs-column against an ENCLOSING scope (only valid inside
-         * an `exists`): `column <op> outerTable.outerColumn`. Comparisons
-         * touching a NULL datum are SQL UNKNOWN — `isNull` is the IR's only
-         * IS NULL form; no executor rewrites an eq-null. */
-        readonly column: string;
+        /** Operand-vs-column against an ENCLOSING scope: `operand <op>
+         * outerTable.outerColumn`. With a column leaf this is only valid
+         * inside an `exists` (the outer scope is one level out); with a
+         * scalar leaf the outer column is the scope the scalar SITS in
+         * (the builder's own table) or one level out. Comparisons touching
+         * a NULL datum are SQL UNKNOWN; `isNull` is the IR's only IS NULL
+         * form; no executor rewrites an eq-null. */
+        readonly operand: StatementOperand;
         readonly op: Op;
         readonly outerColumn: string;
         readonly outerTable: string;
@@ -156,22 +195,6 @@ namespace Query {
         readonly args: unknown;
       }
     | {
-        /** Scalar-vs-value: `(SELECT count(*) …) >= 3`. No `column` — the
-         * scalar IS the left side. */
-        readonly scalar: Scalar;
-        readonly op: Op;
-        readonly value: unknown;
-      }
-    | {
-        /** Scalar-vs-outer-column, one level out: `(SELECT sum(value) …) >
-         * some_models.threshold`. `outerTable` follows `filterAs` aliasing
-         * like every outer ref. */
-        readonly scalar: Scalar;
-        readonly op: Op;
-        readonly outerColumn: string;
-        readonly outerTable: string;
-      }
-    | {
         /** A scope call by name — resolved by the receiving side against
          * ITS definitions (the lower-scopes plugin). Produced only at a
          * forwarding edge (the forward-scopes plugin); plain JSON; no
@@ -201,17 +224,14 @@ namespace Query {
       }
     | { readonly not: Condition };
 
-  export type OrderEntry =
-    | {
-        readonly column: string;
-        readonly direction: "asc" | "desc";
-      }
-    | {
-        /** Order by an association scalar. NULL placement is the dialect's
-         * default until a NULLS FIRST/LAST flag exists (joins.md). */
-        readonly scalar: Scalar;
-        readonly direction: "asc" | "desc";
-      };
+  export type OrderEntry = {
+    readonly operand: StatementOperand;
+    readonly direction: "asc" | "desc";
+    /** NULL placement. Absent means the declared dialect's default
+     * (Postgres: last ascending, first descending; MySQL and SQLite the
+     * opposite), which in-memory executors mirror (Adapter.nullsFirst). */
+    readonly nulls?: "first" | "last";
+  };
 
   // Scope expressions serialize by name + args; they are the library's
   // subset-identity key for preload serving. Adapters may ignore `scope` on
@@ -311,7 +331,7 @@ namespace Query {
           readonly table: string;
           /** The target's id column type — delimited refs carry ids as text,
            * and adapters must restore the native type before comparing. */
-          readonly idKind: "number" | "string";
+          readonly idKind: "number" | "bigint" | "string";
         }[];
       };
 
@@ -347,9 +367,7 @@ namespace Query {
         /** Caller's TS key — decode-side only, never a SQL identifier.
          * Empty for `pluck` (one entry, no user-facing key). */
         readonly key: string;
-        readonly value:
-          | { readonly column: string }
-          | { readonly scalar: Scalar };
+        readonly value: StatementOperand;
       }[];
       readonly distinct?: boolean;
     };
@@ -359,8 +377,11 @@ namespace Query {
    * `COUNT(*)`; with one, the column-counting form (non-NULL values). NULL
    * data never contributes to any aggregate, in every executor. */
   export type GroupAggregate = {
-    readonly agg: "count" | "sum" | "avg" | "min" | "max";
-    readonly column?: string;
+    readonly agg: Aggregate.Verb;
+    readonly operand?: LocalOperand;
+    /** The declared result kind (Aggregate.kindOf); adapters cast count,
+     * sum, and avg to it. Optional on the wire for hand-built IR. */
+    readonly kind?: Column.Kind;
   };
 
   /** A HAVING entry: an aggregate compared to a literal value. Entries AND
@@ -375,11 +396,9 @@ namespace Query {
    * The aggregation statement (aggregation.md): one result row per group —
    * key columns by NAME plus aggregate values by ALIAS, flat. `conditions`
    * is the relation's accumulated WHERE (scopes compose before grouping).
-   * `keys` is an ordered list of own COLUMN NAMES; the caller's pick shape
+   * `keys` is an ordered list of key OPERANDS; the caller's pick shape
    * (bare/tuple/object) is a client-side reshape concern that never reaches
-   * the IR, so there are no key aliases — which is why an aggregate alias
-   * colliding with a key column is refused at build time. NULL keys group
-   * together (SQL GROUP BY semantics).
+   * the IR. NULL keys group together (SQL GROUP BY semantics).
    *
    * `keys: []` is the whole-relation form: exactly ONE row comes back,
    * empty input included (`count` 0, every other aggregate null).
@@ -389,7 +408,11 @@ namespace Query {
     readonly model: string;
     readonly table: string;
     readonly conditions: readonly Condition[];
-    readonly keys: readonly string[];
+    /** Ordered key operands (a column, or a derivation over one). Every
+     * key comes back under its positional alias `$g:<index>`, never under
+     * a column name: the projection precedent, since a derived key has no
+     * name to carry. */
+    readonly keys: readonly LocalOperand[];
     readonly aggregates: { readonly [alias: string]: GroupAggregate };
     readonly having: readonly GroupHaving[];
   };
@@ -409,6 +432,103 @@ namespace Query {
     readonly table: string;
     readonly conditions: readonly Condition[];
   };
+
+  export namespace Operand {
+    export type Handlers<R> = {
+      readonly column: (name: string) => R;
+      readonly scalar: (scalar: Scalar) => R;
+      readonly derived: (inner: R, node: Derived<unknown>) => R;
+    };
+
+    /** The one fold every consumer is an instance of: the leaf first, then
+     * each derivation outward with the folded child. */
+    export const fold = <R>(operand: Operand<any>, handlers: Handlers<R>): R =>
+      "derived" in operand
+        ? handlers.derived(fold(operand.derived.of, handlers), operand.derived)
+        : "scalar" in operand
+          ? handlers.scalar(operand.scalar)
+          : handlers.column(operand.column);
+
+    export const leaf = (
+      operand: Operand<any>,
+    ): { readonly column: string } | { readonly scalar: Scalar } =>
+      "derived" in operand ? leaf(operand.derived.of) : operand;
+
+    /** The column name when the operand IS a bare column, else undefined.
+     * Consumers that can only handle a bare column (group keys in this
+     * slice, the client-side projection plugin) read through this and
+     * refuse the rest by name. */
+    export const columnName = (operand: Operand<any>): string | undefined =>
+      "column" in operand ? operand.column : undefined;
+
+    export const hasScalar = (operand: Operand<any>): boolean =>
+      "scalar" in leaf(operand);
+
+    /** The conditions a scalar leaf carries, empty for a column leaf: what
+     * every walker over nested conditions descends into. */
+    export const scalarConditions = (
+      operand: Operand<any>,
+    ): readonly Condition[] => {
+      const bottom = leaf(operand);
+      return "scalar" in bottom ? bottom.scalar.conditions : [];
+    };
+
+    /** The one leaf rewrite: the leaf under any depth replaced by `f`'s
+     * result, the derivation chain kept (the spread copies the symbol
+     * annexes, so a rewritten node keeps its definition). `mapColumn`,
+     * `mapScalar`, and `replaceLeaf` are instances. */
+    export const mapLeaf = <O extends Operand<any>>(
+      operand: O,
+      f: (
+        leaf: { readonly column: string } | { readonly scalar: Scalar },
+      ) => { readonly column: string } | { readonly scalar: Scalar },
+    ): O => {
+      const o: Operand<any> = operand;
+      return ("derived" in o
+        ? { derived: { ...o.derived, of: mapLeaf(o.derived.of, f) } }
+        : f(o)) as O;
+    };
+
+    export const mapColumn = <O extends Operand<any>>(
+      operand: O,
+      f: (name: string) => string,
+    ): O => mapLeaf(operand, (leaf) => ("column" in leaf ? { column: f(leaf.column) } : leaf));
+
+    export const mapScalar = <O extends Operand<any>>(
+      operand: O,
+      f: (scalar: Scalar) => Scalar,
+    ): O => mapLeaf(operand, (leaf) => ("scalar" in leaf ? { scalar: f(leaf.scalar) } : leaf));
+
+    export const replaceLeaf = <O extends Operand<any>>(
+      operand: O,
+      leaf: { readonly column: string } | { readonly scalar: Scalar },
+    ): O => mapLeaf(operand, () => leaf);
+  }
+
+  export namespace Aggregate {
+    export type Verb = "count" | "sum" | "avg" | "min" | "max";
+
+    const integer: ReadonlySet<Column.Kind> = new Set(["int16", "int32", "int64"]);
+    const float: ReadonlySet<Column.Kind> = new Set(["float32", "float64"]);
+
+    /** The declared kind of an aggregate (derived-values.md "Aggregate
+     * kinds"): `count` is int64; `min` and `max` yield the operand's kind;
+     * `sum` of an integer kind is int64, of a float kind float64; `avg` of
+     * either is float64. `numeric` is not aggregable until a decimal
+     * representation exists; an unknown operand kind stays unknown. The
+     * builder sets this on every aggregate node and adapters cast to it. */
+    export const kindOf = (
+      agg: Verb,
+      operandKind: Column.Kind | undefined,
+    ): Column.Kind | undefined => {
+      if (agg === "count") return "int64";
+      if (operandKind === undefined) return undefined;
+      if (agg === "min" || agg === "max") return operandKind;
+      if (integer.has(operandKind)) return agg === "sum" ? "int64" : "float64";
+      if (float.has(operandKind)) return "float64";
+      return undefined;
+    };
+  }
 }
 
 export default Query;

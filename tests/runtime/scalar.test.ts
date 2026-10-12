@@ -34,18 +34,20 @@ describe("aggregate filters", () => {
     expect(methods.map((m) => m.id)).toEqual([1]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        scalar: {
-          model: "Charge",
-          table: "charges",
-          select: { agg: "count" },
-          conditions: [
-            {
-              column: "payment_method_id",
-              op: "eq",
-              outerColumn: "id",
-              outerTable: "payment_methods",
-            },
-          ],
+        operand: {
+          scalar: {
+            model: "Charge",
+            table: "charges",
+            select: { agg: "count", kind: "int64" },
+            conditions: [
+              {
+                operand: { column: "payment_method_id" },
+                op: "eq",
+                outerColumn: "id",
+                outerTable: "payment_methods",
+              },
+            ],
+          },
         },
         op: "gte",
         value: 2,
@@ -90,18 +92,20 @@ describe("aggregate filters", () => {
     expect(methods.map((m) => m.id)).toEqual([1, 3]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        scalar: {
-          model: "Charge",
-          table: "charges",
-          select: { agg: "sum", column: "amount" },
-          conditions: [
-            {
-              column: "payment_method_id",
-              op: "eq",
-              outerColumn: "id",
-              outerTable: "payment_methods",
-            },
-          ],
+        operand: {
+          scalar: {
+            model: "Charge",
+            table: "charges",
+            select: { agg: "sum", operand: { column: "amount" }, kind: "int64" },
+            conditions: [
+              {
+                operand: { column: "payment_method_id" },
+                op: "eq",
+                outerColumn: "id",
+                outerTable: "payment_methods",
+              },
+            ],
+          },
         },
         op: "gt",
         outerColumn: "charges_count",
@@ -177,33 +181,35 @@ describe("aggregate filters", () => {
     // owner ref reaching across levels (synthesized routing)
     expect(json(adapter.lastSelect().conditions)).toEqual([
       {
-        scalar: {
-          model: "Organization",
-          table: "organizations",
-          select: { agg: "count" },
-          conditions: [
-            { and: [{ column: "plan", op: "eq", value: "pro" }] },
-            {
-              exists: {
-                model: "Membership",
-                table: "memberships",
-                conditions: [
-                  {
-                    column: "organization_id",
-                    op: "eq",
-                    outerColumn: "id",
-                    outerTable: "organizations",
-                  },
-                  {
-                    column: "user_id",
-                    op: "eq",
-                    outerColumn: "id",
-                    outerTable: "users",
-                  },
-                ],
+        operand: {
+          scalar: {
+            model: "Organization",
+            table: "organizations",
+            select: { agg: "count", kind: "int64" },
+            conditions: [
+              { and: [{ operand: { column: "plan" }, op: "eq", value: "pro" }] },
+              {
+                exists: {
+                  model: "Membership",
+                  table: "memberships",
+                  conditions: [
+                    {
+                      operand: { column: "organization_id" },
+                      op: "eq",
+                      outerColumn: "id",
+                      outerTable: "organizations",
+                    },
+                    {
+                      operand: { column: "user_id" },
+                      op: "eq",
+                      outerColumn: "id",
+                      outerTable: "users",
+                    },
+                  ],
+                },
               },
-            },
-          ],
+            ],
+          },
         },
         op: "eq",
         value: 1,
@@ -227,18 +233,20 @@ describe("singular paths", () => {
     expect(adapter.lastSelect().conditions).toEqual([
       {
         not: {
-          scalar: {
-            model: "Profile",
-            table: "profiles",
-            select: { column: "bio" },
-            conditions: [
-              {
-                column: "user_id",
-                op: "eq",
-                outerColumn: "id",
-                outerTable: "users",
-              },
-            ],
+          operand: {
+            scalar: {
+              model: "Profile",
+              table: "profiles",
+              select: { operand: { column: "bio" } },
+              conditions: [
+                {
+                  operand: { column: "user_id" },
+                  op: "eq",
+                  outerColumn: "id",
+                  outerTable: "users",
+                },
+              ],
+            },
           },
           op: "isNull",
           value: null,
@@ -254,32 +262,34 @@ describe("singular paths", () => {
     expect(viaAdmin.map((c) => c.id)).toEqual([1, 2, 3]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        scalar: {
-          model: "User",
-          table: "users",
-          select: { column: "email" },
-          conditions: [
-            {
-              exists: {
-                model: "PaymentMethod",
-                table: "payment_methods",
-                conditions: [
-                  {
-                    column: "user_id",
-                    op: "eq",
-                    outerColumn: "id",
-                    outerTable: "users",
-                  },
-                  {
-                    column: "id",
-                    op: "eq",
-                    outerColumn: "payment_method_id",
-                    outerTable: "charges",
-                  },
-                ],
+        operand: {
+          scalar: {
+            model: "User",
+            table: "users",
+            select: { operand: { column: "email" } },
+            conditions: [
+              {
+                exists: {
+                  model: "PaymentMethod",
+                  table: "payment_methods",
+                  conditions: [
+                    {
+                      operand: { column: "user_id" },
+                      op: "eq",
+                      outerColumn: "id",
+                      outerTable: "users",
+                    },
+                    {
+                      operand: { column: "id" },
+                      op: "eq",
+                      outerColumn: "payment_method_id",
+                      outerTable: "charges",
+                    },
+                  ],
+                },
               },
-            },
-          ],
+            ],
+          },
         },
         op: "eq",
         value: "a@x.com",
@@ -343,9 +353,9 @@ describe("ordering by scalars", () => {
       .all();
     expect(byCharges.map((m) => m.id)).toEqual([1, 3, 2, 4]);
     const entry = adapter.lastSelect().order[0]!;
-    if (!("scalar" in entry)) throw new Error("expected a scalar order entry");
+    if (!("scalar" in entry.operand)) throw new Error("expected a scalar order entry");
     expect(entry.direction).toBe("desc");
-    expect(entry.scalar.select).toEqual({ agg: "count" });
+    expect(entry.operand.scalar.select).toEqual({ agg: "count", kind: "int64" });
   });
 
   test("order by a singular path column: dialect NULL placement", async () => {
@@ -387,13 +397,13 @@ describe("every", () => {
     expect(adapter.lastSelect().conditions).toEqual([
       {
         not: {
-          column: "id",
+          operand: { column: "id" },
           op: "in",
           subquery: {
             model: "Charge",
             table: "charges",
             select: "payment_method_id",
-            conditions: [{ not: { column: "amount", op: "gte", value: 50 } }],
+            conditions: [{ not: { operand: { column: "amount" }, op: "gte", value: 50 } }],
           },
         },
       },
@@ -629,9 +639,10 @@ describe("execution plumbing", () => {
       .all();
     expect(methods.map((m) => m.id)).toEqual([1]);
     const condition = lowered.lastSelect().conditions[0]!;
-    if (!("scalar" in condition)) throw new Error("expected a scalar arm");
-    expect(condition.scalar.conditions).toContainEqual({
-      column: "payment_method_id",
+    if (!("operand" in condition) || !("scalar" in condition.operand))
+      throw new Error("expected a scalar arm");
+    expect(condition.operand.scalar.conditions).toContainEqual({
+      operand: { column: "payment_method_id" },
       op: "in",
       value: [1, 2], // the card methods, spliced as a literal list
     });
@@ -639,11 +650,13 @@ describe("execution plumbing", () => {
 
   test("matcher support: scalars need the tables hook (the degrade probe)", () => {
     const condition: Query.Condition = {
-      scalar: {
-        model: "Charge",
-        table: "charges",
-        select: { agg: "count" },
-        conditions: [],
+      operand: {
+        scalar: {
+          model: "Charge",
+          table: "charges",
+          select: { agg: "count" },
+          conditions: [],
+        },
       },
       op: "gte",
       value: 1,

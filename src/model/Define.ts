@@ -10,11 +10,13 @@ import * as Relation_ from "./Relation.js";
 import type {
   ColumnRef,
   ColumnValues,
+  OrderedColumnRef,
   Criteria,
   CriteriaNarrow,
   CustomWhereExpr,
   FilterRelation,
   GroupPick,
+  IdOf,
   GroupedRelation,
   IdValue,
   NativeWhereExpr,
@@ -27,8 +29,10 @@ import type {
   RefOf,
   Relation,
   SomeColumnRef,
+  SomeOrderableDerivedRef,
   SomeOrderableRef,
   SomeOrderableScalarRef,
+  SomeDerivedRef,
   SomeScalarRef,
   ValidTags,
   WhereBuild,
@@ -36,6 +40,7 @@ import type {
 } from "./Relation.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
+import Serialize from "./Serialize.js";
 
 // `Model.define(name, table, columns).scope({...}).base()` in the heritage
 // clause. Statics see the DERIVED class (associations, methods) only through
@@ -135,8 +140,11 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
   order<This extends Class>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => SomeOrderableRef | SomeOrderableScalarRef,
+    pick: (
+      refs: WhereRefs<InstanceType<This>>,
+    ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
+    options?: { readonly nulls?: "first" | "last" },
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   limit<This extends Class>(
     this: This,
@@ -148,11 +156,11 @@ export type ModelStatics<
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
   find<This extends Class>(
     this: This,
-    id: number | string,
+    id: IdOf<InstanceType<This>>,
   ): Promise<RecordType<InstanceType<This>> | undefined>;
   find<This extends Class>(
     this: This,
-    ...ids: readonly (number | string)[]
+    ...ids: readonly IdOf<InstanceType<This>>[]
   ): Promise<RecordType<InstanceType<This>>[]>;
   findBy<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
@@ -190,12 +198,12 @@ export type ModelStatics<
   ): Promise<number | null>;
   min<This extends Class, V extends string | number | OrderableValue | null>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
   max<This extends Class, V extends string | number | OrderableValue | null>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => ColumnRef<V, any>,
-  ): Promise<NonNullable<V> | null>;
+    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V>,
+  ): Promise<Column.Untagged<NonNullable<V>> | null>;
   groupBy<This extends Class, const R extends GroupPick>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R,
@@ -204,7 +212,7 @@ export type ModelStatics<
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R,
   ): ProjectedRelation<InstanceType<This>, {}, R>;
-  pluck<This extends Class, E extends SomeColumnRef | SomeScalarRef>(
+  pluck<This extends Class, E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => E,
   ): Promise<ProjectedValue<{}, E>[]>;
@@ -358,7 +366,14 @@ const defineChain = (
     return defineChain(name, table, columns, { ...scopes, ...next });
   },
   base: () => {
-    class Base {}
+    // The JSON protocol method (json.md grain 3): what synchronous access
+    // gives you, columns and served branches only. Typed per record on
+    // RecordType (the include tree decides the shape), not here.
+    class Base {
+      toJSON(): { [key: string]: unknown } {
+        return Serialize.record(this);
+      }
+    }
     Object.defineProperty(Base, "name", { value: name });
     (Base as any)[Reflect_.defMeta] = {
       name,

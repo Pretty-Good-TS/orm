@@ -101,7 +101,7 @@ disqualifies more than it admits.
    non-kysely adapter would bind the same derivation differently.
 
 Clause 2 does the real work. It admits the derived-value bindings
-([derived-values.md](../designing/derived-values.md)) and it is what keeps
+([derived-values.md](derived-values.md)) and it is what keeps
 outbound value encoding in core (the builders encode at the door) rather
 than in a plugin mirroring `translate-driver-dates` in reverse. The three
 failure modes that decide
@@ -166,6 +166,26 @@ point.
   construction (there is nothing to compile to — FakeAdapter evaluates
   custom conditions through their definitions' `matches` instead); the
   facet is consumed by `Adapter.Base`'s mount walk.
+- **Derivation bindings are the third declarative facet**
+  (`Plugin.derivations`, 2026-10-10): the same mount walk, the same
+  wire-name collision refusal naming both plugins, the same identity-first
+  resolution with a by-name fallback for nodes rehydrated from JSON. The
+  type is `Plugin<P = any, E = P>`, where `E` is the adapter's expression
+  form (kysely: `NativeExpression`), and the binder is
+  `YourAdapter.Derivation.define(definition, (args, kind) => (of) => expr)`
+  (since derived-values slice 2 the compile receives the node's output
+  kind beside the args, for an output applied at the use). Client-side
+  plugins evaluate a derived operand over a fetched row through one seam,
+  `Lower.operandOver(adapter, operand, row, table)`, after
+  `Lower.assertEvaluable` has refused an opaque derivation by name before
+  any round trip.
+  Core's own derivations ride the same facet: the kysely adapter mounts
+  `coreDerivations(dialect)` (`orm.derivations`: `among`) and
+  `coreJson(dialect)` (`orm.json`: Postgres bindings for `at`,
+  `contains`, `has`) as its default set, so the function form of
+  `plugins` can drop them and then owns the refusal. See
+  docs/implemented/derived-values.md, "As built, slice 1", and json.md,
+  "As built, slice 2".
 
 ### Mounting lists compose by flattening (2026-07-11, later)
 

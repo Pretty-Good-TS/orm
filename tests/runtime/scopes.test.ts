@@ -43,7 +43,7 @@ describe("scope registry", () => {
   test("tagged and plain scopes are indistinguishable as calls", async () => {
     await User.on(adapter).admins().all();
     expect(json(adapter.lastSelect().conditions)).toEqual([
-      { and: [{ column: "role", op: "eq", value: "admin" }] },
+      { and: [{ operand: { column: "role" }, op: "eq", value: "admin" }] },
     ]);
   });
 
@@ -117,8 +117,8 @@ describe("scope registry", () => {
     expect(json(adapter.lastSelect().conditions)).toEqual([
       {
         and: [
-          { and: [{ column: "status", op: "eq", value: "ok" }] },
-          { column: "kind", op: "eq", value: "card" },
+          { and: [{ operand: { column: "status" }, op: "eq", value: "ok" }] },
+          { operand: { column: "kind" }, op: "eq", value: "card" },
         ],
       },
     ]);

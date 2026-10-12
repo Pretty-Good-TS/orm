@@ -1,4 +1,6 @@
 import CustomCondition from "./CustomCondition.js";
+import type Column from "../model/Column.js";
+import Derived from "./Derived.js";
 import type Matcher from "./Matcher.js";
 import type Query from "./Query.js";
 
@@ -100,12 +102,28 @@ interface Adapter {
    * equality only; the comparison surface (gt/lt/min/max/order) is gated on
    * it at the type level (the registered adapter's capabilities feed the
    * relation types).
+   *
+   * `jsonEquality` — this adapter's dialect compares whole json values by
+   * VALUE (Postgres jsonb and MySQL JSON normalize on write), or the
+   * developer declared every stored json value canonical text
+   * (`canonicalJson` on the kysely adapter), which makes a byte-comparing
+   * dialect (SQLite) agree with the matcher's semantic comparison. Like
+   * `orderableDurations` it is dialect-dependent and read at the type
+   * level: without it, eq/neq/in, groupBy, and distinct on a json column
+   * are refused at compile time; isNull stays.
+   *
+   * The member is required, and `jsonEquality` is the one required flag
+   * inside it. The other flags read as false when absent, which is the
+   * honest reading; `jsonEquality` is normally true, so an adapter author's
+   * silence would quietly gate a basic surface for every user of the
+   * adapter. The type makes the author say it.
    */
-  capabilities?: {
+  capabilities: {
     readonly correlatedSubqueries?: boolean;
     readonly nativeConditions?: boolean;
     readonly scalarSubqueries?: boolean;
     readonly orderableDurations?: boolean;
+    readonly jsonEquality: boolean;
   };
   /**
    * The plugin stack, outermost first — THE extension entrypoint, for
@@ -160,6 +178,19 @@ interface Adapter {
 namespace Adapter {
   export type Row = { readonly [key: string]: unknown };
 
+  /** The database dialects core knows the semantics of. Declared on an
+   * adapter at construction, never sniffed (driver-dates.md). */
+  export type Dialect = "postgres" | "mysql" | "sqlite";
+
+  /** Default NULL placement in ORDER BY, per dialect and direction:
+   * Postgres sorts NULLs as larger than every value (last ascending, first
+   * descending); MySQL and SQLite sort them as smaller (the opposite).
+   * In-memory executors mirror the declared dialect with this, so an
+   * ordered list agrees with SQL without the author saying anything; an
+   * explicit `nulls` flag on the entry overrides it. */
+  export const nullsFirst = (dialect: Dialect, direction: "asc" | "desc"): boolean =>
+    dialect === "postgres" ? direction === "desc" : direction === "asc";
+
   /** One portable statement execution, reified for the plugin seam. `count`
    * runs a `Query.Select` (its own kind — the result shape differs). */
   export type Request =
@@ -206,10 +237,15 @@ namespace Adapter {
    * adapter, while a binding compiled for one adapter's builder is refused
    * where a constructor typed to a DIFFERENT `P` meets it.
    */
-  export type Plugin<P = any> = {
+  export type Plugin<P = any, E = P> = {
     readonly name: string;
-    readonly capabilities?: Adapter["capabilities"];
+    readonly capabilities?: Partial<Adapter["capabilities"]>;
     readonly conditions?: readonly Conditions.Binding<P>[];
+    /** Derivation bindings (`Derivations.Binding`), the third declarative
+     * facet: mounting the plugin IS the mount, `Adapter.Base` collects
+     * them at construction, identity-first resolution and wire-name
+     * collision refusals as for conditions. */
+    readonly derivations?: readonly Derivations.Binding<E>[];
     readonly execute?: <R extends Request>(
       request: R,
       next: (request: R) => Promise<Result<R["kind"]>>,
@@ -224,27 +260,27 @@ namespace Adapter {
    * preserving order, and drop falsy entries (`flattenPlugins`); the
    * RESOLVED `Adapter.plugins` member stays a flat `readonly Plugin[]`, so
    * statement dispatch and the capability fold never see nesting. */
-  export type PluginEntry<P = any> =
-    | Plugin<P>
+  export type PluginEntry<P = any, E = P> =
+    | Plugin<P, E>
     | false
     | null
     | undefined
-    | readonly PluginEntry<P>[];
+    | readonly PluginEntry<P, E>[];
 
   /** Resolves a mounting list to the flat stack: depth-first, order
    * preserved (a preset's plugins mount adjacently, in the preset's own
    * order), falsy entries dropped. `Adapter.Base` applies it to both
    * constructor channels; structural adapters accepting nested mounts
    * (FakeAdapter) call it themselves. */
-  export const flattenPlugins = <P>(
-    entries: readonly PluginEntry<P>[],
-  ): Plugin<P>[] =>
+  export const flattenPlugins = <P, E = P>(
+    entries: readonly PluginEntry<P, E>[],
+  ): Plugin<P, E>[] =>
     entries.flatMap((entry) =>
       entry === false || entry === null || entry === undefined
         ? []
         : Array.isArray(entry)
-          ? flattenPlugins(entry as readonly PluginEntry<P>[])
-          : [entry as Plugin<P>],
+          ? flattenPlugins(entry as readonly PluginEntry<P, E>[])
+          : [entry as Plugin<P, E>],
     );
 
   /** The stack's capability set: the adapter's own flags plus every mounted
@@ -253,14 +289,14 @@ namespace Adapter {
    * cannot mask a capability the adapter has). */
   export const effectiveCapabilities = (
     adapter: Adapter,
-  ): NonNullable<Adapter["capabilities"]> => {
+  ): Adapter["capabilities"] => {
     const merged: { [flag: string]: boolean | undefined } = {
       ...adapter.capabilities,
     };
     for (const plugin of adapter.plugins ?? [])
       for (const [flag, value] of Object.entries(plugin.capabilities ?? {}))
         if (value === true) merged[flag] = true;
-    return merged;
+    return merged as Adapter["capabilities"];
   };
 
   /** The custom-condition mounting vocabulary shared by every adapter that
@@ -324,7 +360,44 @@ namespace Adapter {
    * impostor definition meeting a mounted name is refused at compile.
    * Errors are prefixed with the concrete class name.
    */
-  export abstract class Base<P> implements Adapter {
+  /** The derivation mounting vocabulary shared by every adapter that
+   * COMPILES derived operands (`Derivation.define`): one binding shape, one
+   * plugin facet (`Plugin.derivations`), the mount and resolve semantics of
+   * `Plugin.conditions`. `E` is the adapter's own expression form (kysely:
+   * `(eb, sql) => Expression<any>`); a binding turns args into a function
+   * from the compiled child expression to the derived one. */
+  export namespace Derivations {
+    export type Binding<E = unknown> = {
+      readonly definition: Derived.Definition<any>;
+      /** Args in, the node's output kind beside them (an output applied at
+       * the use is not in the args), a function from the compiled child to
+       * the derived expression out. */
+      readonly compile: (args: any, kind: Column.Kind) => (of: E) => E;
+    };
+
+    export type Binder<E> = {
+      /** Bind a derivation (`Derivation.define(...)`) to this adapter's
+       * compiler. `args` arrives exactly as authored, `kind` is the node's
+       * output kind; `of` is the compiled child; the returned expression
+       * lives in DB space. */
+      define<Args>(
+        definition: Derived.Carrier<Args>,
+        compile: (args: Args, kind: Column.Kind) => (of: E) => E,
+      ): Binding<E>;
+    };
+
+    export const binder = <E>(): Binder<E> => ({
+      define: (definition, compile) => ({
+        definition: definition[Derived.ref],
+        compile,
+      }),
+    });
+  }
+
+  export abstract class Base<P, E = P> implements Adapter {
+    /** Declared by every adapter class (`Adapter.capabilities`): the one
+     * required flag is `jsonEquality`. */
+    abstract readonly capabilities: Adapter["capabilities"];
     abstract select(query: Query.Select): Promise<readonly Row[]>;
     abstract count(query: Query.Select): Promise<number>;
     abstract update(query: Query.Update): Promise<number>;
@@ -337,7 +410,7 @@ namespace Adapter {
      * array option is append-only — defaults are part of the adapter's
      * contract; surgery on them takes the option's FUNCTION form, which
      * receives the defaults and returns the whole stack. */
-    readonly plugins: readonly Plugin<P>[];
+    readonly plugins: readonly Plugin<P, E>[];
 
     /** Mounted custom-condition bindings, by definition identity and by
      * wire name (the rehydration fallback; the plugin name rides along for
@@ -351,9 +424,19 @@ namespace Adapter {
       { readonly binding: Conditions.Binding<P>; readonly plugin: string }
     >();
 
+    /** Mounted derivation bindings, the same two indexes. */
+    private readonly derivations = new Map<
+      Derived.Definition<any>,
+      Derivations.Binding<E>
+    >();
+    private readonly derivationsByName = new Map<
+      string,
+      { readonly binding: Derivations.Binding<E>; readonly plugin: string }
+    >();
+
     constructor(
-      protected readonly options?: Base.Options<P>,
-      defaults?: readonly PluginEntry<P>[],
+      protected readonly options?: Base.Options<P, E>,
+      defaults?: readonly PluginEntry<P, E>[],
     ) {
       // Both channels take MOUNTING lists (nested presets, falsy
       // conditionals — PluginEntry); the composed stack is flat. The
@@ -365,7 +448,7 @@ namespace Adapter {
         typeof given === "function"
           ? flattenPlugins(given(flatDefaults))
           : [...flattenPlugins(given ?? []), ...flatDefaults];
-      for (const plugin of this.plugins)
+      for (const plugin of this.plugins) {
         for (const binding of plugin.conditions ?? []) {
           const name = binding.definition.name;
           const existing = this.customConditionsByName.get(name);
@@ -383,6 +466,21 @@ namespace Adapter {
             plugin: plugin.name,
           });
         }
+        for (const binding of plugin.derivations ?? []) {
+          const name = binding.definition.name;
+          const existing = this.derivationsByName.get(name);
+          if (existing && existing.binding.definition !== binding.definition)
+            throw new Error(
+              `${this.constructor.name}: two different derivations are ` +
+                `mounted under the wire name "${name}" (plugins ` +
+                `"${existing.plugin}" and "${plugin.name}"). Wire names ` +
+                `must be unique per adapter, so package-prefix them (e.g. ` +
+                `"app.twice").`,
+            );
+          this.derivations.set(binding.definition, binding);
+          this.derivationsByName.set(name, { binding, plugin: plugin.name });
+        }
+      }
     }
 
     /** Resolve a custom condition to its predicate in this adapter's form
@@ -418,12 +516,40 @@ namespace Adapter {
         );
       return binding.compile(condition.args);
     }
+
+    /** Resolve one derived node to its expression in this adapter's form:
+     * the mounted binding's compile applied to the args, then to the
+     * compiled child. Identity-first; the name path serves rehydrated
+     * nodes only; an impostor definition meeting a mounted name is
+     * refused, and an unmounted derivation is refused by name. */
+    protected derivedExpression(node: Query.Derived<unknown>, inner: E): E {
+      const definition = Derived.of(node);
+      const byName = this.derivationsByName.get(node.name);
+      if (definition && byName && !this.derivations.has(definition))
+        throw new Error(
+          `${this.constructor.name}: the derivation "${node.name}" is not ` +
+            `the one mounted under that wire name; two different ` +
+            `definitions share it. Wire names must be unique, so ` +
+            `package-prefix them (e.g. "app.twice").`,
+        );
+      const binding = definition
+        ? this.derivations.get(definition)
+        : byName?.binding;
+      if (!binding)
+        throw new Error(
+          `${this.constructor.name}: no binding mounted for the derivation ` +
+            `"${node.name}". Mount a plugin carrying it at construction: ` +
+            `{ plugins: [{ name: "app.derivations", derivations: ` +
+            `[YourAdapter.Derivation.define(theDerivation, (args) => (of) => ...)] }] }.`,
+        );
+      return binding.compile(node.args, node.kind)(inner);
+    }
   }
 
   export namespace Base {
     /** The common constructor-options shape `Adapter.Base` accepts — the
      * mounting entrypoint every subclass shares. */
-    export type Options<P> = {
+    export type Options<P, E = P> = {
       /** Consumer-mounted plugins — THE extension entry, for statement
        * middleware and declarative contributions (capabilities,
        * custom-condition bindings) alike. Entries compose by FLATTENING
@@ -434,8 +560,8 @@ namespace Adapter {
        * one door for dropping, reordering, or wrapping a default,
        * deliberately explicit about taking that responsibility. */
       readonly plugins?:
-        | readonly PluginEntry<P>[]
-        | ((defaults: readonly Plugin<P>[]) => readonly PluginEntry<P>[]);
+        | readonly PluginEntry<P, E>[]
+        | ((defaults: readonly Plugin<P, E>[]) => readonly PluginEntry<P, E>[]);
     };
   }
 

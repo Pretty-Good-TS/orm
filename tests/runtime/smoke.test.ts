@@ -19,7 +19,7 @@ describe("smoke", () => {
     const select = adapter.lastSelect();
     expect(select.table).toBe("users");
     expect(select.conditions).toEqual([
-      { column: "email", op: "eq", value: "a@x.com" },
+      { operand: { column: "email" }, op: "eq", value: "a@x.com" },
     ]);
     expect(select.limit).toBe(1);
   });
@@ -88,9 +88,9 @@ describe("smoke", () => {
     expect(okCards.map((m) => m.id)).toEqual([1]);
     const select = adapter.lastSelect();
     expect(json(select.conditions)).toEqual([
-      { column: "user_id", op: "eq", value: 1 },
-      { and: [{ column: "kind", op: "eq", value: "card" }] },
-      { and: [{ column: "status", op: "eq", value: "ok" }] },
+      { operand: { column: "user_id" }, op: "eq", value: 1 },
+      { and: [{ operand: { column: "kind" }, op: "eq", value: "card" }] },
+      { and: [{ operand: { column: "status" }, op: "eq", value: "ok" }] },
     ]);
   });
 

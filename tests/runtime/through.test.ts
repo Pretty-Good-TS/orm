@@ -37,13 +37,13 @@ describe("through associations", () => {
     expect(adapter.selects().map((q) => q.table)).toEqual(["organizations"]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        column: "id",
+        operand: { column: "id" },
         op: "in",
         subquery: {
           model: "Membership",
           table: "memberships",
           select: "organization_id",
-          conditions: [{ column: "user_id", op: "eq", value: 1 }],
+          conditions: [{ operand: { column: "user_id" }, op: "eq", value: 1 }],
         },
       },
     ]);
@@ -64,7 +64,7 @@ describe("through associations", () => {
       "organizations",
     ]);
     expect(lowered.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      { operand: { column: "id" }, op: "in", value: [1, 2] },
     ]);
 
     // no join rows: the lowered in-list is empty and the ORM skips the
@@ -98,7 +98,7 @@ describe("through associations", () => {
     const conditions = adapter.lastSelect().conditions;
     expect(conditions).toHaveLength(2);
     expect(json(conditions[1])).toEqual({
-      and: [{ column: "plan", op: "eq", value: "pro" }],
+      and: [{ operand: { column: "plan" }, op: "eq", value: "pro" }],
     });
   });
 
@@ -153,7 +153,7 @@ describe("through associations", () => {
     if (source.kind === "polymorphicBelongsTo" || source.kind === "aggregate") throw new Error("wrong kind");
     expect(source.scope).toEqual({ name: "pro", args: [] });
     expect(json(source.conditions)).toEqual([
-      { and: [{ column: "plan", op: "eq", value: "pro" }] },
+      { and: [{ operand: { column: "plan" }, op: "eq", value: "pro" }] },
     ]);
 
     adapter.calls = [];
@@ -225,13 +225,13 @@ describe("through associations", () => {
     });
     const user = (await User.on(anchored).find(1))!;
     const routing = {
-      column: "id",
+      operand: { column: "id" },
       op: "in",
       subquery: {
         model: "Membership",
         table: "memberships",
         select: "organization_id",
-        conditions: [{ column: "user_id", op: "eq", value: 1 }],
+        conditions: [{ operand: { column: "user_id" }, op: "eq", value: 1 }],
       },
     };
     expect((user.organizations as any).query).toEqual({
@@ -242,7 +242,7 @@ describe("through associations", () => {
     void (user.organizations as any).pro().query;
     expect(json(calls[1])).toEqual([
       "organizations",
-      [routing, { and: [{ column: "plan", op: "eq", value: "pro" }] }],
+      [routing, { and: [{ operand: { column: "plan" }, op: "eq", value: "pro" }] }],
     ]);
     // the singular form anchors identically (an anchor is a row filter)
     void (user.primaryOrganization as any).query;
@@ -410,7 +410,7 @@ describe("through associations", () => {
     expect(adapter.selects().map((q) => q.table)).toEqual(["features"]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        column: "id",
+        operand: { column: "id" },
         op: "in",
         subquery: {
           model: "OrganizationFeature",
@@ -418,13 +418,13 @@ describe("through associations", () => {
           select: "feature_id",
           conditions: [
             {
-              column: "organization_id",
+              operand: { column: "organization_id" },
               op: "in",
               subquery: {
                 model: "Membership",
                 table: "memberships",
                 select: "organization_id",
-                conditions: [{ column: "user_id", op: "eq", value: 1 }],
+                conditions: [{ operand: { column: "user_id" }, op: "eq", value: 1 }],
               },
             },
           ],
@@ -449,7 +449,7 @@ describe("through associations", () => {
       "features",
     ]);
     expect(lowered.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      { operand: { column: "id" }, op: "in", value: [1, 2] },
     ]);
   });
 

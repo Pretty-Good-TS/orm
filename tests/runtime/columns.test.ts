@@ -82,7 +82,13 @@ describe("column metadata", () => {
         kind: "text",
         dbType: "uuid",
       },
-      { name: "status", column: "status", default: "ok", kind: "text" },
+      {
+        name: "status",
+        column: "status",
+        default: "ok",
+        kind: "text",
+        literals: ["ok", "retired"],
+      },
     ]);
   });
 
@@ -341,7 +347,59 @@ describe("column metadata stays out of the wire and the matcher", () => {
   test("conditions and rows are untouched by annotations", async () => {
     await User.on(adapter).where({ id: 1 }).all();
     expect(adapter.lastSelect().conditions).toEqual([
-      { column: "id", op: "eq", value: 1 },
+      { operand: { column: "id" }, op: "eq", value: 1 },
     ]);
+  });
+});
+
+describe("Column.declarationOrder", () => {
+  test("Literal records its literals; declarationOrder marks the order", () => {
+    expect(Column.info(Column.Literal("urgent", "normal", "low")).literals).toEqual([
+      "urgent",
+      "normal",
+      "low",
+    ]);
+    const ordered = Column.Literal("urgent", "normal", "low").pipe(Column.declarationOrder);
+    expect(Column.info(ordered)).toMatchObject({
+      kind: "text",
+      literals: ["urgent", "normal", "low"],
+      order: "declaration",
+    });
+    // through Nullable, like every other declaration
+    expect(Column.info(Column.Nullable(ordered)).order).toBe("declaration");
+  });
+
+  test("refuses a non-literal column, and a literal union with no declared kind", () => {
+    expect(() => Column.String.pipe(Column.declarationOrder)).toThrow(
+      /declarationOrder applies to Column\.Literal columns/,
+    );
+    expect(() => Column.Literal(1, 2, 3).pipe(Column.declarationOrder)).toThrow(
+      /integer literal union has no declared kind/,
+    );
+  });
+});
+
+describe("Column.ofKind", () => {
+  test("names the canonical column of every kind", () => {
+    const kinds: Column.Kind[] = [
+      "int16", "int32", "int64", "float32", "float64", "numeric", "text", "boolean",
+      "instant", "plainDateTime", "plainDate", "plainTime", "duration", "json",
+    ];
+    for (const kind of kinds) expect(Column.info(Column.ofKind(kind)).kind).toBe(kind);
+    // int64 is the number reading: what count and sum decode through
+    expect(Column.decode(Column.ofKind("int64"), "42")).toBe(42);
+    // one canonical column per kind, never a fresh schema per call
+    expect(Column.ofKind("json")).toBe(Column.ofKind("json"));
+    expect(Column.ofKind("numeric")).toBe(Column.ofKind("numeric"));
+  });
+});
+
+describe("Column.compare on numeric text", () => {
+  test("zero orders by value whatever its scale", () => {
+    expect(Column.compare("numeric", "0", "0.5")).toBe(-1);
+    expect(Column.compare("numeric", "0", "0.0")).toBe(0);
+    expect(Column.compare("numeric", "0.00", "0")).toBe(0);
+    expect(Column.compare("numeric", "-0.5", "0")).toBe(-1);
+    expect(Column.compare("numeric", "1.5", "1.50")).toBe(0);
   });
 });

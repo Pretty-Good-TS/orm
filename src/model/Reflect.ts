@@ -80,12 +80,37 @@ namespace Reflect_ {
     const columnNames = new Map(
       Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
     );
-    const columnsByName = Object.fromEntries(
+    const declaredByName: { readonly [column: string]: Column.Any } = Object.fromEntries(
       Object.entries(definition.columns).map(([prop, column]) => [
         snakeCase(prop),
         column,
       ]),
     );
+    // The json-layout polymorphic reference column is implicit (never in
+    // `columns`) but it IS a json column: registering it here with the json
+    // kind is what lets the matcher parse both sides of a whole-ref
+    // comparison (json.md "The json-layout polymorphic reference joins the
+    // rule"). A member without a layout inherits the global default at
+    // query time, so the map is memoized on the global default layout (the
+    // one input that can change between reads; the declared layouts are
+    // static) and rebuilt only when it changes; the matcher reads it per
+    // row, and a read that hits the memo costs one config read.
+    let memo:
+      | { readonly layout: string | undefined; readonly map: { readonly [column: string]: Column.Any } }
+      | undefined;
+    const columnsByName = (): { readonly [column: string]: Column.Any } => {
+      const global = Orm.config.polymorphic;
+      if (memo !== undefined && memo.layout === global?.layout) return memo.map;
+      const map: { [column: string]: Column.Any } = { ...declaredByName };
+      for (const [key, association] of associations)
+        if (association.kind === "polymorphicBelongsTo") {
+          const ref = polymorphicRef(key, association, global);
+          if (ref.layout === "json" && declaredByName[ref.column] === undefined)
+            map[ref.column] = implicitJsonColumn();
+        }
+      memo = { layout: global?.layout, map };
+      return map;
+    };
     const struct = Schema.Struct(definition.columns as any);
     const decodeStruct = Schema.decodeUnknownSync(struct as any);
     const meta: Meta = {
@@ -95,7 +120,9 @@ namespace Reflect_ {
       scopeDefs: definition.scopeDefs,
       associations,
       columnNames,
-      columnsByName,
+      get columnsByName() {
+        return columnsByName();
+      },
       decode: (row) => {
         const input: { [prop: string]: unknown } = {};
         for (const [prop, column] of columnNames) input[prop] = row[column];
@@ -198,11 +225,17 @@ namespace Reflect_ {
    * then the global default (`Orm.configure({ polymorphic })`), then the
    * two-column convention. Read at query time, so configure-once-at-startup
    * behaves and tests can swap layouts. */
+  /** The one schema every implicit json-layout reference column shares
+   * (built on first use; a column is a value, and this one carries no
+   * per-model state). */
+  let implicitJson: Column.Any | undefined;
+  const implicitJsonColumn = (): Column.Any => (implicitJson ??= Column.Json(Schema.Json));
+
   export const polymorphicRef = (
     key: string,
     association: Association.PolymorphicBelongsTo<any>,
+    global: Orm.Configuration["polymorphic"] = Orm.config.polymorphic,
   ): Query.PolymorphicRef => {
-    const global = Orm.config.polymorphic;
     const layout = association.layout ?? global?.layout ?? "columns";
     if (layout === "columns")
       return {
@@ -222,15 +255,16 @@ namespace Reflect_ {
 
   /** The target's id column type — what a delimited ref's text id must be
    * restored to. Probed through the id column's schema. */
-  const idKinds = new WeakMap<object, "number" | "string">();
-  export const idKind = (cls: any): "number" | "string" => {
+  const idKinds = new WeakMap<object, "number" | "bigint" | "string">();
+  export const idKind = (cls: any): "number" | "bigint" | "string" => {
     const cached = idKinds.get(cls);
     if (cached) return cached;
     const schema = of(cls).columns["id"];
-    let kind: "number" | "string" = "number";
+    let kind: "number" | "bigint" | "string" = "number";
     if (schema)
       try {
-        Schema.decodeUnknownSync(schema as any)(0);
+        const decoded: unknown = Schema.decodeUnknownSync(schema as any)(0);
+        if (typeof decoded === "bigint") kind = "bigint";
       } catch {
         kind = "string";
       }
@@ -282,14 +316,14 @@ namespace Reflect_ {
     if (ref.layout === "columns") {
       const foreignKey = association.foreignKey ?? ref.idColumn;
       const typeCondition: Query.Condition = {
-        column: ref.typeColumn,
+        operand: { column: ref.typeColumn },
         op: "eq",
         value: ownerType,
       };
       return {
         foreignKey,
         ownerConditions: (ownerId) => [
-          { column: foreignKey, op: "eq", value: ownerId },
+          { operand: { column: foreignKey }, op: "eq", value: ownerId },
           typeCondition,
         ],
         typeCondition,
@@ -300,7 +334,7 @@ namespace Reflect_ {
       foreignKey: ref.column,
       ownerConditions: (ownerId) => [
         {
-          column: ref.column,
+          operand: { column: ref.column },
           op: "eq",
           value: Polymorphic.refValue(ref, ownerType, ownerId),
         },

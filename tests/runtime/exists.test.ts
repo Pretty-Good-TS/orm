@@ -52,13 +52,13 @@ describe("existence filters", () => {
     // the IR: one semi-join condition, fk projected on the target table
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        column: "id",
+        operand: { column: "id" },
         op: "in",
         subquery: {
           model: "PaymentMethod",
           table: "payment_methods",
           select: "user_id",
-          conditions: [{ column: "charges_count", op: "gt", value: 9 }],
+          conditions: [{ operand: { column: "charges_count" }, op: "gt", value: 9 }],
         },
       },
     ]);
@@ -149,7 +149,7 @@ describe("existence filters", () => {
     expect(proUsers.map((u) => u.id)).toEqual([1, 2]);
     expect(json(adapter.lastSelect().conditions)).toEqual([
       {
-        column: "id",
+        operand: { column: "id" },
         op: "in",
         subquery: {
           model: "Membership",
@@ -157,14 +157,14 @@ describe("existence filters", () => {
           select: "user_id",
           conditions: [
             {
-              column: "organization_id",
+              operand: { column: "organization_id" },
               op: "in",
               subquery: {
                 model: "Organization",
                 table: "organizations",
                 select: "id",
                 conditions: [
-                  { and: [{ column: "plan", op: "eq", value: "pro" }] },
+                  { and: [{ operand: { column: "plan" }, op: "eq", value: "pro" }] },
                 ],
               },
             },
@@ -196,13 +196,13 @@ describe("existence filters", () => {
     expect(anyNote.map((u) => u.id)).toEqual([1, 2]);
     expect(adapter.lastSelect().conditions).toEqual([
       {
-        column: "id",
+        operand: { column: "id" },
         op: "in",
         subquery: {
           model: "Note",
           table: "notes",
           select: "subject_id",
-          conditions: [{ column: "subject_type", op: "eq", value: "User" }],
+          conditions: [{ operand: { column: "subject_type" }, op: "eq", value: "User" }],
         },
       },
     ]);
@@ -266,7 +266,7 @@ describe("existence filters", () => {
       "users",
     ]);
     expect(lowered.lastSelect().conditions).toEqual([
-      { column: "id", op: "in", value: [1, 2] },
+      { operand: { column: "id" }, op: "in", value: [1, 2] },
     ]);
     for (const call of lowered.selects())
       expect(JSON.stringify(call.conditions)).not.toContain("subquery");

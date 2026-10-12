@@ -1,0 +1,254 @@
+import Column from "../model/Column.js";
+import type Query from "./Query.js";
+import Decimal from "./Decimal.js";
+import TemporalValues from "./Temporal.js";
+
+/**
+ * The shared machinery of DERIVATIONS (`Derivation.define`), the
+ * dialect-independent half: what the public authoring surface
+ * (model/Derivation.ts), the matcher (evaluation), the builders (node
+ * construction with the input-kind check), and adapters (identity-first
+ * binding lookup) reference. Internal: apps and packages touch only
+ * `Derivation.define` and the adapters' mounting surfaces.
+ */
+namespace Derived {
+  /** In-memory semantics of one derivation, under the wire-form contract:
+   * `value` is the wire form of one of the declared input kinds (json
+   * text, ISO text, a number), `output` the column the node yields (what
+   * the result must be the wire form of; `at`'s cast reads its kind), the
+   * result is that wire form. Never called with null (the framework
+   * returns null first); returning `undefined` means SQL UNKNOWN, carried
+   * as null. */
+  export type Evaluator<Args, In = unknown> = (
+    value: In,
+    args: Args,
+    output: Column.Any,
+  ) => unknown;
+
+  declare const argsType: unique symbol;
+
+  /** One definition, the identity unit bindings and built nodes reference.
+   * The phantom keeps `Args` invariant so binding sites infer the exact
+   * authored type even when `evaluate` is absent. */
+  export interface Definition<Args> {
+    readonly name: string;
+    /** The kinds this derivation accepts; the builder refuses a node whose
+     * operand yields anything else. */
+    readonly input: readonly Column.Kind[];
+    readonly evaluate?: Evaluator<Args>;
+    readonly [argsType]?: (args: Args) => Args;
+  }
+
+  /** The symbol a built node (`node.derived`) and a `Derivation.Defined`
+   * value carry their definition under. Symbol-keyed so JSON.stringify
+   * never sees it: the enumerable IR stays plain JSON. */
+  export const ref = Symbol("orm.derived");
+
+  export type Carrier<Args> = { readonly [ref]: Definition<Args> };
+
+  export const of = (value: object): Definition<any> | undefined =>
+    (value as any)[ref];
+
+  /** The output column annex on a built node, beside `ref`: the column the
+   * author named (`.output`, or at the use), what the application encodes
+   * comparison values through and every decoding position decodes
+   * through. In process only; the wire carries `kind`. */
+  export const output = Symbol("orm.derived.output");
+  export const outputOf = (node: object): Column.Any | undefined => (node as any)[output];
+
+  /** Core's own derivations by wire name, so a node that crossed a JSON
+   * boundary (no reference) still evaluates with no configuration. Third
+   * party names resolve through the matcher's `derivations` override
+   * table or report unsupported. */
+  const registry = new Map<string, Definition<any>>();
+  export const builtins: ReadonlyMap<string, Definition<any>> = registry;
+  export const register = (definition: Definition<any>): void => {
+    registry.set(definition.name, definition);
+  };
+
+  /** Core's declaration-order derivation: the position of a value in a
+   * literal list, 0-based; a miss is UNKNOWN (SQL NULL, matching
+   * `array_position`). Defined HERE, beside the registry, so the built-in
+   * table is populated by the module every consumer already depends on
+   * and never by import order; `Derivation.among` is its public carrier. */
+  export const among: Definition<{
+    readonly list: readonly (string | number | boolean)[];
+  }> = {
+    name: "orm.list.among",
+    input: ["text", "boolean", "int16", "int32", "int64"],
+    evaluate: (value, { list }) => {
+      const index = list.indexOf(value as string | number | boolean);
+      return index === -1 ? undefined : index;
+    },
+  };
+  register(among);
+
+  /** One path step read against an array, as Postgres reads a `#>>` path
+   * element: an integer, which a numeric-text step counts as; anything
+   * else is no index. Shared with the schema walk (`Column.jsonFieldAt`)
+   * so the two agree on which steps index an array. */
+  export const arrayStep = (step: string | number): number | undefined => {
+    const index =
+      typeof step === "number" ? step : /^-?\d+$/.test(step) ? Number(step) : undefined;
+    return index === undefined || !Number.isInteger(index) ? undefined : index;
+  };
+
+  /** The array step resolved against a length: negative counts from the end. */
+  const arrayIndex = (step: string | number, length: number): number | undefined => {
+    const index = arrayStep(step);
+    return index === undefined ? undefined : index < 0 ? length + index : index;
+  };
+
+  /** A json number with the text it was written as. jsonb stores numbers
+   * as numeric and `#>>` hands the cast numeric's rendering (`1.0` stays
+   * `1.0`, which integer refuses; `1e2` prints `100`), so the matcher must
+   * read the source text rather than JavaScript's rendering of the parsed
+   * number. The reviver's source text is JSON.parse's third argument on
+   * runtimes that have it (Node 21 and later); without it the number
+   * stays a number and renders as JavaScript does. */
+  class JsonNumber {
+    constructor(readonly source: string) {}
+  }
+  const parseKeepingNumberText = (text: string): unknown =>
+    JSON.parse(text, function (_key: string, value: unknown, context?: { source?: string }) {
+      return typeof value === "number" && context?.source !== undefined
+        ? new JsonNumber(context.source)
+        : value;
+    } as (key: string, value: unknown) => unknown);
+
+  const integerKinds: ReadonlySet<Column.Kind> = new Set(["int16", "int32", "int64"]);
+  const floatKinds: ReadonlySet<Column.Kind> = new Set(["float32", "float64"]);
+  const temporalParsers: { readonly [kind: string]: (text: string) => TemporalValues.Any } = {
+    instant: (text) => Temporal.Instant.from(text),
+    plainDateTime: (text) => Temporal.PlainDateTime.from(text),
+    plainDate: (text) => Temporal.PlainDate.from(text),
+    plainTime: (text) => Temporal.PlainTime.from(text),
+    duration: (text) => Temporal.Duration.from(text),
+  };
+  const booleanText: { readonly [text: string]: boolean } = {
+    true: true,
+    t: true,
+    yes: true,
+    y: true,
+    on: true,
+    "1": true,
+    false: false,
+    f: false,
+    no: false,
+    n: false,
+    off: false,
+    "0": false,
+  };
+
+  /** The scalar at the path, read as the declared kind the way Postgres
+   * reads it: `#>>` renders the json scalar as text (a number's digits,
+   * `true`/`false`, the string itself) and the cast parses that text. A
+   * value the kind cannot read is UNKNOWN here; Postgres raises instead
+   * (derived-values.md "Dialect notes"). A temporal read comes back in the
+   * kind's canonical wire form, the text the door encodes a comparison
+   * value to, so the matcher's text equality is equality by value, as the
+   * cast's is on Postgres. */
+  const castScalar = (kind: Column.Kind, value: unknown): unknown => {
+    if (value === null || (typeof value === "object" && !(value instanceof JsonNumber)))
+      return undefined;
+    const text =
+      value instanceof JsonNumber
+        ? (Decimal.normalize(value.source) ?? value.source)
+        : (typeof value === "string" ? value : String(value)).trim();
+    if (kind === "text") return typeof value === "string" ? value : text;
+    if (integerKinds.has(kind)) {
+      const n = Number(text);
+      return /^[+-]?\d+$/.test(text) && Number.isSafeInteger(n) ? n : undefined;
+    }
+    if (floatKinds.has(kind)) {
+      const n = Number(text);
+      return text !== "" && Number.isFinite(n) ? n : undefined;
+    }
+    if (kind === "numeric") return Decimal.normalize(text);
+    if (kind === "boolean") return booleanText[text.toLowerCase()];
+    const parse = temporalParsers[kind];
+    if (parse !== undefined) {
+      try {
+        return TemporalValues.encode(parse(text));
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined; // json and any kind without a text cast: not a scalar read
+  };
+
+  /** Core's json path derivation (json.md grain 2): the scalar at a path
+   * inside a json column, read as a declared kind. Wire in (the column's
+   * canonical text), wire out (the output kind's wire form). Absent path,
+   * json null, and a non-scalar hit are UNKNOWN, matching `#>>` yielding
+   * SQL NULL. The public carrier is `Json.at`. */
+  export const at: Definition<{ readonly path: readonly (string | number)[] }> = {
+    name: "orm.json.at",
+    input: ["json"],
+    evaluate: (text, { path }, output) => {
+      if (typeof text !== "string") return undefined;
+      let value: unknown;
+      try {
+        value = parseKeepingNumberText(text);
+      } catch {
+        return undefined;
+      }
+      for (const step of path) {
+        if (value === null || typeof value !== "object" || value instanceof JsonNumber)
+          return undefined;
+        if (Array.isArray(value)) {
+          const index = arrayIndex(step, value.length);
+          value = index === undefined ? undefined : value[index];
+        } else value = (value as { readonly [key: string]: unknown })[String(step)];
+        if (value === undefined) return undefined;
+      }
+      return castScalar(Column.info(output).kind!, value);
+    },
+  };
+  register(at);
+
+  /** One node's in-memory step: strict null first, then the evaluator,
+   * whose UNKNOWN (`undefined`) is carried as null to the next node. */
+  export const evaluate = (
+    node: Query.Derived<unknown>,
+    inner: unknown,
+    evaluator: Evaluator<any>,
+  ): unknown =>
+    inner === null || inner === undefined
+      ? null
+      : (evaluator(inner, node.args, outputOf(node) ?? Column.ofKind(node.kind)) ?? null);
+
+  /** Builds a derived operand over `of`, refusing an input kind the
+   * definition does not accept (`ofKind` undefined means the operand's
+   * kind is undeclared, refused too: declared over inferred). The output
+   * column decides the node's kind and rides the annex. */
+  export const node = <Leaf>(
+    definition: Definition<any>,
+    args: unknown,
+    of: Query.Operand<Leaf>,
+    ofKind: Column.Kind | undefined,
+    outputColumn: Column.Any,
+    what: string,
+  ): Query.Operand<Leaf> => {
+    if (ofKind === undefined || !definition.input.includes(ofKind))
+      throw new Error(
+        `${what}: the derivation "${definition.name}" takes ` +
+          `${definition.input.join("/")} input, and the operand yields ` +
+          `${ofKind ?? "an undeclared kind"}.`,
+      );
+    const kind = Column.info(outputColumn).kind;
+    if (kind === undefined)
+      throw new Error(
+        `${what}: the output column of "${definition.name}" declares no column ` +
+          `kind; pass a Column constructor (Column.Int32, Column.String).`,
+      );
+    const derived = Object.assign(
+      { of, name: definition.name, args, kind },
+      { [ref]: definition, [output]: outputColumn },
+    );
+    return { derived } as Query.Operand<Leaf>;
+  };
+}
+
+export { Derived };
+export default Derived;

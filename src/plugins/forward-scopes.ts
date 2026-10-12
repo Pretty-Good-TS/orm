@@ -109,13 +109,13 @@ const condition = (
         conditions: c.subquery.conditions.map((m) => condition(m, kept)),
       },
     };
-  if ("scalar" in c)
+  if ("operand" in c && Query.Operand.hasScalar(c.operand))
     return {
       ...c,
-      scalar: {
-        ...c.scalar,
-        conditions: c.scalar.conditions.map((m) => condition(m, kept)),
-      },
+      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
+        ...scalar,
+        conditions: scalar.conditions.map((m) => condition(m, kept)),
+      })),
     };
   if ("native" in c)
     // The cure this plugin cannot apply (the partial-cure rule — it
@@ -142,13 +142,13 @@ const conditions = (
 ): readonly Query.Condition[] => cs.map((c) => condition(c, undefined));
 
 const orderEntry = (entry: Query.OrderEntry): Query.OrderEntry =>
-  "scalar" in entry
+  Query.Operand.hasScalar(entry.operand)
     ? {
         ...entry,
-        scalar: {
-          ...entry.scalar,
-          conditions: conditions(entry.scalar.conditions),
-        },
+        operand: Query.Operand.mapScalar(entry.operand, (scalar) => ({
+          ...scalar,
+          conditions: conditions(scalar.conditions),
+        })),
       }
     : entry;
 
@@ -157,15 +157,13 @@ const projection = (
 ): NonNullable<Query.Select["projection"]> => ({
   ...p,
   entries: p.entries.map((entry) =>
-    "scalar" in entry.value
+    Query.Operand.hasScalar(entry.value)
       ? {
           ...entry,
-          value: {
-            scalar: {
-              ...entry.value.scalar,
-              conditions: conditions(entry.value.scalar.conditions),
-            },
-          },
+          value: Query.Operand.mapScalar(entry.value, (scalar) => ({
+            ...scalar,
+            conditions: conditions(scalar.conditions),
+          })),
         }
       : entry,
   ),

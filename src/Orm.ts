@@ -33,6 +33,16 @@ namespace Orm {
         }
     : Adapter;
 
+  /** A type-level refusal, in the ecosystem's shape (Drizzle's
+   * `DrizzleTypeError`): a branded object carrying the message, RETURNED
+   * by the surface that cannot be offered so the error reads at the point
+   * of use, and hover shows the sentence. Under the Effect-first rework
+   * the same refusal is the E channel of a `Pending<never, TypeError<...>>`
+   * (effect.md "Type-level refusals"). */
+  export type TypeError<Message extends string> = {
+    readonly "~orm.typeError": Message;
+  };
+
   /** The registered type-affecting settings ([[Registry]] `settings`) — the
    * second use of the declaration-merge pattern after the adapter, and the
    * home for any future setting that loadedness types must see:
@@ -179,6 +189,7 @@ namespace Orm {
     // `tx` honestly carry the registered adapter type. Direct escape hatches
     // (`tx.db.updateTable(...)`) bypass the completion check by construction.
     const overrides: Adapter = {
+      capabilities: inner.capabilities,
       select: (query) => {
         check();
         return inner.select(query);

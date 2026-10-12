@@ -1,5 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import type * as Brand from "effect/Brand";
+import Column from "../../src/model/Column.js";
+import Derivation from "../../src/model/Derivation.js";
 import { Charge, PaymentMethod, User } from "../helpers/models.js";
 
 // Projection types (projection.md): `select` returns plain typed rows — the
@@ -137,5 +139,23 @@ describe("the projected-world negative space", () => {
     void User.select((u) => ({ v: 42 }));
     // @ts-expect-error — a whole association member is not a projection entry
     void User.select((u) => ({ v: u.profile }));
+  });
+});
+
+describe("derived projection entries", () => {
+  const twice = Derivation.define("test.twice", [Column.Int32, Column.Int64.number])<{
+    by: number;
+  }>((value, { by }) => value * by).output(Column.Int64.number);
+
+  test("a derived entry's value is its output type, nullable, whatever its root", () => {
+    const rows = Charge.select((c) => ({ twice: twice(c.amount, { by: 2 }) })).all();
+    expectTypeOf(rows).toEqualTypeOf<Promise<{ readonly twice: number | null }[]>>();
+    const over = PaymentMethod.select((pm) => ({
+      over: twice(pm.charges.count(), { by: 10 }),
+    })).all();
+    expectTypeOf(over).toEqualTypeOf<Promise<{ readonly over: number | null }[]>>();
+    expectTypeOf(Charge.pluck((c) => twice(c.amount, { by: 2 }))).toEqualTypeOf<
+      Promise<(number | null)[]>
+    >();
   });
 });

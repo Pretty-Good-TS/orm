@@ -398,7 +398,7 @@ SomeModel.on(limitedAdapter).pluck((m) => m.things.count());
   NULLs-equal falls out (SQL DISTINCT semantics; `null` interns as
   itself); parsed jsonb objects compare structurally with key order
   canonicalized by record interning (the jsonb-equality alignment
-  [json.md](../designing/json.md) pins); staying at the RAW layer keeps one driver's
+  [json.md](json.md) pins); staying at the RAW layer keeps one driver's
   uniform per-value representation self-consistent and dodges the
   Temporal-interning gap that groupBy's DECODED keys hit (the
   record-tuple probe).

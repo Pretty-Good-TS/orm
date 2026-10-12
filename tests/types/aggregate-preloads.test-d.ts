@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import {
   Charge,
@@ -130,7 +131,7 @@ describe("typed aggregate preloads", () => {
     }).first();
     // The scoped record branch: rows on its own chain, lazy elsewhere.
     expectTypeOf(user!.paymentMethods.cards()[0]!.kind).toEqualTypeOf<
-      "card" | "bank"
+      Column.Branded<"card" | "bank", "text">
     >();
     // The differently-scoped aggregate demand.
     expectTypeOf(user!.paymentMethods.byKind("bank").count()).toEqualTypeOf<
@@ -305,7 +306,7 @@ describe("typed aggregate preloads", () => {
     );
     const user = await User.includes(spec).first();
     expectTypeOf(user!.paymentMethods[0]!.id).toEqualTypeOf<
-      number & Brand.Brand<"PaymentMethod.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
     >();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
       Model.Aggregate.Loaded<number>

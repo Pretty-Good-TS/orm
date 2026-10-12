@@ -103,6 +103,7 @@ describe("execution routing", () => {
 
   test("Orm.transaction demands the capability", async () => {
     const incapable: Adapter = {
+      capabilities: { jsonEquality: true },
       select: async () => [],
       count: async () => 0,
       update: async () => 0,
