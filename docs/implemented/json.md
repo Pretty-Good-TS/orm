@@ -275,7 +275,7 @@ type carries a reserved column brand, the identity-tag mechanism, which
 `Column.Untagged` already strips at every value position so plain values
 flow in unchanged, and `ColumnRef` tests the brand before its string and
 number arms. `Column.info` filters reserved `orm/` brands out of `.tags`,
-the same edit custom-columns.md plans for its orderability brand. This
+which custom-columns.md's sort-key brand reuses as built. This
 is the one type-level piece the grain adds.
 
 ### Equality by dialect
@@ -1048,9 +1048,13 @@ chained, and projection positions rides derived-values adoption steps 3
 to 5 as they land). Between slices 2 and 3 sits the "json is json"
 revision of 2026-10-12 (built the same day), which slice 3 reads: its
 typed output is the schema's encoded side. Slice 3 is grain 3. Derived-values slice 1 is
-built, so nothing in grain 2 waits on it; custom-columns.md now waits on
-grain 1 alone, and its struct bases follow the json-is-json rule (plain
-schema nodes, no column constructors inside json). One fact the slice 1 plan must probe rather than assume:
+built, so nothing in grain 2 waits on it; custom-columns.md is unblocked
+(re-evaluated 2026-10-12: a custom column is a codec piped onto a base
+column, and its json bases follow the json-is-json rule, plain schema
+nodes with no column constructors inside json). The MySQL and SQLite
+bindings for `at`, `has`, and a compiled `contains` needle are unbuilt
+work under this design, not a capability limit (custom-columns.md
+"Dialect notes" records the per-dialect spellings). One fact the slice 1 plan must probe rather than assume:
 whether the installed effect's `Schema.Struct` decode preserves unknown
 keys by default; the validated form commits to preserving, so the task
 that builds it starts with that check.

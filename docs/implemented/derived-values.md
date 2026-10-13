@@ -637,8 +637,9 @@ out by name, and each piece belongs to another design:
   with the Select-level annotation arm in
   [annotations.md](../designing/annotations.md) (revisit note 2026-10-11).
 - **The type-level `min`/`max` refusal** for declaration-ordered columns
-  is runtime only; it rides the orderability brand in
-  [custom-columns.md](../designing/custom-columns.md).
+  is runtime only; it rides the sort-key brand in
+  [custom-columns.md](../designing/custom-columns.md), which treats
+  `Column.sortKey` and `Column.declarationOrder` as one channel.
 - **json subtree extraction** (`at` yielding a json value) is a json
   follow-up ([json.md](json.md)).
 - **`Plugin.matcher`** is its own design,

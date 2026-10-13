@@ -67,10 +67,12 @@ is the layering the matcher already implements for `ops`.
 ## First consumers
 
 - **Duration equality on Postgres.** The portable matcher compares
-  durations by written form (`PT1H` is not `PT60M`); Postgres compares
-  intervals by magnitude. custom-columns.md ("What the temporal columns
-  taught") records this as a per-dialect `eq` override, and it is the
-  first override the kysely adapter would ship.
+  durations by written form (`P1M` is not `P30D`); Postgres compares
+  intervals by magnitude, so the two are equal there. Only cross-field
+  forms can differ, since Postgres normalizes within a stored field on
+  write (`PT60M` reads back as `PT1H`). custom-columns.md ("What the
+  temporal columns taught") records this as a per-dialect `eq` override,
+  and it is the first override the kysely adapter would ship.
 - **MySQL collation.** The utf8mb4 default collation is case- and
   accent-insensitive for `eq` and `like`. A MySQL adapter must mirror that
   in `ops` or preload serving returns different rows than SQL does. Today

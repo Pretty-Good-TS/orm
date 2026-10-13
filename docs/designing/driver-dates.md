@@ -337,6 +337,12 @@ keys on `kind`, not `dbType`. `meta` gained `kind` and a structured
 adapters whose drivers cannot be configured to pass temporal text through.
 What landed matches the design below, with two scope notes:
 
+*Planned change (2026-10-13, [custom-columns.md](custom-columns.md) "One
+codec primitive"): the plugin will convert a driver Date to ISO TEXT
+rather than to a Temporal instance, because the temporal decoders become
+text-only codecs. The zone logic is unchanged; only the output form is.
+Seeds in FakeAdapter follow the same rule.*
+
 - **Scope: the four date/time kinds.** `instant`, `plainDateTime`,
   `plainDate`, `plainTime`. `interval` (Column.Duration) is OUT: drivers
   return it as a database-specific string (PGlite `"1 day 02:00:00"`,

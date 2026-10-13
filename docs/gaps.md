@@ -260,7 +260,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   type-level opacity brand landed as well (with the `matcher: { enabled }`
   setting — one exact-vs-derived split): this gap is CLOSED.*
 - **Cursor/keyset pagination helpers** — Prisma `cursor`, various
-  paginator gems. Composes from `where`+`order`+`limit` today, by hand.
+  paginator gems. Composes from `where`+`order`+`limit` today, by hand,
+  and the multi-column cursor needs an or-tree by hand. *The condition
+  half is designed: `Condition.composite(r.publishedAt, r.id).lt([...])`
+  in [custom-columns.md](designing/custom-columns.md), "Composite
+  comparison". A paginator helper over it is still open.*
 - **Ordering by association columns** — *designed 2026-07-07:
   [joins.md](partially-implemented/joins.md) (per-row association scalars in `OrderEntry`;
   singular paths expose columns, plural paths aggregates only)* — and
@@ -326,18 +330,22 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - **`readonly` records / freezing**, **`dup`/`clone`** semantics.
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
-  and untested as a public path. *Update 2026-07-31: designed —
-  [custom-columns.md](designing/custom-columns.md) (`Column.custom` as a
-  bijection to a base column; the five value-dispatch seams; sort keys as
-  stored paths). Sequenced behind two independent designs and implemented
-  as one feature once both land: [json.md](implemented/json.md) grain 1 for
-  the `Column.Json(schema)` form, and
-  [derived-values.md](implemented/derived-values.md) for the IR node sort
-  keys lower to. Both built (derived values in full as of 2026-10-11), so
-  nothing blocks it. Update 2026-10-12: struct bases follow json.md's
-  "json is json" rule, plain schema nodes inside the base with the sort
-  key's kind read off the leaf's JSON primitive (custom-columns.md
-  "Revised 2026-10-12").*
+  and untested as a public path, and two of its seams are silently wrong
+  (group keys collapse into one bucket, the binder stringifies an
+  instance). *Designed 2026-07-31, re-evaluated from first principles
+  2026-10-12 and 2026-10-13 against the built json and derived values:
+  [custom-columns.md](designing/custom-columns.md). A custom column is
+  an effect codec piped onto a base column (`Column.decodeTo(target, {
+  decode, encode })`, the target a schema, a class spelled
+  `Schema.instanceOf`), orders as its base by default, declares a sort
+  key over a json base with `Column.sortKey` (which lowers through the
+  `declarationOrder` channel), and drops `like`. The temporal and json
+  columns move onto the same codec primitive, group keys intern by wire
+  form through the column, and one non-JSON refusal covers the binder
+  and the group key. The same doc designs `Condition.composite`, SQL row
+  value comparison, which tuple sort keys lower to and keyset pagination
+  wants on plain columns. Multi-column properties (`composed_of`) are
+  not planned. Nothing blocks it.*
 - **Identity map / unit of work** — MikroORM (and Hibernate-family) give
   one instance per row per context and flush-on-commit. Ours materializes
   fresh records per query (memoized identity only *within* a record's
