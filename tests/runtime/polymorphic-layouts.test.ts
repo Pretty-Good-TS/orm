@@ -226,6 +226,39 @@ describe("polymorphic storage layouts", () => {
   });
 
   describe("declaring the layout by column", () => {
+    test("{ type } without { id } (or the reverse) is refused at the door by name", () => {
+      expect(() =>
+        Association.belongsTo.polymorphic([Owner], { type: () => "x" } as never),
+      ).toThrow(/belongsTo\.polymorphic: the columns layout takes both type and id pickers/);
+      expect(() =>
+        Association.belongsTo.polymorphic([Owner], { id: () => "x" } as never),
+      ).toThrow(/belongsTo\.polymorphic: the columns layout takes both type and id pickers/);
+    });
+
+    test("a hand-written Literal discriminator must name exactly the targets", async () => {
+      class Tagged extends Model.define("TaggedNote", "tagged_notes", {
+        id: Column.Int32,
+        subjectType: Column.Literal("Owner", "Bogus"),
+        subjectId: Column.Int32,
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner, Widget]);
+      }
+      const subject = Reflect_.of(Tagged).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
+      await expect(Reflect_.polymorphicTargets(Tagged, "subject", subject)).rejects.toThrow(
+        /"subject" on TaggedNote: the discriminator column "subjectType" names \[Owner, Bogus\] but the association targets \[Owner, Widget\]/,
+      );
+    });
+
+    test("a has side through `as` is refused when the member does not target the owner", () => {
+      class Stranger extends Model.define("Stranger", "strangers", { id: Column.Int32 }).base() {
+        stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
+      }
+      const stickers = Reflect_.of(Stranger).associations.get("stickers")! as Association.HasMany<any>;
+      expect(() => Reflect_.asRouting(Stranger, "stickers", stickers, Sticker)).toThrow(
+        /"stickers" on Stranger: "subject" on Sticker targets \[Owner, Widget\], not Stranger/,
+      );
+    });
+
     afterEach(() => {
       Orm.configure({ polymorphic: undefined });
     });

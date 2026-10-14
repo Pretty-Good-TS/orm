@@ -431,11 +431,14 @@ namespace Association {
       ? unknown
       : NamesMismatch<T, Ts>
     : NamesMismatch<T, Ts>;
-  export type IdColumn<I> = [Column.KindOf<NonNullable<I>>] extends [never]
-    ? { "id must read an id-kinded column": I }
-    : Column.Untagged<NonNullable<I>> extends number | bigint | string
-      ? unknown
-      : { "id must read an id-kinded column": I };
+  /** The kinds an id column can be: the integer kinds and text (a uuid).
+   * A float, boolean, json, or temporal column is not an identity. */
+  export type IdKind = "int16" | "int32" | "int64" | "text";
+  export type IdColumn<I> = [Column.KindOf<NonNullable<I>>] extends [IdKind]
+    ? [Column.KindOf<NonNullable<I>>] extends [never]
+      ? { "id must read an id-kinded column (an integer or text column)": I }
+      : unknown
+    : { "id must read an id-kinded column (an integer or text column)": I };
   export type PolymorphicRefColumn<R> = [NonNullable<R>] extends [
     Brand.Brand<"orm/polymorphicRef">,
   ]
@@ -468,6 +471,12 @@ namespace Association {
     ): any {
       if (!Array.isArray(targets))
         throw new Error("Association.belongsTo.polymorphic takes an array of target classes.");
+      if ((options?.type !== undefined) !== (options?.id !== undefined))
+        throw new Error(
+          "Association.belongsTo.polymorphic: the columns layout takes both type and id pickers " +
+            "({ type: () => this.subjectType, id: () => this.subjectId }); the single-column " +
+            "layouts take { ref }.",
+        );
       return {
         [brand]: true,
         kind: "polymorphicBelongsTo",
@@ -603,12 +612,33 @@ namespace Association {
       ),
     );
 
+  /** The member's target classes when every one is known without
+   * starting an import (a class reference, or a split import that has
+   * settled); undefined when any is still pending. */
+  export const peekPolymorphicTargets = (
+    association: PolymorphicBelongsTo<Class[]>,
+  ): readonly Class[] | undefined => {
+    const known = polySettled.get(association);
+    if (known !== undefined) return known;
+    const classes: Class[] = [];
+    for (const target of association.targets) {
+      const cls = (target as { [staticTarget]?: Class })[staticTarget];
+      if (cls === undefined) return undefined;
+      classes.push(cls);
+    }
+    return classes;
+  };
+  const polySettled = new WeakMap<PolymorphicBelongsTo<Class[]>, readonly Class[]>();
+
   export const resolvePolymorphicTargets = (
     association: PolymorphicBelongsTo<Class[]>,
   ): Promise<readonly Class[]> => {
     let promise = polyResolved.get(association);
     if (!promise) {
-      promise = Promise.all(association.targets.map(resolveThunk));
+      promise = Promise.all(association.targets.map(resolveThunk)).then((classes) => {
+        polySettled.set(association, classes);
+        return classes;
+      });
       polyResolved.set(association, promise);
     }
     return promise;

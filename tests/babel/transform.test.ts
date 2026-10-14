@@ -292,6 +292,32 @@ describe("association code-splitting transform", () => {
     expect(out).toContain('import User from "./User.js"');
   });
 
+  test("leaves a block-bodied or parameterized Column.tag thunk alone, unsplit", async () => {
+    const out = await transform(`
+      import { Model, Column } from "@repo/orm";
+      import User from "./User.js";
+      class Profile extends Model.define("Profile", "profiles", {
+        id: Column.Int32,
+        userId: Column.Int32.pipe(Column.tag(() => { return User; })),
+      }).base() {}
+    `);
+    expect(out).toContain("Column.tag(() => {");
+    expect(out).toContain('import User from "./User.js"');
+    expect(out).not.toContain('import("./User.js")');
+  });
+
+  test("matches the ORM through a namespace import for the association sites", async () => {
+    const out = await transform(`
+      import * as Orm from "@repo/orm";
+      import Booking from "./Booking.js";
+      class X extends Orm.Model.define("X", "xs", {}).base() {
+        bookings = Orm.Association.hasMany(Booking);
+      }
+    `);
+    expect(out).toContain('Orm.Association.hasMany(() => import("./Booking.js").then(m => m.default))');
+    expect(out).not.toContain('import Booking from "./Booking.js"');
+  });
+
   test("leaves hand-written thunks alone — they are not a supported form", async () => {
     const out = await transform(`
       import { Model, Association } from "@repo/orm";

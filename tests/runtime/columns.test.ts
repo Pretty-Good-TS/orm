@@ -224,6 +224,9 @@ describe("identity tags", () => {
       user = Association.belongsTo(TagUser);
     }
     expect(Model.columns(Split).find((c) => c.name === "userId")?.tags).toBeUndefined();
+    // the key is absent, not present with undefined, until a tag resolves
+    expect("tags" in Model.columns(Split).find((c) => c.name === "userId")!).toBe(false);
+    expect("tags" in Model.columns(Split).find((c) => c.name === "id")!).toBe(true);
     settle(Legacy);
     await pending;
     expect(Model.columns(Split).find((c) => c.name === "userId")?.tags).toEqual(["Legacy.id"]);

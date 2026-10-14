@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Reflect_ from "../../src/model/Reflect.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
 // foreignKey is a picker over the refs of the model that HOLDS the key
@@ -102,6 +103,30 @@ describe("foreignKey pickers", () => {
     }
     expect(() => Model.columns(Odd2)).toThrow(
       /"memos" on Odd2: foreignKey picked "account", which is not a declared column of Memo/,
+    );
+  });
+
+  test("an inverse guessed before its split target settles is dropped once it settles elsewhere", async () => {
+    let settle: (cls: unknown) => void = () => {};
+    const pending = new Promise<unknown>((resolve) => (settle = resolve));
+    class Thing extends Model.define("Thing", "things", { id: Column.Int32, otherId: Column.Int32 }).base() {
+      other = Association.belongsTo((() => pending) as unknown as typeof Holder, { inverse: (h) => h.things });
+    }
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32 }).base() {
+      things = Association.hasMany(Thing);
+    }
+    class Elsewhere extends Model.define("Elsewhere", "elsewheres", { id: Column.Int32 }).base() {
+      things = Association.hasMany(Thing);
+    }
+    const things = Reflect_.of(Holder).associations.get("things")! as Association.HasMany<any>;
+    // before the split target settles, the sole unverified inverse is the guess
+    expect(Reflect_.hasForeignKey(Holder, "things", things, Thing)).toBe("other_id");
+    settle(Elsewhere);
+    await pending;
+    await Association.resolveTarget(Reflect_.of(Thing).associations.get("other")! as Association.BelongsTo<any>);
+    // settled elsewhere: the guess is gone and the undeclared default is refused
+    expect(() => Reflect_.hasForeignKey(Holder, "things", things, Thing)).toThrow(
+      /"things" on Holder: the default foreign key "holder_id" is not a declared column of Thing/,
     );
   });
 

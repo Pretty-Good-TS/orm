@@ -64,6 +64,25 @@ describe("Column.PolymorphicRef types", () => {
     void Note.order((n) => n.targetType);
   });
 
+  test("the id picker reads an id-kinded column: integer or text, never boolean, float, json, or temporal", () => {
+    class Flagged extends Model.define("Flagged", "flagged", {
+      id: Column.Int32,
+      kind: Column.Literal("User", "Team"),
+      on: Column.Boolean,
+      weight: Column.Float64,
+      uuid: Column.String,
+      big: Column.Int64.bigint,
+    }).base() {
+      byText = Association.belongsTo.polymorphic([User, Team], { type: () => this.kind, id: () => this.uuid });
+      byBig = Association.belongsTo.polymorphic([User, Team], { type: () => this.kind, id: () => this.big });
+      // @ts-expect-error a boolean is not an id
+      byFlag = Association.belongsTo.polymorphic([User, Team], { type: () => this.kind, id: () => this.on });
+      // @ts-expect-error a float is not an id
+      byWeight = Association.belongsTo.polymorphic([User, Team], { type: () => this.kind, id: () => this.weight });
+    }
+    void Flagged;
+  });
+
   test("the spread takes classes and Model.self only", () => {
     // @ts-expect-error a string is not a target
     void Column.PolymorphicRef.columns("x", () => ["User"]);

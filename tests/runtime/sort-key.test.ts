@@ -232,6 +232,9 @@ describe("Column.sortKey", () => {
     expect(() => sortKeyOf(() => "points")(Column.Json(RatingShape))).toThrow(
       /Column\.sortKey: the pick must return a field of its argument \(or a tuple of them\)/,
     );
+    expect(() => (Column.sortKey as unknown as (pick: unknown) => unknown)("points")).toThrow(
+      /Column\.sortKey takes a pick over the stored shape \(\(f\) => f\.someField, or a tuple of them\)/,
+    );
     // a sort key piped before the codec would vanish with the base's top
     // node (the types already refuse it); the runtime refuses it by name
     expect(() =>

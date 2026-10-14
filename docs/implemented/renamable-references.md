@@ -105,7 +105,9 @@ class Note extends Model.define("Note", "notes", {
 
 ## `Column.tag`
 
-`Column.tag(() => User)` brands with `` `${(typeof User)["modelName"]}.id` ``;
+`Column.tag(() => User)` brands with `` `${(typeof User)["modelName"]}.id` ``
+(at the type level; at runtime a tag is the `orm/tags` annotation, since
+effect 4 stable keeps a brand on the schema object and not in the AST);
 `Column.tag(Model.self)` as above. The string form is removed (a brand
 string that is not a model's id tag is `Schema.brand` directly). The auto
 id tag from `define` is unchanged. `Column.info(column).tags` keeps
@@ -298,27 +300,41 @@ Job.where((j) => j.detail.data.at((f) => f.weight).gt(2))
 
 Rename escape hatches, recorded 2026-10-14 (the test file
 `tests/rename/rename.test.ts` carries the same list in its closing comment
-block): three positions cannot be linked from inside this package, each
-with its renamable idiom.
+block). One position cannot be linked from inside this package: a type
+literal in a demand or narrowing position (`Preload.Resolved<typeof M,
+{ books: {} }>`, `narrow<{ genre: "fiction" }>()`). TypeScript never
+renames type-literal keys; a stale key fails the constraint. The renamable
+idioms are `Preload.fn`, a spec constant under `satisfies
+Model.Includes<M>` referenced by `typeof`, and narrowing through criteria
+or a scope's `narrows`. A lint rule for this is recorded in
+[eslint-plugin.md](../designing/eslint-plugin.md)
+(`no-type-literal-demands`) for when that plugin exists.
 
-- A type literal in a demand or narrowing position (`Preload.Resolved<typeof
-  M, { books: {} }>`, `narrow<{ genre: "fiction" }>()`): TypeScript never
-  renames type-literal keys. Use `Preload.fn`, or a spec constant under
-  `satisfies Model.Includes<M>` referenced by `typeof`; narrow through
-  criteria or a scope's `narrows`. A lint rule for this is recorded in
-  [eslint-plugin.md](../designing/eslint-plugin.md) (`no-type-literal-demands`)
-  for when that plugin exists.
-- `groups.get({ k })` on an object-keyed group map: record-tuple's `get`
-  typed the key by its own literal; fixed in record-tuple (key parameters
-  are `Key & E[0]`), picked up here on release.
-- A record's json value and its `toJSON` form (`record.stats.pages`):
-  effect's `Schema.Struct` maps its `Type` and `Encoded` over
-  `Exclude<keyof F, ...>`, which drops the link; the same four partitions
-  written with `as` clauses keep it (probed under effect's own
-  `Simplify`). The route is a patch on effect plus an upstream change,
-  after the upgrade to effect 4 stable.
+Two positions that were unlinked that morning link now and are pinned:
+`groups.get({ k })` on an object-keyed group map since record-tuple 3.1.1
+types its key parameters `Key & E[0]`, and a record's json value and its
+`toJSON` form since effect 4 stable (4.0.4, upgraded the same day) maps
+`Schema.Struct`'s `Type` and `Encoded` over `keyof F`. Neither needed a
+change here beyond the version bumps.
 
 ## As built (2026-10-13)
+
+Review minors, resolved 2026-10-14 (all seven that the build's review
+deferred): the `id` picker is gated to the id kinds (`Association.IdKind`:
+the integer kinds and text); `belongsTo.polymorphic` refuses `{ type }`
+without `{ id }` by name at the door; `Column.sortKey` refuses a
+non-function pick at its outer call; `Model.columns` omits the `tags` key
+when no tag has resolved; a hand-written `Column.Literal` discriminator
+bound by convention is checked against the targets at resolution with the
+same refusal as the spread's thunk; `hasForeignKey` no longer memoizes
+the guess it makes while an inverse's split target is pending, so a
+target that settles elsewhere is caught on the next read; a has side
+through `as` is refused when the member does not target the owner
+(checked when every target is known without an import,
+`Association.peekPolymorphicTargets`); and the transform pins that a
+block-bodied `Column.tag` thunk is left unsplit and that a namespace ORM
+import is matched for the association sites.
+
 
 Everything in "What the build must cover" landed; 989 tests, typecheck
 clean, the PGlite suite drives the delimited, json, and columns layouts

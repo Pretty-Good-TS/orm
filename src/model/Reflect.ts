@@ -401,11 +401,17 @@ namespace Reflect_ {
       if (ref.layout === "columns") {
         const meta = of(ownerCls);
         const typeProp = [...meta.columnNames].find(([, name]) => name === ref.typeColumn)![0];
-        const declared = Column.info(meta.columns[typeProp]!).polymorphicTargets;
-        if (declared !== undefined) {
-          const names = (await Association.resolveDeclaredTargets(declared, ownerCls)).map(
-            (cls) => of(cls).name,
-          );
+        const info = Column.info(meta.columns[typeProp]!);
+        // The spread's discriminator names its targets by thunk; a
+        // hand-written Column.Literal names them by its literals. Either
+        // list must be exactly the association's targets.
+        const names =
+          info.polymorphicTargets !== undefined
+            ? (await Association.resolveDeclaredTargets(info.polymorphicTargets, ownerCls)).map(
+                (cls) => of(cls).name,
+              )
+            : info.literals?.map((literal) => String(literal));
+        if (names !== undefined) {
           const targetNames = targets.map((cls) => of(cls).name);
           const same =
             names.length === targetNames.length && names.every((name) => targetNames.includes(name));
@@ -447,6 +453,7 @@ namespace Reflect_ {
    * through, on the (already resolved) target class. */
   const asMember = (
     ownerCls: any,
+    key: string,
     association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
   ): [string, Association.PolymorphicBelongsTo<any>] => {
@@ -456,6 +463,16 @@ namespace Reflect_ {
       throw new Error(
         `"as" on ${of(ownerCls).name} names "${asName}", which is not a ` +
           `polymorphic belongsTo on ${of(targetCls).name}.`,
+      );
+    // The member must target the owner, or its rows can never point here.
+    // Checked when every target is known without an import (a split target
+    // still pending is checked by the discriminator at resolution instead).
+    const targets = Association.peekPolymorphicTargets(member);
+    if (targets !== undefined && !targets.includes(ownerCls))
+      throw new Error(
+        `"${key}" on ${of(ownerCls).name}: "${asName}" on ${of(targetCls).name} targets ` +
+          `[${targets.map((cls) => of(cls).name).join(", ")}], not ${of(ownerCls).name}; ` +
+          `add ${of(ownerCls).name} to its targets or drop the \`as\`.`,
       );
     return [asName, member];
   };
@@ -482,7 +499,7 @@ namespace Reflect_ {
     targetCls: any,
   ): AsRouting | undefined => {
     if (association.as === undefined) return undefined;
-    const [asName, member] = asMember(ownerCls, association, targetCls);
+    const [asName, member] = asMember(ownerCls, key, association, targetCls);
     const ref = polymorphicRef(targetCls, asName, member);
     const ownerType = of(ownerCls).name;
     if (ref.layout === "columns") {
@@ -551,8 +568,11 @@ namespace Reflect_ {
         return resolved(belongsToForeignKey(targetCls, targetKey, targetAssoc));
       if (pointsAt === undefined) unverified.push([targetKey, targetAssoc]);
     }
+    // One inverse whose split target has not settled: the best guess, and
+    // only a guess, so it is not kept; once the target settles the next
+    // read verifies it or falls through.
     if (unverified.length === 1)
-      return resolved(belongsToForeignKey(targetCls, unverified[0]![0], unverified[0]![1]));
+      return belongsToForeignKey(targetCls, unverified[0]![0], unverified[0]![1]);
     const fallback = `${snakeCase(owner.name)}_id`;
     if (![...of(targetCls).columnNames.values()].includes(fallback)) {
       const target = of(targetCls).name;
@@ -713,11 +733,13 @@ namespace Reflect_ {
    * declarations flat, the author's own bag under `meta`. */
   export const columns = (cls: any): ColumnInfo[] => {
     const meta = of(cls);
-    return [...meta.columnNames].map(([name, column]) => ({
-      name,
-      column,
-      ...Column.info(meta.columns[name]!),
-    }));
+    return [...meta.columnNames].map(([name, column]) => {
+      const flat: ColumnInfo = { name, column, ...Column.info(meta.columns[name]!) };
+      // `tags` is a getter on Info (thunk tags resolve on read); the spread
+      // evaluates it, and an unresolved or absent tag leaves no key here.
+      if (flat.tags === undefined) delete (flat as { tags?: unknown }).tags;
+      return flat;
+    });
   };
 }
 

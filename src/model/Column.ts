@@ -517,6 +517,16 @@ namespace Column {
   export const sortKey =
     <S extends Any & { readonly Type: Brand.Brand<"orm/json"> }>(
       pick: (stored: SortKey.Refs<JsonSchemaOf<S["Type"]>>) => SortKey.Pick,
+    ) => {
+      if (typeof pick !== "function")
+        throw new Error(
+          `Column.sortKey takes a pick over the stored shape ((f) => f.someField, or a tuple of them).`,
+        );
+      return sortKeyOver(pick);
+    };
+  const sortKeyOver =
+    <S extends Any & { readonly Type: Brand.Brand<"orm/json"> }>(
+      pick: (stored: SortKey.Refs<JsonSchemaOf<S["Type"]>>) => SortKey.Pick,
     ) =>
     (column: S): Schema.brand<S["Rebuild"], "orm/sortKey"> => {
       if (nullableMember(column.ast as Parameters<typeof nullableMember>[0]) !== undefined)
