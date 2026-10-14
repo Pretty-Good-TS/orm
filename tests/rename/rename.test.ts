@@ -198,6 +198,28 @@ describe("rename propagation", () => {
     expectSite(fullName, fixture("usage.ts"), "eq(a.fullName)", "fullName");
   });
 
+  test("json schema field ↔ record reads and toJSON reads (effect 4 stable maps Struct.Type homomorphically)", () => {
+    const pages = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "pages: Schema.Number", "pages")
+    );
+    expectSite(pages, fixture("queries.ts"), "toJSON().stats.pages", "pages");
+    expectSite(pages, fixture("queries.ts"), "(await Book.first())!.stats.pages", "pages");
+  });
+
+  test("group pick alias ↔ groups.get object key, bucket and aggregate forms (record-tuple 3.1.1)", () => {
+    const g = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "({ g: b.genre })).all();", "g")
+    );
+    const k = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "({ k: b.genre })).aggregate", "k")
+    );
+    expectSite(k, fixture("queries.ts"), 'rows.get({ k: "fiction" })', "k");
+    expectSite(g, fixture("queries.ts"), '{ g: "fiction" }', "g");
+  });
+
   test("json schema field ↔ path pickers in at() and Column.sortKey, nested too", () => {
     const pages = renameTargets(
       fixture("Book.ts"),
@@ -641,16 +663,11 @@ describe("rename propagation", () => {
   //   (`Preload.Resolved<typeof Author, { books: {} }>`) and
   //   `narrow<{ genre: "fiction" }>()`. Type-literal keys are not part of
   //   the rename group in TS 6; a stale key violates the constraint.
-  // - `groups.get({ g: ... })` on bucket and aggregate maps: record-tuple's
-  //   `Map.get<Key extends E[0]>(key: Key)` types the key by its own
-  //   literal, so the alias in `groupBy((b) => ({ g: b.genre }))` is not
-  //   reached (the aggregate key `GroupKeyOf` is homomorphic; the bucket
-  //   key `ObjectEntries` is not, so both would have to move). A stale key
-  //   fails `Key extends E[0]`.
-  // - A record's json value and its serialized form (`record.stats.pages`,
-  //   `toJSON().stats.pages`): effect's `Schema.Struct` Type and Encoded
-  //   map over `Exclude<keyof F, ...>`, which drops the link. The ORM's own
-  //   json surfaces (`at`, `Column.sortKey`) are pinned above.
+  // (Two former entries are linked now and pinned above: `groups.get({ g })`
+  // since record-tuple 3.1.1 types key parameters `Key & E[0]` and the
+  // bucket key maps homomorphically over the pick; a record's json value and
+  // its `toJSON` form since effect 4 stable maps `Schema.Struct`'s Type and
+  // Encoded over `keyof F`.)
   // - `Model.scoped(expr, children)` built standalone, outside any
   //   `includes` / `satisfies Model.Includes` / `Preload.spec` context: the
   //   children have no contextual target, like any free-floating spec

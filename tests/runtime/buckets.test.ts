@@ -1,4 +1,4 @@
-import { Effect, Option, Schema, SchemaGetter } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 import * as Issue from "effect/SchemaIssue";
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
@@ -127,7 +127,7 @@ describe("a key component that is not JSON is refused by name", () => {
     const RuleColumn = Schema.declareConstructor<Rule>()([], () => (input, ast) =>
       typeof input === "string"
         ? Effect.succeed(new Rule(input))
-        : Effect.fail(new Issue.InvalidType(ast, Option.some(input))),
+        : Effect.fail(new Issue.InvalidType(ast, input)),
     );
     class Job extends Model.define("Job", "jobs", { id: Column.Int32, rule: RuleColumn }).base() {}
     const adapter = new FakeAdapter({

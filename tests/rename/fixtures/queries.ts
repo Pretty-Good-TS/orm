@@ -36,6 +36,10 @@ export const genreStats = async () => {
   const fiction = rows.get("fiction")!;
   return [fiction.n, fiction.top];
 };
+export const keyedStats = async () => {
+  const rows = await Book.groupBy((b) => ({ k: b.genre })).aggregate((g) => ({ n: g.count() })).all();
+  return rows.get({ k: "fiction" });
+};
 
 // projection: entry keys read back on the row; a scalar entry over a plural
 export const projected = async () => {

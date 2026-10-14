@@ -1,4 +1,4 @@
-import { Effect, Option, Schema, SchemaGetter } from "effect";
+import { Effect, Schema, SchemaAST, SchemaGetter } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
 import type Orm from "../Orm.js";
@@ -95,7 +95,8 @@ namespace Column {
     schema: S,
     kind: K,
   ): Schema.brand<S["Rebuild"], `orm/${K}`> =>
-    schema.annotate({ "orm/kind": kind }).pipe(Schema.brand(`orm/${kind}` as `orm/${K}`));
+    // `brand` refuses a non-literal key at the type level; the key is one literal per kind.
+    schema.annotate({ "orm/kind": kind }).pipe(Schema.brand<`orm/${K}`>(`orm/${kind}` as never));
 
   export const String: Schema.brand<typeof Schema.String, "orm/text"> = kinded(
     Schema.String,
@@ -175,19 +176,19 @@ namespace Column {
     () => (input, ast) => {
       const raw = int64(input);
       if (raw === undefined)
-        return Effect.fail(new Issue.InvalidType(ast, Option.some(input)));
+        return Effect.fail(new Issue.InvalidType(ast, input));
       const value = globalThis.Number(raw);
       if (
         !globalThis.Number.isSafeInteger(value) ||
         (typeof raw === "bigint" && BigInt(value) !== raw)
       )
         return Effect.fail(
-          new Issue.InvalidValue(Option.some(input), {
+          new Issue.InvalidValue({
             message:
               `Int64.number holds only safe integers (|n| <= 2^53 - 1); ` +
               `${globalThis.String(raw)} would silently round. Store genuine ` +
               `64-bit values with Column.Int64.bigint.`,
-          }),
+          }, input),
         );
       return Effect.succeed(value);
     },
@@ -199,12 +200,12 @@ namespace Column {
     () => (input, ast) => {
       const raw = int64(input);
       if (raw === undefined)
-        return Effect.fail(new Issue.InvalidType(ast, Option.some(input)));
+        return Effect.fail(new Issue.InvalidType(ast, input));
       if (typeof raw === "number" && !globalThis.Number.isInteger(raw))
         return Effect.fail(
-          new Issue.InvalidValue(Option.some(input), {
+          new Issue.InvalidValue({
             message: `Int64.bigint holds integers; received ${raw}.`,
-          }),
+          }, input),
         );
       return Effect.succeed(typeof raw === "bigint" ? raw : BigInt(raw));
     },
@@ -317,14 +318,14 @@ namespace Column {
   ): Schema.brand<Schema.decodeTo<To, From>, `orm/${K}`> =>
     kinded(
       Schema.decodeTo<To, From>(target, {
-        decode: SchemaGetter.transformOrFail((input: From["Type"]) => {
+        decode: SchemaGetter.transformEffect((input: From["Type"]) => {
           try {
             return Effect.succeed(transformation.decode(input));
           } catch (error) {
             return Effect.fail(
-              new Issue.InvalidValue(Option.some(input), {
+              new Issue.InvalidValue({
                 message: `${label}: ${error instanceof Error ? error.message : globalThis.String(error)}`,
-              }),
+              }, input),
             );
           }
         }),
@@ -745,9 +746,11 @@ namespace Column {
   const encoderOf = (node: Node): ((value: unknown) => unknown) => {
     const cached = encoders.get(node);
     if (cached) return cached;
-    const encode = Schema.encodeUnknownSync(Schema.make(node as any) as any) as (
+    const run = Schema.encodeUnknownSync(Schema.make(node as any) as any) as (
       value: unknown,
+      options: { readonly reportInput: true },
     ) => unknown;
+    const encode = (value: unknown): unknown => run(value, { reportInput: true });
     encoders.set(node, encode);
     return encode;
   };
@@ -816,6 +819,67 @@ namespace Column {
     json: "Column.Json",
   };
 
+  /** The schema's AST with every plain object node (a struct, a struct
+   * inside an array or a union; not a codec, which is a leaf) given an
+   * open rest index signature, so effect keeps the keys the schema does
+   * not declare instead of stripping them (effect 4 has no preserve mode).
+   * The rest's value type is unknown, and a freeform node (`Schema.Json`)
+   * reads as unknown too: the json scan, not the schema, judges what is
+   * JSON at encode, naming the path and the reason (effect's own check
+   * would refuse first, with the value and no inner path). */
+  const keepingUnknownKeys = (ast: SchemaAST.AST): SchemaAST.AST => {
+    if (isFreeform(ast as Node)) return Schema.Unknown.ast;
+    if (ast.encoding !== undefined) return ast;
+    if (SchemaAST.isObjects(ast))
+      return new SchemaAST.Objects(
+        ast.propertySignatures.map(
+          (p) => new SchemaAST.PropertySignature(p.name, keepingUnknownKeys(p.type)),
+        ),
+        ast.indexSignatures.length > 0
+          ? ast.indexSignatures
+          : [new SchemaAST.IndexSignature(Schema.String.ast, Schema.Unknown.ast)],
+        ast.annotations,
+        ast.checks,
+        ast.encoding,
+        ast.context,
+        ast.encodingChecks,
+      );
+    if (ast._tag === "Arrays")
+      return new SchemaAST.Arrays(
+        ast.isMutable,
+        ast.elements.map(keepingUnknownKeys),
+        ast.rest.map(keepingUnknownKeys),
+        ast.annotations,
+        ast.checks,
+        ast.encoding,
+        ast.context,
+        ast.encodingChecks,
+      );
+    if (ast._tag === "Union")
+      return new SchemaAST.Union(
+        ast.types.map(keepingUnknownKeys),
+        ast.options,
+        ast.annotations,
+        ast.checks,
+        ast.encoding,
+        ast.context,
+        ast.encodingChecks,
+      );
+    if (ast._tag === "Suspend") {
+      // A recursive schema resolves lazily; the rewrite follows it on
+      // first resolution and is kept for the node's lifetime.
+      let resolved: SchemaAST.AST | undefined;
+      return new SchemaAST.Suspend(
+        () => (resolved ??= keepingUnknownKeys(ast.thunk())),
+        ast.annotations,
+        ast.checks,
+        ast.encoding,
+        ast.context,
+      );
+    }
+    return ast;
+  };
+
   /** The json column's schema type: a text codec whose target is the
    * decoded json value under the `orm/json` brand, carrying the declared
    * schema as a phantom. */
@@ -848,13 +912,18 @@ namespace Column {
   export const Json = <S extends Schema.Top>(schema: S): JsonColumn<S> => {
     type T = JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } };
     refuseColumnConstructors(schema.ast as Node, undefined);
-    const decodeThrough = Schema.decodeUnknownSync(schema as any) as (
+    // Both directions run the schema with every object node given an open
+    // rest (`[key: string]: unknown`), so unknown keys survive decode and
+    // encode and a decoded value still equals its stored row; the scan
+    // judges what those values are at encode.
+    const preserving = Schema.make(keepingUnknownKeys(schema.ast as SchemaAST.AST) as any) as Any;
+    const decodeThrough = Schema.decodeUnknownSync(preserving as any) as (
       value: unknown,
-      options?: { readonly onExcessProperty: "preserve" },
+      options: { readonly reportInput: true },
     ) => unknown;
-    const encodeThrough = Schema.encodeUnknownSync(schema as any) as (
+    const encodeThrough = Schema.encodeUnknownSync(preserving as any) as (
       value: unknown,
-      options?: { readonly onExcessProperty: "preserve" },
+      options: { readonly reportInput: true },
     ) => unknown;
     const target = Schema.declareConstructor<T>()([schema], () => (input, ast) =>
       input === null
@@ -862,7 +931,7 @@ namespace Column {
             "orm/jsonNull"
           ] === "asNull"
           ? Effect.succeed(null as unknown as T)
-          : Effect.fail(new Issue.InvalidValue(Option.some(input), { message: jsonNullMessage }))
+          : Effect.fail(new Issue.InvalidValue({ message: jsonNullMessage }, input))
         : Effect.succeed(input as T),
     );
     return codec(Schema.String, target, "json", "Column.Json", {
@@ -873,9 +942,9 @@ namespace Column {
         } catch {
           throw new Error("malformed JSON text");
         }
-        return (parsed === null ? null : decodeThrough(parsed, { onExcessProperty: "preserve" })) as T;
+        return (parsed === null ? null : decodeThrough(parsed, { reportInput: true })) as T;
       },
-      encode: (value) => JsonText.canonical(encodeThrough(value, { onExcessProperty: "preserve" })),
+      encode: (value) => JsonText.canonical(encodeThrough(value, { reportInput: true })),
     }).annotate({
       "orm/jsonSchema": schema,
       // The containment needle: any subset of the shape, each leaf
@@ -1163,7 +1232,9 @@ namespace Column {
           `a brand that is not a model's id tag is Schema.brand.`,
       );
     return (column: Any): any => {
-      if (isSelf(target)) return column.pipe(Schema.brand("orm/self"));
+      // The sentinel rides as an annotation (effect 4 keeps a brand on the
+      // schema object only, never in the AST) and as the type-level brand.
+      if (isSelf(target)) return column.annotate({ "orm/self": true }).pipe(Schema.brand("orm/self"));
       const existing = nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])[
         "orm/tagTargets"
       ];
@@ -1229,18 +1300,24 @@ namespace Column {
     return names;
   };
 
+  /** The column with one more tag in its `orm/tags` annotation (the
+   * runtime side of a tag; the type-level brand is the caller's). Only
+   * the declared tags are copied, never a thunk's resolved name, which
+   * keeps resolving on its own. */
+  export const withTag = (column: Any, tag: string): Any => {
+    const existing = nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])["orm/tags"];
+    const tags = Array.isArray(existing) ? (existing as readonly string[]) : [];
+    return tags.includes(tag) ? column : column.annotate({ "orm/tags": [...tags, tag] });
+  };
+
   /** `define`'s runtime half of `Model.self`: the reserved `orm/self`
    * brand becomes the model's own id tag, on the column or on its
    * `Nullable` member (rebuilt, the wrapper's own annotations kept). */
   export const ownSelf = (column: Any, name: string): Any => {
     const retag = (schema: Any): Any | undefined => {
-      const brands = nodeAnnotations(schema.ast as Parameters<typeof nodeAnnotations>[0])["brands"];
-      if (!Array.isArray(brands) || !brands.includes("orm/self")) return undefined;
-      return schema.annotate({
-        brands: (brands as readonly string[]).map((brand) =>
-          brand === "orm/self" ? `${name}.id` : brand,
-        ),
-      });
+      const annotations = nodeAnnotations(schema.ast as Parameters<typeof nodeAnnotations>[0]);
+      if (annotations["orm/self"] !== true) return undefined;
+      return withTag(schema.annotate({ "orm/self": false }), `${name}.id`);
     };
     const own = retag(column);
     if (own !== undefined) return own;
@@ -1519,13 +1596,11 @@ namespace Column {
     if (merged["orm/order"] === "declaration") out.order = "declaration";
     if (Array.isArray(merged["orm/sortKey"])) out.sortKey = merged["orm/sortKey"] as readonly SortKey.Path[];
     if (merged["orm/jsonNull"] === "asNull") out.jsonNull = "asNull";
-    // Reserved `orm/` brands (the json column's, the self sentinel, the
-    // polymorphic ref's) are the ORM's, not tags. Thunk tags resolve on
-    // read, so `tags` is a getter: a define-time read (the id dedupe) never
-    // calls a thunk whose class is still in its TDZ.
-    const brands = Array.isArray(merged["brands"])
-      ? (merged["brands"] as readonly string[]).filter((brand) => !brand.startsWith("orm/"))
-      : [];
+    // Tags ride the `orm/tags` annotation (the type-level brand is not in
+    // the AST). Thunk tags resolve on read, so `tags` is a getter: a
+    // define-time read (the id dedupe) never calls a thunk whose class is
+    // still in its TDZ.
+    const brands = Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [];
     const thunks = Array.isArray(merged["orm/tagTargets"])
       ? (merged["orm/tagTargets"] as readonly (() => unknown)[])
       : [];
@@ -1605,7 +1680,7 @@ namespace Column {
    * position that holds only a column (an aggregate result, a derived
    * value, a group key) decodes with. */
   export const decode = (column: Any, value: unknown): unknown =>
-    Schema.decodeUnknownSync(column as any)(value);
+    Schema.decodeUnknownSync(column as any)(value, { reportInput: true });
 
   /** A decoded value in wire form: the column's own encode direction (a
    * codec: the temporal columns, the json column, a custom column), else

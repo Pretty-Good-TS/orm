@@ -1,5 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
 import type { Kysely } from "kysely";
@@ -112,7 +112,7 @@ describe("ordering and comparison follow the base kind", () => {
     const Opaque = Schema.declareConstructor<RRule>()([], () => (input, ast) =>
       typeof input === "string"
         ? Effect.succeed(new RRule(input))
-        : Effect.fail(new Issue.InvalidType(ast, Option.some(input))),
+        : Effect.fail(new Issue.InvalidType(ast, input)),
     );
     class Legacy extends Model.define("Legacy", "legacies", { id: Column.Int32, rule: Opaque }).base() {}
     void Legacy.where((l) => l.rule.eq(new RRule("x")));

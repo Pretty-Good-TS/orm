@@ -309,7 +309,8 @@ with the duration convention), `registerTemporal`, and the duration
 capability. `TemporalValues` shrinks to `compare`.
 
 **The json column goes onto the primitive too**, with one seam kept:
-json decodes with `onExcessProperty: "preserve"` inside its own call,
+json decodes with unknown keys kept inside its own call (an open rest on
+every object node of a derived schema, since effect 4 stable),
 and a `decodeTo` target runs with the caller's options, so json keeps its
 inner decode and carries the user schema as an annotation rather than as
 the codec's target. Same primitive, one documented seam, and it can land

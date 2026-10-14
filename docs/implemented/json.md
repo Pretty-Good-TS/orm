@@ -125,7 +125,10 @@ for. The decoded type is `Exclude<S["Type"], null>` plus the brand
 below, so top-level null is never a value under any schema (see "Null").
 Unknown keys are preserved, not stripped (effect's default strips), so a
 decoded value still equals its stored row; a schema that wants to refuse
-them says so itself. This form is load-bearing for custom columns with
+them says so itself. (Since the effect 4 stable upgrade, 2026-10-14,
+the column runs a copy of the schema whose every plain object node
+carries an open `[key: string]: unknown` rest, built once from the AST;
+effect 4 dropped its `preserve` option.) This form is load-bearing for custom columns with
 struct bases ([custom-columns.md](custom-columns.md)).
 
 Two forms were considered and dropped on 2026-10-10. A bare
@@ -275,8 +278,10 @@ either would demand matcher parity for semantics nobody wants.
 type carries a reserved column brand, the identity-tag mechanism, which
 `Column.Untagged` already strips at every value position so plain values
 flow in unchanged, and `ColumnRef` tests the brand before its string and
-number arms. `Column.info` filters reserved `orm/` brands out of `.tags`,
-which custom-columns.md's sort-key brand reuses as built. This
+number arms. `Column.info` reads `.tags` from the `orm/tags` annotation
+(since effect 4 stable, 2026-10-14, a brand lives on the schema object
+only, not in the AST, so the ORM carries its own tag annotation and the
+reserved `orm/` brands never reach `.tags`). This
 is the one type-level piece the grain adds.
 
 ### Equality by dialect
@@ -695,9 +700,10 @@ paths (slice 2); `toJSON` (slice 3).
   `orm/encode` encodes through the schema then stringifies canonically;
   decode is text only, a parsed value is an InvalidType issue, malformed
   text and a top-level json null are InvalidValue issues naming the cure;
-  the schema decodes and encodes with `onExcessProperty: "preserve"`
-  (effect's default strips), so a decoded value encodes back to the text
-  it was read from. The decoded type is `Exclude<S["Type"], null>` with
+  the schema decodes and encodes with unknown keys kept (effect's default
+  strips; the mechanism is an open rest on every object node of a derived
+  schema, since effect 4 stable has no preserve option), so a decoded
+  value encodes back to the text it was read from. The decoded type is `Exclude<S["Type"], null>` with
   the reserved `orm/json` brand; `Column.TagOf` and `Column.info(...).tags`
   exclude `orm/` brands; `Info` gained `jsonNull`. `Column.compare("json",
   ...)` is undefined. `Column.jsonNullAsNull` takes a `Column.Nullable`

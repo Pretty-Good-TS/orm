@@ -14,9 +14,9 @@ namespace JsonShape {
 
   /** A struct field's wrapper (`Schema.optional`, `Schema.mutable`)
    * carries its wrapped node's `ast`; the walk reads through it. */
-  type Unwrap<S extends Top> = S extends Schema.optionalKey<infer Inner>
+  type Unwrap<S extends Top> = S extends Schema.optionalKey<infer Inner extends Top>
     ? Inner
-    : S extends Schema.mutableKey<infer Inner>
+    : S extends Schema.mutableKey<infer Inner extends Top>
       ? Inner
       : S;
 

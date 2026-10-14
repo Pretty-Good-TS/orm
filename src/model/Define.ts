@@ -521,9 +521,11 @@ export const define = <
   const owned: { [prop: string]: Column.Any } = Object.fromEntries(
     Object.entries(columns).map(([prop, column]) => [prop, Column.ownSelf(column, name)]),
   );
+  // The runtime tag is the `orm/tags` annotation (the type-level brand is
+  // the Owned mapped type's; effect 4 keeps a brand off the AST).
   const tagged =
     owned["id"] !== undefined && !(Column.info(owned["id"]).tags ?? []).includes(idTag)
-      ? { ...owned, id: owned["id"].pipe(Schema.brand(idTag)) }
+      ? { ...owned, id: Column.withTag(owned["id"], idTag) }
       : owned;
   return defineChain(name, table, tagged, {});
 };

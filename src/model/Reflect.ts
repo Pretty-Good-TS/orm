@@ -101,7 +101,8 @@ namespace Reflect_ {
       ]),
     );
     const struct = Schema.Struct(definition.columns as any);
-    const decodeStruct = Schema.decodeUnknownSync(struct as any);
+    const decodeStructRun = Schema.decodeUnknownSync(struct as any) as (value: unknown, options: { readonly reportInput: true }) => unknown;
+    const decodeStruct = (value: unknown): unknown => decodeStructRun(value, { reportInput: true });
     const meta: Meta = {
       name: definition.name,
       table: definition.table,

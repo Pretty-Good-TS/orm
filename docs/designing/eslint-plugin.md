@@ -52,6 +52,24 @@ argument whose token parameter is declared more than one builder-lambda
 (`where`/`some`/`none`/`every` callback) above the use site — moving the
 refusal from first execution to the editor.
 
+**`no-type-literal-demands`** (added 2026-10-14) — a demand or
+narrowing written as a TYPE literal: `Preload.Resolved<typeof M, { books:
+{} }>`, `Preload.Demand<...>` and `Model.Includes<...>` positions given an
+inline `{ ... }`, and `narrow<{ genre: "fiction" }>()`. Probed 2026-10-14
+with the rename rig (tests/rename): TypeScript never puts type-literal
+property keys in a rename group, so renaming the association or column
+leaves these keys stale; the miss is loud (the `Includes` or column
+constraint fails) but it is the one authoring position that cannot be
+made editor-renamable ([renamable-references.md](../implemented/renamable-references.md)
+"As built"). The rule points at the renamable idioms: `Preload.fn` for a
+function over loaded records (the spec rides on the value), a spec
+constant under `satisfies Model.Includes<M>` referenced by `typeof` for a
+hand-written parameter type, and criteria `where({ col })` or a scope's
+`narrows` instead of `narrow<...>()`. Allow a type argument that is a
+`typeof` expression or an alias of one; only an inline type literal is
+flagged. Low frequency by design (those idioms are the common paths), so
+a warning, not an error.
+
 ## Tier 2 — better errors for known cryptic failures
 
 **`preload-fn-beside-class`** — a `Preload.fn` value defined as a class
