@@ -109,17 +109,41 @@ describe("polymorphic associations", () => {
     void Note.where({ subject: {} });
   });
 
-  test("layout options belong to the layout they name", () => {
-    const targets = [User, PaymentMethod] as const;
-    void Association.belongsTo(targets);
-    void Association.belongsTo(targets, { layout: "columns", typeColumn: "t" });
-    void Association.belongsTo(targets, { layout: "delimited", delimiter: "/" });
-    void Association.belongsTo(targets, { layout: "json", column: "ref" });
-    // @ts-expect-error — delimiter is a delimited-layout option
-    void Association.belongsTo(targets, { layout: "json", delimiter: "/" });
-    // @ts-expect-error — typeColumn is a columns-layout option
-    void Association.belongsTo(targets, { layout: "delimited", typeColumn: "t" });
-    // @ts-expect-error — column overrides require naming their layout
-    void Association.belongsTo(targets, { column: "ref" });
+  test("belongsTo.polymorphic takes classes; the plain door refuses a list; pickers are typed", () => {
+    class Owner extends Model.define("Owner", "owners", { id: Column.Int32 }).base() {}
+    class Widget extends Model.define("Widget", "widgets", { id: Column.String }).base() {}
+    class Tag extends Model.define("Tag", "tags", {
+      id: Column.Int32,
+      ...Column.PolymorphicRef.columns("subject", () => [Owner, Widget]),
+      kind: Column.Literal("Owner", "Widget"),
+      wrongKind: Column.Literal("Owner"),
+      ref: Column.Nullable(Column.PolymorphicRef.delimited()),
+      plain: Column.String,
+      label: Column.String,
+    }).base() {
+      subject = Association.belongsTo.polymorphic([Owner, Widget]);
+      byPair = Association.belongsTo.polymorphic([Owner, Widget], {
+        type: () => this.subjectType,
+        id: () => this.subjectId,
+      });
+      byLiteral = Association.belongsTo.polymorphic([Owner, Widget], {
+        type: () => this.kind,
+        id: () => this.subjectId,
+      });
+      byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.ref });
+      // @ts-expect-error the literal union must equal the targets' names
+      bad1 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.wrongKind, id: () => this.subjectId });
+      // @ts-expect-error a plain string column is not a discriminator
+      bad2 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.plain, id: () => this.subjectId });
+      // @ts-expect-error the ref must carry the preset brand
+      bad3 = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.plain });
+      // @ts-expect-error the id must be an id-kinded column
+      bad4 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.label as unknown as boolean });
+      // @ts-expect-error the layout options are gone
+      bad5 = Association.belongsTo.polymorphic([Owner, Widget], { layout: "json" });
+      // @ts-expect-error a class list in the plain door points at .polymorphic
+      bad6 = Association.belongsTo([Owner, Widget]);
+    }
+    void Tag;
   });
 });

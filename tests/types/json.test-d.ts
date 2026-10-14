@@ -7,6 +7,8 @@ import type {
   KyselyAdapter,
 } from "../../src/adapters/kysely.js";
 import Column from "../../src/model/Column.js";
+import Condition from "../../src/model/Condition.js";
+import Association from "../../src/model/Association.js";
 import Model from "../../src/Model.js";
 import type Orm from "../../src/Orm.js";
 import type { DerivedRef } from "../../src/model/Relation.js";
@@ -207,69 +209,107 @@ class AtDoc extends Model.define("AtDoc", "docs", {
         ),
       }),
       flag: Schema.Boolean,
+      // a field named like an operator is just a field on the proxy
+      gt: Schema.optional(Schema.Number),
     }),
   ),
   blob: Column.Nullable(Column.Json(Schema.Json)),
   scores: Column.Json(Schema.Record(Schema.String, Schema.Number)),
 }).base() {}
 
+describe("at through a singular association path", () => {
+  class PathDetail extends Model.define("PathDetail", "details", {
+    id: Column.Int32,
+    jobId: Column.Int32,
+    data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
+    blob: Column.Json(Schema.Json),
+  }).base() {}
+  class PathJob extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
+    detail = Association.hasOne(PathDetail, { foreignKey: (d) => d.jobId });
+  }
+  test("the leaf is a scalar-rooted derived ref with the leaf's operators and kind", () => {
+    void PathJob.where((j) => {
+      expectTypeOf(j.detail.data.at((f) => f.weight)).toEqualTypeOf<DerivedRef<number, "scalar", false, "float64">>();
+      expectTypeOf(j.detail.data.at((f) => f.meta.note)).toEqualTypeOf<DerivedRef<string, "scalar", false, "text">>();
+      expectTypeOf(j.detail.blob.at((f) => f.x)).toEqualTypeOf<DerivedRef<string, "scalar", false, "text">>();
+      return j.detail.data.at((f) => f.weight).gt(1);
+    });
+    void PathJob.where((j) => j.detail.data.at((f) => f.meta.note).like("a%"));
+    void PathJob.where((j) => j.detail.data.at((f) => f.weight).isNull());
+    void PathJob.order((j) => j.detail.data.at((f) => f.weight));
+    void PathJob.where((j) => Condition.composite(j.detail.data.at((f) => f.weight), j.id).gt([1, 1]));
+    // @ts-expect-error a subtree has no operators
+    void PathJob.where((j) => j.detail.data.at((f) => f.meta).gt(1));
+    // @ts-expect-error not a key of the shape
+    void PathJob.where((j) => j.detail.data.at((f) => f.wieght).gt(1));
+    // @ts-expect-error the leaf's kind types the value
+    void PathJob.where((j) => j.detail.data.at((f) => f.weight).gt("2"));
+  });
+});
+
 describe("at: typed paths", () => {
   test("a path yields a derived ref of the field's decoded type, kinded by its encoded JSON primitive", () => {
     void AtDoc.where((d) => {
-      expectTypeOf(d.data.at("weight")).toEqualTypeOf<DerivedRef<number, "column", false, "float64">>();
-      expectTypeOf(d.data.at("tags", 0)).toEqualTypeOf<DerivedRef<string, "column", false, "text">>();
-      expectTypeOf(d.data.at("meta", "level")).toEqualTypeOf<DerivedRef<"low" | "high", "column", false, "text">>();
-      expectTypeOf(d.data.at("flag")).toEqualTypeOf<DerivedRef<boolean, "column", false, "boolean">>();
-      expectTypeOf(d.data.at("meta", "flags", 2, "on")).toEqualTypeOf<DerivedRef<boolean, "column", false, "boolean">>();
-      expectTypeOf(d.data.at("meta", "at")).toEqualTypeOf<DerivedRef<Temporal.Instant, "column", false, "text">>();
-      expectTypeOf(d.data.at("meta", "pair")).toEqualTypeOf<DerivedRef<{ readonly a: string; readonly b: string }, "column", false, "text">>();
-      expectTypeOf(d.scores.at("anything")).toEqualTypeOf<DerivedRef<number, "column", false, "float64">>();
-      expectTypeOf(d.blob.at("k", 0, "deep")).toEqualTypeOf<DerivedRef<string, "column", false, "text">>();
-      return d.data.at("weight").gt(1);
+      expectTypeOf(d.data.at((f) => f.weight)).toEqualTypeOf<DerivedRef<number, "column", false, "float64">>();
+      expectTypeOf(d.data.at((f) => f.tags[0])).toEqualTypeOf<DerivedRef<string, "column", false, "text">>();
+      expectTypeOf(d.data.at((f) => f.meta.level)).toEqualTypeOf<DerivedRef<"low" | "high", "column", false, "text">>();
+      expectTypeOf(d.data.at((f) => f.flag)).toEqualTypeOf<DerivedRef<boolean, "column", false, "boolean">>();
+      expectTypeOf(d.data.at((f) => f.meta.flags[2]!.on)).toEqualTypeOf<DerivedRef<boolean, "column", false, "boolean">>();
+      expectTypeOf(d.data.at((f) => f.meta.at)).toEqualTypeOf<DerivedRef<Temporal.Instant, "column", false, "text">>();
+      expectTypeOf(d.data.at((f) => f.meta.pair)).toEqualTypeOf<DerivedRef<{ readonly a: string; readonly b: string }, "column", false, "text">>();
+      expectTypeOf(d.scores.at((f) => f.anything)).toEqualTypeOf<DerivedRef<number, "column", false, "float64">>();
+      expectTypeOf(d.blob.at((f) => f.k![0]!.deep)).toEqualTypeOf<DerivedRef<string, "column", false, "text">>();
+      // a field named like an operator is just a field
+      expectTypeOf(d.data.at((f) => f.gt)).toEqualTypeOf<DerivedRef<number, "column", false, "float64">>();
+      return d.data.at((f) => f.weight).gt(1);
     });
-    void AtDoc.where((d) => d.data.at("weight").isNull());
-    void AtDoc.where((d) => d.data.at("tags", 0).like("a%"));
-    void AtDoc.where((d) => d.data.at("meta", "at").lt(Temporal.Instant.from("2026-01-01T00:00:00Z")));
-    void AtDoc.where((d) => d.data.at("meta", "pair").eq({ a: "x", b: "y" }));
+    void AtDoc.where((d) => d.data.at((f) => f.weight).isNull());
+    void AtDoc.where((d) => d.data.at((f) => f.tags[0]).like("a%"));
+    void AtDoc.where((d) => d.data.at((f) => f.meta.at).lt(Temporal.Instant.from("2026-01-01T00:00:00Z")));
+    void AtDoc.where((d) => d.data.at((f) => f.meta.pair).eq({ a: "x", b: "y" }));
     // @ts-expect-error the codec field takes its decoded type, not its text
-    void AtDoc.where((d) => d.data.at("meta", "at").lt("2026-01-01T00:00:00Z"));
+    void AtDoc.where((d) => d.data.at((f) => f.meta.at).lt("2026-01-01T00:00:00Z"));
     // @ts-expect-error not a key of the struct
-    void AtDoc.where((d) => d.data.at("wieght").gt(1));
+    void AtDoc.where((d) => d.data.at((f) => f.wieght).gt(1));
     // @ts-expect-error a codec leaf has no keys of its own
-    void AtDoc.where((d) => d.data.at("meta", "at", "epochNanoseconds").gt(1));
+    void AtDoc.where((d) => d.data.at((f) => f.meta.at.epochNanoseconds).gt(1));
     // @ts-expect-error a string key does not index an array
-    void AtDoc.where((d) => d.data.at("tags", "first").eq("a"));
+    void AtDoc.where((d) => d.data.at((f) => f.tags["first"]).eq("a"));
     // @ts-expect-error the field is a number, so the value must be one
-    void AtDoc.where((d) => d.data.at("weight").gt("2"));
-    // @ts-expect-error the json sugar takes no column; a cast is Json.at.output(Column.X)(...)
-    void AtDoc.where((d) => d.data.at("weight", Column.Int32).gt(1));
+    void AtDoc.where((d) => d.data.at((f) => f.weight).gt("2"));
+    // @ts-expect-error the string form is gone
+    void AtDoc.where((d) => d.data.at("weight").gt(1));
+    // @ts-expect-error no operator lives on a proxy node
+    void AtDoc.where((d) => d.data.at((f) => f.weight.gt(1)));
   });
 
-  test("a subtree and a codec from a struct are refused as paths", () => {
+  test("a subtree, the root, and a codec from a struct are refused as paths", () => {
     void AtDoc.where((d) => {
-      expectTypeOf(d.data.at("meta")).toEqualTypeOf<
+      expectTypeOf(d.data.at((f) => f.meta)).toEqualTypeOf<
         Orm.TypeError<"This path yields a json value; extracting a subtree is not supported yet, name a scalar field">
       >();
-      expectTypeOf(d.data.at("meta", "nested")).toEqualTypeOf<
+      expectTypeOf(d.data.at((f) => f.meta.nested)).toEqualTypeOf<
         Orm.TypeError<"This path yields a json value; extracting a subtree is not supported yet, name a scalar field">
       >();
-      return d.data.at("weight").gt(1);
+      return d.data.at((f) => f.weight).gt(1);
     });
+    // @ts-expect-error the root is not a path
+    void AtDoc.where((d) => d.data.at((f) => f).gt(1));
     // @ts-expect-error a json column of scalar shape has no paths
-    void Doc.where((d) => d.label.at("x").eq("a"));
+    void Doc.where((d) => d.label.at((f) => f.x).eq("a"));
   });
 
   test("a derived ref is accepted by order, group, and aggregate picks, refused as a comparison value", () => {
-    void AtDoc.order((d) => d.data.at("weight"), "desc", { nulls: "last" });
-    void AtDoc.select((d) => ({ id: d.id })).order((d) => d.data.at("weight"));
+    void AtDoc.order((d) => d.data.at((f) => f.weight), "desc", { nulls: "last" });
+    void AtDoc.select((d) => ({ id: d.id })).order((d) => d.data.at((f) => f.weight));
     // @ts-expect-error a derived ref is not a comparison value
-    void AtDoc.where((d) => d.id.gt(d.data.at("weight")));
-    void AtDoc.groupBy((d) => d.data.at("weight"));
-    void AtDoc.min((d) => d.data.at("weight"));
-    void AtDoc.sum((d) => d.data.at("weight"));
-    void AtDoc.select((d) => ({ w: d.data.at("weight") }));
+    void AtDoc.where((d) => d.id.gt(d.data.at((f) => f.weight)));
+    void AtDoc.groupBy((d) => d.data.at((f) => f.weight));
+    void AtDoc.min((d) => d.data.at((f) => f.weight));
+    void AtDoc.sum((d) => d.data.at((f) => f.weight));
+    void AtDoc.select((d) => ({ w: d.data.at((f) => f.weight) }));
     // @ts-expect-error a derived ref has no at of its own this slice
-    void AtDoc.where((d) => d.data.at("meta").at("at"));
+    void AtDoc.where((d) => d.data.at((f) => f.meta).at((f) => f.at));
   });
 });
 

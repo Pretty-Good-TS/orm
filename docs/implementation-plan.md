@@ -846,6 +846,13 @@ Rails-style polymorphic belongsTo plus `as`-declared has sides, designed
 against the existing invariants (property-access names, plain-JSON IR,
 serves-phantom loadedness).
 
+*(Update 2026-10-13: the authored door is
+`Association.belongsTo.polymorphic([User, PaymentMethod])`, the layout is
+declared by the columns (`Column.PolymorphicRef` presets and the `columns`
+spread), and the `layout`/`typeColumn`/`column` options are gone; see
+docs/implemented/renamable-references.md. The paragraphs below are the
+original design.)*
+
 **Declaration.** `subject = Model.belongsTo([() => User, () => PaymentMethod])`
 — an overload on `belongsTo` taking an ARRAY of thunks (descriptor kind
 `"polymorphicBelongsTo"`). Targets are enumerated, never an open set: the

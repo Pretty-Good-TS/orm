@@ -92,7 +92,7 @@ describe("Condition.composite on the matcher", () => {
     expect(json(docs.lastSelect().conditions)).toEqual([
       { composite: [{ column: "at" }, { column: "id" }], op: "gt", value: ["2026-01-01T00:00:00Z", 1] },
     ]);
-    expect((await Doc.on(docs).where((d) => Condition.composite(d.data.at("weight"), d.id).gte([2, 1])).all()).map((d) => d.id)).toEqual([2]);
+    expect((await Doc.on(docs).where((d) => Condition.composite(d.data.at((f) => f.weight), d.id).gte([2, 1])).all()).map((d) => d.id)).toEqual([2]);
     expect(json(docs.lastSelect().conditions)).toEqual([
       {
         composite: [

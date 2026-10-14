@@ -1,4 +1,7 @@
 import type Class from "./Class.js";
+import type * as Brand from "effect/Brand";
+import type Column from "./Column.js";
+import { isSelf } from "./Self.js";
 
 // Associations are declared as class member initializers. Classes are the one
 // construct whose member NAMES exist at bind time while member types resolve
@@ -140,52 +143,56 @@ namespace Association {
     T
   >;
 
-  export type Options = {
-    /**
-     * Foreign-key column override (database column name). Defaults:
-     * belongsTo — snake_cased `<memberName>Id` on the own table;
-     * hasMany/hasOne — the inverse belongsTo's foreign key when declared,
-     * otherwise the snake_cased owner model name + `_id` on the target table;
-     * with `as` — the polymorphic member's id column on the target table.
-     */
-    readonly foreignKey?: string;
+  // The foreign-key picker (renamable-references.md "foreignKey is a picker
+  // on the three plain doors"). Has side: a keys-echo projection of the
+  // TARGET's instance, the same bind-time key resolution as InverseNames,
+  // each value a conditional over that one member so a non-column pick
+  // errors at the declaration. Own side (belongsTo): the holder is the
+  // class being defined, which no parameter can be typed as from inside
+  // its own field initializer; `this` can, so the picker reads
+  // `() => this.userId`, and reflection runs it against an instance whose
+  // column properties echo their names. The check there is on the picked
+  // VALUE type: it must carry a kind brand (a column) and, when tagged,
+  // the target's id tag.
+  declare const columnKey: unique symbol;
+  export type ColumnTag<K extends PropertyKey> = { readonly [columnKey]: K };
+  export type ColumnNames<O> = {
+    [P in keyof O]: O[P] extends { readonly [brand]: true }
+      ? { notAColumn: P }
+      : O[P] extends (...args: never[]) => unknown
+        ? { notAColumn: P }
+        : ColumnTag<P>;
   };
+  type ModelName<T> = T extends { readonly modelName: infer N extends string } ? N : never;
+  export type OwnForeignKey<FK, T> = [Column.KindOf<NonNullable<FK>>] extends [never]
+    ? { "foreignKey must read one of this model's columns, () => this.someId": FK }
+    : [Column.TagOf<NonNullable<FK>>] extends [never]
+      ? unknown
+      : [Extract<Column.TagOf<NonNullable<FK>>, `${ModelName<T>}.id`>] extends [never]
+        ? {
+            "the picked column carries another model's identity tag": {
+              tag: Column.TagOf<NonNullable<FK>>;
+              target: ModelName<T>;
+            };
+          }
+        : unknown;
 
-  /** Storage layout for the (type, id) reference — see Query.PolymorphicRef.
-   * Omitting `layout` inherits the global default
-   * (`Orm.configure({ polymorphic: { layout } })`, built-in "columns");
-   * column overrides require naming the layout they belong to. */
-  export type PolymorphicOptions =
-    | { readonly layout?: undefined }
-    | {
-        readonly layout: "columns";
-        /** Type-discriminator column; default `<member>_type`. Values are
-         * always target model names. */
-        readonly typeColumn?: string;
-        /** Id column; default `<member>_id`. */
-        readonly foreignKey?: string;
-      }
-    | {
-        readonly layout: "delimited";
-        /** The single ref column; default `<member>_ref`. */
-        readonly column?: string;
-        /** Separator between type and id (split on its FIRST occurrence);
-         * default ":" (globally configurable). */
-        readonly delimiter?: string;
-      }
-    | {
-        readonly layout: "json";
-        /** The single ref column (`{"type": ..., "id": ...}`); default
-         * `<member>_ref`. */
-        readonly column?: string;
-      };
+  /** The has-side options: the foreign key picked over the TARGET's
+   * columns (`{ foreignKey: (c) => c.userId }`). Defaults: the inverse
+   * belongsTo's key when declared, else `<ownerModel>_id`, which must be a
+   * declared column of the target. */
+  export type HasOptions<T extends Class> = {
+    readonly foreignKey?: (target: ColumnNames<InstanceType<T>>) => ColumnTag<PropertyKey>;
+  };
 
   export type HasMany<T extends Class, Inv extends PropertyKey = never> = {
     readonly [brand]: true;
     readonly kind: "hasMany";
     readonly target: () => T;
     readonly inverse: Inv;
-    readonly foreignKey: string | undefined;
+    /** The picker (a has-side picker reads its argument, an own-side one
+     * reads `this`); reflection resolves it to a column. */
+    readonly foreignKey: ((refs: unknown) => unknown) | undefined;
     readonly as: string | undefined;
   };
   export type HasOne<T extends Class, Inv extends PropertyKey = never> = {
@@ -193,7 +200,7 @@ namespace Association {
     readonly kind: "hasOne";
     readonly target: () => T;
     readonly inverse: Inv;
-    readonly foreignKey: string | undefined;
+    readonly foreignKey: ((refs: unknown) => unknown) | undefined;
     readonly as: string | undefined;
   };
   export type BelongsTo<T extends Class, Inv extends PropertyKey = never> = {
@@ -201,22 +208,23 @@ namespace Association {
     readonly kind: "belongsTo";
     readonly target: () => T;
     readonly inverse: Inv;
-    readonly foreignKey: string | undefined;
+    readonly foreignKey: ((refs: unknown) => unknown) | undefined;
   };
-  /** `Association.belongsTo([() => Post, () => Photo])` — the member's row names
-   * its class and id, in one of three storage layouts (PolymorphicOptions).
-   * Targets are enumerated thunks (the type needs the union; the babel
+  /** `Association.belongsTo.polymorphic([Post, Photo])`: the member's row
+   * names its class and id, in a layout the COLUMNS declare
+   * (Column.PolymorphicRef): the `subjectType`/`subjectId` pair or the
+   * single `subjectRef` by convention, or the columns the pickers name.
+   * Targets are enumerated classes (the type needs the union; the babel
    * transform splits each), never an open set. No inverse option: the has
    * side points here with `as`, so nothing ever needs to resolve backwards. */
   export type PolymorphicBelongsTo<Ts extends readonly Class[]> = {
     readonly [brand]: true;
     readonly kind: "polymorphicBelongsTo";
     readonly targets: { readonly [K in keyof Ts]: () => Ts[K] };
-    readonly layout: "columns" | "delimited" | "json" | undefined;
-    readonly foreignKey: string | undefined;
-    readonly typeColumn: string | undefined;
-    readonly column: string | undefined;
-    readonly delimiter: string | undefined;
+    /** The columns-layout pickers (`{ type, id }`), when declared. */
+    readonly columns: { readonly type: () => unknown; readonly id: () => unknown } | undefined;
+    /** The single-column picker (`{ ref }`), when declared. */
+    readonly ref: (() => unknown) | undefined;
   };
 
   /** `Association.hasMany(Organization, { through: Association.via(Membership, (m) =>
@@ -327,7 +335,7 @@ namespace Association {
   ): HasManyThrough<T>;
   export function hasMany<T extends Class>(
     target: T,
-    options?: Options & {
+    options?: HasOptions<T> & {
       /** This collection rides through a polymorphic belongsTo on the target:
        * `{ as: (n) => n.subject }` filters by `subject_type` = the owner's
        * model name and joins on `subject_id`. */
@@ -336,7 +344,7 @@ namespace Association {
   ): HasMany<T>;
   export function hasMany(
     target: Class,
-    options?: Options & { as?: (member: any) => any; through?: unknown },
+    options?: HasOptions<Class> & { as?: (member: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
       return through("hasManyThrough", target, options as { through: unknown });
@@ -356,13 +364,13 @@ namespace Association {
   ): HasOneThrough<T>;
   export function hasOne<T extends Class>(
     target: T,
-    options?: Options & {
+    options?: HasOptions<T> & {
       as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
     },
   ): HasOne<T>;
   export function hasOne(
     target: Class,
-    options?: Options & { as?: (member: any) => any; through?: unknown },
+    options?: HasOptions<Class> & { as?: (member: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
       return through("hasOneThrough", target, options as { through: unknown });
@@ -376,45 +384,101 @@ namespace Association {
     };
   }
 
-  export function belongsTo<T extends Class, Inv extends PropertyKey = never>(
+  export function belongsTo<T extends Class, Inv extends PropertyKey = never, FK = never>(
     target: T,
-    options?: Options & {
-      inverse?: (
+    options?: {
+      /** The own column holding the key: `{ foreignKey: () => this.userId }`.
+       * Default `<member>Id`, which must be a declared column. */
+      readonly foreignKey?: () => FK & OwnForeignKey<FK, T>;
+      readonly inverse?: (
         other: InverseNames<InstanceType<T>, "hasMany" | "hasOne">,
       ) => InverseTag<Inv>;
     },
   ): BelongsTo<T, Inv>;
-  export function belongsTo<const Ts extends readonly Class[]>(
-    targets: Ts,
-    options?: PolymorphicOptions,
-  ): PolymorphicBelongsTo<[...Ts]>;
   export function belongsTo(
-    target: Class | readonly Class[],
-    options?: Options & { inverse?: (other: any) => any } & {
-      layout?: "columns" | "delimited" | "json";
-      typeColumn?: string;
-      column?: string;
-      delimiter?: string;
-    },
+    target: Class,
+    options?: { foreignKey?: unknown; inverse?: (other: any) => any },
   ): any {
     if (Array.isArray(target))
-      return {
-        [brand]: true,
-        kind: "polymorphicBelongsTo",
-        targets: target.map(normalizeTarget),
-        layout: options?.layout,
-        foreignKey: options?.foreignKey,
-        typeColumn: options?.typeColumn,
-        column: options?.column,
-        delimiter: options?.delimiter,
-      };
+      throw new Error(
+        "Association.belongsTo takes one target class; a polymorphic member is " +
+          "Association.belongsTo.polymorphic([A, B]).",
+      );
     return {
       [brand]: true,
       kind: "belongsTo",
       target: normalizeTarget(target),
       inverse: resolveInverse(options),
-      foreignKey: options?.foreignKey,
+      foreignKey: options?.foreignKey as ((refs: unknown) => unknown) | undefined,
     };
+  }
+
+  // The polymorphic door's option checks, on the picked VALUE types (the
+  // own model is `this`, as for foreignKey): the type column's literal
+  // union must equal the targets' names, the id column must be id-kinded,
+  // the ref column must carry the preset brand.
+  type TargetNames<Ts extends readonly Class[]> = ModelName<Ts[number]>;
+  type NamesMismatch<T, Ts extends readonly Class[]> = {
+    "the type column's literals must equal the targets' names": {
+      column: Column.Untagged<NonNullable<T>>;
+      targets: TargetNames<Ts>;
+    };
+  };
+  export type DiscriminatorFor<T, Ts extends readonly Class[]> = [
+    Column.Untagged<NonNullable<T>>,
+  ] extends [TargetNames<Ts>]
+    ? [TargetNames<Ts>] extends [Column.Untagged<NonNullable<T>>]
+      ? unknown
+      : NamesMismatch<T, Ts>
+    : NamesMismatch<T, Ts>;
+  export type IdColumn<I> = [Column.KindOf<NonNullable<I>>] extends [never]
+    ? { "id must read an id-kinded column": I }
+    : Column.Untagged<NonNullable<I>> extends number | bigint | string
+      ? unknown
+      : { "id must read an id-kinded column": I };
+  export type PolymorphicRefColumn<R> = [NonNullable<R>] extends [
+    Brand.Brand<"orm/polymorphicRef">,
+  ]
+    ? unknown
+    : { "ref must read a Column.PolymorphicRef column": R };
+
+  export namespace belongsTo {
+    export function polymorphic<const Ts extends readonly Class[]>(
+      targets: Ts,
+    ): PolymorphicBelongsTo<[...Ts]>;
+    export function polymorphic<const Ts extends readonly Class[], T, I>(
+      targets: Ts,
+      options: {
+        /** The discriminator column: `{ type: () => this.subjectType }`. */
+        readonly type: () => T & DiscriminatorFor<T, Ts>;
+        /** The id column: `{ id: () => this.subjectId }`. */
+        readonly id: () => I & IdColumn<I>;
+      },
+    ): PolymorphicBelongsTo<[...Ts]>;
+    export function polymorphic<const Ts extends readonly Class[], R>(
+      targets: Ts,
+      options: {
+        /** The single reference column: `{ ref: () => this.subjectRef }`. */
+        readonly ref: () => R & PolymorphicRefColumn<R>;
+      },
+    ): PolymorphicBelongsTo<[...Ts]>;
+    export function polymorphic(
+      targets: readonly Class[],
+      options?: { type?: () => unknown; id?: () => unknown; ref?: () => unknown },
+    ): any {
+      if (!Array.isArray(targets))
+        throw new Error("Association.belongsTo.polymorphic takes an array of target classes.");
+      return {
+        [brand]: true,
+        kind: "polymorphicBelongsTo",
+        targets: targets.map(normalizeTarget),
+        columns:
+          options?.type !== undefined || options?.id !== undefined
+            ? { type: options.type!, id: options.id! }
+            : undefined,
+        ref: options?.ref,
+      };
+    }
   }
 
   export const is = (value: unknown): value is Any =>
@@ -526,6 +590,19 @@ namespace Association {
     PolymorphicBelongsTo<Class[]>,
     Promise<readonly Class[]>
   >();
+  /** A discriminator's declared targets (`Column.PolymorphicRef.columns`'s
+   * thunk) resolved against the owner: `Model.self` is the owner class, a
+   * class is itself, a dynamic import (the babel emission) settles. */
+  export const resolveDeclaredTargets = (
+    declared: () => readonly unknown[],
+    owner: Class,
+  ): Promise<readonly Class[]> =>
+    Promise.all(
+      declared().map((value) =>
+        isSelf(value) ? Promise.resolve(owner) : Promise.resolve(value as Class | Promise<Class>),
+      ),
+    );
+
   export const resolvePolymorphicTargets = (
     association: PolymorphicBelongsTo<Class[]>,
   ): Promise<readonly Class[]> => {

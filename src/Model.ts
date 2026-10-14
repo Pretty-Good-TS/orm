@@ -7,6 +7,7 @@ import type * as Relation_ from "./model/Relation.js";
 import type * as Serialize_ from "./model/Serialize.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
+import * as Self_ from "./model/Self.js";
 
 // The behavior namespace. Models are class declarations whose heritage
 // clause carries the fluent definition chain (columns, scopes) and whose
@@ -21,6 +22,12 @@ namespace Model {
   // the alias instead of expanding types that reach non-exported internals.
 
   export const define: typeof Define_.define = Define_.define;
+
+  /** The model being defined, for column sites that name a model by class
+   * thunk when the class is its own target: `Column.tag(Model.self)`, and
+   * `Column.PolymorphicRef.columns("subject", () => [Model.self, User])`.
+   * One token, no per-site sugar. */
+  export const self: Self_.Self = Self_.self;
 
   // ----------------------------- scopes ----------------------------------
 
@@ -43,10 +50,24 @@ namespace Model {
    * (`Preload.aggregate(Target, (p) => p.someScope().count())`), so
    * nothing scope-shaped in a spec is ambiguous about whether it loads
    * records. */
-  export function scoped<E extends Scope_.AnyExpr, const C extends object = {}>(
+  // `TI` is the branch's target, inferred from the include site's
+  // contextual type through the `ScopedTarget` phantom (never from the
+  // arguments); it types the children like `includes` types its tree, so
+  // the keys rename and an unknown key is refused here. Standalone (no
+  // contextual target) the children are an open object, checked at the
+  // include site as before. `NoInfer` keeps an omitted `children` from
+  // taking the whole contextual arm as C.
+  export function scoped<
+    E extends Scope_.AnyExpr,
+    const C extends (unknown extends TI ? object : Record_.Includes<TI>) = {},
+    TI = unknown,
+  >(
     expr: E,
-    children?: C & { readonly [Record_.aggKey]?: never },
-  ): Scope_.Scoped<E, C>;
+    children?: C &
+      (unknown extends TI ? object : Record_.Includes<TI>) & {
+        readonly [Record_.aggKey]?: never;
+      },
+  ): Scope_.Scoped<E, NoInfer<C>> & Scope_.ScopedTarget<TI>;
   export function scoped(expr: any, children?: any): any {
     if (
       children !== null &&

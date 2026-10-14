@@ -190,74 +190,124 @@ describe("column metadata", () => {
 });
 
 describe("identity tags", () => {
-  test("Column.tag reads back through meta, and stacks", () => {
-    const fk = Column.Int32.pipe(Column.tag("User.id"));
-    expect(Column.info(fk).tags).toEqual(["User.id"]);
-    const double = fk.pipe(Column.tag("Legacy.id"));
-    expect(Column.info(double).tags).toEqual(["User.id", "Legacy.id"]);
-    // nullable fks tag the inner schema; meta reads through the wrapper
-    const nullable = Column.Nullable(Column.Int32.pipe(Column.tag("User.id")));
-    expect(Column.info(nullable).tags).toEqual(["User.id"]);
+  class TagUser extends Model.define("TagUser", "tag_users", { id: Column.Int32 }).base() {}
+  class Legacy extends Model.define("Legacy", "legacies", { id: Column.Int32 }).base() {}
+
+  test("Column.tag takes a thunk of the class, reads back through info, and stacks", () => {
+    const fk = Column.Int32.pipe(Column.tag(() => TagUser));
+    expect(Column.info(fk).tags).toEqual(["TagUser.id"]);
+    const double = fk.pipe(Column.tag(() => Legacy));
+    expect(Column.info(double).tags).toEqual(["TagUser.id", "Legacy.id"]);
+    // nullable fks tag the inner schema; info reads through the wrapper
+    const nullable = Column.Nullable(Column.Int32.pipe(Column.tag(() => TagUser)));
+    expect(Column.info(nullable).tags).toEqual(["TagUser.id"]);
+    // a plain brand is not a tag surface: Schema.brand is the escape
+    expect(() => (Column.tag as any)("User.id")).toThrow(/Column\.tag takes a thunk of the model class/);
+  });
+
+  test("the thunk is read lazily: a class declared later in the module still tags", () => {
+    class Early extends Model.define("Early", "earlies", {
+      id: Column.Int32,
+      lateId: Column.Int32.pipe(Column.tag(() => Late)),
+    }).base() {}
+    class Late extends Model.define("Late", "lates", { id: Column.Int32 }).base() {}
+    expect(Model.columns(Early).find((c) => c.name === "lateId")?.tags).toEqual(["Late.id"]);
+  });
+
+  test("a code-split thunk is omitted until it settles, and the fk check skips it rather than guessing", async () => {
+    let settle: (cls: unknown) => void = () => {};
+    const pending = new Promise<unknown>((resolve) => (settle = resolve));
+    class Split extends Model.define("Split", "splits", {
+      id: Column.Int32,
+      userId: Column.Int32.pipe(Column.tag((() => pending) as unknown as () => typeof TagUser)),
+    }).base() {
+      user = Association.belongsTo(TagUser);
+    }
+    expect(Model.columns(Split).find((c) => c.name === "userId")?.tags).toBeUndefined();
+    settle(Legacy);
+    await pending;
+    expect(Model.columns(Split).find((c) => c.name === "userId")?.tags).toEqual(["Legacy.id"]);
+  });
+
+  test("a thunk that yields something that is not a model class is refused by name on read", () => {
+    const bad = Column.Int32.pipe(Column.tag((() => 42) as unknown as () => typeof TagUser));
+    expect(() => Column.info(bad).tags).toThrow(
+      /Column\.tag: the thunk returned something that is not a model class/,
+    );
+  });
+
+  test("a split import that fails is refused by name on the next read, never an unhandled rejection", async () => {
+    let fail: (error: Error) => void = () => {};
+    const pending = new Promise<unknown>((_resolve, reject) => (fail = reject));
+    const broken = Column.Int32.pipe(Column.tag((() => pending) as unknown as () => typeof TagUser));
+    expect(Column.info(broken).tags).toBeUndefined();
+    fail(new Error("no such module"));
+    await pending.catch(() => undefined);
+    expect(() => Column.info(broken).tags).toThrow(/Column\.tag: the target import failed: no such module/);
+  });
+
+  test("Model.self tags with the model's own id tag, inside Nullable too", () => {
+    class Node extends Model.define("Node", "nodes", {
+      id: Column.Int32,
+      parentId: Column.Nullable(Column.Int32.pipe(Column.tag(Model.self))),
+      rootId: Column.Int32.pipe(Column.tag(Model.self)),
+    }).base() {
+      parent = Association.belongsTo(Node, { foreignKey: () => this.parentId });
+    }
+    const columns = Model.columns(Node);
+    expect(columns.find((c) => c.name === "parentId")?.tags).toEqual(["Node.id"]);
+    expect(columns.find((c) => c.name === "rootId")?.tags).toEqual(["Node.id"]);
+    expect(columns.find((c) => c.name === "parentId")?.kind).toBe("int32");
   });
 
   test("define tags the id column automatically", () => {
     class Widget extends Model.define("Widget", "widgets", {
       id: Column.Int32.pipe(Column.primaryKey),
     }).base() {}
-    expect(Model.columns(Widget).find((c) => c.name === "id")?.tags).toEqual(
-      ["Widget.id"],
-    );
-    // a redundant manual tag is not doubled
+    expect(Model.columns(Widget).find((c) => c.name === "id")?.tags).toEqual(["Widget.id"]);
+    // a redundant self tag on id is not doubled
     class Gizmo extends Model.define("Gizmo", "gizmos", {
-      id: Column.Int32.pipe(Column.tag("Gizmo.id")),
+      id: Column.Int32.pipe(Column.tag(Model.self)),
     }).base() {}
-    expect(Model.columns(Gizmo).find((c) => c.name === "id")?.tags).toEqual(
-      ["Gizmo.id"],
-    );
-    // a different manual tag intersects with the automatic one
-    class Legacy extends Model.define("Legacy", "legacies", {
-      id: Column.Int32.pipe(Column.tag("Import.id")),
+    expect(Model.columns(Gizmo).find((c) => c.name === "id")?.tags).toEqual(["Gizmo.id"]);
+    // a different manual tag intersects with the automatic one (brands
+    // report first, then the thunk tags)
+    class Import extends Model.define("Import", "imports", { id: Column.Int32 }).base() {}
+    class LegacyId extends Model.define("LegacyId", "legacy_ids", {
+      id: Column.Int32.pipe(Column.tag(() => Import)),
     }).base() {}
-    expect(Model.columns(Legacy).find((c) => c.name === "id")?.tags).toEqual(
-      ["Import.id", "Legacy.id"],
-    );
+    expect(Model.columns(LegacyId).find((c) => c.name === "id")?.tags).toEqual(["LegacyId.id", "Import.id"]);
   });
 
   test("a wrong or stale fk tag is refused at first reflection", () => {
-    class Team extends Model.define("Team", "teams", {
-      id: Column.Int32,
-    }).base() {}
+    class Team extends Model.define("Team", "teams", { id: Column.Int32 }).base() {}
     class Player extends Model.define("Player", "players", {
       id: Column.Int32,
-      teamId: Column.Int32.pipe(Column.tag("User.id")),
+      teamId: Column.Int32.pipe(Column.tag(() => TagUser)),
     }).base() {
       team = Association.belongsTo(Team);
     }
     expect(() => Model.columns(Player)).toThrow(
-      /"team" on Player: foreign-key column "team_id" on Player is tagged \[User\.id\].*\[Team\.id\]/s,
+      /"team" on Player: foreign-key column "team_id" on Player is tagged \[TagUser\.id\].*\[Team\.id\]/s,
     );
     // the has side checks the fk on the target table against the owner's id
-    class Kennel extends Model.define("Kennel", "kennels", {
-      id: Column.Int32,
-    }).base() {
+    class Kennel extends Model.define("Kennel", "kennels", { id: Column.Int32 }).base() {
       dogs = Association.hasMany(Dog);
     }
     class Dog extends Model.define("Dog", "dogs", {
       id: Column.Int32,
-      kennelId: Column.Int32.pipe(Column.tag("Team.id")),
+      kennelId: Column.Int32.pipe(Column.tag(() => Team)),
     }).base() {}
     expect(() => Model.columns(Kennel)).toThrow(
       /"dogs" on Kennel: foreign-key column "kennel_id" on Dog is tagged \[Team\.id\].*\[Kennel\.id\]/s,
     );
     // matching and absent tags pass
-    class Owner extends Model.define("Owner", "owners", {
-      id: Column.Int32,
-    }).base() {
+    class Owner extends Model.define("Owner", "owners", { id: Column.Int32 }).base() {
       pets = Association.hasMany(Pet);
     }
     class Pet extends Model.define("Pet", "pets", {
       id: Column.Int32,
-      ownerId: Column.Int32.pipe(Column.tag("Owner.id")),
+      ownerId: Column.Int32.pipe(Column.tag(() => Owner)),
       breederId: Column.Int32,
     }).base() {
       owner = Association.belongsTo(Owner);

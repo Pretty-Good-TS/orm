@@ -278,7 +278,7 @@ Names settled by the per-surface pass:
   `plainTime`. `Literal` derives `text`/`boolean` where unambiguous and
   stays unset for integer/mixed unions. `Column.dbType(...)` remains as the
   author's per-column physical override only.
-- The auto-tag encoding: `IdTagged<Name, Columns>` maps the columns type
+- The auto-tag encoding: `Owned<Name, Columns>` maps the columns type
   (`Schema.brand<C["Rebuild"], "${Name}.id">` on the id key) and define
   brands the runtime schema to match, skipping when the tag is already
   present. No TS7022 fallout; the homomorphic machinery held.

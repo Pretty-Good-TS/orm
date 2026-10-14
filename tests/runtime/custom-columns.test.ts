@@ -285,7 +285,7 @@ describe("Column.decodeTo over a json base", () => {
 
   test("at, contains, and has read the base's stored shape", async () => {
     const a = packages();
-    expect((await Package.on(a).where((p) => p.version.at("major").gt(1)).all()).map((p) => p.id)).toEqual([3]);
+    expect((await Package.on(a).where((p) => p.version.at((f) => f.major).gt(1)).all()).map((p) => p.id)).toEqual([3]);
     expect(json(a.lastSelect().conditions)).toEqual([
       { operand: { derived: { of: { column: "version" }, name: "orm.json.at", args: { path: ["major"] }, kind: "float64" } }, op: "gt", value: 1 },
     ]);

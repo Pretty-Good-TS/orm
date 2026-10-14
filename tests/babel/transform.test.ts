@@ -164,12 +164,12 @@ describe("association code-splitting transform", () => {
       import Post from "./Post.js";
       import { Photo } from "./models.js";
       class Comment extends Model.define("Comment", "comments", {}).base() {
-        commentable = Association.belongsTo([Post, Photo], { layout: "columns", typeColumn: "kind" });
+        commentable = Association.belongsTo.polymorphic([Post, Photo], { type: () => this.kind, id: () => this.subjectId });
       }
     `);
     expect(out).toContain('import("./Post.js").then(m => m.default)');
     expect(out).toContain('import("./models.js").then(m => m.Photo)');
-    expect(out).toContain('typeColumn: "kind"');
+    expect(out).toContain("type: () => this.kind");
     expect(out).not.toContain('import Post from "./Post.js"');
     expect(out).not.toContain("import { Photo }");
     // mixed arrays: local classes in the array stay untouched
@@ -178,7 +178,7 @@ describe("association code-splitting transform", () => {
       import Post from "./Post.js";
       class Local {}
       class Comment extends Model.define("Comment", "comments", {}).base() {
-        commentable = Association.belongsTo([Post, Local]);
+        commentable = Association.belongsTo.polymorphic([Post, Local]);
       }
     `);
     expect(mixed).toContain('import("./Post.js").then(m => m.default)');
@@ -235,6 +235,61 @@ describe("association code-splitting transform", () => {
     `);
     expect(foreign).toContain('router.via(Membership, "somewhere")');
     expect(foreign).toContain('import Membership from "./Membership.js"');
+  });
+
+  test("rewrites the class thunk of Column.tag and drops the import", async () => {
+    const out = await transform(`
+      import { Model, Column } from "@repo/orm";
+      import User from "./User.js";
+      class Profile extends Model.define("Profile", "profiles", {
+        id: Column.Int32,
+        userId: Column.Int32.pipe(Column.tag(() => User)),
+        selfId: Column.Int32.pipe(Column.tag(Model.self)),
+      }).base() {}
+    `);
+    expect(out).toContain('Column.tag(() => import("./User.js").then(m => m.default))');
+    expect(out).toContain("Column.tag(Model.self)");
+    expect(out).not.toContain('import User from "./User.js"');
+  });
+
+  test("rewrites every class in a PolymorphicRef.columns thunk, through the modifiers, leaving Model.self", async () => {
+    const out = await transform(`
+      import { Model, Column, Association } from "@repo/orm";
+      import User from "./User.js";
+      import { Team } from "./models.js";
+      class Note extends Model.define("Note", "notes", {
+        id: Column.Int32,
+        ...Column.PolymorphicRef.columns("subject", () => [User, Team]),
+        ...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)("parent", () => [Model.self, User]),
+        kind: Column.PolymorphicRef.discriminator(() => [Team]),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([User, Team]);
+      }
+    `);
+    expect(out).toContain(
+      'Column.PolymorphicRef.columns("subject", () => [import("./User.js").then(m => m.default), import("./models.js").then(m => m.Team)])',
+    );
+    expect(out).toContain(
+      'Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)("parent", () => [Model.self, import("./User.js").then(m => m.default)])',
+    );
+    expect(out).toContain('Column.PolymorphicRef.discriminator(() => [import("./models.js").then(m => m.Team)])');
+    expect(out).toContain(
+      'Association.belongsTo.polymorphic([() => import("./User.js").then(m => m.default), () => import("./models.js").then(m => m.Team)])',
+    );
+    expect(out).not.toContain('import User from "./User.js"');
+    expect(out).not.toContain("import { Team }");
+  });
+
+  test("the new sites fire only on the ORM's own Column import", async () => {
+    const out = await transform(`
+      import { Column } from "some-other-lib";
+      import User from "./User.js";
+      const c = Column.tag(() => User);
+      const d = Column.PolymorphicRef.columns("x", () => [User]);
+    `);
+    expect(out).toContain("Column.tag(() => User)");
+    expect(out).toContain('columns("x", () => [User])');
+    expect(out).toContain('import User from "./User.js"');
   });
 
   test("leaves hand-written thunks alone — they are not a supported form", async () => {

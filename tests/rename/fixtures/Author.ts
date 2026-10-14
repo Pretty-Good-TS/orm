@@ -11,6 +11,7 @@ export default class Author extends Model.define("Author", "authors", {
     prolific: (q) => q.where((a) => a.fullName.like("%")),
   })
   .base() {
-  books = Association.hasMany(Book);
+  books = Association.hasMany(Book, { foreignKey: (b) => b.authorId });
+  latestBook = Association.hasOne(Book, { foreignKey: (b) => b.authorId });
   ownedBooks = Association.hasMany(Book, { as: (b) => b.owner });
 }

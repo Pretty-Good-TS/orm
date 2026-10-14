@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type * as Brand from "effect/Brand";
 import type Adapter from "../query/Adapter.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
@@ -219,7 +220,7 @@ export type ModelStatics<
   exists(): Promise<boolean>;
   updateAll<This extends Class, const C extends Partial<ColumnValues<InstanceType<This>>>>(
     this: This,
-    changes: C & ValidTags<InstanceType<This>, C>,
+    changes: C & Partial<ColumnValues<InstanceType<This>>> & ValidTags<InstanceType<This>, C>,
   ): Promise<number>;
   deleteAll(): Promise<number>;
 } & {
@@ -369,6 +370,15 @@ const defineChain = (
     // gives you, columns and served branches only. Typed per record on
     // RecordType (the include tree decides the shape), not here.
     class Base {
+      constructor() {
+        // The reflection instance's column properties echo their names, so
+        // an own-model picker (`foreignKey: () => this.userId`) reads a key
+        // when reflection calls it (Reflect_.echoing). Records never see
+        // this: materialization constructs outside reflection.
+        if (Reflect_.echoing())
+          for (const prop of Object.keys(columns))
+            Object.defineProperty(this, prop, { value: prop, configurable: true, writable: true });
+      }
       toJSON(): { [key: string]: unknown } {
         return Serialize.record(this);
       }
@@ -435,19 +445,44 @@ const defineChain = (
   },
 });
 
-/** define()'s automatic identity tag: the id column's type carries
- * `${Name}.id` (see Column.tag), so ids are not assignable across models.
- * Applied on the columns type (mirroring the runtime, which brands the id
- * schema itself), so `Column.Props` and everything mapped from it inherit
- * the tag with no extra machinery. A redundant manual tag on id intersects
- * with the automatic one: harmless, still unique. */
-export type IdTagged<Name extends string, Columns> = {
+/** define()'s ownership pass over the columns type, mirroring the runtime
+ * pass in `define`: the `id` column's type carries `${Name}.id` (see
+ * Column.tag), and a column tagged `Column.tag(Model.self)` carries it too
+ * (the `orm/self` sentinel stays, excluded from `TagOf` like every `orm/`
+ * brand). Applied on the columns type, so `Column.Props` and everything
+ * mapped from it inherit the tags with no extra machinery; a redundant
+ * manual tag on id intersects with the automatic one, harmless. A
+ * `Nullable` column is rebuilt around its member so null survives. */
+export type Owned<Name extends string, Columns> = {
   [K in keyof Columns]: K extends "id"
     ? Columns[K] extends Schema.Top
       ? Schema.brand<Columns[K]["Rebuild"], `${Name}.id`>
       : Columns[K]
-    : Columns[K];
+    : OwnSelf<Name, Columns[K]>;
 };
+
+type OwnSelf<Name extends string, C> = C extends Schema.Top
+  ? [NonNullable<C["Type"]>] extends [Brand.Brand<"orm/self">]
+    ? C extends Schema.NullOr<infer I extends Schema.Top>
+      ? Schema.NullOr<Schema.brand<I["Rebuild"], `${Name}.id`>>
+      : Schema.brand<C["Rebuild"], `${Name}.id`>
+    : OwnSelfLiteral<Name, C>
+  : C;
+
+// A discriminator whose target thunk named Model.self carries the literal
+// sentinel "orm/self" in its union; the mapped type rewrites it to Name,
+// rebuilding the preset (through Nullable) with the sentinel replaced.
+type Names<S extends Schema.Top> = Column.Untagged<NonNullable<S["Type"]>> & string;
+type SelfName<Name extends string, N> = N extends "orm/self" ? Name : N;
+type OwnSelfLiteral<Name extends string, C extends Schema.Top> = C extends Schema.NullOr<
+  infer I extends Schema.Top
+>
+  ? [Extract<Names<I>, "orm/self">] extends [never]
+    ? C
+    : Schema.NullOr<Column.PolymorphicRef.Discriminator<SelfName<Name, Names<I>>>>
+  : [Extract<Names<C>, "orm/self">] extends [never]
+    ? C
+    : Column.PolymorphicRef.Discriminator<SelfName<Name, Names<C>>>;
 
 export const define = <
   Name extends string,
@@ -457,7 +492,7 @@ export const define = <
   name: Name,
   table: Table,
   columns: Columns,
-): Define<Name, Table, IdTagged<Name, Columns>, {}> => {
+): Define<Name, Table, Owned<Name, Columns>, {}> => {
   // The primary-key GATE (the metadata is carried either way — this keeps a
   // declaration the runtime would silently ignore from existing). The
   // runtime currently fixes identity to the `id` property: the query IR's
@@ -479,13 +514,16 @@ export const define = <
         `IR's include/anchor contract assumes it). Name the property "id", ` +
         `or drop the Column.primaryKey annotation.`,
     );
-  // The automatic identity tag (IdTagged): the id schema itself carries the
-  // brand, so introspection (Column.info(...).tags) agrees with the type.
+  // The ownership pass (Owned): the self sentinel becomes this model's id
+  // tag, then the id schema carries the automatic tag, so introspection
+  // (Column.info(...).tags) agrees with the type.
   const idTag = `${name}.id`;
+  const owned: { [prop: string]: Column.Any } = Object.fromEntries(
+    Object.entries(columns).map(([prop, column]) => [prop, Column.ownSelf(column, name)]),
+  );
   const tagged =
-    columns["id"] !== undefined &&
-    !(Column.info(columns["id"]).tags ?? []).includes(idTag)
-      ? { ...columns, id: columns["id"].pipe(Column.tag(idTag)) }
-      : columns;
+    owned["id"] !== undefined && !(Column.info(owned["id"]).tags ?? []).includes(idTag)
+      ? { ...owned, id: owned["id"].pipe(Schema.brand(idTag)) }
+      : owned;
   return defineChain(name, table, tagged, {});
 };

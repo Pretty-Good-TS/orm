@@ -46,7 +46,7 @@ describe("polymorphic associations", () => {
         thingType: Column.String,
         thingId: Column.Int32,
       }).base() {
-        thing = Association.belongsTo([User, PaymentMethod]);
+        thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
       }
       const local = new FakeAdapter({
         untyped_notes: [{ id: 1, thing_type: "Ghost", thing_id: 9 }],

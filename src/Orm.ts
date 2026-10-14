@@ -118,10 +118,10 @@ namespace Orm {
      * at the one place the promise is made. Explicit matcher uses —
      * FakeAdapter query evaluation, registered `ops` — are not governed. */
     matcher?: Matcher.Extension & { readonly enabled?: MatcherServingEnabled };
-    /** Global defaults for polymorphic belongsTo storage. Per-member options
-     * win; the built-in defaults are `layout: "columns"` and `delimiter: ":"`. */
+    /** The default delimiter of `Column.PolymorphicRef.delimited()` columns
+     * that declare none (built-in ":"). The layout itself is declared by
+     * the columns, never configured. */
     polymorphic?: {
-      readonly layout?: "columns" | "delimited" | "json";
       readonly delimiter?: string;
     };
   };

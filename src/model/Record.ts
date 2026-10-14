@@ -88,9 +88,12 @@ export type Overlay<R, N> = [keyof N] extends [never]
   ? R
   : { [K in keyof R]: K extends keyof N ? R[K] & N[K] : R[K] };
 
-/** Children of a scoped include entry (drops the scope-expression key). */
+/** Children of a scoped include entry (drops the scope-expression key and
+ * the type-only target phantom). */
 type ChildrenOf<IV> = {
-  [K in keyof IV as K extends typeof Scope.scopedKey ? never : K]: IV[K];
+  [K in keyof IV as K extends typeof Scope.scopedKey | keyof Scope.ScopedTarget<unknown>
+    ? never
+    : K]: IV[K];
 };
 
 // DERIVED serving matcher-filters loaded rows by the chain's FULL
@@ -851,7 +854,8 @@ type RecordIncludeValue<TI> =
       readonly [Scope.scopedKey]?: Scope.ExprFor<TI>;
       readonly [aggKey]?: never;
       readonly [recordsKey]?: never;
-    } & Includes<TI>);
+    } & Scope.ScopedTarget<TI> &
+      Includes<TI>);
 
 /** One demand. Plural members additionally take aggregate demands —
  * `Preload.aggregate(Target, (p) => p.someScope().count())` — or the
@@ -1358,7 +1362,7 @@ const handleConditions = (
   const conditions: Query.Condition[] = [];
   if (association.kind === "belongsTo") {
     const foreignValue =
-      state.row[Reflect_.belongsToForeignKey(key, association)];
+      state.row[Reflect_.belongsToForeignKey(state.cls, key, association)];
     conditions.push(
       foreignValue === null || foreignValue === undefined
         ? { operand: { column: "id" }, op: "in", value: [] }
@@ -1371,7 +1375,7 @@ const handleConditions = (
         `Cannot ${action} "${key}" on ${Reflect_.of(state.cls).name}: the ` +
           `record has no "id" column value.`,
       );
-    const routing = Reflect_.asRouting(state.cls, association, target);
+    const routing = Reflect_.asRouting(state.cls, key, association, target);
     if (routing) conditions.push(...routing.ownerConditions(id));
     else
       conditions.push({
@@ -1812,10 +1816,10 @@ const lazyLoad = (
     let target: any;
     const conditions: Query.Condition[] = [];
     if (association.kind === "polymorphicBelongsTo") {
-      const ref = Reflect_.polymorphicRef(key, association);
+      const ref = Reflect_.polymorphicRef(state.cls, key, association);
       const parsed = Polymorphic.read(ref, state.row);
       if (parsed === null) return undefined;
-      const targets = await Association.resolvePolymorphicTargets(association);
+      const targets = await Reflect_.polymorphicTargets(state.cls, key, association);
       target = targets.find((cls) => Reflect_.of(cls).name === parsed.type);
       if (!target)
         throw new Error(
@@ -1859,7 +1863,7 @@ const lazyLoad = (
     } else {
       target = await Association.resolveTarget(association);
       if (association.kind === "belongsTo") {
-        const foreignKey = Reflect_.belongsToForeignKey(key, association);
+        const foreignKey = Reflect_.belongsToForeignKey(state.cls, key, association);
         const foreignValue = state.row[foreignKey];
         if (foreignValue === null || foreignValue === undefined)
           return undefined;

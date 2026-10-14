@@ -45,7 +45,7 @@ export class User extends Model.define("User", "users", {
 
 export class Profile extends Model.define("Profile", "profiles", {
   id: Column.Int32,
-  userId: Column.Int32.pipe(Column.tag("User.id")),
+  userId: Column.Int32.pipe(Column.tag(() => User)),
   bio: Column.Nullable(Column.String),
 })
   .scope({
@@ -61,7 +61,7 @@ export class PaymentMethod extends Model.define(
   "payment_methods",
   {
     id: Column.Int32,
-    userId: Column.Int32.pipe(Column.tag("User.id")),
+    userId: Column.Int32.pipe(Column.tag(() => User)),
     kind: Column.Literal("card", "bank"),
     status: Column.Literal("ok", "expired"),
     chargesCount: Column.Int32,
@@ -83,7 +83,7 @@ export class PaymentMethod extends Model.define(
 
 export class Charge extends Model.define("Charge", "charges", {
   id: Column.Int32,
-  paymentMethodId: Column.Int32.pipe(Column.tag("PaymentMethod.id")),
+  paymentMethodId: Column.Int32.pipe(Column.tag(() => PaymentMethod)),
   amount: Column.Int32,
 }).base() {
   paymentMethod = Association.belongsTo(PaymentMethod, {
@@ -93,15 +93,14 @@ export class Charge extends Model.define("Charge", "charges", {
 
 export class Note extends Model.define("Note", "notes", {
   id: Column.Int32,
-  subjectType: Column.Nullable(Column.Literal("User", "PaymentMethod")),
-  subjectId: Column.Nullable(Column.Int32),
+  ...Column.PolymorphicRef.columns.nullable("subject", () => [User, PaymentMethod]),
   body: Column.String,
 })
   .scope({
     short: (q) => q.where((n) => n.body.like("s%")),
   })
   .base() {
-  subject = Association.belongsTo([User, PaymentMethod]);
+  subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
 }
 
 export class Organization extends Model.define("Organization", "organizations", {
@@ -123,8 +122,8 @@ export class Organization extends Model.define("Organization", "organizations", 
 
 export class Membership extends Model.define("Membership", "memberships", {
   id: Column.Int32,
-  userId: Column.Int32.pipe(Column.tag("User.id")),
-  organizationId: Column.Int32.pipe(Column.tag("Organization.id")),
+  userId: Column.Int32.pipe(Column.tag(() => User)),
+  organizationId: Column.Int32.pipe(Column.tag(() => Organization)),
   role: Column.Literal("owner", "member"),
 })
   .scope({
@@ -152,8 +151,8 @@ export class OrganizationFeature extends Model.define(
   "organization_features",
   {
     id: Column.Int32,
-    organizationId: Column.Int32.pipe(Column.tag("Organization.id")),
-    featureId: Column.Int32.pipe(Column.tag("Feature.id")),
+    organizationId: Column.Int32.pipe(Column.tag(() => Organization)),
+    featureId: Column.Int32.pipe(Column.tag(() => Feature)),
   },
 ).base() {
   organization = Association.belongsTo(Organization);

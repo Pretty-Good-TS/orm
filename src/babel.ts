@@ -22,6 +22,15 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // The transform only fires when the RECEIVER of `.hasMany/.hasOne/.belongsTo`
 // is an import from this ORM (`options.modules`, default ["@repo/orm"]) —
 // same-named methods on other libraries' objects are never touched.
+//
+// Two more sites name classes inside `Model.define`'s columns object, as
+// THUNKS (renamable-references.md): `Column.tag(() => User)` and the
+// targets of `Column.PolymorphicRef.columns(name, () => [Model.self, User])`
+// (through its `nullable`/`id(...)` modifiers) and
+// `Column.PolymorphicRef.discriminator(() => [User])`. The thunk stays and
+// each class reference inside it becomes the dynamic import; `Model.self`
+// is not a class import and is left alone. `Association.belongsTo.polymorphic([A, B])`
+// splits each element like the plain doors do.
 
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
@@ -93,17 +102,28 @@ export default function ormAssociationCodeSplit(
         },
       },
       CallExpression(path, state) {
-        const callee = path.node.callee;
-        if (!t.isMemberExpression(callee)) return;
-        if (!t.isIdentifier(callee.property)) return;
-        if (!ASSOCIATION_METHODS.has(callee.property.name)) return;
-        // Receiver gate: only the ORM's own Model binding.
-        if (!t.isIdentifier(callee.object)) return;
-        const receiverSource = importSourceOf(
-          path.scope.getBinding(callee.object.name)?.path,
-        );
-        if (receiverSource === undefined || !modules.has(receiverSource))
-          return;
+        // The callee as a chain of names from its root identifier, through
+        // member accesses and intermediate calls: `Association.hasMany`,
+        // `Association.belongsTo.polymorphic`, `Column.tag`,
+        // `Column.PolymorphicRef.columns.nullable.id(...)`.
+        const chainOf = (node: t.Node): string[] | undefined => {
+          if (t.isIdentifier(node)) return [node.name];
+          if (t.isCallExpression(node)) return chainOf(node.callee);
+          if (t.isMemberExpression(node) && !node.computed && t.isIdentifier(node.property)) {
+            const inner = chainOf(node.object);
+            return inner === undefined ? undefined : [...inner, node.property.name];
+          }
+          return undefined;
+        };
+        const chain = chainOf(path.node.callee);
+        if (chain === undefined || chain.length < 2) return;
+        // Receiver gate: the chain's root is an import from this ORM; a
+        // namespace import contributes one extra step (`Orm.Column.tag`).
+        const rootBinding = path.scope.getBinding(chain[0]!)?.path;
+        const rootSource = importSourceOf(rootBinding);
+        if (rootSource === undefined || !modules.has(rootSource)) return;
+        const names = rootBinding!.isImportNamespaceSpecifier() ? chain.slice(2) : chain.slice(1);
+        const args = path.get("arguments");
 
         // Where an imported class reference lives, if this expression is one:
         // a bare identifier (default/named import) or `Models.Booking` off a
@@ -169,8 +189,8 @@ export default function ormAssociationCodeSplit(
           );
 
         // A target is a direct class reference — the one authored form —
-        // replaced by a thunked dynamic import. A polymorphic belongsTo
-        // passes an ARRAY of targets; each element is its own split point.
+        // replaced by a thunked dynamic import. A polymorphic door passes
+        // an ARRAY of targets; each element is its own split point.
         const rewriteTarget = (target: NodePath<any>) => {
           const found = importedTargetOf(target.node as t.Node | null | undefined);
           if (!found) return;
@@ -182,12 +202,45 @@ export default function ormAssociationCodeSplit(
           );
           state.ormRewrote!.add(found.localName);
         };
+        // A class reference INSIDE an authored thunk (`Column.tag(() => User)`,
+        // `columns(name, () => [Model.self, User])`): the thunk stays, the
+        // reference becomes the dynamic import. `Model.self` is not a class
+        // import and is left alone, as is anything local.
+        const rewriteInsideThunk = (thunk: NodePath<any> | undefined) => {
+          if (
+            thunk === undefined ||
+            !thunk.isArrowFunctionExpression() ||
+            thunk.node.params.length > 0
+          )
+            return;
+          const body = thunk.get("body") as NodePath<any>;
+          const rewriteReference = (reference: NodePath<any>) => {
+            const found = importedTargetOf(reference.node as t.Node | null | undefined);
+            if (!found) return;
+            reference.replaceWith(dynamicImportOf(found.source, found.imported));
+            state.ormRewrote!.add(found.localName);
+          };
+          if (body.isArrayExpression())
+            for (const element of body.get("elements")) rewriteReference(element);
+          else rewriteReference(body);
+        };
 
-        const argument = path.get("arguments")[0];
-        if (!argument) return;
-        if (argument.isArrayExpression())
-          for (const element of argument.get("elements")) rewriteTarget(element);
-        else rewriteTarget(argument);
+        const last = names[names.length - 1]!;
+        if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
+          const argument = args[0];
+          if (!argument) return;
+          if (argument.isArrayExpression())
+            for (const element of argument.get("elements")) rewriteTarget(element);
+          else rewriteTarget(argument);
+        } else if (names.length === 2 && names[0] === "belongsTo" && last === "polymorphic") {
+          const argument = args[0];
+          if (argument?.isArrayExpression())
+            for (const element of argument.get("elements")) rewriteTarget(element);
+        } else if (names.length === 1 && last === "tag") rewriteInsideThunk(args[0]);
+        else if (names[0] === "PolymorphicRef" && names[1] === "columns" && args.length === 2)
+          rewriteInsideThunk(args[1]);
+        else if (names.length === 2 && names[0] === "PolymorphicRef" && last === "discriminator")
+          rewriteInsideThunk(args[0]);
       },
     },
   };

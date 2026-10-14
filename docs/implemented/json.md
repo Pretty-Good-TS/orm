@@ -516,6 +516,16 @@ Revised 2026-10-12: typed paths walk the schema itself at both levels,
 take no column, and read a codec leaf as its decoded type; see "Revised
 2026-10-12: json is json".
 
+Revised 2026-10-13 ([renamable-references.md](renamable-references.md)):
+the string path is gone. `at` takes a picker over a keys-only proxy typed
+by the same walk, `d.data.at((f) => f.meta.points)`, `(f) => f.tags[0]`,
+`(f) => f.tags[-1]`; the operators live on the ref `at` returns, never on
+the proxy, so a field named `gt` or `at` is just a field. An index step
+reads as `| undefined` under `noUncheckedIndexedAccess`, so a chain past
+one takes `!` (`(f) => f.meta.flags[2]!.on`). The IR is unchanged. The
+plain derivation door, `Json.at.output(C)(ref, { path })`, keeps its
+string path as the untyped escape.
+
 Not in the set: `contains` and `has` at a path (`data->'meta' @> ...`;
 layers on as a path argument to the same two conditions once wanted),
 `->`-style subtree extraction into results (reachable later as an `at`
@@ -785,7 +795,11 @@ them); `toJSON` (slice 3).
 
 Derived-values slice 2 (2026-10-11) lifted the position limits above:
 `at` now rides group keys, singular paths (pushed inside the select),
-aggregates, chains, and projection entries. `Json.at` became a PENDING
+aggregates, chains, and projection entries. The typed `at(picker)` sugar
+on a json column reached through a singular association path landed
+2026-10-14 ([renamable-references.md](renamable-references.md) "As
+built"); before that, a path through an association took the plain
+derivation door only. `Json.at` became a PENDING
 definition (`Derivation.pending(Derived.at, [Column.Json(Schema.Json)])`,
 built on first access): the typed-path sugar is its typed application
 and `Json.at.output(Column.Int32)(r.data, { path })` the plain one; the

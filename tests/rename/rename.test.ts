@@ -13,9 +13,15 @@ import { beforeAll, describe, expect, test } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => join(here, "fixtures", name);
-const FILES = ["Author.ts", "Book.ts", "Tag.ts", "Tagging.ts", "usage.ts"].map(
-  fixture
-);
+const FILES = [
+  "Author.ts",
+  "Book.ts",
+  "Tag.ts",
+  "Tagging.ts",
+  "usage.ts",
+  "columns.ts",
+  "queries.ts",
+].map(fixture);
 
 let service: ts.LanguageService;
 
@@ -192,6 +198,71 @@ describe("rename propagation", () => {
     expectSite(fullName, fixture("usage.ts"), "eq(a.fullName)", "fullName");
   });
 
+  test("json schema field ↔ path pickers in at() and Column.sortKey, nested too", () => {
+    const pages = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "pages: Schema.Number", "pages")
+    );
+    expectSite(pages, fixture("usage.ts"), "f.pages", "pages");
+    expectSite(pages, fixture("Book.ts"), "f.pages]", "pages");
+    const runs = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "runs: Schema.Number", "runs")
+    );
+    expectSite(runs, fixture("usage.ts"), "f.press.runs", "runs");
+    expectSite(runs, fixture("Book.ts"), "f.press.runs,", "runs");
+    const press = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "press: Schema.Struct", "press")
+    );
+    expectSite(press, fixture("usage.ts"), "f.press.runs", "press");
+    expectSite(press, fixture("Book.ts"), "f.press.runs,", "press");
+    // ...and through a singular association path, where the json column
+    // is a scalar ref: the picker is typed from the same schema
+    expectSite(runs, fixture("queries.ts"), "a.latestBook.stats.at((f) => f.press.runs)", "runs");
+    expectSite(press, fixture("queries.ts"), "a.latestBook.stats.at((f) => f.press.runs)", "press");
+    const latestBook = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "latestBook = Association.hasOne", "latestBook")
+    );
+    expectSite(latestBook, fixture("queries.ts"), "a.latestBook.stats", "latestBook");
+  });
+
+  test("foreign-key column ↔ foreignKey pickers on both sides; model class ↔ tag and target thunks", () => {
+    const authorId = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "authorId: Column.Int32", "authorId")
+    );
+    // the own side's `() => this.column` picker
+    expectSite(authorId, fixture("Book.ts"), "this.authorId", "authorId");
+    // the has side's `(b) => b.column` picker
+    expectSite(authorId, fixture("Author.ts"), "(b) => b.authorId", "authorId");
+    const sequelOfId = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "sequelOfId: Column.Nullable", "sequelOfId")
+    );
+    expectSite(sequelOfId, fixture("Book.ts"), "this.sequelOfId", "sequelOfId");
+    // the polymorphic pickers over the spread's emitted columns
+    const ownerType = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "this.ownerType", "ownerType")
+    );
+    expectSite(ownerType, fixture("Book.ts"), "this.ownerType", "ownerType");
+    // the model class reaches its tag thunk and its polymorphic target thunks
+    const author = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "class Author extends", "Author")
+    );
+    expectSite(author, fixture("Book.ts"), "tag(() => Author)", "Author");
+    expectSite(author, fixture("Book.ts"), "() => [Author]", "Author");
+    expectSite(author, fixture("Book.ts"), "polymorphic([Author]", "Author");
+    // NOT asserted: the convention names. The spread's "owner" string and
+    // the `<member>Type`/`<member>Id` convention are bound by name, not by
+    // reference, so renaming the member does not reach them; a stale
+    // binding is refused by name at reflection, and the pickers above are
+    // the rename-safe form.
+  });
+
   test("through declaration ↔ include literals; door members ↔ door selectors", () => {
     // the through member's name reaches include-spec literals like any branch
     const tags = renameTargets(
@@ -232,4 +303,357 @@ describe("rename propagation", () => {
     );
     expectSite(targets, fixture("usage.ts"), 'genre: "fiction" }', "genre");
   });
+
+  // ----------------------------------------------------------------------
+  // Query-side surfaces (fixtures/queries.ts, fixtures/columns.ts): every
+  // picker, criteria door, alias key, demand, served verb, and loaded read.
+  // Each site is pinned from the declaration; each site KIND is also pinned
+  // back from one of its references, as the selector tests above do.
+
+  test("column ↔ pickers: order, pluck, min/max/sum/avg, aggregate/having picks, filtered counts, composite, derivations", () => {
+    const rating = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "rating: Column.Int32", "rating")
+    );
+    expectSite(rating, fixture("queries.ts"), "Book.order((b) => b.rating", "rating");
+    expectSite(rating, fixture("queries.ts"), "Book.min((b) => b.rating", "rating");
+    expectSite(rating, fixture("queries.ts"), "Book.max((b) => b.rating", "rating");
+    expectSite(rating, fixture("queries.ts"), "Book.sum((b) => b.rating", "rating");
+    expectSite(rating, fixture("queries.ts"), "Book.avg((b) => b.rating", "rating");
+    // aggregate entry pick and having pick
+    expectSite(rating, fixture("queries.ts"), "top: g.max((b) => b.rating)", "rating");
+    expectSite(rating, fixture("queries.ts"), "g.sum((b) => b.rating).gt(0)", "rating");
+    // a plural aggregate's filter builder
+    expectSite(rating, fixture("queries.ts"), "count((b) => b.rating.gt(3))", "rating");
+    // Condition.composite operands and a derivation's input ref
+    expectSite(rating, fixture("queries.ts"), "composite(b.rating, b.id)", "rating");
+    expectSite(rating, fixture("queries.ts"), "twice(b.rating, { by: 2 })", "rating");
+    // a scope body reading its own args
+    expectSite(rating, fixture("Book.ts"), "b.rating.gte(args.floor)", "rating");
+    const title = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "title: Column.String", "title")
+    );
+    expectSite(title, fixture("queries.ts"), "Book.pluck((b) => b.title)", "title");
+    // and back from an order pick
+    const back = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "Book.order((b) => b.rating", "rating")
+    );
+    expectSite(back, fixture("Book.ts"), "rating: Column.Int32", "rating");
+  });
+
+  test("column ↔ criteria doors: findBy, updateAll (static and relation), scope narrows", () => {
+    const title = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "title: Column.String", "title")
+    );
+    expectSite(title, fixture("queries.ts"), 'Book.findBy({ title: "t" })', "title");
+    const rating = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "rating: Column.Int32", "rating")
+    );
+    expectSite(rating, fixture("queries.ts"), "Book.updateAll({ rating: 1 })", "rating");
+    expectSite(rating, fixture("queries.ts"), ".updateAll({ rating: 2 })", "rating");
+    const genre = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "genre: Column.Literal", "genre")
+    );
+    // the `narrows` shape of a tagged scope
+    expectSite(genre, fixture("Book.ts"), 'narrows: { genre: "fiction" }', "genre");
+    // and back from an updateAll key and from a narrows key
+    const fromUpdate = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "Book.updateAll({ rating: 1 })", "rating")
+    );
+    expectSite(fromUpdate, fixture("Book.ts"), "rating: Column.Int32", "rating");
+    const fromNarrows = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), 'narrows: { genre: "fiction" }', "genre")
+    );
+    expectSite(fromNarrows, fixture("Book.ts"), "genre: Column.Literal", "genre");
+  });
+
+  test("column ↔ group keys, projection picks, scalar paths, record reads, toJSON keys", () => {
+    const genre = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "genre: Column.Literal", "genre")
+    );
+    expectSite(genre, fixture("queries.ts"), "Book.groupBy((b) => b.genre).all()", "genre");
+    expectSite(genre, fixture("queries.ts"), "({ g: b.genre })", "genre");
+    // record reads narrowed by a tagged scope and by criteria
+    expectSite(genre, fixture("queries.ts"), "Book.fiction().first())!.genre", "genre");
+    expectSite(genre, fixture("queries.ts"), '"fiction" }).first())!.genre', "genre");
+    const title = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "title: Column.String", "title")
+    );
+    expectSite(title, fixture("queries.ts"), "({ x: b.title,", "title");
+    expectSite(title, fixture("queries.ts"), "toJSON().title", "title");
+    // a column reached through a singular association path
+    const fullName = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "fullName: Column.String", "fullName")
+    );
+    expectSite(fullName, fixture("queries.ts"), "b.author.fullName", "fullName");
+    // and back from a toJSON key
+    const back = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "toJSON().title", "title")
+    );
+    expectSite(back, fixture("Book.ts"), "title: Column.String", "title");
+  });
+
+  test("custom column ↔ class values; polymorphic ref column ↔ `ref` picker; hasOne picker", () => {
+    const price = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "price: Cents", "price")
+    );
+    expectSite(price, fixture("queries.ts"), "{ price: new Money(100) }", "price");
+    expectSite(price, fixture("queries.ts"), "b.price.gt(new Money(100))", "price");
+    const money = renameTargets(
+      fixture("columns.ts"),
+      positionOf(fixture("columns.ts"), "export class Money", "Money")
+    );
+    expectSite(money, fixture("columns.ts"), "Schema.instanceOf(Money)", "Money");
+    expectSite(money, fixture("queries.ts"), "{ price: new Money(100) }", "Money");
+    const coverRef = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "coverRef: Column.Nullable", "coverRef")
+    );
+    expectSite(coverRef, fixture("Book.ts"), "ref: () => this.coverRef", "coverRef");
+    const authorId = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "authorId: Column.Int32", "authorId")
+    );
+    expectSite(authorId, fixture("Author.ts"), "hasOne(Book, { foreignKey: (b) => b.authorId", "authorId");
+    // and back from the `ref` picker and from a class value
+    const fromRef = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "ref: () => this.coverRef", "coverRef")
+    );
+    expectSite(fromRef, fixture("Book.ts"), "coverRef: Column.Nullable", "coverRef");
+    const fromValue = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "b.price.gt(new Money(100))", "Money")
+    );
+    expectSite(fromValue, fixture("columns.ts"), "export class Money", "Money");
+  });
+
+  test("association ↔ aggregate demands, served verbs, loaded reads, Preload.fn, deep and scoped include keys", () => {
+    const books = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "books = Association.hasMany", "books")
+    );
+    // the demand key and the served verb on the loaded record
+    expectSite(books, fixture("queries.ts"), "books: Preload.aggregate(Book, (p) => p.max", "books");
+    expectSite(books, fixture("queries.ts"), "author.books.max((b) => b.rating).value", "books");
+    expectSite(books, fixture("queries.ts"), ".books.recent().count().value", "books");
+    // a filtered count in the expression builder
+    expectSite(books, fixture("queries.ts"), "a.books.count((b)", "books");
+    // loaded reads through Preload.Resolved and Preload.fn
+    expectSite(books, fixture("queries.ts"), "=> author.books;", "books");
+    expectSite(books, fixture("queries.ts"), "(author) => author.books.length", "books");
+    expectSite(books, fixture("queries.ts"), ".first())!.books[0]!.author", "books");
+    // the branch key of a scoped include
+    expectSite(books, fixture("queries.ts"), "{ books: Model.scoped(Book.scopes.recent, { tags: {} }) }", "books");
+    const tags = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "tags = Association.hasMany", "tags")
+    );
+    // include keys at depth, and under Model.scoped's children
+    expectSite(tags, fixture("queries.ts"), "{ books: { tags: {}, taggings: { tag: {} } } }", "tags");
+    expectSite(tags, fixture("queries.ts"), "Model.scoped(Book.scopes.recent, { tags: {} })", "tags");
+    const taggings = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "taggings = Association.hasMany", "taggings")
+    );
+    expectSite(taggings, fixture("queries.ts"), "taggings: { tag: {} }", "taggings");
+    expectSite(taggings, fixture("queries.ts"), "taggingCount: b.taggings.count()", "taggings");
+    const tag = renameTargets(
+      fixture("Tagging.ts"),
+      positionOf(fixture("Tagging.ts"), "tag = Association.belongsTo(Tag,", "tag")
+    );
+    expectSite(tag, fixture("queries.ts"), "{ tag: {} }", "tag");
+    const author = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "author = Association.belongsTo", "author")
+    );
+    expectSite(author, fixture("usage.ts"), "{ author: {} },", "author");
+    expectSite(author, fixture("queries.ts"), "b.author.fullName", "author");
+    expectSite(author, fixture("queries.ts"), ".books[0]!.author", "author");
+    // and back from a scoped child key, a served verb, and a loaded read
+    const fromScopedChild = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "Model.scoped(Book.scopes.recent, { tags: {} })", "tags")
+    );
+    expectSite(fromScopedChild, fixture("Book.ts"), "tags = Association.hasMany", "tags");
+    const fromServed = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "author.books.max((b) => b.rating).value", "books")
+    );
+    expectSite(fromServed, fixture("Author.ts"), "books = Association.hasMany", "books");
+    const fromLoaded = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), ".books[0]!.author", "author")
+    );
+    expectSite(fromLoaded, fixture("Book.ts"), "author = Association.belongsTo", "author");
+  });
+
+  test("scope ↔ calls inside aggregate demands and on loaded branches, scoped-include refs, chained doors; scope args", () => {
+    const recent = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "recent: (q) => q.where", "recent")
+    );
+    expectSite(recent, fixture("queries.ts"), "(p) => p.recent().count()", "recent");
+    expectSite(recent, fixture("queries.ts"), ".books.recent().count().value", "recent");
+    expectSite(recent, fixture("queries.ts"), "Model.scoped(Book.scopes.recent, { tags", "recent");
+    expectSite(recent, fixture("queries.ts"), "Book.recent().updateAll", "recent");
+    const fiction = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "fiction: Model.scope", "fiction")
+    );
+    expectSite(fiction, fixture("queries.ts"), "Book.fiction().first()", "fiction");
+    const ratedAbove = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "ratedAbove: (q)", "ratedAbove")
+    );
+    expectSite(ratedAbove, fixture("queries.ts"), "Book.ratedAbove({ floor: 3 })", "ratedAbove");
+    // the args object's keys, declared on the scope and typed at the call
+    const floor = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "args: { floor: number }", "floor")
+    );
+    expectSite(floor, fixture("Book.ts"), "args.floor", "floor");
+    expectSite(floor, fixture("queries.ts"), "{ floor: 3 }", "floor");
+    // and back from a demand's scope call and from an args key
+    const fromDemand = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "(p) => p.recent().count()", "recent")
+    );
+    expectSite(fromDemand, fixture("Book.ts"), "recent: (q) => q.where", "recent");
+    const fromArgs = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "{ floor: 3 }", "floor")
+    );
+    expectSite(fromArgs, fixture("Book.ts"), "args: { floor: number }", "floor");
+  });
+
+  test("alias keys ↔ reads: aggregate entries on the group row, projection entries on the row", () => {
+    const n = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "({ n: g.count()", "n")
+    );
+    expectSite(n, fixture("queries.ts"), ".n, fiction.top", "n");
+    const top = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "top: g.max", "top")
+    );
+    expectSite(top, fixture("queries.ts"), "fiction.top]", "top");
+    const x = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "({ x: b.title", "x")
+    );
+    expectSite(x, fixture("queries.ts"), "row.x,", "x");
+    const taggingCount = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "taggingCount: b.taggings", "taggingCount")
+    );
+    expectSite(taggingCount, fixture("queries.ts"), "row.taggingCount]", "taggingCount");
+    // and back from the reads
+    const fromRow = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "fiction.top]", "top")
+    );
+    expectSite(fromRow, fixture("queries.ts"), "top: g.max", "top");
+    const fromProjected = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "row.x,", "x")
+    );
+    expectSite(fromProjected, fixture("queries.ts"), "({ x: b.title", "x");
+  });
+
+  test("derivation and custom-condition args ↔ application literals", () => {
+    const by = renameTargets(
+      fixture("columns.ts"),
+      positionOf(fixture("columns.ts"), "<{ by: number }>", "by")
+    );
+    expectSite(by, fixture("queries.ts"), "{ by: 2 }", "by");
+    const min = renameTargets(
+      fixture("columns.ts"),
+      positionOf(fixture("columns.ts"), "<{ min: number }>", "min")
+    );
+    expectSite(min, fixture("queries.ts"), "{ min: 3 }", "min");
+    const back = renameTargets(
+      fixture("queries.ts"),
+      positionOf(fixture("queries.ts"), "{ by: 2 }", "by")
+    );
+    expectSite(back, fixture("columns.ts"), "<{ by: number }>", "by");
+  });
+
+  test("json column and field ↔ at() inside pluck; model class ↔ demand and spec anchors", () => {
+    const stats = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "stats: Column.Json", "stats")
+    );
+    expectSite(stats, fixture("queries.ts"), "Book.pluck((b) => b.stats.at", "stats");
+    expectSite(stats, fixture("queries.ts"), "toJSON().stats.pages", "stats");
+    const pages = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "pages: Schema.Number", "pages")
+    );
+    expectSite(pages, fixture("queries.ts"), "b.stats.at((f) => f.pages));", "pages");
+    const book = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "class Book extends", "Book")
+    );
+    expectSite(book, fixture("queries.ts"), "Preload.aggregate(Book, (p) => p.max", "Book");
+    expectSite(book, fixture("Author.ts"), "hasOne(Book, {", "Book");
+    const author = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "class Author extends", "Author")
+    );
+    expectSite(author, fixture("queries.ts"), "Preload.spec(Author, { books: {} }), (author)", "Author");
+    expectSite(author, fixture("queries.ts"), "} satisfies Model.Includes<Author>;\nexport const topRating", "Author");
+  });
+
+  // What does NOT rename, and why. This list is the one place that says so;
+  // every surface here is either bound by name on purpose, or linked by a
+  // type outside this package. A stale name in any of them is loud: refused
+  // by name at reflection, or a compile error.
+  //
+  // Name-bound by design:
+  // - Convention bindings: the `Column.PolymorphicRef.columns("owner", ...)`
+  //   name string and the `<member>Type` / `<member>Id` / `<member>Ref`
+  //   columns it implies, belongsTo's `<member>Id` default, and the has
+  //   side's `<owner>_id` default. Renaming a member does not reach them; a
+  //   stale binding is refused by name at reflection, and the pickers
+  //   (`foreignKey`, `type`/`id`, `ref`) are the rename-safe form.
+  // - Wire identities: `Derivation.define("rename.twice", ...)`,
+  //   `Condition.custom("rename.longerThan")`, scope names as they travel to
+  //   a backend (forwarded scopes), and a model naming itself in
+  //   `Model.define("Book", "books", ...)`.
+  // - Database space: `Condition.native`'s table string, the `.query`
+  //   anchor, `Column.dbType`.
+  //
+  // Linked outside this package (not fixable in core):
+  // - Type-literal positions: a hand-written demand
+  //   (`Preload.Resolved<typeof Author, { books: {} }>`) and
+  //   `narrow<{ genre: "fiction" }>()`. Type-literal keys are not part of
+  //   the rename group in TS 6; a stale key violates the constraint.
+  // - `groups.get({ g: ... })` on bucket and aggregate maps: record-tuple's
+  //   `Map.get<Key extends E[0]>(key: Key)` types the key by its own
+  //   literal, so the alias in `groupBy((b) => ({ g: b.genre }))` is not
+  //   reached (the aggregate key `GroupKeyOf` is homomorphic; the bucket
+  //   key `ObjectEntries` is not, so both would have to move). A stale key
+  //   fails `Key extends E[0]`.
+  // - A record's json value and its serialized form (`record.stats.pages`,
+  //   `toJSON().stats.pages`): effect's `Schema.Struct` Type and Encoded
+  //   map over `Exclude<keyof F, ...>`, which drops the link. The ORM's own
+  //   json surfaces (`at`, `Column.sortKey`) are pinned above.
+  // - `Model.scoped(expr, children)` built standalone, outside any
+  //   `includes` / `satisfies Model.Includes` / `Preload.spec` context: the
+  //   children have no contextual target, like any free-floating spec
+  //   literal, and the include site checks them. In context they are
+  //   pinned above.
 });

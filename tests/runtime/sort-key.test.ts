@@ -23,7 +23,7 @@ const Release = Column.Json(VersionShape).pipe(
     decode: (s) => new Version(s.major, s.minor, s.patch),
     encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
   }),
-  Column.sortKey((stored) => [stored.at("major"), stored.at("minor"), stored.at("patch")]),
+  Column.sortKey((stored) => [stored.major, stored.minor, stored.patch]),
 );
 class Rating {
   constructor(readonly points: number, readonly note: string) {}
@@ -34,10 +34,10 @@ const Score = Column.Json(RatingShape).pipe(
     decode: (s) => new Rating(s.points ?? 0, s.note),
     encode: (r) => ({ points: r.points, note: r.note }),
   }),
-  Column.sortKey((stored) => stored.at("points")),
+  Column.sortKey((stored) => stored.points),
 );
 // a plain json column takes a sort key the same way
-const Plain = Column.Json(RatingShape).pipe(Column.sortKey((stored) => stored.at("points")));
+const Plain = Column.Json(RatingShape).pipe(Column.sortKey((stored) => stored.points));
 
 class Review extends Model.define("Review", "reviews", {
   id: Column.Int32,
@@ -145,7 +145,7 @@ describe("Column.sortKey", () => {
   test("through a singular path: order and comparison push each path inside the scalar", async () => {
     class Detail extends Model.define("Detail", "details", { id: Column.Int32, jobId: Column.Int32, version: Release }).base() {}
     class Job extends Model.define("Job", "jobs", { id: Column.Int32 }).base() {
-      detail = Association.hasOne(Detail, { foreignKey: "job_id" });
+      detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
     }
     const a = new FakeAdapter(
       {
@@ -173,9 +173,9 @@ describe("Column.sortKey", () => {
     // a freeform base: every path reads as text (`#>>`), so a number value
     // compares as its text on both executors; a negative array index counts
     // from the end, as the derivation does
-    const Free = Column.Json(Schema.Json).pipe(Column.sortKey((s) => s.at("x")));
+    const Free = Column.Json(Schema.Json).pipe(Column.sortKey((s) => s.x));
     const Last = Column.Json(Schema.Struct({ scores: Schema.Array(Schema.Number) })).pipe(
-      Column.sortKey((s) => s.at("scores", -1)),
+      Column.sortKey((s) => s.scores[-1]),
     );
     class Loose extends Model.define("Loose", "loose", { id: Column.Int32, data: Free, tail: Last }).base() {}
     const a = new FakeAdapter(
@@ -223,20 +223,20 @@ describe("Column.sortKey", () => {
       /Column\.sortKey: an empty tuple orders by nothing/,
     );
     const Nested = Schema.Struct({ meta: Schema.Struct({ points: Schema.Number }) });
-    expect(() => sortKeyOf((s) => s.at("meta"))(Column.Json(Nested))).toThrow(
+    expect(() => sortKeyOf((s) => s.meta)(Column.Json(Nested))).toThrow(
       /Column\.sortKey: path "meta" yields a json value/,
     );
-    expect(() => sortKeyOf((s) => s.at("nope"))(Column.Json(Nested))).toThrow(
+    expect(() => sortKeyOf((s) => s.nope)(Column.Json(Nested))).toThrow(
       /Column\.sortKey: the schema says nothing about path "nope"/,
     );
     expect(() => sortKeyOf(() => "points")(Column.Json(RatingShape))).toThrow(
-      /Column\.sortKey: the pick must return a path from `at`/,
+      /Column\.sortKey: the pick must return a field of its argument \(or a tuple of them\)/,
     );
     // a sort key piped before the codec would vanish with the base's top
     // node (the types already refuse it); the runtime refuses it by name
     expect(() =>
       Column.Json(RatingShape).pipe(
-        Column.sortKey((s) => s.at("points")),
+        Column.sortKey((s) => s.points),
         Column.decodeTo(Schema.instanceOf(Rating), {
           decode: (s) => {
             const stored = s as { readonly points?: number; readonly note: string };

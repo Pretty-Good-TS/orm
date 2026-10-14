@@ -146,7 +146,7 @@ export const Release = Column.Json(VersionShape).pipe(
     decode: ({ major, minor, patch }) => new Version(major, minor, patch),
     encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
   }),
-  Column.sortKey((stored) => [stored.at("major"), stored.at("minor"), stored.at("patch")]),
+  Column.sortKey((f) => [f.major, f.minor, f.patch]),
 );
 
 // Nullable wraps outside; metadata pipes after, as for any column.
@@ -480,11 +480,11 @@ export const Rule = Column.Json(RuleShape).pipe(
     decode: (shape) => RRule.fromOptions(shape),
     encode: (rule) => rule.options(),
   }),
-  Column.sortKey((stored) => stored.at("until")),
+  Column.sortKey((f) => f.until),
 );
 
 Event.where((r) => r.rule.contains({ freq: "WEEKLY", byDay: ["MO"] }))
-Event.where((r) => r.rule.at("interval").gt(1))
+Event.where((r) => r.rule.at((f) => f.interval).gt(1))
 Event.where((r) => Model.not(r.rule.has("until")))
 Event.order((r) => r.rule)
 ```
@@ -511,7 +511,7 @@ classes").
 **`Column.sortKey` declares an order over a json base**, in terms of the
 stored shape. It lowers through the declaration-order channel:
 
-- **A single path**, `(stored) => stored.at("points")`, orders by that
+- **A single path**, `(f) => f.points`, orders by that
   leaf, and `gt`/`lt` take a decoded value: the author's encode gives
   the stored object, the path is read on it, and the leaf encodes
   through its own node, the same three steps a query-site `at` value
@@ -524,8 +524,8 @@ stored shape. It lowers through the declaration-order channel:
   // WHERE (score #>> '{points}')::float8 > 80
   ```
 
-- **A tuple**, `(stored) => [stored.at("major"), stored.at("minor"),
-  stored.at("patch")]`, orders lexicographically as one order entry per
+- **A tuple**, `(f) => [f.major, f.minor, f.patch]`, orders
+  lexicographically as one order entry per
   component, all carrying the query's direction, and `gt`/`lt` lower to
   a composite comparison (next section):
 
@@ -799,8 +799,11 @@ column relies on:
   at construction); conversion inside it is a codec, and the custom
   column's own codec sits outside the json value, at the column.
 - `at` on a custom column reads the base's schema from the phantom the
-  value type keeps, so `r.rule.at("interval")` is typed and refused
-  exactly as on a plain json column.
+  value type keeps, so `r.rule.at((f) => f.interval)` is typed and
+  refused exactly as on a plain json column. (The pick surface of `at`
+  and `Column.sortKey` is the keys-only proxy since 2026-10-13,
+  [renamable-references.md](renamable-references.md); the string form is
+  gone.)
 
 ## Deliberately not doing
 

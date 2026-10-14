@@ -50,6 +50,11 @@ export const selfTitledAuthors = () =>
 export const titleRef = Book.cols.title;
 export const aliasedNameRef = Author.alias("a").cols.fullName;
 
+// Json path pickers: property accesses over the schema's own fields, so a
+// struct field renames through every picker (a path string never would).
+export const longBooks = () => Book.where((b) => b.stats.at((f) => f.pages).gt(300)).all();
+export const byPressRuns = () => Book.order((b) => b.stats.at((f) => f.press.runs)).all();
+
 // The composable-spec pattern: specs built and merged by Preload.
 export const composedSpec = Preload.spec(Author, { books: {} }, spec);
 export const serializeComposed = (

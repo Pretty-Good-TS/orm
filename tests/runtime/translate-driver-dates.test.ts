@@ -133,7 +133,7 @@ describe("translate-driver-dates", () => {
   test("descends into plain include children", async () => {
     class Session extends Model.define("Session", "sessions", {
       id: Column.Int32,
-      conferenceId: Column.Int32.pipe(Column.tag("Conference.id")),
+      conferenceId: Column.Int32.pipe(Column.tag(() => Conference)),
       startsAt: Column.Instant,
     }).base() {}
     class Conference extends Model.define("Conference", "conferences", {

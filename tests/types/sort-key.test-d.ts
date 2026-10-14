@@ -15,10 +15,10 @@ const Release = Column.Json(VersionShape).pipe(
     decode: (s) => new Version(s.major, s.minor, s.patch),
     encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
   }),
-  Column.sortKey((stored) => [stored.at("major"), stored.at("minor"), stored.at("patch")]),
+  Column.sortKey((stored) => [stored.major, stored.minor, stored.patch]),
 );
 const Nested = Schema.Struct({ meta: Schema.Struct({ points: Schema.Number }), tags: Schema.Array(Schema.String) });
-const Scored = Column.Json(Nested).pipe(Column.sortKey((stored) => stored.at("meta", "points")));
+const Scored = Column.Json(Nested).pipe(Column.sortKey((stored) => stored.meta.points));
 
 class Review extends Model.define("Review", "reviews", {
   id: Column.Int32,
@@ -42,7 +42,7 @@ describe("Column.sortKey types", () => {
     void Review.where((r) => r.version.gt(new Version(1, 9, 0)));
     void Review.where((r) => r.scored.lte({ meta: { points: 1 }, tags: [] }));
     void Review.where((r) => r.version.eq(new Version(1, 9, 0)));
-    void Review.where((r) => r.version.at("major").gt(1));
+    void Review.where((r) => r.version.at((f) => f.major).gt(1));
     void Review.where((r) => Condition.composite(r.version, r.id).lt([new Version(2, 0, 0), 9]));
     // through a singular path, the same surface
     class Detail extends Model.define("Detail", "details", { id: Column.Int32, version: Release, plain: Column.Json(VersionShape) }).base() {}
@@ -66,11 +66,11 @@ describe("Column.sortKey types", () => {
 
   test("the pick is typed from the schema: a subtree or an unknown key fails to compile", () => {
     // @ts-expect-error a subtree yields a json value, which has no order
-    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.at("meta")));
+    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.meta));
     // @ts-expect-error not a key of the shape
-    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.at("nope")));
+    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.nope));
     // @ts-expect-error a scalar base takes no sort key
-    void Column.String.pipe(Column.sortKey((stored) => stored.at("x")));
-    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.at("tags", 0)));
+    void Column.String.pipe(Column.sortKey((stored) => stored.x));
+    void Column.Json(Nested).pipe(Column.sortKey((stored) => stored.tags[0]));
   });
 });

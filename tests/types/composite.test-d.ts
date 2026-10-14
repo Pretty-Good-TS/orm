@@ -24,7 +24,7 @@ describe("Condition.composite types", () => {
     void PaymentMethod.where((pm) => Condition.composite(pm.charges.count(), pm.id).gt([1, 1]));
     void PaymentMethod.where((pm) => Condition.composite(pm.user.email, pm.id).gte(["b", 1]));
     void Doc.where((d) => Condition.composite(d.at, d.id).gt([Temporal.Instant.from("2026-01-01T00:00:00Z"), 1]));
-    void Doc.where((d) => Condition.composite(d.data.at("weight"), d.id).gte([1.5, 1]));
+    void Doc.where((d) => Condition.composite(d.data.at((f) => f.weight), d.id).gte([1.5, 1]));
     void Doc.where((d) => Condition.composite(d.kind, d.id).gt(["x", 1]));
     // @ts-expect-error positions are typed: a string is not a chargesCount
     void PaymentMethod.where((pm) => Condition.composite(pm.chargesCount, pm.kind).lt(["card", 5]));

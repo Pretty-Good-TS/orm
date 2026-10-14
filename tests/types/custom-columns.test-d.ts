@@ -150,7 +150,7 @@ describe("serialization follows the base kind", () => {
     class Tagged extends Model.define("Tagged", "tagged", {
       id: Column.Int32,
       kind: Column.Literal("a", "b"),
-      cents: Cents.pipe(Column.tag("Tagged.cents")),
+      cents: Cents.pipe(Schema.brand("Tagged.cents")),
     }).base() {}
     const tagged = (await Tagged.first())!.toJSON();
     expectTypeOf(tagged.kind).toEqualTypeOf<"a" | "b">();
@@ -207,13 +207,13 @@ describe("Column.decodeTo over a json base", () => {
   });
 
   test("at, contains, and has are typed from the base schema; eq takes the decoded value", () => {
-    void Package.where((p) => p.version.at("major").gt(1));
+    void Package.where((p) => p.version.at((f) => f.major).gt(1));
     void Package.where((p) => p.version.contains({ minor: 9 }));
     void Package.where((p) => p.version.has("major"));
     void Package.where((p) => p.version.eq(new Version(1, 2, 3)));
     void Package.where({ previous: new Version(1, 2, 3) });
     // @ts-expect-error not a key of the stored shape
-    void Package.where((p) => p.version.at("tag").gt(1));
+    void Package.where((p) => p.version.at((f) => f.tag).gt(1));
     // @ts-expect-error a needle key outside the shape
     void Package.where((p) => p.version.contains({ tag: "x" }));
     // @ts-expect-error text is not a Version

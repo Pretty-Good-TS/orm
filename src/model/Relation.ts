@@ -8,6 +8,7 @@ import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
 import Derivation from "./Derivation.js";
 import Derived from "../query/Derived.js";
+import JsonPath from "./JsonPath.js";
 import type JsonShape from "./JsonShape.js";
 import Lower from "../query/Lower.js";
 import Query from "../query/Query.js";
@@ -178,7 +179,9 @@ type IsColumnValue<V> = V extends { readonly [Association.brand]: true }
 // literal (`where({ id: 1 })`), and no consumer can mint one.
 export type ColumnValues<Inst> = {
   [K in keyof Inst as IsColumnValue<Inst[K]> extends true
-    ? K
+    ? IsPolymorphicRef<Inst[K]> extends true
+      ? never
+      : K
     : never]: Column.Untagged<Inst[K]>;
 };
 
@@ -194,7 +197,11 @@ export type DeclaredColumns<Inst> = {
  * `is null`). Keys are object-literal keys against a homomorphic projection,
  * so they rename with the column definitions. */
 export type Criteria<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]?:
+  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
+    ? IsPolymorphicRef<Inst[K]> extends true
+      ? never
+      : K
+    : never]?:
     | Column.Untagged<Inst[K]>
     | readonly Column.Untagged<Inst[K]>[]
     | null;
@@ -306,6 +313,15 @@ declare const jsonRefSym: unique symbol;
 // json by value: group and distinct floors reject it, and the equality
 // methods return the refusal below instead of a where expression.
 declare const jsonGateSym: unique symbol;
+
+// Present on a ref over a polymorphic reference column (the
+// `orm/polymorphicRef` brand, Column.PolymorphicRef): the column is read
+// through its association member, so the ref offers the null tests and
+// nothing else, carries no column symbol (every pick floor refuses it
+// with its own message), and the classifiers refuse it as a comparison
+// value. A runtime symbol too: whereRefs marks the ref with it.
+const polymorphicRefSym: unique symbol = Symbol("orm.ref.polymorphicRef") as never;
+type IsPolymorphicRef<V> = [NonNullable<V>] extends [Brand.Brand<"orm/polymorphicRef">] ? true : false;
 
 // Present on a DERIVED ref (`at`): a column ref whose operand is a
 // derivation over a column rather than the column itself. Accepted by
@@ -451,51 +467,34 @@ type GatedEquality<V> = {
 /** The ref a path yields: the leaf's decoded type (the value member: an
  * optional or nullable field's absence is the ref's own null), kinded by
  * its encoded JSON primitive; a subtree is refused by type. */
-type PathRef<N, Opaque extends boolean> = N extends Schema.Top
+type PathRef<N, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = N extends Schema.Top
   ? JsonShape.Leaf<N> extends "subtree"
     ? Orm.TypeError<"This path yields a json value; extracting a subtree is not supported yet, name a scalar field">
     : JsonShape.Leaf<N> extends "text" | "float64" | "boolean"
-      ? DerivedRef<Exclude<N["Type"], null | undefined>, "column", Opaque, JsonShape.Leaf<N>>
+      ? DerivedRef<Exclude<N["Type"], null | undefined>, Root, Opaque, JsonShape.Leaf<N>>
       : Orm.TypeError<"The schema says nothing scalar at this path">
   : Orm.TypeError<"The schema says nothing scalar at this path">;
 
-type TypedAt<S extends Schema.Top, Opaque extends boolean> = {
-  at<K1 extends JsonShape.Keys<S>>(k1: K1): PathRef<JsonShape.NodeAt<S, K1>, Opaque>;
-  at<K1 extends JsonShape.Keys<S>, K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>>(
-    k1: K1,
-    k2: K2,
-  ): PathRef<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, Opaque>;
-  at<
-    K1 extends JsonShape.Keys<S>,
-    K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>,
-    K3 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>>,
-  >(
-    k1: K1,
-    k2: K2,
-    k3: K3,
-  ): PathRef<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>, Opaque>;
-  at<
-    K1 extends JsonShape.Keys<S>,
-    K2 extends JsonShape.Keys<JsonShape.NodeAt<S, K1>>,
-    K3 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>>,
-    K4 extends JsonShape.Keys<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>>,
-  >(
-    k1: K1,
-    k2: K2,
-    k3: K3,
-    k4: K4,
-  ): PathRef<
-    JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<JsonShape.NodeAt<S, K1>, K2>, K3>, K4>,
-    Opaque
-  >;
+/** `Root` is `"column"` on an own json column and `"scalar"` on one reached
+ * through a singular association path, where the derivation is pushed
+ * inside the path's scalar select. */
+type TypedAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = {
+  /** A path into the json value, picked on a keys-only proxy typed from
+   * the schema: `d.data.at((f) => f.meta.points)`. The leaf's operators
+   * live on the ref this returns, never on the proxy. */
+  at<N>(pick: (fields: JsonPath.Root<S>) => JsonPath.Token<N> | undefined): PathRef<N, Opaque, Root>;
 };
 
 /** A freeform column: any path, read as text. */
-type FreeformAt<Opaque extends boolean> = {
+type FreeformAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = {
   at(
-    ...path: readonly [string | number, ...(string | number)[]]
-  ): DerivedRef<string, "column", Opaque, "text">;
+    pick: (fields: JsonPath.Root<S>) => JsonPath.AnyToken | undefined,
+  ): DerivedRef<string, Root, Opaque, "text">;
 };
+
+/** The `at` door by schema shape, for both roots. */
+type JsonAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar"> =
+  JsonShape.IsFreeform<S> extends true ? FreeformAt<S, Opaque, Root> : TypedAt<S, Opaque, Root>;
 
 type JsonPredicates<S extends Schema.Top, Opaque extends boolean = false> = {
   /** jsonb `@>`: the column contains the needle (json.md grain 2's quirk
@@ -504,7 +503,7 @@ type JsonPredicates<S extends Schema.Top, Opaque extends boolean = false> = {
   /** jsonb `?`: a top-level key of an object, an element of a string
    * array, or the string scalar itself. */
   has(key: string): Where<Opaque>;
-} & (JsonShape.IsFreeform<S> extends true ? FreeformAt<Opaque> : TypedAt<S, Opaque>);
+} & JsonAt<S, Opaque, "column">;
 
 /** A typed column reference: operators are methods, so each column type
  * determines its available operator set. Comparison operators also accept
@@ -532,7 +531,10 @@ export type ColumnRef<V, K = unknown, Kind = Column.KindOf<V>> = {
  * `DerivedRef`: equality (gated for json), comparison by kind family,
  * `like` on text, the json predicates on a json value, the null tests on
  * a nullable value, and the order gate marker. */
-type RefOperators<V, Opaque extends boolean = false, Kind = Column.KindOf<V>> = (IsJson<V> extends true
+type RefOperators<V, Opaque extends boolean = false, Kind = Column.KindOf<V>> = IsPolymorphicRef<V> extends true
+  ? { readonly [polymorphicRefSym]: true; readonly [unorderableSym]: true } &
+      (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {})
+  : ((IsJson<V> extends true
   ? // A json column: equality by value when the dialect has it, never
     // `like`, and a comparison only under a declared sort key.
     (CanCompareJson extends true ? Equality<V, Opaque> : GatedEquality<V>) &
@@ -548,7 +550,7 @@ type RefOperators<V, Opaque extends boolean = false, Kind = Column.KindOf<V>> = 
       (NonNullable<V> extends string ? { like(pattern: string | RefOf<string>): Where<Opaque> } : {}) &
       // Order gate: a value with no order carries the marker `order` rejects.
       (IsOrderable<V, Kind> extends true ? {} : { readonly [unorderableSym]: true })) &
-  (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {});
+  (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {}));
 
 /** What a group/aggregate pick must return: any OWN-column ref
  * (contravariant floor of every ColumnRef — do not use ColumnRef<any>,
@@ -666,13 +668,17 @@ export type ScalarRef<T> = {
   // Untagged anchor, like ColumnRef's.
   readonly [scalarValue]?: (value: Column.Untagged<T>) => Column.Untagged<T>;
   readonly [refKind]?: Column.KindOf<T>;
-} & (IsJson<T> extends true
+} & (IsPolymorphicRef<T> extends true
+  ? { readonly [polymorphicRefSym]: true; readonly [unorderableSym]: true } &
+      (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {})
+  : ((IsJson<T> extends true
   ? // A json column reached through a singular path: gated like an own
     // column, with a comparison under a declared sort key (a value, never
     // a ref: the key reads paths off the value).
     (CanCompareJson extends true ? Equality<NonNullable<T>> : GatedEquality<NonNullable<T>>) & {
       readonly [jsonRefSym]: true;
-    } & (HasSortKey<T> extends true
+    } & JsonAt<Column.JsonSchemaOf<T>, false, "scalar"> &
+    (HasSortKey<T> extends true
       ? {
           gt(value: Column.Untagged<NonNullable<T>>): WhereExpr;
           gte(value: Column.Untagged<NonNullable<T>>): WhereExpr;
@@ -690,7 +696,7 @@ export type ScalarRef<T> = {
           }
         : {}) &
       (IsOrderable<T> extends true ? {} : { readonly [unorderableSym]: true })) &
-  (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {});
+  (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {})));
 
 /** Association members in the expression builder: existence filters.
  * `some(...)` — at least one associated row exists, optionally matching a
@@ -1294,7 +1300,7 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   exists(): Promise<boolean>;
   /** Write paths ignore `N`: the filter constrains reads, not writes. */
   updateAll<const C extends Partial<ColumnValues<Inst>>>(
-    changes: C & ValidTags<Inst, C>,
+    changes: C & Partial<ColumnValues<Inst>> & ValidTags<Inst, C>,
   ): Promise<number>;
   deleteAll(): Promise<number>;
 }
@@ -1559,7 +1565,7 @@ const existsRef = (
         );
     };
     if (association.kind === "belongsTo") {
-      const foreignKey = Reflect_.belongsToForeignKey(key, association);
+      const foreignKey = Reflect_.belongsToForeignKey(model, key, association);
       if (correlated) {
         refuseShadow();
         return {
@@ -1688,7 +1694,7 @@ const existsRef = (
       }
       return { operand: { column: "id" }, op: "in", subquery };
     }
-    const routing = Reflect_.asRouting(model, association, target);
+    const routing = Reflect_.asRouting(model, key, association, target);
     if (routing?.via)
       throw new Error(
         `"${key}".${verb} on ${ownerName}: this association rides a ` +
@@ -1741,7 +1747,7 @@ const existsRef = (
       ? {
           or: [
             {
-              operand: { column: Reflect_.belongsToForeignKey(key, association) },
+              operand: { column: Reflect_.belongsToForeignKey(model, key, association) },
               op: "isNull",
               value: null,
             },
@@ -1820,7 +1826,7 @@ const stepLevels = (
         model: targetMeta.name,
         table: targetMeta.table,
         thisColumn: "id",
-        prevColumn: Reflect_.belongsToForeignKey(key, association),
+        prevColumn: Reflect_.belongsToForeignKey(source, key, association),
         extra: [],
       },
     ];
@@ -1853,7 +1859,7 @@ const stepLevels = (
       },
     ];
   }
-  const routing = Reflect_.asRouting(source, association, target);
+  const routing = Reflect_.asRouting(source, key, association, target);
   if (routing?.via)
     throw new Error(
       `${what}: "${key}" on ${ownerName} rides a single-column polymorphic ` +
@@ -2012,6 +2018,8 @@ const scalarRef = (
           : undefined
       : undefined;
   const operand: Query.StatementOperand = { scalar: node };
+  if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
+    return polymorphicRefRef(selectColumn ?? "", schema, operand);
   const classifyOuter = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
@@ -2026,6 +2034,7 @@ const scalarRef = (
           `a value or one of the builder's own columns, or use the native ` +
           `anchor.`,
       );
+    if (polymorphicRefSym in value) throw new Error(polymorphicRefRefusal);
     if (!(columnSym in value)) return undefined;
     const refToken = (value as any)[scopeSym];
     const outerTable =
@@ -2219,7 +2228,7 @@ const pathRef = (
             : sortKeyChannel(what, column, schema, sortKey, (operand) => ({
                 scalar: { ...node, select: { operand } },
               }));
-        return scalarRef(
+        const ref = scalarRef(
           scope,
           parent,
           node,
@@ -2228,6 +2237,14 @@ const pathRef = (
           positional,
           sorted,
         );
+        // A json column through the path opens a path like an own column;
+        // the derivation lands inside the scalar's select.
+        if (schema !== undefined && Column.info(schema).kind === "json")
+          return {
+            ...ref,
+            ...jsonAtFor(`at on "${prop}" of ${Reflect_.of(target).name} through "${path}" on ${owner}`, ref, schema),
+          };
+        return ref;
       },
     },
   );
@@ -2369,6 +2386,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
           `on the scalar itself (m.things.count().gte(...)); comparing two ` +
           `scalars isn't supported.`,
       );
+    if (polymorphicRefSym in value) throw new Error(polymorphicRefRefusal);
     if (!(columnSym in value)) return undefined;
     const refToken = (value as any)[scopeSym];
     if (refToken === token)
@@ -2418,6 +2436,8 @@ const whereRefs = (model: any, parent?: RefScope): any => {
         }
         const column = Reflect_.snakeCase(prop);
         const schema = Reflect_.of(model).columns[prop];
+        if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
+          return polymorphicRefRef(prop, schema, { column }, token);
         const declared = declaredOrder(model, prop);
         const what = `"${prop}" on ${Reflect_.of(model).name}`;
         const positional: Positional | undefined =
@@ -2721,10 +2741,59 @@ const operatorsFor = (
   };
 };
 
+const polymorphicRefRefusal =
+  `a polymorphic reference column is read through its association member, not compared; ` +
+  `test it with isNull()/isNotNull().`;
+
+/** The ref over a polymorphic reference column (Column.PolymorphicRef):
+ * the null tests only, no column symbol, so every pick floor refuses it
+ * with its own message and the association member stays the one way to
+ * read or filter the reference. Own columns and singular-path scalars
+ * share it; only the operand differs. */
+const polymorphicRefRef = (
+  prop: string,
+  schema: Column.Any,
+  operand: Query.StatementOperand,
+  token?: object,
+) => ({
+  [propSym]: prop,
+  ...(token === undefined ? {} : { [scopeSym]: token }),
+  [refSchemaSym]: schema,
+  [refKindSym]: Column.info(schema).kind,
+  [polymorphicRefSym]: true,
+  isNull: (): Query.Condition => ({ operand, op: "isNull", value: null }),
+  isNotNull: (): Query.Condition => ({ not: { operand, op: "isNull", value: null } }),
+});
+
 /** The json sugar on a json column ref (json.md grain 2): `at`, a derived
  * ref over the path derivation whose output column comes from the schema
  * at the path or the explicit last argument; `contains` and `has`, the
  * core custom conditions with the needle encoded at the door. */
+/** The `at` door over a json ref, own column or path scalar: the picker's
+ * path validated against the schema, then the `orm.json.at` derivation
+ * applied to the ref (`applyDerivation` pushes it inside a scalar's
+ * select when the ref is one). */
+const jsonAtFor = (what: string, base: object, schema: Column.Any) => ({
+  at: (pick: unknown) => {
+    const path = JsonPath.pick(pick, what);
+    const shown = path.join(".");
+    const field = Column.jsonFieldAt(schema, path);
+    if (field === "subtree")
+      throw new Error(
+        `${what}: path "${shown}" yields a json value; extracting a subtree is not ` +
+          `supported yet, name a scalar field.`,
+      );
+    if (field === undefined)
+      throw new Error(`${what}: the schema says nothing about path "${shown}".`);
+    // The derivation's output is the leaf itself, given the wire kind its
+    // encoded side is and the leaf's own encode, so a comparison value
+    // encodes through the codec at the door and a result decodes back
+    // through it. A freeform path reads as text.
+    const output = field === "freeform" ? Column.String : Column.jsonPathOutput(field);
+    return applyDerivation(Derived.at, output, base, { path }, what);
+  },
+});
+
 const jsonPredicatesFor = (
   model: any,
   prop: string,
@@ -2737,24 +2806,7 @@ const jsonPredicatesFor = (
   const owner = Reflect_.of(model).name;
   const what = `at on "${prop}" of ${owner}`;
   return {
-    at: (...path: readonly (string | number)[]) => {
-      if (path.length === 0) throw new Error(`${what} needs at least one path step.`);
-      const shown = path.join(".");
-      const field = Column.jsonFieldAt(schema, path);
-      if (field === "subtree")
-        throw new Error(
-          `${what}: path "${shown}" yields a json value; extracting a subtree is not ` +
-            `supported yet, name a scalar field.`,
-        );
-      if (field === undefined)
-        throw new Error(`${what}: the schema says nothing about path "${shown}".`);
-      // The derivation's output is the leaf itself, given the wire kind its
-      // encoded side is and the leaf's own encode, so a comparison value
-      // encodes through the codec at the door and a result decodes back
-      // through it. A freeform path reads as text.
-      const output = field === "freeform" ? Column.String : Column.jsonPathOutput(field);
-      return applyDerivation(Derived.at, output, base, { path }, what);
-    },
+    ...jsonAtFor(what, base, schema),
     contains: (needle: unknown) => {
       const encode = Column.info(schema).encodeSubset;
       if (encode === undefined)
@@ -2782,6 +2834,11 @@ const criteriaConditions = (
     .map(([prop, value]) => {
       const column = Reflect_.snakeCase(prop);
       const schema = Reflect_.of(model).columns[prop];
+      if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
+        throw new Error(
+          `"${prop}" on ${Reflect_.of(model).name} is a polymorphic reference column; read or ` +
+            `filter it through its association member, or test it with isNull().`,
+        );
       const operand: Query.StatementOperand = { column };
       if (value === null) return { operand, op: "isNull", value: null };
       const json = schema !== undefined && Column.info(schema).kind === "json";
@@ -3307,14 +3364,14 @@ export const resolveIncludes = async (
             `be included whole ({ ${key}: {} }): scopes and children are ` +
             `per-model, and this branch spans ${meta.name}'s declared targets.`,
         );
-      const targets = await Association.resolvePolymorphicTargets(association);
+      const targets = await Reflect_.polymorphicTargets(model, key, association);
       const targetsByType = new Map(
         targets.map((cls) => [Reflect_.of(cls).name, cls]),
       );
       const node: Query.IncludeNode = {
         key,
         kind: "polymorphicBelongsTo",
-        ref: Reflect_.polymorphicRef(key, association),
+        ref: Reflect_.polymorphicRef(model, key, association),
         targets: targets.map((cls) => ({
           type: Reflect_.of(cls).name,
           model: Reflect_.of(cls).name,
@@ -3474,7 +3531,7 @@ export const resolveIncludes = async (
     const routing =
       association.kind === "belongsTo"
         ? undefined
-        : Reflect_.asRouting(model, association, target);
+        : Reflect_.asRouting(model, key, association, target);
     const node: Query.IncludeNode = {
       key,
       kind: association.kind,
@@ -3482,7 +3539,7 @@ export const resolveIncludes = async (
       table: targetMeta.table,
       foreignKey:
         association.kind === "belongsTo"
-          ? Reflect_.belongsToForeignKey(key, association)
+          ? Reflect_.belongsToForeignKey(model, key, association)
           : routing?.foreignKey ??
             Reflect_.hasForeignKey(model, key, association, target),
       scope: expr === null ? null : Scope.toScopeExpr(expr),

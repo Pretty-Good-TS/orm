@@ -317,6 +317,7 @@ describe("preloads", () => {
   test("scope args distinguish null from undefined (no false exact-serving)", async () => {
     class Box extends Model.define("Box", "boxes", {
       id: Column.Int32,
+      crateId: Column.Int32,
       kind: Column.Literal("card", "bank"),
     })
       .scope({
@@ -327,7 +328,7 @@ describe("preloads", () => {
     class Crate extends Model.define("Crate", "crates", {
       id: Column.Int32,
     }).base() {
-      boxes = Association.hasMany(Box, { foreignKey: "crate_id" });
+      boxes = Association.hasMany(Box, { foreignKey: (b) => b.crateId });
     }
     const local = new FakeAdapter({
       crates: [{ id: 1 }],
@@ -354,6 +355,7 @@ describe("preloads", () => {
   test("scope calls shadow same-named Array members consistently in every preload state", async () => {
     class Item extends Model.define("Item", "shadow_items", {
       id: Column.Int32,
+      bagId: Column.Int32,
       kind: Column.Literal("a", "b"),
     })
       .scope({
@@ -366,7 +368,7 @@ describe("preloads", () => {
     class Bag extends Model.define("Bag", "shadow_bags", {
       id: Column.Int32,
     }).base() {
-      items = Association.hasMany(Item, { foreignKey: "bag_id" });
+      items = Association.hasMany(Item, { foreignKey: (i) => i.bagId });
     }
     const local = new FakeAdapter({
       shadow_bags: [{ id: 1 }],

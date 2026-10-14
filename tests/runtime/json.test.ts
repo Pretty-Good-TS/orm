@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { Schema, SchemaGetter } from "effect";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
+import Condition from "../../src/model/Condition.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import Association from "../../src/model/Association.js";
 import Derived from "../../src/query/Derived.js";
@@ -231,7 +232,8 @@ describe("Column.Json metadata", () => {
     expect(Column.info(Column.Nullable(Free).pipe(Column.jsonNullAsNull)).jsonNull).toBe("asNull");
     expect(Column.info(Column.Nullable(Free)).jsonNull).toBeUndefined();
     // An identity tag beside the brand still reports only the tag.
-    expect(Column.info(Free.pipe(Column.tag("Thing.id"))).tags).toEqual(["Thing.id"]);
+    class Thing extends Model.define("Thing", "things", { id: Column.Int32 }).base() {}
+    expect(Column.info(Free.pipe(Column.tag(() => Thing))).tags).toEqual(["Thing.id"]);
   });
 
   test("json has no order", () => {
@@ -551,22 +553,22 @@ describe("at on the json column ref", () => {
   test("filters through a typed path, the IR carrying the derived node", async () => {
     const a = adapter();
     const heavy = await Doc.on(a)
-      .where((d) => d.data.at("weight").gt(2))
+      .where((d) => d.data.at((f) => f.weight).gt(2))
       .all();
     expect(heavy.map((d) => d.id)).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([{ operand: weightNode, op: "gt", value: 2 }]);
     expect(
-      (await Doc.on(a).where((d) => d.data.at("tags", 0).eq("c")).all()).map((d) => d.id),
+      (await Doc.on(a).where((d) => d.data.at((f) => f.tags[0]).eq("c")).all()).map((d) => d.id),
     ).toEqual([2]);
     expect(
-      (await Doc.on(a).where((d) => d.data.at("tags", -1).eq("b")).all()).map((d) => d.id),
+      (await Doc.on(a).where((d) => d.data.at((f) => f.tags[-1]).eq("b")).all()).map((d) => d.id),
     ).toEqual([1]);
   });
 
   test("a temporal field encodes its comparison value at the door and compares by the kind", async () => {
     const a = adapter();
     const later = await Doc.on(a)
-      .where((d) => d.data.at("meta", "at").gt(Temporal.Instant.from("2026-01-15T00:00:00Z")))
+      .where((d) => d.data.at((f) => f.meta.at).gt(Temporal.Instant.from("2026-01-15T00:00:00Z")))
       .all();
     expect(later.map((d) => d.id)).toEqual([2]);
     expect(a.lastSelect().conditions[0]).toMatchObject({ op: "gt", value: "2026-01-15T00:00:00Z" });
@@ -575,13 +577,13 @@ describe("at on the json column ref", () => {
   test("absent and null paths are UNKNOWN, and isNull means absent or null", async () => {
     const a = adapter();
     expect(
-      (await Doc.on(a).where((d) => d.data.at("weight").isNull()).all()).map((d) => d.id),
+      (await Doc.on(a).where((d) => d.data.at((f) => f.weight).isNull()).all()).map((d) => d.id),
     ).toEqual([3]);
     expect(
-      (await Doc.on(a).where((d) => d.data.at("weight").isNotNull()).all()).map((d) => d.id),
+      (await Doc.on(a).where((d) => d.data.at((f) => f.weight).isNotNull()).all()).map((d) => d.id),
     ).toEqual([1, 2]);
     expect(
-      (await Doc.on(a).where((d) => Model.not(d.data.at("weight").gt(2))).all()).map((d) => d.id),
+      (await Doc.on(a).where((d) => Model.not(d.data.at((f) => f.weight).gt(2))).all()).map((d) => d.id),
     ).toEqual([2]);
   });
 
@@ -604,10 +606,10 @@ describe("at on the json column ref", () => {
 
   test("orders by a path with the nulls flag", async () => {
     const a = adapter();
-    const asc = await Doc.on(a).order((d) => d.data.at("weight")).all();
+    const asc = await Doc.on(a).order((d) => d.data.at((f) => f.weight)).all();
     expect(asc.map((d) => d.id)).toEqual([2, 1, 3]);
     const nullsFirst = await Doc.on(a)
-      .order((d) => d.data.at("weight"), "asc", { nulls: "first" })
+      .order((d) => d.data.at((f) => f.weight), "asc", { nulls: "first" })
       .all();
     expect(nullsFirst.map((d) => d.id)).toEqual([3, 2, 1]);
     expect(json(a.lastSelect().order)).toEqual([
@@ -617,20 +619,20 @@ describe("at on the json column ref", () => {
 
   test("a JSON scalar field reads as its primitive: number as float64, string as text, boolean as boolean", async () => {
     const a = adapter();
-    expect((await Doc.on(a).where((d) => d.data.at("flag").eq(true)).all()).map((d) => d.id)).toEqual([1]);
+    expect((await Doc.on(a).where((d) => d.data.at((f) => f.flag).eq(true)).all()).map((d) => d.id)).toEqual([1]);
     expect(a.lastSelect().conditions[0]).toMatchObject({ operand: { derived: { kind: "boolean" } } });
-    expect((await Doc.on(a).where((d) => d.data.at("meta", "level").eq("low")).all()).map((d) => d.id)).toEqual([1, 2, 3]);
+    expect((await Doc.on(a).where((d) => d.data.at((f) => f.meta.level).eq("low")).all()).map((d) => d.id)).toEqual([1, 2, 3]);
     expect(a.lastSelect().conditions[0]).toMatchObject({ operand: { derived: { kind: "text" } } });
     // every member of a literal union encodes, not only the first
-    expect((await Doc.on(a).where((d) => d.data.at("meta", "level").eq("high")).all()).map((d) => d.id)).toEqual([]);
+    expect((await Doc.on(a).where((d) => d.data.at((f) => f.meta.level).eq("high")).all()).map((d) => d.id)).toEqual([]);
     expect(a.lastSelect().conditions[0]).toMatchObject({ op: "eq", value: "high" });
-    expect((await Doc.on(a).where((d) => d.data.at("meta", "note").eq("n")).all()).map((d) => d.id)).toEqual([1, 2, 3]);
+    expect((await Doc.on(a).where((d) => d.data.at((f) => f.meta.note).eq("n")).all()).map((d) => d.id)).toEqual([1, 2, 3]);
   });
 
   test("a codec field takes its decoded type, encodes through the codec at the door, and reads as its encoded primitive", async () => {
     const a = adapter();
     const later = await Doc.on(a)
-      .where((d) => d.data.at("meta", "at").gt(Temporal.Instant.from("2026-01-15T00:00:00+00:00")))
+      .where((d) => d.data.at((f) => f.meta.at).gt(Temporal.Instant.from("2026-01-15T00:00:00+00:00")))
       .all();
     expect(later.map((d) => d.id)).toEqual([2]);
     expect(a.lastSelect().conditions[0]).toMatchObject({
@@ -640,7 +642,7 @@ describe("at on the json column ref", () => {
     });
     // a codec whose encoded side is a string, decoded to a struct: still a text
     // read, and the value is the decoded struct encoded back
-    expect((await Doc.on(a).where((d) => d.data.at("meta", "pair").eq({ a: "x", b: "y" })).all()).map((d) => d.id)).toEqual([1, 2, 3]);
+    expect((await Doc.on(a).where((d) => d.data.at((f) => f.meta.pair).eq({ a: "x", b: "y" })).all()).map((d) => d.id)).toEqual([1, 2, 3]);
     expect(a.lastSelect().conditions[0]).toMatchObject({ op: "eq", value: "x:y" });
   });
 
@@ -654,7 +656,7 @@ describe("at on the json column ref", () => {
       { models: [Doc] },
     );
     const found = await Doc.on(a)
-      .where((d) => d.data.at("meta", "at").eq(Temporal.Instant.from("2026-01-01T00:00:00Z")))
+      .where((d) => d.data.at((f) => f.meta.at).eq(Temporal.Instant.from("2026-01-01T00:00:00Z")))
       .all();
     expect(found).toEqual([]); // the stored text is "+00:00", the value encodes to "Z"
     // a cast to the instant is the derived-values plain form, outside the json sugar
@@ -671,12 +673,12 @@ describe("at on the json column ref", () => {
 
   test("a freeform column reads any path as text", async () => {
     const a = adapter();
-    expect((await Doc.on(a).where((d) => d.blob.at("k").eq("1")).all()).map((d) => d.id)).toEqual([1]);
+    expect((await Doc.on(a).where((d) => d.blob.at((f) => f.k).eq("1")).all()).map((d) => d.id)).toEqual([1]);
     expect(a.lastSelect().conditions[0]).toMatchObject({
       operand: { derived: { args: { path: ["k"] }, kind: "text" } },
       value: "1",
     });
-    expect((await Doc.on(a).where((d) => d.blob.at("k").eq("x")).all()).map((d) => d.id)).toEqual([2]);
+    expect((await Doc.on(a).where((d) => d.blob.at((f) => f.k).eq("x")).all()).map((d) => d.id)).toEqual([2]);
     expect(Column.jsonFieldAt(Column.Json(Schema.Struct({ x: Schema.Json })), ["x", "deep"])).toBe("freeform");
   });
 
@@ -699,7 +701,7 @@ describe("at on the json column ref", () => {
       { docs: [{ id: 1, data: '{"nl":1}' }, { id: 2, data: '{"nl":2}' }] },
       { models: [Coded] },
     );
-    expect((await Coded.on(a).where((d) => d.data.at("nl").eq("b")).all()).map((d) => d.id)).toEqual([2]);
+    expect((await Coded.on(a).where((d) => d.data.at((f) => f.nl).eq("b")).all()).map((d) => d.id)).toEqual([2]);
     expect(a.lastSelect().conditions[0]).toMatchObject({
       operand: { derived: { kind: "float64" } },
       op: "eq",
@@ -715,30 +717,101 @@ describe("at on the json column ref", () => {
       blob: Column.Json(Schema.Json.annotate({ description: "free" })),
     }).base() {}
     const a = new FakeAdapter({ docs: [{ id: 1, blob: '{"k":1}' }] }, { models: [Free] });
-    expect((await Free.on(a).where((d) => d.blob.at("k").eq("1")).all()).map((d) => d.id)).toEqual([1]);
+    expect((await Free.on(a).where((d) => d.blob.at((f) => f.k).eq("1")).all()).map((d) => d.id)).toEqual([1]);
   });
 
-  test("refuses a missing path, an empty path, a subtree, and a codec from a struct", () => {
-    expect(() => Doc.where((d) => (d.data as any).at("nope").eq(1))).toThrow(
+  test("refuses a missing path, the root, a non-path, a subtree, and a codec from a struct", () => {
+    expect(() => Doc.where((d) => (d.data as any).at((f: any) => f.nope).eq(1))).toThrow(
       /at on "data" of AtDoc: the schema says nothing about path "nope"/,
     );
-    expect(() => Doc.where((d) => (d.data as any).at("meta", "at", "epochNanoseconds").eq(1))).toThrow(
+    expect(() => Doc.where((d) => (d.data as any).at((f: any) => f.meta.at.epochNanoseconds).eq(1))).toThrow(
       /the schema says nothing about path "meta\.at\.epochNanoseconds"/,
     );
-    expect(() => Doc.where((d) => (d.data as any).at().eq(1))).toThrow(
+    expect(() => Doc.where((d) => (d.data as any).at((f: any) => f).eq(1))).toThrow(
       /at on "data" of AtDoc needs at least one path step/,
     );
-    expect(() => Doc.where((d) => (d.data as any).at("meta").eq({}))).toThrow(
+    expect(() => Doc.where((d) => (d.data as any).at("weight").eq(1))).toThrow(
+      /at on "data" of AtDoc takes a picker over the column's fields \(\(f\) => f\.someField\)/,
+    );
+    expect(() => Doc.where((d) => (d.data as any).at(() => "weight").eq(1))).toThrow(
+      /at on "data" of AtDoc: the picker must return a field of its argument/,
+    );
+    expect(() => Doc.where((d) => (d.data as any).at((f: any) => f.meta).eq({}))).toThrow(
       /at on "data" of AtDoc: path "meta" yields a json value; extracting a subtree is not supported yet, name a scalar field/,
     );
-    expect(() => Doc.where((d) => (d.data as any).at("meta", "nested").eq({ upper: "Q" }))).toThrow(
+    expect(() => Doc.where((d) => (d.data as any).at((f: any) => f.meta.nested).eq({ upper: "Q" }))).toThrow(
       /at on "data" of AtDoc: path "meta\.nested" yields a json value/,
     );
   });
 
   test("a derived ref is refused as a comparison value", () => {
-    expect(() => Doc.where((d) => (d.id as any).gt(d.data.at("weight")))).toThrow(
+    expect(() => Doc.where((d) => (d.id as any).gt(d.data.at((f) => f.weight)))).toThrow(
       /A derived ref \(orm\.json\.at\) cannot be a comparison value; compare it on its own methods/,
+    );
+  });
+});
+
+describe("at through a singular association path", () => {
+  // A json column reached through hasOne/belongsTo opens a path the same
+  // way an own column does; the derivation is pushed inside the scalar's
+  // select (one row, the same value), as a sort key's paths are, so the
+  // leaf orders, compares, and serves as a composite component.
+  class Detail extends Model.define("PathDetail", "details", {
+    id: Column.Int32,
+    jobId: Column.Int32,
+    data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
+    blob: Column.Json(Schema.Json),
+  }).base() {}
+  class Job extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
+    detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
+  }
+  const jobs = () =>
+    new FakeAdapter(
+      {
+        jobs: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }],
+        details: [
+          { id: 10, job_id: 1, data: '{"weight":5,"meta":{"note":"b"}}', blob: '{"x":"1"}' },
+          { id: 11, job_id: 2, data: '{"weight":9,"meta":{"note":"a"}}', blob: '{"x":"2"}' },
+          { id: 12, job_id: 3, data: '{"meta":{"note":"c"}}', blob: "{}" },
+        ],
+      },
+      { models: [Job, Detail] },
+    );
+  const pushed = (path: readonly (string | number)[], kind: string) => ({
+    scalar: expect.objectContaining({
+      table: "details",
+      select: { operand: { derived: { of: { column: "data" }, name: "orm.json.at", args: { path }, kind } } },
+    }),
+  });
+
+  test("comparison and null tests on the leaf; a missing path and a missing row are both NULL", async () => {
+    const a = jobs();
+    expect((await Job.on(a).where((j) => j.detail.data.at((f) => f.weight).gt(6)).all()).map((j) => j.id)).toEqual([2]);
+    expect(json(a.lastSelect().conditions)).toEqual([{ operand: pushed(["weight"], "float64"), op: "gt", value: 6 }]);
+    expect((await Job.on(a).where((j) => j.detail.data.at((f) => f.meta.note).eq("c")).all()).map((j) => j.id)).toEqual([3]);
+    expect((await Job.on(a).where((j) => j.detail.data.at((f) => f.weight).isNull()).all()).map((j) => j.id)).toEqual([3, 4]);
+    expect((await Job.on(a).where((j) => j.detail.blob.at((f) => f.x).gt("1")).all()).map((j) => j.id)).toEqual([2]);
+  });
+
+  test("order and a composite component, the leaf pushed inside the scalar", async () => {
+    const a = jobs();
+    expect((await Job.on(a).order((j) => j.detail.data.at((f) => f.weight), "desc", { nulls: "last" }).all()).map((j) => j.id)).toEqual([2, 1, 3, 4]);
+    expect(json(a.lastSelect().order)).toEqual([{ operand: pushed(["weight"], "float64"), direction: "desc", nulls: "last" }]);
+    const rows = await Job.on(a)
+      .where((j) => Condition.composite(j.detail.data.at((f) => f.weight), j.id).gt([5, 1]))
+      .all();
+    expect(rows.map((j) => j.id)).toEqual([2]);
+    expect(json(a.lastSelect().conditions)).toEqual([{ composite: [pushed(["weight"], "float64"), { column: "id" }], op: "gt", value: [5, 1] }]);
+  });
+
+  test("a subtree or an unknown path is refused by name, naming the path", () => {
+    // the types refuse both picks; the runtime refuses them by name for a caller past the types
+    const at = (j: any, pick: (f: any) => unknown) => j.detail.data.at(pick) as { gt(value: unknown): unknown };
+    expect(() => Job.on(jobs()).where((j) => at(j, (f) => f.meta).gt(1) as never)).toThrow(
+      /at on "data" of PathDetail through "detail" on PathJob: path "meta" yields a json value/,
+    );
+    expect(() => Job.on(jobs()).where((j) => at(j, (f) => f.nope).gt(1) as never)).toThrow(
+      /the schema says nothing about path "nope"/,
     );
   });
 });

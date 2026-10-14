@@ -443,7 +443,7 @@ describe("kysely + PGlite integration", () => {
     class TagUser extends Model.define("TagUser", "tag_users", {
       id: Column.Int32,
     }).base() {
-      notes = Association.hasMany(TagNote, { foreignKey: "user_id" });
+      notes = Association.hasMany(TagNote, { foreignKey: (n) => n.userId });
     }
     class TagNote extends Model.define("TagNote", "tag_notes", {
       id: Column.Int32,
@@ -512,15 +512,17 @@ describe("kysely + PGlite integration", () => {
     }
     class PolySticker extends Model.define("PolySticker", "poly_stickers", {
       id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
       label: Column.String,
     }).base() {
-      subject = Association.belongsTo([PolyOwner], { layout: "delimited" });
+      subject = Association.belongsTo.polymorphic([PolyOwner]);
     }
     class PolyBadge extends Model.define("PolyBadge", "poly_badges", {
       id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
       label: Column.String,
     }).base() {
-      subject = Association.belongsTo([PolyOwner], { layout: "json" });
+      subject = Association.belongsTo.polymorphic([PolyOwner]);
     }
     await sql`create table poly_owners (id integer primary key, name text not null)`.execute(
       db
@@ -603,9 +605,10 @@ describe("kysely + PGlite integration", () => {
     }
     class BigBadge extends Model.define("BigBadge", "big_badges", {
       id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
       label: Column.String,
     }).base() {
-      subject = Association.belongsTo([BigOwner], { layout: "json" });
+      subject = Association.belongsTo.polymorphic([BigOwner]);
     }
     const big = "9007199254740993"; // 2^53 + 1: a JSON number would round it
     await sql`create table big_owners (id bigint primary key, name text not null)`.execute(db);
@@ -950,7 +953,7 @@ describe("kysely + PGlite integration", () => {
       role: Column.String,
     }).base() {
       methods = Association.hasMany(codeSplit(PaymentMethod), {
-        foreignKey: "user_id",
+        foreignKey: (pm) => pm.userId,
       });
     }
     const user = (await SplitUser.on(adapter).find(1))!;
@@ -2246,7 +2249,7 @@ describe("forwarded scopes on real SQL", () => {
       })
       .base() {
       charges = Association.hasMany(TwinCharge, {
-        foreignKey: "payment_method_id",
+        foreignKey: (c) => c.paymentMethodId,
       });
     }
     // a native inside an annexed group: the gate sees it, kysely compiles it
@@ -2386,7 +2389,7 @@ describe("custom columns on real SQL", () => {
       decode: (s) => new Rating(s.points ?? 0, s.note),
       encode: (r) => ({ points: r.points, note: r.note }),
     }),
-    Column.sortKey((stored) => stored.at("points")),
+    Column.sortKey((stored) => stored.points),
   );
   const Versioned = Column.Json(
     Schema.Struct({ major: Schema.Number, minor: Schema.Number, patch: Schema.Number }),
@@ -2395,7 +2398,7 @@ describe("custom columns on real SQL", () => {
       decode: (s) => new Version(s.major, s.minor, s.patch),
       encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
     }),
-    Column.sortKey((stored) => [stored.at("major"), stored.at("minor"), stored.at("patch")]),
+    Column.sortKey((stored) => [stored.major, stored.minor, stored.patch]),
   );
   class Scored extends Model.define("Scored", "scored", {
     id: Column.Int32,
@@ -2425,7 +2428,7 @@ describe("custom columns on real SQL", () => {
       expect(await ids(on.where((e) => e.cents.in([new Money(250), new Money(900)])))).toEqual([2, 3]);
       expect(await ids(on.where((e) => e.cents.gt(new Money(300))))).toEqual([1, 3]);
       expect(await ids(on.where((e) => e.version.eq(new Version(1, 9, 0))))).toEqual([2]);
-      expect(await ids(on.where((e) => e.version.at("major").gt(1)))).toEqual([]);
+      expect(await ids(on.where((e) => e.version.at((f) => f.major).gt(1)))).toEqual([]);
       expect(await ids(on.where((e) => e.version.isNull()))).toEqual([3]);
       expect((await on.order((e) => e.cents, "desc").all()).map((e) => e.id)).toEqual([3, 1, 2]);
       expect(await on.max((e) => e.cents)).toEqual(new Money(900));
@@ -2662,31 +2665,71 @@ describe("json columns", () => {
     for (const executor of [adapter, fake]) {
       const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
         (await relation.all()).map((d) => d.id);
-      expect(await ids(Doc.on(executor).where((d) => d.data.at("weight").gt(2)))).toEqual([1]);
-      expect(await ids(Doc.on(executor).where((d) => d.data.at("tags", -1).eq("b")))).toEqual([1]);
-      expect(await ids(Doc.on(executor).where((d) => d.data.at("tags", "0" as any).eq("c")))).toEqual([2]);
-      expect(await ids(Doc.on(executor).where((d) => d.data.at("weight").isNull()))).toEqual([3]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at((f) => f.weight).gt(2)))).toEqual([1]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at((f) => f.tags[-1]).eq("b")))).toEqual([1]);
+      expect(await ids(Doc.on(executor).where((d) => (d.data as any).at((f: any) => f.tags["0"]).eq("c")))).toEqual([2]);
+      expect(await ids(Doc.on(executor).where((d) => d.data.at((f) => f.weight).isNull()))).toEqual([3]);
       // the codec field compares as its encoded text; the stored texts are
       // canonical UTC, so text order is instant order here
       expect(
         await ids(
           Doc.on(executor).where((d) =>
-            d.settings.at("at").gt(Temporal.Instant.from("2026-01-15T00:00:00Z")),
+            d.settings.at((f) => f.at).gt(Temporal.Instant.from("2026-01-15T00:00:00Z")),
           ),
         ),
       ).toEqual([2]);
       expect(
-        await ids(Doc.on(executor).order((d) => d.data.at("weight")).order((d) => d.id)),
+        await ids(Doc.on(executor).order((d) => d.data.at((f) => f.weight)).order((d) => d.id)),
       ).toEqual([2, 1, 3]);
       expect(
         await ids(
           Doc.on(executor)
-            .order((d) => d.data.at("weight"), "desc", { nulls: "first" })
+            .order((d) => d.data.at((f) => f.weight), "desc", { nulls: "first" })
             .order((d) => d.id),
         ),
       ).toEqual([3, 1, 2]);
-      expect(await ids(Doc.on(executor).where((d) => d.blob.at("k").eq("1")))).toEqual([]);
+      expect(await ids(Doc.on(executor).where((d) => d.blob.at((f) => f.k).eq("1")))).toEqual([]);
     }
+  });
+
+  test("at through a singular path pushes the leaf inside the scalar subquery, agreeing with the matcher", async () => {
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32, docId: Column.Nullable(Column.Int32) }).base() {
+      doc = Association.belongsTo(Doc, { foreignKey: () => this.docId });
+    }
+    await sql`create table if not exists holders (id integer primary key, doc_id integer)`.execute(db);
+    await db.deleteFrom("holders").execute();
+    await insert([
+      { id: 1, data: '{"tags":["a"],"weight":3}', label: '"x"' },
+      { id: 2, data: '{"tags":["c"],"weight":1}', label: '"y"' },
+      { id: 3, data: '{"tags":[]}', label: '"x"' },
+    ]);
+    for (const row of [{ id: 1, doc_id: 1 }, { id: 2, doc_id: 2 }, { id: 3, doc_id: 3 }, { id: 4, doc_id: null }])
+      await db.insertInto("holders").values(row).execute();
+    const fake = new FakeAdapter(
+      {
+        docs: await db.selectFrom("docs").selectAll().execute(),
+        holders: await db.selectFrom("holders").selectAll().execute(),
+      },
+      { models: [Doc, Holder] },
+    );
+    for (const executor of [adapter, fake]) {
+      const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+        (await relation.all()).map((h) => h.id);
+      expect(await ids(Holder.on(executor).where((h) => h.doc.data.at((f) => f.weight).gt(2)))).toEqual([1]);
+      expect(await ids(Holder.on(executor).where((h) => h.doc.data.at((f) => f.weight).isNull()))).toEqual([3, 4]);
+      expect(
+        await ids(Holder.on(executor).order((h) => h.doc.data.at((f) => f.weight), "desc", { nulls: "last" }).order((h) => h.id)),
+      ).toEqual([1, 2, 3, 4]);
+      expect(
+        await ids(Holder.on(executor).where((h) => Condition.composite(h.doc.data.at((f) => f.weight), h.id).gte([1, 2]))),
+      ).toEqual([1, 2]);
+    }
+    capturedSql.length = 0;
+    await Holder.on(capturing).where((h) => h.doc.data.at((f) => f.weight).gt(2)).all();
+    // the path read sits inside the correlated scalar select, cast to the leaf's kind
+    expect(capturedSql.join("\n")).toContain(
+      'where (select ("data" #>> array[$1]::text[])::double precision as "value" from "docs" where "id" = "holders"."doc_id") > $2',
+    );
   });
 
   test("a numeric string reads as the number; text the cast cannot read raises on Postgres and is UNKNOWN in the matcher", async () => {
@@ -2719,7 +2762,7 @@ describe("json columns", () => {
       { models: [Doc] },
     );
     const read = async (executor: typeof adapter | FakeAdapter, text: string) =>
-      (await Doc.on(executor).where((d) => d.blob.at("n").eq(text)).all()).map(
+      (await Doc.on(executor).where((d) => d.blob.at((f) => f.n).eq(text)).all()).map(
         (d) => d.id,
       );
     for (const text of ["1.0", "1", "100", "1.50", "1.5", "0.01", "0", "-0", "12345678901234567890"])
@@ -2738,7 +2781,7 @@ describe("json columns", () => {
   test("dropping the default set refuses at by name at statement entry", async () => {
     await insert([{ id: 1, data: '{"tags":[],"weight":3}', label: '"x"' }]);
     const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
-    await expect(Doc.on(bare).where((d) => d.data.at("weight").gt(1)).all()).rejects.toThrow(
+    await expect(Doc.on(bare).where((d) => d.data.at((f) => f.weight).gt(1)).all()).rejects.toThrow(
       /no binding mounted for the derivation "orm\.json\.at"/,
     );
   });

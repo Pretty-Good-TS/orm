@@ -3,8 +3,11 @@ import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
 import type Orm from "../Orm.js";
 import JsonText from "../query/JsonText.js";
+import Chainable from "../utils/Chainable.mts";
 import Decimal from "../query/Decimal.js";
 import Derived from "../query/Derived.js";
+import JsonPath from "./JsonPath.js";
+import { isSelf, type Self } from "./Self.js";
 import type SortKey from "./SortKey.js";
 import TemporalValues from "../query/Temporal.js";
 
@@ -483,32 +486,26 @@ namespace Column {
     };
 
   // -------------------------------- sort keys --------------------------------
-  const sortKeyPathSym = Symbol("orm.sortKey.path");
 
-  /** The runtime of the pick surface: `at` validates the path against the
-   * column's own schema here, at declaration, and yields a token carrying
-   * the path and the leaf's output column. */
-  const sortKeyRefs = (column: Any) => ({
-    at: (...path: readonly (string | number)[]): SortKey.Path & { readonly [sortKeyPathSym]: true } => {
-      if (path.length === 0) throw new Error(`Column.sortKey: at needs at least one path step.`);
-      const shown = path.join(".");
-      const field = jsonFieldAt(column, path);
-      if (field === "subtree")
-        throw new Error(
-          `Column.sortKey: path "${shown}" yields a json value; a sort key orders by a scalar field.`,
-        );
-      if (field === undefined)
-        throw new Error(`Column.sortKey: the schema says nothing about path "${shown}".`);
-      return { path, output: field === "freeform" ? String : jsonPathOutput(field), [sortKeyPathSym]: true };
-    },
-  });
-
-  const isSortKeyPath = (value: unknown): value is SortKey.Path =>
-    value !== null && typeof value === "object" && sortKeyPathSym in value;
+  /** One sort-key path validated against the column's own schema at
+   * declaration: the steps the picker recorded, and the leaf's output
+   * column. */
+  const sortKeyPath = (column: Any, steps: JsonPath.Steps): SortKey.Path => {
+    const shown = steps.join(".");
+    const field = jsonFieldAt(column, steps);
+    if (field === "subtree")
+      throw new Error(
+        `Column.sortKey: path "${shown}" yields a json value; a sort key orders by a scalar field.`,
+      );
+    if (field === undefined)
+      throw new Error(`Column.sortKey: the schema says nothing about path "${shown}".`);
+    return { path: steps, output: field === "freeform" ? String : jsonPathOutput(field) };
+  };
 
   /** Declares an order over a json base's stored shape:
-   * `Column.Json(Shape).pipe(Column.sortKey((stored) => stored.at("points")))`
-   * or a tuple of paths, ordered lexicographically. Usable on a plain json
+   * `Column.Json(Shape).pipe(Column.sortKey((f) => f.points))` or a tuple
+   * of paths (`(f) => [f.major, f.minor]`), ordered lexicographically; the
+   * pick's argument is the keys-only path proxy (JsonPath). Usable on a plain json
    * column or on a custom column over one; piped inside `Column.Nullable`.
    * The paths are validated against the schema here, at declaration. The
    * relation lowers them through `orm.json.at`: `order` emits one entry per
@@ -529,18 +526,142 @@ namespace Column {
           `Column.sortKey declares an order over a json base's stored shape; this column is ` +
             `${kind === undefined ? "not a column constructor" : constructorNames[kind]}, which orders as itself.`,
         );
-      const picked = pick(sortKeyRefs(column) as never) as unknown;
-      const paths = Array.isArray(picked) ? picked : [picked];
-      if (paths.length === 0) throw new Error(`Column.sortKey: an empty tuple orders by nothing; pick at least one path.`);
-      for (const path of paths)
-        if (!isSortKeyPath(path))
-          throw new Error(`Column.sortKey: the pick must return a path from \`at\` (or a tuple of them).`);
-      const stored: readonly SortKey.Path[] = (paths as readonly SortKey.Path[]).map((p) => ({ path: p.path, output: p.output }));
+      const picked = pick(JsonPath.root()) as unknown;
+      const tokens = Array.isArray(picked) ? picked : [picked];
+      if (tokens.length === 0)
+        throw new Error(`Column.sortKey: an empty tuple orders by nothing; pick at least one path.`);
+      const stored: readonly SortKey.Path[] = tokens.map((token) => {
+        const steps = JsonPath.stepsOf(token);
+        if (steps === undefined || steps.length === 0)
+          throw new Error(
+            `Column.sortKey: the pick must return a field of its argument (or a tuple of them).`,
+          );
+        return sortKeyPath(column, steps);
+      });
       return column.annotate({ "orm/sortKey": stored }).pipe(Schema.brand("orm/sortKey")) as Schema.brand<
         S["Rebuild"],
         "orm/sortKey"
       >;
     };
+
+  // ----------------------- polymorphic reference columns -----------------------
+  // A polymorphic belongsTo stores (type, id) in one of three layouts
+  // (Query.PolymorphicRef), and the COLUMNS declare which
+  // (renamable-references.md "Column.PolymorphicRef"): a single text column
+  // ("User:7", the delimited layout), a single json column
+  // ({"type":"User","id":7}), or a pair, `${name}Type` plus `${name}Id`,
+  // which the `columns` spread emits. The single-column presets carry the
+  // reserved `orm/polymorphicRef` brand, which the ref surface reads to
+  // offer isNull/isNotNull and nothing else: the association member is the
+  // one way to read or filter a reference. The pair's discriminator is a
+  // text column whose RECORD TYPE is the literal union of the targets'
+  // names, read from a thunk the babel transform splits like an
+  // association target (so the names are not available at define time:
+  // the stored value is checked against the targets when the association
+  // resolves them, never at decode). `Model.self` in the thunk stands for
+  // the model being defined; `define` rewrites it in the type, the
+  // association substitutes its owner at resolution.
+  export namespace PolymorphicRef {
+    /** The single text column, `"<type><delimiter><id>"`. */
+    export type Delimited = Schema.brand<
+      Schema.brand<typeof Schema.String, "orm/text">,
+      "orm/polymorphicRef"
+    >;
+    const delimitedFactory =
+      ({ delimiter }: { readonly delimiter?: string }) =>
+      (): Delimited =>
+        String.annotate({
+          "orm/polymorphicRef": "delimited",
+          ...(delimiter === undefined ? {} : { "orm/delimiter": delimiter }),
+        }).pipe(Schema.brand("orm/polymorphicRef")) as unknown as Delimited;
+    /** `Column.PolymorphicRef.delimited()`, or
+     * `Column.PolymorphicRef.delimited.delimiter("|")()`. Without the
+     * modifier the delimiter is the configured default
+     * (`Orm.configure({ polymorphic: { delimiter } })`, built-in ":"), read
+     * when the association resolves its layout. Nullability is
+     * `Column.Nullable(...)` outside, like every column. */
+    export const delimited = Chainable.create(Chainable.wrapFactory(delimitedFactory), {
+      delimiter: (options) => (text: string) => ({ ...options, delimiter: text }),
+    });
+
+    /** The single json column's shape: the type name and the id (a bigint
+     * id as its decimal string, json.md). */
+    export const RefShape = Schema.Struct({
+      type: Schema.String,
+      id: Schema.Union([Schema.Number, Schema.String]),
+    });
+    export type Json = Schema.brand<JsonColumn<typeof RefShape>, "orm/polymorphicRef">;
+    /** `Column.PolymorphicRef.json()`: `{"type":"User","id":7}`. */
+    export const json = (): Json =>
+      Column.Json(RefShape)
+        .annotate({ "orm/polymorphicRef": "json" })
+        .pipe(Schema.brand("orm/polymorphicRef")) as unknown as Json;
+
+    /** A class list's model-name union; `Model.self` reads as the sentinel
+     * that `define` rewrites to the model's own name. */
+    export type TargetNames<Targets> = Targets extends readonly (infer C)[]
+      ? C extends { readonly modelName: infer N extends string }
+        ? N
+        : C extends Self
+          ? "orm/self"
+          : never
+      : never;
+    /** The discriminator column: text-kinded, typed as the names union. */
+    export type Discriminator<Names extends string> = Schema.brand<
+      Schema.Literals<readonly Names[]>,
+      "orm/text"
+    >;
+    type Target = { readonly modelName: string } | Self;
+    /** `Column.PolymorphicRef.discriminator(() => [User, Team])`: the type
+     * column of the columns layout on its own, for a hand-written pair. */
+    export const discriminator = <const Targets extends readonly Target[]>(
+      targets: () => Targets,
+    ): Discriminator<TargetNames<Targets>> =>
+      String.annotate({ "orm/polymorphicTargets": targets }) as unknown as Discriminator<
+        TargetNames<Targets>
+      >;
+
+    type Wrap<S extends Any, Nullable extends boolean> = Nullable extends true
+      ? Schema.NullOr<S>
+      : S;
+    /** What the spread emits: `${Name}Type` and `${Name}Id`. */
+    export type Spread<Name extends string, Targets, Id extends Any, Nullable extends boolean> = {
+      readonly [K in `${Name}Type`]: Wrap<Discriminator<TargetNames<Targets>>, Nullable>;
+    } & { readonly [K in `${Name}Id`]: Wrap<Id, Nullable> };
+    /** The spread's chainable: the modifiers change the output type, so the
+     * type is written by hand (typescript-conventions, Chainable edge case
+     * 1): `nullable` wraps both columns, `id(constructor)` picks the id
+     * column (default `Column.Int32`). */
+    export type Columns<Id extends Any, Nullable extends boolean> = (<
+      const Name extends string,
+      const Targets extends readonly Target[],
+    >(
+      name: Name,
+      targets: () => Targets,
+    ) => Spread<Name, Targets, Id, Nullable>) & {
+      readonly nullable: Columns<Id, true>;
+      readonly id: <I extends Any>(id: I) => Columns<I, Nullable>;
+    };
+    const columnsFactory =
+      ({ nullable = false, id = Int32 as Any }: { readonly nullable?: boolean; readonly id?: Any }) =>
+      (name: string, targets: () => readonly Target[]) => {
+        const wrap = (column: Any): Any => (nullable ? Nullable(column) : column);
+        return {
+          [`${name}Type`]: wrap(discriminator(targets) as unknown as Any),
+          [`${name}Id`]: wrap(id),
+        };
+      };
+    /** `...Column.PolymorphicRef.columns("subject", () => [User, Team])` and
+     * its modifier forms, `columns.nullable(...)`,
+     * `columns.id(Column.Int64.number)(...)`, `columns.nullable.id(...)(...)`. */
+    export const columns: Columns<typeof Int32, false> = Chainable.create(
+      Chainable.wrapFactory(columnsFactory),
+      {
+        nullable: { nullable: true },
+        id: (options) => (id: Any) => ({ ...options, id }),
+      },
+    ) as unknown as Columns<typeof Int32, false>;
+  }
 
   const temporalKinds = {
     instant: Temporal.Instant,
@@ -1004,23 +1125,136 @@ namespace Column {
   // ----------------------------- identity tags ---------------------------
   // Ids should not be assignable across models. `define` tags the id
   // column's type with `${modelName}.id` automatically, and foreign keys
-  // tag manually with the target's string. The substrate is effect's own
-  // `Schema.brand`: the tag intersects the column's decoded Type with a
-  // nominal brand and rides the AST annotations (introspectable as
-  // `Column.info(...).tags`), so everything downstream inherits it through
-  // `Column.Props` with no extra machinery.
+  // tag with a THUNK of the target class (`Column.tag(() => User)`) or
+  // `Model.self`. The substrate is effect's own `Schema.brand`: the tag
+  // intersects the column's decoded Type with a nominal brand and rides
+  // the AST annotations (introspectable as `Column.info(...).tags`), so
+  // everything downstream inherits it through `Column.Props`.
+  //
+  // The thunk is the code-splitting constraint (renamable-references.md):
+  // the class is read after module load, never in the TDZ, and the babel
+  // transform rewrites it into a dynamic import exactly as it does an
+  // association target. So the runtime tag resolves LAZILY: a static thunk
+  // resolves on the first read of `tags`, a settled split import resolves,
+  // an unsettled one is omitted (and the fk check skips it), never guessed.
+  // The self token brands with the reserved sentinel `orm/self`, which
+  // `define` rewrites to the model's own id tag (type and runtime).
   //
   // Tags are assignability guards only: no runtime validation, no wire
   // effect, no bearing on dbType. An untagged value (a literal, a plain
-  // number) still flows into tagged positions. The guard catches values
-  // that carry a different model's tag, not raw data.
+  // number) still flows into tagged positions.
 
   /** Tags a column with the identity it stores:
-   * `userId: Column.Int64.number.pipe(Column.tag("User.id"))`. For a
-   * nullable foreign key, tag the inner schema,
-   * `Column.Nullable(Column.Int32.pipe(Column.tag("User.id")))`, so the
-   * tag intersects the value type, not the union with null. */
-  export const tag: typeof Schema.brand = Schema.brand;
+   * `userId: Column.Int64.number.pipe(Column.tag(() => User))`, or
+   * `Column.tag(Model.self)` for the model's own id. For a nullable
+   * foreign key, tag the inner schema,
+   * `Column.Nullable(Column.Int32.pipe(Column.tag(() => User)))`, so the
+   * tag intersects the value type, not the union with null. A brand that
+   * is not a model's id tag is `Schema.brand` directly. */
+  export const tag: {
+    <C extends { readonly modelName: string }>(
+      target: () => C,
+    ): <S extends Any>(column: S) => Schema.brand<S["Rebuild"], `${C["modelName"]}.id`>;
+    (self: Self): <S extends Any>(column: S) => Schema.brand<S["Rebuild"], "orm/self">;
+  } = (target: unknown) => {
+    if (!isSelf(target) && typeof target !== "function")
+      throw new Error(
+        `Column.tag takes a thunk of the model class (() => User) or Model.self; ` +
+          `a brand that is not a model's id tag is Schema.brand.`,
+      );
+    return (column: Any): any => {
+      if (isSelf(target)) return column.pipe(Schema.brand("orm/self"));
+      const existing = nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])[
+        "orm/tagTargets"
+      ];
+      return column.annotate({
+        "orm/tagTargets": [...(Array.isArray(existing) ? existing : []), target],
+      });
+    };
+  };
+
+  /** A thunk's model name, resolved once per thunk: a class answers at
+   * once; a promise (the babel transform's dynamic import) answers when
+   * it settles and is omitted until then; a thunk whose class is still in
+   * its TDZ (read at define time) is retried on the next read. A thunk
+   * that yields anything but a model class, or an import that fails, is
+   * refused by name (on the read that learns it): a tag that silently
+   * reported nothing would let the fk check pass on a wrong declaration. */
+  const tagTargets = new WeakMap<() => unknown, { name?: string; error?: Error }>();
+  const modelNameOf = (value: unknown): string | undefined =>
+    typeof value === "function" &&
+    typeof (value as { readonly modelName?: unknown }).modelName === "string"
+      ? (value as unknown as { readonly modelName: string }).modelName
+      : undefined;
+  const notAModel = (value: unknown): Error =>
+    new Error(
+      `Column.tag: the thunk returned something that is not a model class (a class with a ` +
+        `static modelName): ${typeof value === "function" ? (value as { name?: string }).name || "a function" : globalThis.String(value)}.`,
+    );
+  const resolvedTagNames = (thunks: readonly (() => unknown)[]): string[] => {
+    const names: string[] = [];
+    for (const thunk of thunks) {
+      let entry = tagTargets.get(thunk);
+      if (entry === undefined) {
+        let value: unknown;
+        try {
+          value = thunk();
+        } catch (error) {
+          if (error instanceof ReferenceError) continue;
+          throw error;
+        }
+        const settled: { name?: string; error?: Error } = { name: modelNameOf(value) };
+        entry = settled;
+        if (settled.name === undefined) {
+          if (typeof (value as PromiseLike<unknown> | undefined)?.then === "function")
+            Promise.resolve(value).then(
+              (cls) => {
+                settled.name = modelNameOf(cls);
+                if (settled.name === undefined) settled.error = notAModel(cls);
+              },
+              (error: unknown) => {
+                settled.error = new Error(
+                  `Column.tag: the target import failed: ${error instanceof Error ? error.message : globalThis.String(error)}`,
+                  { cause: error },
+                );
+              },
+            );
+          else throw notAModel(value);
+        }
+        tagTargets.set(thunk, entry);
+      }
+      if (entry.error !== undefined) throw entry.error;
+      if (entry.name !== undefined) names.push(`${entry.name}.id`);
+    }
+    return names;
+  };
+
+  /** `define`'s runtime half of `Model.self`: the reserved `orm/self`
+   * brand becomes the model's own id tag, on the column or on its
+   * `Nullable` member (rebuilt, the wrapper's own annotations kept). */
+  export const ownSelf = (column: Any, name: string): Any => {
+    const retag = (schema: Any): Any | undefined => {
+      const brands = nodeAnnotations(schema.ast as Parameters<typeof nodeAnnotations>[0])["brands"];
+      if (!Array.isArray(brands) || !brands.includes("orm/self")) return undefined;
+      return schema.annotate({
+        brands: (brands as readonly string[]).map((brand) =>
+          brand === "orm/self" ? `${name}.id` : brand,
+        ),
+      });
+    };
+    const own = retag(column);
+    if (own !== undefined) return own;
+    const members = (column as unknown as { readonly members?: readonly Any[] }).members;
+    if (column.ast._tag === "Union" && members?.length === 2) {
+      const member = members.find((candidate) => candidate.ast._tag !== "Null");
+      const rebuilt = member === undefined ? undefined : retag(member);
+      if (rebuilt !== undefined)
+        return Schema.NullOr(rebuilt).annotate(
+          nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0]),
+        );
+    }
+    return column;
+  };
 
   /** The tag names a value's type carries (`"User.id"`), `never` when
    * untagged. Distributes over unions, so a nullable column reports its
@@ -1092,8 +1326,9 @@ namespace Column {
    * - `generated`, `default` — carried for tooling (DDL, insert payload
    *   typing when writes land); nothing consumes them yet.
    * - `tags` — the identity tags (`Column.tag`, define's automatic
-   *   `${modelName}.id`). Association declarations are checked against
-   *   them at runtime.
+   *   `${modelName}.id`), resolved lazily from the thunks on read; an
+   *   unsettled split import is omitted. Association declarations are
+   *   checked against them at runtime.
    * - `literals` — a `Column.Literal` column's declared list, in declared
    *   order.
    * - `order` — `"declaration"` when the column opted into its declaration
@@ -1102,6 +1337,9 @@ namespace Column {
    *   never read by core.
    * - `sortKey`: a json column's declared order (`Column.sortKey`), the
    *   stored paths in priority order.
+   * - `polymorphicRef`, `delimiter`, `polymorphicTargets`: the
+   *   `Column.PolymorphicRef` presets' declarations (the single-column
+   *   layout, its delimiter, the discriminator's target thunk).
    * No encoder rides here: `Column.encode` runs a codec column's own
    * encode direction, and a plain column is its wire form. */
   export interface Info {
@@ -1122,6 +1360,12 @@ namespace Column {
     /** A json column's needle encoder: canonical text of any SUBSET of its
      * shape (`contains`), which the schema's own encode would refuse. */
     readonly encodeSubset?: (value: unknown) => string;
+    /** A single-column polymorphic reference preset's layout. */
+    readonly polymorphicRef?: "delimited" | "json";
+    /** The delimited preset's declared delimiter (`delimited.delimiter(text)`). */
+    readonly delimiter?: string;
+    /** The discriminator preset's target thunk (`PolymorphicRef.columns`). */
+    readonly polymorphicTargets?: () => readonly unknown[];
   }
 
   /** Marks the identity column: `id: Column.Int32.pipe(Column.primaryKey)`. */
@@ -1250,7 +1494,15 @@ namespace Column {
       meta?: Meta;
       sortKey?: readonly SortKey.Path[];
       encodeSubset?: (value: unknown) => string;
+      polymorphicRef?: "delimited" | "json";
+      delimiter?: string;
+      polymorphicTargets?: () => readonly unknown[];
     } = {};
+    if (merged["orm/polymorphicRef"] === "delimited" || merged["orm/polymorphicRef"] === "json")
+      out.polymorphicRef = merged["orm/polymorphicRef"];
+    if (typeof merged["orm/delimiter"] === "string") out.delimiter = merged["orm/delimiter"];
+    if (typeof merged["orm/polymorphicTargets"] === "function")
+      out.polymorphicTargets = merged["orm/polymorphicTargets"] as () => readonly unknown[];
     if (typeof merged["orm/encodeSubset"] === "function")
       out.encodeSubset = merged["orm/encodeSubset"] as (value: unknown) => string;
     if (merged["orm/primaryKey"] === true) out.primaryKey = true;
@@ -1267,13 +1519,24 @@ namespace Column {
     if (merged["orm/order"] === "declaration") out.order = "declaration";
     if (Array.isArray(merged["orm/sortKey"])) out.sortKey = merged["orm/sortKey"] as readonly SortKey.Path[];
     if (merged["orm/jsonNull"] === "asNull") out.jsonNull = "asNull";
-    // Reserved `orm/` brands (the json column's) are the ORM's, not tags.
-    if (Array.isArray(merged["brands"])) {
-      const tags = (merged["brands"] as readonly string[]).filter(
-        (brand) => !brand.startsWith("orm/"),
-      );
-      if (tags.length > 0) out.tags = tags;
-    }
+    // Reserved `orm/` brands (the json column's, the self sentinel, the
+    // polymorphic ref's) are the ORM's, not tags. Thunk tags resolve on
+    // read, so `tags` is a getter: a define-time read (the id dedupe) never
+    // calls a thunk whose class is still in its TDZ.
+    const brands = Array.isArray(merged["brands"])
+      ? (merged["brands"] as readonly string[]).filter((brand) => !brand.startsWith("orm/"))
+      : [];
+    const thunks = Array.isArray(merged["orm/tagTargets"])
+      ? (merged["orm/tagTargets"] as readonly (() => unknown)[])
+      : [];
+    if (brands.length > 0 || thunks.length > 0)
+      Object.defineProperty(out, "tags", {
+        enumerable: true,
+        get: () => {
+          const tags = [...brands, ...resolvedTagNames(thunks)];
+          return tags.length > 0 ? tags : undefined;
+        },
+      });
     // The one DEEP-merged key: `Nullable(String.pipe(meta(a))).pipe(meta(b))`
     // reports both bags, matching how the two pipes read.
     const memberBag = metaBag(memberAnnotations);

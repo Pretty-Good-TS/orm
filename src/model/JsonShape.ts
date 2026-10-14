@@ -36,6 +36,21 @@ namespace JsonShape {
 
   type ValueMembers<M> = M extends Schema.Null | Schema.Undefined ? never : M;
 
+  /** A struct node's own fields object (through a field wrapper), `never`
+   * for every other node. The path proxy maps over it homomorphically, so
+   * a rename of a struct field reaches every picker that names it; the
+   * `Keys` walk below cannot carry that link (an `Extract` over `keyof`
+   * breaks the mapped type's homomorphism). */
+  export type Fields<S> = S extends Top
+    ? IsFreeform<S> extends true
+      ? never
+      : IsCodec<S> extends true
+        ? never
+        : Unwrap<S> extends Schema.Struct<infer F>
+          ? F
+          : never
+    : never;
+
   /** The keys a schema node offers as the next path step. The walk's
    * results are unconstrained (a step may yield nothing), so each entry
    * guards for a schema first. */

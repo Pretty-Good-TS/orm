@@ -25,21 +25,20 @@ class Widget extends Model.define("Widget", "widgets", {
 
 class Sticker extends Model.define("Sticker", "stickers", {
   id: Column.Int32,
-  subjectRef: Column.Nullable(Column.String),
+  subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
   label: Column.String,
 })
   .scope({ starred: (q) => q.where((s) => s.label.like("%*%")) })
   .base() {
-  subject = Association.belongsTo([Owner, Widget], {
-    layout: "delimited",
-  });
+  subject = Association.belongsTo.polymorphic([Owner, Widget]);
 }
 
 class Badge extends Model.define("Badge", "badges", {
   id: Column.Int32,
+  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
   label: Column.String,
 }).base() {
-  subject = Association.belongsTo([Owner, Widget], { layout: "json" });
+  subject = Association.belongsTo.polymorphic([Owner, Widget]);
 }
 
 class Ledger extends Model.define("Ledger", "ledgers", {
@@ -51,9 +50,10 @@ class Ledger extends Model.define("Ledger", "ledgers", {
 
 class BigBadge extends Model.define("BigBadge", "big_badges", {
   id: Column.Int32,
+  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
   label: Column.String,
 }).base() {
-  subject = Association.belongsTo([Ledger, Owner], { layout: "json" });
+  subject = Association.belongsTo.polymorphic([Ledger, Owner]);
 }
 
 const seed = () => ({
@@ -201,42 +201,8 @@ describe("polymorphic storage layouts", () => {
       expect(adapter.calls).toHaveLength(0);
     });
 
-    test("the implicit ref column is a json column, computed once per layout", () => {
-      const meta = Reflect_.of(Badge);
-      const columns = meta.columnsByName;
-      expect(Column.info(columns["subject_ref"]!).kind).toBe("json");
-      // Read again: the same map, not a rebuild per read (the matcher reads
-      // it per row).
-      expect(meta.columnsByName).toBe(columns);
-    });
-
-    test("reading the column map resolves the global layout once per read", () => {
-      class Twice extends Model.define("TwiceRef", "twice", { id: Column.Int32 }).base() {
-        first = Association.belongsTo([Owner, Widget], { layout: "json" });
-        second = Association.belongsTo([Owner, Widget], { layout: "json" });
-      }
-      const meta = Reflect_.of(Twice);
-      const saved = Object.getOwnPropertyDescriptor(Orm.config, "polymorphic");
-      let reads = 0;
-      Object.defineProperty(Orm.config, "polymorphic", {
-        configurable: true,
-        enumerable: true,
-        get: () => {
-          reads += 1;
-          return undefined;
-        },
-      });
-      try {
-        void meta.columnsByName;
-        reads = 0;
-        for (let i = 0; i < 5; i += 1) void meta.columnsByName;
-        // one read decides whether the memo still holds; the per-association
-        // resolution runs only on a rebuild
-        expect(reads).toBe(5);
-      } finally {
-        delete (Orm.config as { polymorphic?: unknown }).polymorphic;
-        if (saved !== undefined) Object.defineProperty(Orm.config, "polymorphic", saved);
-      }
+    test("the declared json preset is the json column the matcher parses", () => {
+      expect(Column.info(Reflect_.of(Badge).columnsByName["subject_ref"]!).kind).toBe("json");
     });
 
     test("a malformed stored ref is refused by name on the has side too", async () => {
@@ -259,41 +225,151 @@ describe("polymorphic storage layouts", () => {
     });
   });
 
-  describe("global configuration", () => {
-    class Tag extends Model.define("Tag", "tags", {
-      id: Column.Int32,
-      label: Column.String,
-    }).base() {
-      // no layout named — inherits the global default at query time
-      subject = Association.belongsTo([Owner, Widget]);
-    }
+  describe("declaring the layout by column", () => {
+    afterEach(() => {
+      Orm.configure({ polymorphic: undefined });
+    });
 
-    test("a member without a layout inherits Orm.configure's default", async () => {
-      Orm.configure({ polymorphic: { layout: "delimited", delimiter: "/" } });
-      const local = new FakeAdapter({
-        ...seed(),
-        tags: [{ id: 1, subject_ref: "Owner/2", label: "t" }],
-      });
-      const tag = (await Tag.on(local).find(1))!;
-      const subject = await tag.subject;
+    test("the delimited preset reads the configured delimiter when it declares none", async () => {
+      class Tag extends Model.define("Tag", "tags", {
+        id: Column.Int32,
+        subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+        label: Column.String,
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner, Widget]);
+      }
+      // reflected (and so bound) before the delimiter is configured: the
+      // delimiter is read when the ref is used, never captured at binding
+      Model.columns(Tag);
+      Orm.configure({ polymorphic: { delimiter: "/" } });
+      const local = new FakeAdapter({ ...seed(), tags: [{ id: 1, subject_ref: "Owner/2", label: "t" }] });
+      const subject = await (await Tag.on(local).find(1))!.subject;
       if (!Model.is(subject, Owner)) throw new Error("expected an Owner");
       expect(subject.id).toBe(2);
     });
 
-    test("falls back to the two-column convention with no configuration", async () => {
-      const local = new FakeAdapter({
-        ...seed(),
-        tags: [{ id: 1, subject_type: "Owner", subject_id: 2, label: "t" }],
+    test("a declared delimiter beats the configured one", async () => {
+      class Pin extends Model.define("Pin", "pins", {
+        id: Column.Int32,
+        subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("|")()),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner, Widget]);
+      }
+      Orm.configure({ polymorphic: { delimiter: "/" } });
+      const local = new FakeAdapter({ ...seed(), pins: [{ id: 1, subject_ref: "Owner|2" }] });
+      expect((await (await Pin.on(local).find(1))!.subject)!.id).toBe(2);
+      expect(Reflect_.polymorphicRef(Pin, "subject", Reflect_.of(Pin).associations.get("subject") as never)).toEqual({
+        layout: "delimited",
+        column: "subject_ref",
+        delimiter: "|",
       });
-      const tag = (await Tag.on(local).find(1))!;
-      expect(await tag.subject).toBeInstanceOf(Owner);
     });
 
-    test("a member's explicit layout beats the global default", async () => {
-      Orm.configure({ polymorphic: { layout: "json" } });
-      // Sticker names layout: "delimited" — the global json default loses
-      const sticker = (await Sticker.on(adapter).find(1))!;
-      expect(await sticker.subject).toBeInstanceOf(Owner);
+    test("the columns convention binds <member>Type and <member>Id", async () => {
+      class Flag extends Model.define("Flag", "flags", {
+        id: Column.Int32,
+        ...Column.PolymorphicRef.columns.nullable("subject", () => [Owner, Widget]),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner, Widget]);
+      }
+      const local = new FakeAdapter({ ...seed(), flags: [{ id: 1, subject_type: "Owner", subject_id: 2 }] });
+      expect((await (await Flag.on(local).find(1))!.subject)!.id).toBe(2);
+    });
+
+    test("pickers bind columns under any name", async () => {
+      class Pair extends Model.define("Pair", "pairs", {
+        id: Column.Int32,
+        // Widget ids are strings, so the id column is declared as text
+        ...Column.PolymorphicRef.columns.id(Column.String)("holder", () => [Owner, Widget]),
+        thing: Column.Nullable(Column.PolymorphicRef.delimited()),
+      }).base() {
+        byPair = Association.belongsTo.polymorphic([Owner, Widget], {
+          type: () => this.holderType,
+          id: () => this.holderId,
+        });
+        byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.thing });
+      }
+      const local = new FakeAdapter({
+        ...seed(),
+        pairs: [{ id: 1, holder_type: "Widget", holder_id: "w-1", thing: "Owner:1" }],
+      });
+      const pair = (await Pair.on(local).find(1))!;
+      expect((await pair.byPair)!.id).toBe("w-1");
+      expect((await pair.byRef)!.id).toBe(1);
+      const meta = Reflect_.of(Pair);
+      expect(Reflect_.polymorphicRef(Pair, "byPair", meta.associations.get("byPair") as never)).toEqual({
+        layout: "columns",
+        typeColumn: "holder_type",
+        idColumn: "holder_id",
+      });
+      expect(Reflect_.polymorphicRef(Pair, "byRef", meta.associations.get("byRef") as never)).toEqual({
+        layout: "delimited",
+        column: "thing",
+        delimiter: ":",
+      });
+    });
+
+    test("both conventions declared, or neither, refuse by name", () => {
+      class Both extends Model.define("Both", "boths", {
+        id: Column.Int32,
+        ...Column.PolymorphicRef.columns("subject", () => [Owner]),
+        subjectRef: Column.PolymorphicRef.delimited(),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner]);
+      }
+      // bound at first reflection, before any query touches the member
+      expect(() => Model.columns(Both)).toThrow(
+        /"subject" on Both declares both subjectType\/subjectId and subjectRef; pick the columns with \{ type, id \} or \{ ref \}/,
+      );
+      class Neither extends Model.define("Neither", "neithers", {
+        id: Column.Int32,
+        subjectType: Column.String,
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner]);
+      }
+      expect(() => Model.columns(Neither)).toThrow(
+        /"subject" on Neither: no reference columns found by convention \(subjectType and subjectId, or subjectRef\); declare them, or pick columns with \{ type, id \} or \{ ref \}/,
+      );
+      class Plain extends Model.define("Plain", "plains", {
+        id: Column.Int32,
+        subjectRef: Column.Nullable(Column.String),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner]);
+      }
+      expect(() => Model.columns(Plain)).toThrow(
+        /"subject" on Plain: "subjectRef" is not a Column\.PolymorphicRef preset/,
+      );
+    });
+
+    test("the discriminator's targets must agree with the association's, Model.self included", async () => {
+      class Agree extends Model.define("Agree", "agrees", {
+        id: Column.Int32,
+        ...Column.PolymorphicRef.columns.nullable("parent", () => [Model.self, Owner]),
+      }).base() {
+        parent = Association.belongsTo.polymorphic([Agree, Owner]);
+      }
+      const local = new FakeAdapter({
+        ...seed(),
+        agrees: [
+          { id: 1, parent_type: null, parent_id: null },
+          { id: 2, parent_type: "Agree", parent_id: 1 },
+        ],
+      });
+      const child = (await Agree.on(local).find(2))!;
+      expect((await child.parent)!.id).toBe(1);
+      class Disagree extends Model.define("Disagree", "disagrees", {
+        id: Column.Int32,
+        ...Column.PolymorphicRef.columns("subject", () => [Owner, Widget]),
+      }).base() {
+        subject = Association.belongsTo.polymorphic([Owner]);
+      }
+      const other = new FakeAdapter({ ...seed(), disagrees: [{ id: 1, subject_type: "Owner", subject_id: 1 }] });
+      await expect((await Disagree.on(other).find(1))!.subject).rejects.toThrow(
+        /"subject" on Disagree: the discriminator column "subjectType" names \[Owner, Widget\] but the association targets \[Owner\]/,
+      );
+      await expect(Disagree.on(other).includes({ subject: {} }).find(1)).rejects.toThrow(
+        /the discriminator column "subjectType" names/,
+      );
     });
   });
 });

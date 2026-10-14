@@ -157,7 +157,7 @@ class Owner extends Model.define("Owner", "owners", {
 
 class Pet extends Model.define("Pet", "pets", {
   id: Column.Int32,
-  ownerId: Column.Int32.pipe(Column.tag("Owner.id")),
+  ownerId: Column.Int32.pipe(Column.tag(() => Owner)),
   name: Column.String,
 }).base() {
   // A model's own toJSON (not the convention, but nothing stops it).

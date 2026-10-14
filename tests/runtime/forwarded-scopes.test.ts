@@ -91,14 +91,14 @@ class WireUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  methods = Association.hasMany(WirePM, { foreignKey: "user_id" });
+  methods = Association.hasMany(WirePM, { foreignKey: (pm) => pm.userId });
 }
 
 class BackendUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  methods = Association.hasMany(BackendPM, { foreignKey: "user_id" });
+  methods = Association.hasMany(BackendPM, { foreignKey: (pm) => pm.userId });
 }
 
 /** The two-edge rig: a backend FakeAdapter mounting lower-scopes (plus a
@@ -154,6 +154,7 @@ describe("the conditions-only contract", () => {
 
   class Bad extends Model.define("Bad", "payment_methods", {
     id: Column.Int32,
+    userId: Column.Int32,
     kind: Column.Literal("card", "bank"),
   })
     // Every body here is refused at runtime; the `any` annotations are the
@@ -199,7 +200,7 @@ describe("the conditions-only contract", () => {
     class BadOwner extends Model.define("BadOwner", "users", {
       id: Column.Int32,
     }).base() {
-      bads = Association.hasMany(Bad, { foreignKey: "user_id" });
+      bads = Association.hasMany(Bad, { foreignKey: (b) => b.userId });
     }
     await expect(
       BadOwner.on(adapter)
@@ -274,7 +275,7 @@ describe("group emission and the annex", () => {
       })
       .base() {
       charges = Association.hasMany(TwinCharge, {
-        foreignKey: "payment_method_id",
+        foreignKey: (c) => c.paymentMethodId,
       });
     }
     // native has no in-memory plan anywhere: refused up front
@@ -606,7 +607,7 @@ describe("flatten-scopes", () => {
       })
       .base() {
       charges = Association.hasMany(TwinCharge, {
-        foreignKey: "payment_method_id",
+        foreignKey: (c) => c.paymentMethodId,
       });
     }
     // without flatten: the lowered `in []` sits INSIDE the group — the fast

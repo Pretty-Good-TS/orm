@@ -82,6 +82,8 @@ describe("relation IR building", () => {
     }
     class Note extends Model.define("Note", "fk_notes", {
       id: Column.Int32,
+      authorId: Column.Int32,
+      postId: Column.Int32,
     }).base() {
       // author first, so a name-only match would wrongly serve Post too
       author = Association.belongsTo(Author, { inverse: (a) => a.notes });

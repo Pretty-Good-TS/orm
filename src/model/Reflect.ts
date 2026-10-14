@@ -4,6 +4,7 @@ import Polymorphic from "../query/Polymorphic.js";
 import type Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
+import type Class from "./Class.js";
 import Column from "./Column.js";
 import Scope from "./Scope.js";
 
@@ -48,6 +49,16 @@ namespace Reflect_ {
 
   const cache = new WeakMap<object, Meta>();
 
+  // Reflection builds one throwaway instance to read its association
+  // members. While it is being built, `Base`'s constructor (Define.ts)
+  // gives the instance column properties that echo their own names, so an
+  // own-model picker (`foreignKey: () => this.userId`) captured by a field
+  // initializer reads a key, not a value, when reflection calls it.
+  let echoDepth = 0;
+  export const echoing = (): boolean => echoDepth > 0;
+  /** The has-side picker's argument: every key echoes itself. */
+  export const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
+
   export const of = (cls: any): Meta => {
     const cached = cache.get(cls);
     if (cached) return cached;
@@ -58,6 +69,7 @@ namespace Reflect_ {
       );
     const associations = new Map<string, Association.Any>();
     let instance: any;
+    echoDepth += 1;
     try {
       instance = new cls();
     } catch (error) {
@@ -74,6 +86,8 @@ namespace Reflect_ {
           { cause: error },
         );
       throw error;
+    } finally {
+      echoDepth -= 1;
     }
     for (const [key, value] of Object.entries(instance))
       if (Association.is(value)) associations.set(key, value);
@@ -86,31 +100,6 @@ namespace Reflect_ {
         column,
       ]),
     );
-    // The json-layout polymorphic reference column is implicit (never in
-    // `columns`) but it IS a json column: registering it here with the json
-    // kind is what lets the matcher parse both sides of a whole-ref
-    // comparison (json.md "The json-layout polymorphic reference joins the
-    // rule"). A member without a layout inherits the global default at
-    // query time, so the map is memoized on the global default layout (the
-    // one input that can change between reads; the declared layouts are
-    // static) and rebuilt only when it changes; the matcher reads it per
-    // row, and a read that hits the memo costs one config read.
-    let memo:
-      | { readonly layout: string | undefined; readonly map: { readonly [column: string]: Column.Any } }
-      | undefined;
-    const columnsByName = (): { readonly [column: string]: Column.Any } => {
-      const global = Orm.config.polymorphic;
-      if (memo !== undefined && memo.layout === global?.layout) return memo.map;
-      const map: { [column: string]: Column.Any } = { ...declaredByName };
-      for (const [key, association] of associations)
-        if (association.kind === "polymorphicBelongsTo") {
-          const ref = polymorphicRef(key, association, global);
-          if (ref.layout === "json" && declaredByName[ref.column] === undefined)
-            map[ref.column] = implicitJsonColumn();
-        }
-      memo = { layout: global?.layout, map };
-      return map;
-    };
     const struct = Schema.Struct(definition.columns as any);
     const decodeStruct = Schema.decodeUnknownSync(struct as any);
     const meta: Meta = {
@@ -120,9 +109,7 @@ namespace Reflect_ {
       scopeDefs: definition.scopeDefs,
       associations,
       columnNames,
-      get columnsByName() {
-        return columnsByName();
-      },
+      columnsByName: declaredByName,
       decode: (row) => {
         const input: { [prop: string]: unknown } = {};
         for (const [prop, column] of columnNames) input[prop] = row[column];
@@ -191,10 +178,17 @@ namespace Reflect_ {
     const agree = (a: readonly string[], b: readonly string[]) =>
       a.length === 0 || b.length === 0 || a.some((tag) => b.includes(tag));
     for (const [key, association] of meta.associations) {
+      // A polymorphic member binds to its declared columns here, so a
+      // mis-declaration (both conventions, neither, a plain column as the
+      // ref) is refused at reflection, before any query touches it.
+      if (association.kind === "polymorphicBelongsTo") {
+        bindPolymorphic(cls, key, association);
+        continue;
+      }
       if (association.kind === "belongsTo") {
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
-        const fkColumn = belongsToForeignKey(key, association);
+        const fkColumn = belongsToForeignKey(cls, key, association);
         const fkTags = tagsByColumn(cls, fkColumn);
         if (!agree(fkTags, idTags(target)))
           refused(key, fkColumn, fkTags, idTags(target), meta.name);
@@ -214,43 +208,219 @@ namespace Reflect_ {
 
   // ------------------------- foreign keys --------------------------------
 
-  export const belongsToForeignKey = (
+  /** A picked foreign key: the picker runs against the keys-echo proxy (a
+   * has-side picker reads its argument, an own-side picker reads the
+   * reflection instance it captured as `this`), yields a property name,
+   * and the holder must declare it. */
+  const pickedForeignKey = (
+    holderCls: any,
     key: string,
-    association: Exclude<Association.Any, Association.Through>,
-  ): string => association.foreignKey ?? `${snakeCase(key)}_id`;
+    owner: string,
+    pick: (refs: unknown) => unknown,
+  ): string => {
+    const picked = pick(keyEcho);
+    const columns = of(holderCls).columnNames;
+    const column = typeof picked === "string" ? columns.get(picked) : undefined;
+    if (column === undefined)
+      throw new Error(
+        `"${key}" on ${owner}: foreignKey picked ` +
+          (typeof picked === "string"
+            ? `"${picked}", which is not a declared column of ${of(holderCls).name}.`
+            : `something that is not a declared column of ${of(holderCls).name}.`),
+      );
+    return column;
+  };
+
+  const foreignKeys = new WeakMap<Association.Any, string>();
+
+  /** The own-table foreign key of a plain belongsTo: the picked column, else
+   * `<member>Id`, which must be a declared column of the holder (the owner
+   * model, or a through hop's model). Memoized per descriptor. */
+  export const belongsToForeignKey = (
+    holderCls: any,
+    key: string,
+    association: Association.BelongsTo<any>,
+  ): string => {
+    const cached = foreignKeys.get(association);
+    if (cached !== undefined) return cached;
+    const holder = of(holderCls);
+    const column =
+      association.foreignKey !== undefined
+        ? pickedForeignKey(holderCls, key, holder.name, association.foreignKey)
+        : holder.columnNames.get(`${key}Id`);
+    if (column === undefined)
+      throw new Error(
+        `"${key}" on ${holder.name}: the default foreign key "${key}Id" is not a ` +
+          `declared column of ${holder.name}; declare it, or pick the column with ` +
+          `foreignKey: () => this.<column>.`,
+      );
+    foreignKeys.set(association, column);
+    return column;
+  };
 
   // ----------------------- polymorphic routing ---------------------------
 
-  /** Resolves a polymorphic member's storage layout: per-member options win,
-   * then the global default (`Orm.configure({ polymorphic })`), then the
-   * two-column convention. Read at query time, so configure-once-at-startup
-   * behaves and tests can swap layouts. */
-  /** The one schema every implicit json-layout reference column shares
-   * (built on first use; a column is a value, and this one carries no
-   * per-model state). */
-  let implicitJson: Column.Any | undefined;
-  const implicitJsonColumn = (): Column.Any => (implicitJson ??= Column.Json(Schema.Json));
+  /** A picked own column (the polymorphic pickers read `this`, as foreignKey
+   * does): the property name, which must be declared. */
+  const pickedProp = (ownerCls: any, key: string, label: string, pick: () => unknown): string => {
+    const picked = (pick as (refs: unknown) => unknown)(keyEcho);
+    if (typeof picked !== "string" || !of(ownerCls).columnNames.has(picked))
+      throw new Error(
+        `"${key}" on ${of(ownerCls).name}: ${label} picked ` +
+          (typeof picked === "string"
+            ? `"${picked}", which is not a declared column.`
+            : `something that is not a declared column.`),
+      );
+    return picked;
+  };
 
-  export const polymorphicRef = (
+  /** A polymorphic member's binding to the owner's declared columns: the
+   * pair or the single preset column, by property name. Bound once per
+   * descriptor, at first reflection; the delimiter is NOT part of it (it
+   * is read when the ref is used, so configure-once-at-startup holds for
+   * a model reflected before `Orm.configure`). */
+  type PolymorphicBinding =
+    | { readonly layout: "columns"; readonly typeProp: string; readonly idProp: string }
+    | { readonly layout: "json"; readonly prop: string }
+    | { readonly layout: "delimited"; readonly prop: string; readonly delimiter: string | undefined };
+  const polymorphicBindings = new WeakMap<
+    Association.PolymorphicBelongsTo<any>,
+    PolymorphicBinding
+  >();
+
+  /** Binds a polymorphic member to the OWNER's declared columns
+   * (renamable-references.md): the pickers when given, else the convention
+   * `<member>Type` + `<member>Id` or `<member>Ref` among the declared
+   * properties; both found, or neither, is refused by name. A single
+   * column's kind says delimited (text) or json. Runs at first reflection
+   * (verifyAssociationTags) so a mis-declaration is loud before any query. */
+  const bindPolymorphic = (
+    ownerCls: any,
     key: string,
     association: Association.PolymorphicBelongsTo<any>,
-    global: Orm.Configuration["polymorphic"] = Orm.config.polymorphic,
+  ): PolymorphicBinding => {
+    const cached = polymorphicBindings.get(association);
+    if (cached !== undefined) return cached;
+    const meta = of(ownerCls);
+    const single = (prop: string): PolymorphicBinding => {
+      const info = Column.info(meta.columns[prop]!);
+      if (info.polymorphicRef === undefined)
+        throw new Error(
+          `"${key}" on ${meta.name}: "${prop}" is not a Column.PolymorphicRef preset ` +
+            `(Column.PolymorphicRef.delimited() or .json()); a reference column declares its layout.`,
+        );
+      return info.polymorphicRef === "json"
+        ? { layout: "json", prop }
+        : { layout: "delimited", prop, delimiter: info.delimiter };
+    };
+    const pair = (typeProp: string, idProp: string): PolymorphicBinding => ({
+      layout: "columns",
+      typeProp,
+      idProp,
+    });
+    let binding: PolymorphicBinding;
+    if (association.columns !== undefined)
+      binding = pair(
+        pickedProp(ownerCls, key, "type", association.columns.type),
+        pickedProp(ownerCls, key, "id", association.columns.id),
+      );
+    else if (association.ref !== undefined)
+      binding = single(pickedProp(ownerCls, key, "ref", association.ref));
+    else {
+      const typeProp = `${key}Type`;
+      const idProp = `${key}Id`;
+      const refProp = `${key}Ref`;
+      const hasPair = meta.columnNames.has(typeProp) && meta.columnNames.has(idProp);
+      const hasRef = meta.columnNames.has(refProp);
+      if (hasPair && hasRef)
+        throw new Error(
+          `"${key}" on ${meta.name} declares both ${typeProp}/${idProp} and ${refProp}; ` +
+            `pick the columns with { type, id } or { ref }.`,
+        );
+      if (!hasPair && !hasRef)
+        throw new Error(
+          `"${key}" on ${meta.name}: no reference columns found by convention ` +
+            `(${typeProp} and ${idProp}, or ${refProp}); declare them, or pick columns with ` +
+            `{ type, id } or { ref }.`,
+        );
+      binding = hasPair ? pair(typeProp, idProp) : single(refProp);
+    }
+    polymorphicBindings.set(association, binding);
+    return binding;
+  };
+
+  /** The member's storage layout as the IR speaks it, from its binding:
+   * database column names, and for the delimited layout the delimiter
+   * (the column's own, else the configured default, else ":", read now). */
+  export const polymorphicRef = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
   ): Query.PolymorphicRef => {
-    const layout = association.layout ?? global?.layout ?? "columns";
-    if (layout === "columns")
-      return {
-        layout,
-        typeColumn: association.typeColumn ?? `${snakeCase(key)}_type`,
-        idColumn: association.foreignKey ?? `${snakeCase(key)}_id`,
-      };
-    const column = association.column ?? `${snakeCase(key)}_ref`;
-    return layout === "delimited"
-      ? {
-          layout,
-          column,
-          delimiter: association.delimiter ?? global?.delimiter ?? ":",
+    const binding = bindPolymorphic(ownerCls, key, association);
+    const column = (prop: string) => of(ownerCls).columnNames.get(prop)!;
+    switch (binding.layout) {
+      case "columns":
+        return {
+          layout: "columns",
+          typeColumn: column(binding.typeProp),
+          idColumn: column(binding.idProp),
+        };
+      case "json":
+        return { layout: "json", column: column(binding.prop) };
+      case "delimited":
+        return {
+          layout: "delimited",
+          column: column(binding.prop),
+          delimiter: binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":",
+        };
+    }
+  };
+
+  const polymorphicTargetLists = new WeakMap<
+    Association.PolymorphicBelongsTo<any>,
+    Promise<readonly Class[]>
+  >();
+
+  /** The member's resolved target classes, checked against the
+   * discriminator column's own declared targets when it has them (the
+   * `Column.PolymorphicRef.columns` preset): the two name lists must agree,
+   * `Model.self` standing for the owner. Validation happens here, at
+   * resolution, because a split target's name is unknown at define time. */
+  export const polymorphicTargets = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+  ): Promise<readonly Class[]> => {
+    const cached = polymorphicTargetLists.get(association);
+    if (cached !== undefined) return cached;
+    const promise = (async () => {
+      const targets = await Association.resolvePolymorphicTargets(association);
+      const ref = polymorphicRef(ownerCls, key, association);
+      if (ref.layout === "columns") {
+        const meta = of(ownerCls);
+        const typeProp = [...meta.columnNames].find(([, name]) => name === ref.typeColumn)![0];
+        const declared = Column.info(meta.columns[typeProp]!).polymorphicTargets;
+        if (declared !== undefined) {
+          const names = (await Association.resolveDeclaredTargets(declared, ownerCls)).map(
+            (cls) => of(cls).name,
+          );
+          const targetNames = targets.map((cls) => of(cls).name);
+          const same =
+            names.length === targetNames.length && names.every((name) => targetNames.includes(name));
+          if (!same)
+            throw new Error(
+              `"${key}" on ${meta.name}: the discriminator column "${typeProp}" names ` +
+                `[${names.join(", ")}] but the association targets [${targetNames.join(", ")}]; ` +
+                `the two lists must agree.`,
+            );
         }
-      : { layout, column };
+      }
+      return targets;
+    })();
+    polymorphicTargetLists.set(association, promise);
+    promise.catch(() => polymorphicTargetLists.delete(association));
+    return promise;
   };
 
   /** The target's id column type — what a delimited ref's text id must be
@@ -306,15 +476,19 @@ namespace Reflect_ {
 
   export const asRouting = (
     ownerCls: any,
+    key: string,
     association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
   ): AsRouting | undefined => {
     if (association.as === undefined) return undefined;
     const [asName, member] = asMember(ownerCls, association, targetCls);
-    const ref = polymorphicRef(asName, member);
+    const ref = polymorphicRef(targetCls, asName, member);
     const ownerType = of(ownerCls).name;
     if (ref.layout === "columns") {
-      const foreignKey = association.foreignKey ?? ref.idColumn;
+      const foreignKey =
+        association.foreignKey !== undefined
+          ? pickedForeignKey(targetCls, key, ownerType, association.foreignKey)
+          : ref.idColumn;
       const typeCondition: Query.Condition = {
         operand: { column: ref.typeColumn },
         op: "eq",
@@ -358,19 +532,37 @@ namespace Reflect_ {
     association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
   ): string => {
-    if (association.foreignKey) return association.foreignKey;
+    const cached = foreignKeys.get(association);
+    if (cached !== undefined) return cached;
+    const owner = of(ownerCls);
+    const resolved = (column: string): string => {
+      foreignKeys.set(association, column);
+      return column;
+    };
+    if (association.foreignKey !== undefined)
+      return resolved(pickedForeignKey(targetCls, key, owner.name, association.foreignKey));
     const unverified: [string, Association.BelongsTo<any>][] = [];
     for (const [targetKey, targetAssoc] of of(targetCls).associations) {
       if (targetAssoc.kind !== "belongsTo" || targetAssoc.inverse !== key)
         continue;
       const pointsAt = Association.syncTarget(targetAssoc);
       if (pointsAt === ownerCls)
-        return belongsToForeignKey(targetKey, targetAssoc);
+        return resolved(belongsToForeignKey(targetCls, targetKey, targetAssoc));
       if (pointsAt === undefined) unverified.push([targetKey, targetAssoc]);
     }
     if (unverified.length === 1)
-      return belongsToForeignKey(unverified[0]![0], unverified[0]![1]);
-    return `${snakeCase(of(ownerCls).name)}_id`;
+      return resolved(belongsToForeignKey(targetCls, unverified[0]![0], unverified[0]![1]));
+    const fallback = `${snakeCase(owner.name)}_id`;
+    if (![...of(targetCls).columnNames.values()].includes(fallback)) {
+      const target = of(targetCls).name;
+      const param = target.charAt(0).toLowerCase();
+      throw new Error(
+        `"${key}" on ${owner.name}: the default foreign key "${fallback}" is not a ` +
+          `declared column of ${target}; declare it, or pick the column with ` +
+          `foreignKey: (${param}) => ${param}.<column>.`,
+      );
+    }
+    return resolved(fallback);
   };
 
   // -------------------------- through routing ----------------------------
@@ -446,10 +638,10 @@ namespace Reflect_ {
         model: meta.name,
         table: meta.table,
         inKey: via.in,
-        inFk: belongsToForeignKey(via.in, inMember),
+        inFk: belongsToForeignKey(cls, via.in, inMember),
         inMember,
         outKey: via.out,
-        outFk: belongsToForeignKey(via.out, outMember),
+        outFk: belongsToForeignKey(cls, via.out, outMember),
         outMember,
       };
     });

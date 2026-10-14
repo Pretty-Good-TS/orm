@@ -257,3 +257,35 @@ describe("kind brands", () => {
     expectTypeOf<Column.KindOf<User["id"]>>().toEqualTypeOf<"int32">(); // beside its tag
   });
 });
+
+describe("Column.tag thunks and Model.self", () => {
+  class TagUser extends Model.define("TagUser", "tag_users", { id: Column.Int32 }).base() {}
+  class Node extends Model.define("Node", "nodes", {
+    id: Column.Int32,
+    userId: Column.Int32.pipe(Column.tag(() => TagUser)),
+    parentId: Column.Nullable(Column.Int32.pipe(Column.tag(Model.self))),
+    rootId: Column.Int32.pipe(Column.tag(Model.self)),
+  }).base() {}
+
+  test("a thunk brands with the target's id tag; Model.self with the owner's", async () => {
+    const node = (await Node.first())!;
+    expectTypeOf<Column.TagOf<typeof node.userId>>().toEqualTypeOf<"TagUser.id">();
+    expectTypeOf<Column.TagOf<NonNullable<typeof node.parentId>>>().toEqualTypeOf<"Node.id">();
+    expectTypeOf<Column.TagOf<typeof node.rootId>>().toEqualTypeOf<"Node.id">();
+    expectTypeOf<Column.KindOf<typeof node.rootId>>().toEqualTypeOf<"int32">();
+    expectTypeOf<Column.Untagged<typeof node.parentId>>().toEqualTypeOf<number | null>();
+    // the sentinel is excluded from TagOf like every orm/ brand
+    const raw = Column.Int32.pipe(Column.tag(Model.self));
+    expectTypeOf<Column.TagOf<(typeof raw)["Type"]>>().toEqualTypeOf<never>();
+  });
+
+  test("tagged values stay nominal across models at the criteria door", async () => {
+    const node = (await Node.first())!;
+    void Node.where({ parentId: 1 });
+    void Node.where({ parentId: node.rootId });
+    // @ts-expect-error a TagUser id does not fill a Node id
+    void Node.where({ parentId: node.userId });
+    // @ts-expect-error the string form is gone
+    void Column.Int32.pipe(Column.tag("User.id"));
+  });
+});

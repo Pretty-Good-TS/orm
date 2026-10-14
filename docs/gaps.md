@@ -122,8 +122,10 @@ constraints, composite keys) and the generator itself.*
 
 - **Column naming overrides** — `Reflect_.snakeCase` is applied
   unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`
-  pins the physical type, and associations get `foreignKey`/`typeColumn`,
-  but nothing maps a property to a legacy column name. *Fit: natural, with
+  pins the physical type, associations take `foreignKey` pickers, and
+  polymorphic layouts are declared by `Column.PolymorphicRef` presets
+  ([renamable-references.md](implemented/renamable-references.md)), but
+  nothing maps a property to a legacy column name. *Fit: natural, with
   one hard constraint. A GLOBAL naming strategy cannot work: `Naming.SnakeCase`
   is a type-level twin of the runtime function, pinned against it by tests,
   and a runtime-mounted strategy means giving up rename-safe column
@@ -159,8 +161,8 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     `Aggregate.Loaded<T>` serving, handle aggregate verbs).*
   - **Polymorphic members** — multi-target belongsTo is refused
     (existence filters need a single target), and associations riding a
-    single-column polymorphic layout are refused (ref values are
-    computed — no semi-join over a raw column).
+    single-column `Column.PolymorphicRef` preset are refused (ref values
+    are computed — no semi-join over a raw column).
   - **Correlation limits** — outer references reach exactly one level;
     same-builder column-vs-column comparisons have no IR form; and
     self-referential correlation (the outer table reappearing anywhere

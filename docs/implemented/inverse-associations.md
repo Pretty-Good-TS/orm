@@ -260,3 +260,22 @@ tests/helpers/models.ts User/Membership/Organization/Feature). Conversely,
 InverseNames' kind check keeps rejecting through members as inverse picks —
 an inverse must name the member whose foreign key routes rows, and a
 through member has none of its own.
+
+## Addendum (2026-10-13), foreign keys and polymorphic pickers
+
+Every remaining string on the association surface became a typed
+reference ([renamable-references.md](renamable-references.md)). The has
+side's `foreignKey` is a picker over the TARGET's keys-echo projection
+(`Association.ColumnNames`), the same bind-time key resolution and
+per-member value conditional as `InverseNames`, so a non-column pick
+errors at the declaration. The own side (belongsTo, and the polymorphic
+`{ type, id }` / `{ ref }` pickers) reads `this`: `foreignKey: () =>
+this.userId`. No parameter can be typed as the class being defined from
+inside its own field initializer, and a `this`-typed static would resolve
+the derived class mid-definition (the cycle this record documents), but
+`this` in a field initializer is the derived instance, resolves lazily,
+renames, and autocompletes; the check reads the picked value's kind brand
+and identity tag. Reflection runs the captured arrow against a throwaway
+instance whose column properties echo their names. `Association.belongsTo.polymorphic`
+is the polymorphic door; the array overload and the string `foreignKey`
+are gone.

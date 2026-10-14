@@ -48,7 +48,7 @@ describe("inverse declarations", () => {
       // @ts-expect-error — same for belongsTo
       bad2 = Association.belongsTo(() => A);
       // @ts-expect-error — and for polymorphic target arrays
-      bad3 = Association.belongsTo([() => A]);
+      bad3 = Association.belongsTo.polymorphic([() => A]);
     }
     void [A, B];
   });

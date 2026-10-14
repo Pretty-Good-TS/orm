@@ -216,9 +216,9 @@ describe("existence filters", () => {
     }
     class Stamp extends Model.define("Stamp", "stamps", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.String),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
     }).base() {
-      subject = Association.belongsTo([Photo], { layout: "delimited" });
+      subject = Association.belongsTo.polymorphic([Photo]);
     }
     void Stamp;
     const fake = new FakeAdapter({ photos: [{ id: 1 }], stamps: [] });

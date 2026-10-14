@@ -154,7 +154,7 @@ namespace Scope {
     const O extends OptionsFor<D>,
   >(
     fn: D & NarrowsCheck<D, O>,
-    options?: O,
+    options?: O & OptionsFor<D>,
   ): D & { readonly [optionsKey]: O } =>
     Object.assign(fn as any, { [optionsKey]: options });
 
@@ -172,6 +172,15 @@ namespace Scope {
   export const exprBrand = Symbol("orm.scope.expr");
   /** The include-tree key `Model.scoped(expr, children)` attaches `expr` under. */
   export const scopedKey = Symbol("orm.scoped");
+
+  declare const scopedTarget: unique symbol;
+  /** Type-only: the model a scoped entry's children belong to, as an
+   * optional contravariant phantom. The include site's record arm carries
+   * it, so `Model.scoped` infers the target from its contextual type and
+   * can give its children the target's `Includes` as THEIR contextual
+   * type: the keys rename with the association declarations and an
+   * unknown key is refused at the call. Never present at runtime. */
+  export type ScopedTarget<TI> = { readonly [scopedTarget]?: (inst: TI) => void };
 
   export type Call<
     Inst,
