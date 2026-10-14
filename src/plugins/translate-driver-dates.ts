@@ -13,15 +13,16 @@ import "../query/Temporal.js";
 // the blessed route is to configure the driver to pass temporal text through
 // (KyselyAdapter's PGlite dialect does exactly this). A driver that CANNOT
 // be so configured mints JS Dates for date/timestamp/timestamptz columns;
-// this statement middleware converts those Dates back to the Temporal values
-// core wants, under a DECLARED zone convention (never a guess).
+// this statement middleware converts those Dates to the column's wire form,
+// ISO text, before core decodes them, under a DECLARED zone convention
+// (never a guess).
 //
 // It is not mounted by default: the `models` registry is load-bearing and
 // only the consumer has the classes, and the zone convention is
 // database-specific. Mount it NEAREST the driver — inside any cure that
 // computes on raw values (lower-projection's distinct interns raw tuples,
-// lower-scalar-aggregates matches on them) — so those see Temporal values,
-// not Dates. With the plugins array that means listing it LAST.
+// lower-scalar-aggregates matches on them) — so those see wire text, not
+// Dates. With the plugins array that means listing it LAST.
 //
 // Scope: the four date/time kinds. `interval` (Column.Duration) is out —
 // drivers return it as a database-specific string (PGlite `"1 day
@@ -87,11 +88,13 @@ const convert = (
   zones: TranslateDriverDates.Preset,
   label: string,
 ): unknown => {
-  // Only a driver-minted Date needs translating; Temporal values and text
-  // (a configured driver, an in-memory fixture) pass through untouched.
+  // Only a driver-minted Date needs translating; text (a configured driver,
+  // an in-memory fixture) passes through untouched. The output is the
+  // column's WIRE form, ISO text, which the text-only temporal codec
+  // decodes; a Temporal instance would be refused there.
   if (!(value instanceof Date)) return value;
   const instant = Temporal.Instant.fromEpochMilliseconds(value.getTime());
-  if (kind === "instant") return instant;
+  if (kind === "instant") return instant.toString();
   const zone = zones[zoneKeys[kind as keyof typeof zoneKeys]];
   if (zone === undefined)
     throw new Error(
@@ -103,11 +106,13 @@ const convert = (
         `to return temporal columns as text.`,
     );
   const zoned = instant.toZonedDateTimeISO(zoneId(zone));
-  return kind === "plainDateTime"
-    ? zoned.toPlainDateTime()
-    : kind === "plainDate"
-      ? zoned.toPlainDate()
-      : zoned.toPlainTime();
+  return (
+    kind === "plainDateTime"
+      ? zoned.toPlainDateTime()
+      : kind === "plainDate"
+        ? zoned.toPlainDate()
+        : zoned.toPlainTime()
+  ).toString();
 };
 
 /** The kinds this plugin converts. `interval`/`duration` is deliberately

@@ -3,9 +3,20 @@ import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
 import Query from "../../src/query/Query.js";
-import TemporalValues from "../../src/query/Temporal.js";
 import Column from "../../src/model/Column.js";
 import Reflect_ from "../../src/model/Reflect.js";
+// Side-effect: installs the Temporal global the seed normalization reads.
+import "../../src/query/Temporal.js";
+
+const temporalClasses = [
+  Temporal.Instant,
+  Temporal.PlainDateTime,
+  Temporal.PlainDate,
+  Temporal.PlainTime,
+  Temporal.Duration,
+];
+const isTemporal = (value: unknown): value is { toString(): string } =>
+  temporalClasses.some((type) => value instanceof type);
 
 type Row = { [column: string]: unknown };
 
@@ -34,6 +45,7 @@ export class FakeAdapter implements Adapter {
   capabilities: {
     readonly correlatedSubqueries: boolean;
     readonly scalarSubqueries: boolean;
+    readonly compositeComparisons: boolean;
     /** Rows hold canonical text and the matcher compares json by value. */
     readonly jsonEquality: true;
   };
@@ -61,6 +73,7 @@ export class FakeAdapter implements Adapter {
       capabilities?: {
         correlatedSubqueries?: boolean;
         scalarSubqueries?: boolean;
+        compositeComparisons?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -68,13 +81,15 @@ export class FakeAdapter implements Adapter {
     },
   ) {
     // The fixture is a typed database: temporal values are STORED as the ISO
-    // text a driver hands back, exactly what the IR now carries for
-    // condition values (encoded at the door). Seeds may still be written as
-    // Temporal instances for readability; they are normalized in place.
+    // text a driver hands back, which is what the text-only codecs decode
+    // and what the IR carries for condition values. Seeds may still be
+    // written as Temporal instances for readability; the fixture normalizes
+    // them in place against the ORM's own Temporal global (the ORM installs
+    // it and tolerates no second implementation).
     for (const rows of Object.values(tables))
       for (const row of rows)
         for (const [column, value] of Object.entries(row))
-          if (TemporalValues.is(value)) row[column] = TemporalValues.encode(value);
+          if (isTemporal(value)) row[column] = value.toString();
     this.tables = tables;
     this.dialect = options?.dialect ?? "postgres";
     const models = options?.models ?? [];
@@ -103,6 +118,7 @@ export class FakeAdapter implements Adapter {
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
       scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,
+      compositeComparisons: options?.capabilities?.compositeComparisons ?? true,
       jsonEquality: true,
     };
     if (options?.capabilities?.group === false)

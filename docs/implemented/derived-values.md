@@ -5,7 +5,7 @@ through adoption step 5, every position in the operand table, with PGlite
 and matcher parity; the records are "As built, slice 1" and "As built,
 slice 2" below. Date: 2026-08-01, rewritten 2026-10-09. What is held out
 and where it now lives is listed under "Adoption". A dependency for
-[custom-columns.md](../designing/custom-columns.md), now met. Narrowed
+[custom-columns.md](custom-columns.md), now met. Narrowed
 [json.md](json.md) grain 2, built in json slice 2. Advanced
 the "Operator breadth" slice of [gaps.md](../gaps.md) §4. The matcher
 consolidation that rode in the first cut lives in
@@ -33,7 +33,7 @@ unrelated:
 - grouping by month means grouping by a value the IR cannot name
 - `min`/`max` over any derived value is refused
 - a custom column whose sort key is a component of its storage cannot be
-  ordered ([custom-columns.md](../designing/custom-columns.md))
+  ordered ([custom-columns.md](custom-columns.md))
 
 Seven cases, one cause. This plan adds the missing node, and mounts core's
 own derivations through the same extension point a third party would use.
@@ -638,7 +638,7 @@ out by name, and each piece belongs to another design:
   [annotations.md](../designing/annotations.md) (revisit note 2026-10-11).
 - **The type-level `min`/`max` refusal** for declaration-ordered columns
   is runtime only; it rides the sort-key brand in
-  [custom-columns.md](../designing/custom-columns.md), which treats
+  [custom-columns.md](custom-columns.md), which treats
   `Column.sortKey` and `Column.declarationOrder` as one channel.
 - **json subtree extraction** (`at` yielding a json value) is a json
   follow-up ([json.md](json.md)).
@@ -704,7 +704,7 @@ The test lives there rather than here because it outlives this design and
 gets asked every time an extension point looks tempting. Two consequences
 of it are worked through in this thread's other docs: outbound value
 encoding stays in core, at the door, on clause 2
-([custom-columns.md](../designing/custom-columns.md) has the three failure modes), and
+([custom-columns.md](custom-columns.md) has the three failure modes), and
 Temporal comparison stays in core on clause 1.
 
 ### What this design needs from `Plugin.matcher`

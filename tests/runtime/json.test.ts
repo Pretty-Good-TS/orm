@@ -40,7 +40,7 @@ describe("Json.canonical", () => {
         { meta: { at: Temporal.Instant.from("2026-01-01T00:00:00Z") } },
         { path: "data" },
       ),
-    ).toThrow(/data\.meta\.at: Temporal values are not JSON; store ISO text explicitly/);
+    ).toThrow(/data\.meta\.at: a value with its own toJSON is not JSON/);
     expect(() => Json.canonical({ d: new Date(0) })).toThrow(/d: a Date is not JSON/);
     expect(() => Json.canonical({ t: { toJSON: () => 1 } })).toThrow(
       /t: a value with its own toJSON is not JSON/,
@@ -131,7 +131,7 @@ describe("Column.Json encode", () => {
     // A schema declaring no temporal node refuses a Temporal anywhere in it.
     expect(() =>
       Column.encode(Free, { meta: { at: Temporal.Instant.from("2026-01-01T00:00:00Z") } }),
-    ).toThrow(/meta\.at: Temporal values are not JSON/);
+    ).toThrow(/meta\.at: a value with its own toJSON is not JSON/);
   });
 
   test("keeps unknown keys on the way out, so a decoded value re-encodes to its row", () => {
@@ -168,7 +168,7 @@ describe("Column.Json encode", () => {
         at: Temporal.Instant.from("2026-01-01T00:00:00Z"),
         extra: { t: Temporal.Duration.from("PT1H") },
       }),
-    ).toThrow(/extra\.t: Temporal values are not JSON/);
+    ).toThrow(/extra\.t: a value with its own toJSON is not JSON/);
     // under a recursive schema the walk cannot see the node at construction;
     // the scan still refuses at the path
     type Tree = { readonly at?: unknown; readonly kids: readonly Tree[] };
@@ -180,7 +180,7 @@ describe("Column.Json encode", () => {
       Column.encode(Column.Json(TreeSchema), {
         kids: [{ at: Temporal.Instant.from("2026-01-01T00:00:00Z"), kids: [] }],
       }),
-    ).toThrow(/kids\[0\]\.at: Temporal values are not JSON/);
+    ).toThrow(/kids\[0\]\.at: a value with its own toJSON is not JSON/);
   });
 });
 
@@ -213,6 +213,18 @@ describe("Column.Json refuses column constructors inside the schema", () => {
 });
 
 describe("Column.Json metadata", () => {
+  test("the json column is a text codec: Column.encode is its own encode, info carries no encoder", () => {
+    const Doc = Column.Json(Schema.Struct({ b: Schema.Number, a: Schema.String }));
+    expect(Column.encode(Doc, { b: 1, a: "x" })).toBe('{"a":"x","b":1}');
+    expect(Column.info(Doc)).not.toHaveProperty("encode");
+    expect(Column.info(Doc).encodeSubset).toEqual(expect.any(Function));
+    expect(Column.jsonSchema(Doc)).toBeDefined();
+    expect(Column.jsonSchema(Column.Nullable(Doc))).toBeDefined();
+    expect(Column.jsonSchema(Column.String)).toBeUndefined();
+    // the wire node is text: a parsed object at decode is refused
+    expect(() => Column.decode(Doc, { a: "x", b: 1 })).toThrow(/Expected string/);
+  });
+
   test("declares the json kind, reports jsonNull, and hides the reserved brand", () => {
     expect(Column.info(Free).kind).toBe("json");
     expect(Column.info(Free).tags).toBeUndefined();
@@ -877,7 +889,7 @@ describe("contains and has on the json column ref", () => {
     );
     expect(() =>
       Doc.where((d) => d.blob.contains({ t: Temporal.Duration.from("PT1H") } as any)),
-    ).toThrow(/t: Temporal values are not JSON/);
+    ).toThrow(/t: a value with its own toJSON is not JSON/);
   });
 
   test("the needle is parsed once per condition, not once per row", async () => {
@@ -943,7 +955,7 @@ describe("contains and has on the json column ref", () => {
     ]);
     expect(() =>
       Doc.where((d) => d.data.contains({ extra: Temporal.Instant.from("2026-01-01T00:00:00Z") } as any)),
-    ).toThrow(/extra: Temporal values are not JSON/);
+    ).toThrow(/extra: a value with its own toJSON is not JSON/);
     // a codec leaf given the wrong shape is the codec's own refusal
     expect(() => Doc.where((d) => d.data.contains({ meta: { at: 5 } } as any))).toThrow();
   });

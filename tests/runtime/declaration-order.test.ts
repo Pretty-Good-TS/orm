@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
@@ -104,6 +105,21 @@ describe("Column.declarationOrder", () => {
         .groupBy((pm) => pm.status)
         .aggregate((g) => ({ top: g.max((pm) => pm.kind) })),
     ).toThrow(/max over "kind" is refused/);
+  });
+
+  test("min/max are refused through a plural path and in an aggregate preload too", async () => {
+    class Holder extends Model.define("Holder", "users", { id: Column.Int32 }).base() {
+      methods = Association.hasMany(OrderedPaymentMethod, { foreignKey: "user_id" });
+    }
+    const fake = new FakeAdapter(seed(), { models: [Holder, OrderedPaymentMethod] });
+    expect(() => Holder.on(fake).where((h) => h.methods.min((pm) => pm.kind).gt("card"))).toThrow(
+      /min over "kind" is refused: the column declares its order/,
+    );
+    await expect(
+      Holder.on(fake)
+        .includes({ methods: Preload.aggregate(OrderedPaymentMethod, (p) => p.max((pm) => pm.kind)) })
+        .all(),
+    ).rejects.toThrow(/max over "kind" is refused/);
   });
 
   test("through a singular path: order and gt/lt lower through among inside the select, eq stays by value", async () => {

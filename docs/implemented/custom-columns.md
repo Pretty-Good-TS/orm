@@ -1,7 +1,9 @@
-# Custom column types: a codec over a base column (plan)
+# Custom column types: a codec over a base column
 
-Status: DESIGN, not implemented. Date: 2026-07-31, revised 2026-08-01,
-2026-10-09, 2026-10-12, and 2026-10-13. Fills the [gaps.md](../gaps.md)
+Status: BUILT 2026-10-13 in two slices (the codec primitive, then the
+public surface); the "As built" sections at the end are the record.
+Date: 2026-07-31, revised 2026-08-01, 2026-10-09, 2026-10-12, and
+2026-10-13. Fills the [gaps.md](../gaps.md)
 §6 "Attribute API" entry (AR `attribute :x, CustomType`). Also home to
 composite comparison (`Condition.composite`), a general query feature
 this design needs and other queries want on their own, and to the one
@@ -281,7 +283,9 @@ re-applied. `Column.encode` becomes `Schema.encodeUnknownSync(column)`
 for every column and the `orm/encode` annotation disappears.
 
 **Temporal columns are the primitive's first client**, and most of what
-is temporal-specific today becomes generic:
+is temporal-specific today becomes generic ("today" here is before slice
+1; the right column is what slice 1 built, with its deviations recorded
+under "As built, slice 1"):
 
 | Today | Under the shared codec |
 | --- | --- |
@@ -705,10 +709,11 @@ declaration far from the encoding it is a claim about.
 
 ## Two live gaps
 
-Both exist today for the undocumented "decode already works" path, a
-hand-rolled `Schema.declareConstructor` column, and both are silent. The
+Both existed for the undocumented "decode already works" path, a
+hand-rolled `Schema.declareConstructor` column, and both were silent. The
 feature fixes them for every column, not only custom ones, with the one
-refusal under "The seams, as built".
+refusal under "The seams, as built". Both are closed by slice 1 (see "As
+built, slice 1"); the text below is the state they were found in.
 
 - **Group keys collapse.** A decoded instance interns through
   `RecordTuple.deep` as an empty object, so every row shares one bucket.
@@ -838,24 +843,166 @@ column relies on:
   encode at the door like condition values; inserts land with the writes
   work.
 
+## As built, slice 1 (2026-10-13)
+
+The codec primitive, the temporal columns on it, the wire-form refusal,
+and wire-form group keys, behavior-preserving on the suite except for
+instance decoding. Not yet: `Column.decodeTo`, the kind-based schema seam,
+serialization's type arm by kind, `Condition.composite`, `Column.sortKey`,
+the brand, and the json column onto the primitive (it keeps `orm/encode`;
+`Column.encode` looks for a codec first, then the annotation).
+
+- **`codec(wire, target, kind, label, { decode, encode })`** in
+  `model/Column.ts`: effect's `decodeTo` with the transformation as two
+  plain functions, a throwing `decode` turned into a decode issue naming
+  the column, then the kind annotation and brand re-applied. The temporal
+  constructors are `temporal(kind, Class, label)` over it: text in,
+  `Schema.instanceOf` against the ORM's own global as the target (with the
+  column's name as its identifier), ISO text out. A Temporal instance at
+  decode is refused by the wire node; text or a Date at encode is refused
+  by the target as "Expected Column.Instant, got ...". `TemporalValues`
+  keeps `compare` and the two types.
+- **`Column.encode`** runs the codec's own encode direction when the column
+  or its `Nullable` member carries an encoding link, else `orm/encode`,
+  else identity.
+- **`query/Wire.ts`**: `isJson` and `assert`, the one refusal for a
+  non-JSON wire value, naming the first offending leaf's constructor and
+  the position, always with the word "unencoded". The kysely binder and
+  the group-key container both call it.
+- **`model/Buckets.ts`**: the container `groupBy` returns, extending
+  `RecordTuple.Map`, keyed by each component encoded through its column
+  and shaped like the decoded key; decoded keys ride beside the buckets
+  and are what iteration yields; `get`/`has`/`delete` encode their
+  argument the same way, a key of the wrong shape is a miss before any
+  encoding, and Map's own `getOrInsertComputed` is overridden so the
+  buckets form encodes each key once. `assertGroupKeyValue` and the record-tuple
+  Temporal probe are deleted; a declared column whose decoded value has
+  no codec is refused by name at the group key instead of collapsing.
+- **`translate-driver-dates`** emits ISO text. **FakeAdapter** normalizes
+  instance seeds against the Temporal global by `instanceof`. `Matcher`,
+  `JsonText`, `Derived`, and `Serialize` no longer recognize a Temporal
+  value by sight; a Temporal under a json value is refused as a value
+  with its own `toJSON`. The matcher keeps one bar that is not by sight:
+  a json composite is an array or a plain object, so an instance a
+  hand-written column still puts in a row (a `Schema.Date`) compares by
+  identity rather than as `{}`. One deviation from the spec's table:
+  `Derived.castScalar` keeps its own table of Temporal parsers (`from`
+  then `toString`) rather than going through `Column.ofKind`, because
+  `Column.ts` imports `Derived.ts` and the reverse import would be a
+  cycle; the behavior is the same canonical wire text.
+
+## As built, slice 2 (2026-10-13)
+
+The public surface, on the primitive slice 1 built. Deviations from the
+text above, each with its reason:
+
+- **`Column.decodeTo`** is the pipeable the declaration section shows,
+  typed `(target, { decode, encode }) => (base) => Column.DecodedTo<Base,
+  Target>`; the base's type reaches `decode`'s parameter through the pipe
+  (probed, not assumed). The thrown-decode label is `Column.decodeTo over
+  <base constructor>`, since a column does not know its property name;
+  the struct decode names the property around it. A `Nullable` base and a
+  base with no kind are refused at declaration. `orm/numeric` and
+  `orm/encodeSubset` ride onto the codec; literals and a declared order do
+  not. **`like`** follows the decoded type being a string (an Email column
+  keeps it; an RRule column never had it), not the presence of a codec:
+  a string-decoded custom column is text on both sides, so it is not the
+  leak the section above describes.
+- **The kind channel.** `IsComparable<V, Kind>` and `IsOrderable<V, Kind>`
+  read the brand; `RefOperators` takes the kind as a parameter, which
+  `DerivedRef` passes explicitly (a json path's leaf is unbranded, kinded
+  by the derivation) and `ColumnRef` leaves at the brand's own kind, since
+  the `RefOf` floor instantiates it with `any`. The min/max gate lives on
+  `OrderedColumnRef<V, Kind>`, which carries a `refKind` anchor of its
+  own: the value type infers untagged through the `refValue` anchor (the
+  brand is gone by the time a gate on V alone could read it), so the kind
+  must come from the ref's phantom, the way an application reads it. The
+  demand builder's `min`/`max` wrap the `ColumnRef` alias in the gate
+  instead of intersecting it (an intersection flattens the alias and
+  inference falls back to the untagged value). The six value constraints
+  that named `OrderableValue` are gone with it. Boolean orders but never
+  compares, as before. A `sum`/`avg` pick admits any ref whose kind
+  phantom is `int16`, `int32`, `int64`, `float32`, or `float64`; `numeric`
+  stays out as it is today. `Naming.ColumnCompatible` tests the kind
+  first (a kinded column accepts its kind's wire type and nothing else,
+  so an object-typed json DB column is still refused; an unkinded column
+  follows the plain rule) and `Serialize.Value` is the kind rule the
+  seams section describes; a literal column keeps its literals in the
+  serialized type because its decoded type already is its wire type.
+- **The json column on the primitive.** A `Schema.String` codec whose
+  target is an identity declaration with one job, the stored-null flag
+  (`Column.jsonNullAsNull` annotates the declaration node, which is the
+  codec's own top node, so the pipe needs no rebuild). Decode parses and
+  runs the schema with unknown keys preserved inside the primitive's
+  `decode`; encode is the schema's encode then canonical text. The schema
+  rides as the `orm/jsonSchema` annotation and `Column.jsonSchema` finds
+  it through encoding links, which is how a custom column over a json base
+  gets `at`, `contains`, and `has`. `orm/encode`, `Info.encode`, and
+  `Column.jsonEncoder` are deleted: `Column.encode` is the schema's own
+  encode or identity for every column, and `Serialize.column` serializes a
+  json-kind column as the parsed canonical text of its wire form. The
+  phantom slot became an object, `{ schema }` on a json column and
+  `{ schema, decoded }` on a custom column over one, so `Untagged` yields
+  the decoded type.
+- **`Condition.composite`** takes any ref `order` accepts: own columns,
+  derived refs, association scalars, declaration-ordered columns (the
+  value lowers to its position), and sort-keyed json columns (expanded to
+  their paths). The one refusal is a ref on the right: the IR has no
+  same-scope column-vs-column arm anywhere, and the outer-ref twin waits
+  for a case. What made scalar components cheap is an IR change rather
+  than seven plugin patches: `Query.Condition.operands` and
+  `withOperands` are the one way a walker reaches what a condition
+  compares, so every walker over nested conditions (the three scope
+  plugins, the subquery and scalar cures, the capability gates, the kysely
+  qualifier and aliaser) reads them instead of enumerating arm shapes, and
+  a future arm with operands is added in those two functions only. The
+  scalar cure (`lower-scalar-aggregates`) refuses a scalar inside a row
+  comparison by name, the partial-cure rule. The kysely adapter declares
+  `compositeComparisons` on all three dialects; SQLite's row values take
+  `IN` only against a subquery, so its `IN` arm is spelled with `VALUES`
+  (untested, no SQLite runs in the suite; Postgres and MySQL take the
+  tuple list). `lower-composite-comparisons` remains the cure for an
+  adapter without the capability. **The null rule has two halves**,
+  verified against PGlite and pinned on both executors: the ordering
+  operators compare left to right and stop at the first pair that is
+  unequal or null (a null there is UNKNOWN); row equality is the AND of
+  the pairs, so one non-null unequal pair decides `eq` false and `neq`
+  true whatever the other pairs hold (`(NULL, 1) <> (1, 2)` is TRUE), and
+  only an otherwise all-equal row with a null pair is UNKNOWN. The
+  or-tree lowering had this right by construction; the matcher decides
+  each pair with the adapter's `eq` evaluator and the operator's own, so
+  overrides apply. The ref's `positionalSym` now carries the whole
+  `Positional` record (literals included) so `composite` and the
+  positional comparisons share one lookup.
+- **`Column.sortKey`** validates its paths at declaration (earlier than
+  the define-time refusal the section above planned, and for the same
+  reason: the column has its schema in hand), stores `{ path, output }`
+  per path under `orm/sortKey`, and the relation builds the `orm.json.at`
+  operands when the ref is built: own columns directly, columns through a
+  singular association path with each node pushed inside the path's
+  scalar select, the way `among` travels. Both order, compare, and serve
+  as composite components. A missing path is SQL NULL and takes the
+  dialect's placement under `order` (Postgres: first under `desc`), on
+  both executors.
+
 ## Sequencing & testing obligations
 
 One feature, in this order within it:
 
 1. **The codec primitive, with the temporal columns as its first
-   client**, plus the non-JSON wire refusal at the binder and the group
+   client** (built, above), plus the non-JSON wire refusal at the binder and the group
    key, and wire-form bucket keys. Behavior-preserving on the existing
    suite except for instance decoding, which proves the mechanism on
    code the suite already covers before any new public surface exists.
    `translate-driver-dates` emits text in the same step.
-2. **`Column.decodeTo`** over scalar bases, then json bases.
-3. **The kind-based schema seam and serialization.**
-4. **`Condition.composite`** with its plugin.
+2. **`Column.decodeTo`** over scalar bases, then json bases (built, below).
+3. **The kind-based schema seam and serialization** (built, below).
+4. **`Condition.composite`** with its plugin (built, below).
 5. **`Column.sortKey`** over json bases, single path, then tuple lowering
-   to composite.
-6. **The brand and the type pins.**
+   to composite (built, below).
+6. **The brand and the type pins** (built, below).
 
-The json column onto the primitive can land any time after step 1.
+The json column onto the primitive landed with slice 2.
 
 - **Codec round trip**: the five temporal kinds decode text only and
   encode ISO text; a Temporal instance at decode is refused by name; the

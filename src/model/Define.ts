@@ -22,7 +22,6 @@ import type {
   NativeWhereExpr,
   NumericRef,
   OpaqueWhereExpr,
-  OrderableValue,
   ProjectedRelation,
   ProjectedValue,
   ProjectionPick,
@@ -196,13 +195,13 @@ export type ModelStatics<
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => NumericRef,
   ): Promise<number | null>;
-  min<This extends Class, V extends string | number | OrderableValue | null>(
+  min<This extends Class, V, Kind>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V>,
+    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V, Kind>,
   ): Promise<Column.Untagged<NonNullable<V>> | null>;
-  max<This extends Class, V extends string | number | OrderableValue | null>(
+  max<This extends Class, V, Kind>(
     this: This,
-    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V>,
+    pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V, Kind>,
   ): Promise<Column.Untagged<NonNullable<V>> | null>;
   groupBy<This extends Class, const R extends GroupPick>(
     this: This,

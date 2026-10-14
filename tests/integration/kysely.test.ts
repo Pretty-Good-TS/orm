@@ -3,6 +3,7 @@ import { Schema, SchemaGetter } from "effect";
 import { Kysely, sql, type SqlBool } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
+import { nullTable } from "../helpers/composite.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
@@ -2308,23 +2309,236 @@ describe("forwarded scopes on real SQL", () => {
 });
 
 describe("wire-form contract at the binder", () => {
+  // The builders encode values at the door (Column.encode), so the IR is
+  // plain JSON. Hand-built IR carrying an instance would otherwise be
+  // JSON.stringified: a Temporal into a quoted ISO string Postgres rejects
+  // with a cast error, a class instance into its own fields that a text
+  // comparison mismatches with no error at all. Both are refused by name.
+  const select = (value: unknown) =>
+    adapter.select({
+      type: "select",
+      model: "User",
+      table: "users",
+      conditions: [{ operand: { column: "email" }, op: "eq", value }],
+      order: [],
+      includes: [],
+    });
+
   test("a Temporal instance reaching the adapter unencoded is refused, not stringified", async () => {
-    // The builders encode temporal values at the door (Column.encode), so
-    // the IR is plain JSON. Hand-built IR carrying an instance would
-    // otherwise be JSON.stringified into a quoted ISO string that Postgres
-    // rejects with a less useful cast error.
+    await expect(select(Temporal.Instant.from("2026-01-01T00:00:00Z"))).rejects.toThrow(
+      /an Instant instance reached the wire unencoded/,
+    );
+  });
+
+  test("a class instance is refused by name, including inside an in list", async () => {
+    class Money {
+      constructor(readonly cents: number) {}
+    }
+    await expect(select(new Money(5))).rejects.toThrow(/a Money instance reached the wire unencoded/);
     await expect(
       adapter.select({
         type: "select",
         model: "User",
         table: "users",
-        conditions: [
-          { operand: { column: "email" }, op: "eq", value: Temporal.Instant.from("2026-01-01T00:00:00Z") },
-        ],
+        conditions: [{ operand: { column: "email" }, op: "in", value: ["a@b.c", new Money(5)] }],
         order: [],
         includes: [],
       }),
-    ).rejects.toThrow(/unencoded/);
+    ).rejects.toThrow(/a Money instance reached the wire unencoded/);
+  });
+});
+
+describe("custom columns on real SQL", () => {
+  class RRule {
+    constructor(readonly text: string) {}
+  }
+  class Money {
+    constructor(readonly cents: number) {}
+  }
+  class Version {
+    constructor(readonly major: number, readonly minor: number, readonly patch: number) {}
+  }
+  const Rule = Column.String.pipe(
+    Column.decodeTo(Schema.instanceOf(RRule), { decode: (t) => new RRule(t), encode: (r) => r.text }),
+  );
+  const Cents = Column.Int32.pipe(
+    Column.decodeTo(Schema.instanceOf(Money), { decode: (c) => new Money(c), encode: (m) => m.cents }),
+  );
+  const Release = Column.Json(
+    Schema.Struct({ major: Schema.Number, minor: Schema.Number, patch: Schema.Number }),
+  ).pipe(
+    Column.decodeTo(Schema.instanceOf(Version), {
+      decode: (s) => new Version(s.major, s.minor, s.patch),
+      encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
+    }),
+  );
+  class CustomEvent extends Model.define("CustomEvent", "custom_events", {
+    id: Column.Int32,
+    rule: Rule,
+    cents: Cents,
+    version: Column.Nullable(Release),
+  }).base() {}
+  class Rating {
+    constructor(readonly points: number, readonly note: string) {}
+  }
+  const Score = Column.Json(Schema.Struct({ points: Schema.optional(Schema.Number), note: Schema.String })).pipe(
+    Column.decodeTo(Schema.instanceOf(Rating), {
+      decode: (s) => new Rating(s.points ?? 0, s.note),
+      encode: (r) => ({ points: r.points, note: r.note }),
+    }),
+    Column.sortKey((stored) => stored.at("points")),
+  );
+  const Versioned = Column.Json(
+    Schema.Struct({ major: Schema.Number, minor: Schema.Number, patch: Schema.Number }),
+  ).pipe(
+    Column.decodeTo(Schema.instanceOf(Version), {
+      decode: (s) => new Version(s.major, s.minor, s.patch),
+      encode: (v) => ({ major: v.major, minor: v.minor, patch: v.patch }),
+    }),
+    Column.sortKey((stored) => [stored.at("major"), stored.at("minor"), stored.at("patch")]),
+  );
+  class Scored extends Model.define("Scored", "scored", {
+    id: Column.Int32,
+    score: Score,
+    version: Versioned,
+  }).base() {}
+
+  beforeAll(async () => {
+    await sql`create table custom_events (id integer primary key, rule text not null, cents integer not null, version jsonb)`.execute(db);
+    await sql`insert into custom_events (id, rule, cents, version) values
+      (1, 'FREQ=DAILY', 500, '{"major":1,"minor":2,"patch":3}'),
+      (2, 'FREQ=WEEKLY', 250, '{"patch":0,"minor":9,"major":1}'),
+      (3, 'FREQ=DAILY', 900, null)`.execute(db);
+  });
+
+  test("every seam agrees with the matcher: eq/neq/in on text, numeric, and json bases, order, min/max, groups, at", async () => {
+    const fake = new FakeAdapter(
+      { custom_events: await db.selectFrom("custom_events").selectAll().execute() },
+      { models: [CustomEvent] },
+    );
+    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      (await relation.all()).map((r) => r.id).sort();
+    for (const executor of [adapter, fake]) {
+      const on = CustomEvent.on(executor);
+      expect(await ids(on.where((e) => e.rule.eq(new RRule("FREQ=DAILY"))))).toEqual([1, 3]);
+      expect(await ids(on.where((e) => e.rule.neq(new RRule("FREQ=DAILY"))))).toEqual([2]);
+      expect(await ids(on.where((e) => e.cents.in([new Money(250), new Money(900)])))).toEqual([2, 3]);
+      expect(await ids(on.where((e) => e.cents.gt(new Money(300))))).toEqual([1, 3]);
+      expect(await ids(on.where((e) => e.version.eq(new Version(1, 9, 0))))).toEqual([2]);
+      expect(await ids(on.where((e) => e.version.at("major").gt(1)))).toEqual([]);
+      expect(await ids(on.where((e) => e.version.isNull()))).toEqual([3]);
+      expect((await on.order((e) => e.cents, "desc").all()).map((e) => e.id)).toEqual([3, 1, 2]);
+      expect(await on.max((e) => e.cents)).toEqual(new Money(900));
+      expect((await on.min((e) => e.rule))!.text).toBe("FREQ=DAILY");
+      const groups = await on.groupBy((e) => e.rule).aggregate((g) => ({ n: g.count() })).all();
+      expect(groups.get(new RRule("FREQ=DAILY"))).toEqual({ n: 2 });
+      const buckets = await on.groupBy((e) => e.version).all();
+      expect(buckets.get(new Version(1, 2, 3))!.map((e) => e.id)).toEqual([1]);
+      expect(buckets.get(null)!.map((e) => e.id)).toEqual([3]);
+    }
+    const [first] = await CustomEvent.on(adapter).order((e) => e.id).all();
+    expect(first!.rule).toBeInstanceOf(RRule);
+    expect(first!.cents).toEqual(new Money(500));
+    expect(first!.version).toBeInstanceOf(Version);
+  });
+
+  test("sort keys: order and comparison agree with the matcher, including a missing path", async () => {
+    await sql`create table scored (id integer primary key, score jsonb not null, version jsonb not null)`.execute(db);
+    await sql`insert into scored (id, score, version) values
+      (1, '{"points":80,"note":"b"}', '{"major":1,"minor":9,"patch":0}'),
+      (2, '{"points":95,"note":"a"}', '{"major":1,"minor":10,"patch":0}'),
+      (3, '{"note":"c"}', '{"major":2,"minor":0,"patch":0}')`.execute(db);
+    const fake = new FakeAdapter({ scored: await db.selectFrom("scored").selectAll().execute() }, { models: [Scored] });
+    for (const executor of [adapter, fake]) {
+      const on = Scored.on(executor);
+      expect((await on.order((s) => s.score).all()).map((s) => s.id)).toEqual([1, 2, 3]);
+      expect((await on.order((s) => s.score, "desc").all()).map((s) => s.id)).toEqual([3, 2, 1]);
+      expect((await on.order((s) => s.version, "desc").all()).map((s) => s.id)).toEqual([3, 2, 1]);
+      expect((await on.where((s) => s.score.gt(new Rating(85, ""))).all()).map((s) => s.id)).toEqual([2]);
+      expect((await on.where((s) => s.version.gt(new Version(1, 9, 0))).all()).map((s) => s.id).sort()).toEqual([2, 3]);
+      expect((await on.where((s) => s.score.lt(new Rating(1000, ""))).all()).map((s) => s.id).sort()).toEqual([1, 2]);
+    }
+    capturedSql.length = 0;
+    await Scored.on(capturing).order((s) => s.version, "desc").all();
+    // one `#>>` read per path, cast to the leaf's wire kind, the paths bound as parameters
+    expect(capturedSql.join("\n")).toMatch(
+      /order by \("version" #>> array\[\$1\]::text\[\]\)::double precision desc, \("version" #>> array\[\$2\]::text\[\]\)::double precision desc, \("version" #>> array\[\$3\]::text\[\]\)::double precision desc/,
+    );
+  });
+
+  test("updateAll writes the wire form", async () => {
+    await CustomEvent.on(adapter).where({ id: 2 }).updateAll({ cents: new Money(275), version: new Version(2, 0, 0) });
+    const row = await db.selectFrom("custom_events").selectAll().where("id", "=", 2).executeTakeFirstOrThrow();
+    expect(row.cents).toBe(275);
+    // jsonb re-spells its text on read, so the object form is the pin
+    expect(JSON.parse(row.version as string)).toEqual({ major: 2, minor: 0, patch: 0 });
+  });
+});
+
+describe("Condition.composite on real SQL", () => {
+  class Point extends Model.define("Point", "points", {
+    id: Column.Int32,
+    a: Column.Nullable(Column.Int32),
+    b: Column.Nullable(Column.Int32),
+  }).base() {}
+
+  beforeAll(async () => {
+    await sql`create table points (id integer primary key, a integer, b integer)`.execute(db);
+    await sql`insert into points (id, a, b) values (1, 1, null), (2, 1, 2), (3, 2, 0), (4, 0, 5), (5, null, 1)`.execute(db);
+  });
+
+  test("the null table holds on Postgres and the matcher agrees row by row; the SQL is a row comparison", async () => {
+    const fake = new FakeAdapter({ points: await db.selectFrom("points").selectAll().execute() }, { models: [Point] });
+    for (const [op, row, expected] of nullTable) {
+      for (const executor of [adapter, fake]) {
+        const ids = (await Point.on(executor).where((p) => Condition.composite(p.a, p.b)[op](row)).all())
+          .map((p) => p.id)
+          .sort();
+        const label = executor === fake ? "fake" : "sql";
+        expect([op, row, label, ids]).toEqual([op, row, label, expected]);
+      }
+    }
+    capturedSql.length = 0;
+    await Point.on(capturing).where((p) => Condition.composite(p.a, p.b).gt([0, 5])).all();
+    expect(capturedSql.join("\n")).toMatch(/\("a", "b"\) > \(\$1, \$2\)/);
+    expect((await Point.on(adapter).where((p) => Condition.composite(p.a, p.b).in([[2, 0], [1, 2]])).all()).map((p) => p.id).sort()).toEqual([2, 3]);
+  });
+
+  test("a Temporal component binds its ISO text inside the row; not over an UNKNOWN row selects nothing, on both executors", async () => {
+    class Stamp extends Model.define("Stamp", "stamps", {
+      id: Column.Int32,
+      at: Column.Nullable(Column.Instant),
+    }).base() {}
+    await sql`create table stamps (id integer primary key, at timestamptz)`.execute(db);
+    await sql`insert into stamps (id, at) values
+      (1, '2026-01-01T00:00:00Z'), (2, '2026-02-01T00:00:00Z'), (3, null)`.execute(db);
+    const fake = new FakeAdapter({ stamps: await db.selectFrom("stamps").selectAll().execute() }, { models: [Stamp] });
+    const bound = Temporal.Instant.from("2026-01-01T00:00:00Z");
+    for (const executor of [adapter, fake]) {
+      const on = Stamp.on(executor);
+      expect((await on.where((s) => Condition.composite(s.at, s.id).gt([bound, 1])).all()).map((s) => s.id).sort()).toEqual([2]);
+      expect((await on.where((s) => Condition.composite(s.at, s.id).gte([bound, 1])).all()).map((s) => s.id).sort()).toEqual([1, 2]);
+      // row 3's null decides: UNKNOWN under the comparison and under its negation
+      expect((await on.where((s) => Model.not(Condition.composite(s.at, s.id).gt([bound, 1]))).all()).map((s) => s.id).sort()).toEqual([1]);
+    }
+    capturedSql.length = 0;
+    await Stamp.on(capturing).where((s) => Condition.composite(s.at, s.id).gt([bound, 1])).all();
+    expect(capturedSql.join("\n")).toMatch(/\("at", "id"\) > \(\$1, \$2\)/);
+  });
+
+  test("a scalar component compiles as a subquery inside the row, agreeing with the matcher", async () => {
+    const fake = new FakeAdapter(seed(), { models: [PaymentMethod, Charge] });
+    await resetTables();
+    const sqlIds = (await PaymentMethod.on(adapter).where((pm) => Condition.composite(pm.charges.count(), pm.id).gt([1, 1])).all())
+      .map((pm) => pm.id)
+      .sort();
+    const fakeIds = (await PaymentMethod.on(fake).where((pm) => Condition.composite(pm.charges.count(), pm.id).gt([1, 1])).all())
+      .map((pm) => pm.id)
+      .sort();
+    expect(sqlIds).toEqual(fakeIds);
+    capturedSql.length = 0;
+    await PaymentMethod.on(capturing).where((pm) => Condition.composite(pm.charges.count(), pm.id).gt([1, 1])).all();
+    expect(capturedSql.join("\n")).toMatch(/\(\(select count\(\*\)[\s\S]*\), "id"\) > \(\$1, \$2\)/);
   });
 });
 

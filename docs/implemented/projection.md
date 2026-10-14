@@ -12,9 +12,12 @@ fixture runs. Implementation record: implementation-plan.md
 - **The raw-layer distinct dedupe is a shared module**,
   `src/query/Distinct.ts`, consumed by lower-projection, the scalar
   cure's hoist, and FakeAdapter — `RecordTuple.deep` over the value
-  tuple, verbatim. The raw contract *(settled 2026-07-12)*: a SQL
-  driver's temporal values are the wire's ISO text; an in-memory
-  adapter's are Temporal objects, interned by value through
+  tuple, verbatim. The raw contract *(settled 2026-07-12, tightened
+  2026-10-13)*: a SQL driver's temporal values are the wire's ISO text,
+  and since custom-columns slice 1 so are an in-memory adapter's
+  (FakeAdapter normalizes seeded instances to text; the temporal
+  columns are text-only codecs), so nothing opaque reaches deep. Before
+  that, in-memory rows held Temporal objects interned by value through
   record-tuple ≥ 3.0.0's canonical-kind registry (registered in
   `src/query/Temporal.ts`). A JS Date is a client parser default
   (pg-types, PGlite's types module), never wire data — deep refuses it

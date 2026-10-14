@@ -166,19 +166,16 @@ describe("column metadata", () => {
       default: null,
       kind: "instant",
       dbType: "timestamptz(3)",
-      encode: expect.any(Function),
     });
-    // the wrapped member's annotations surface (constructor kinds and the
-    // temporal encoder live there — a nullable Instant still reports both)
+    // the wrapped member's annotations surface (constructor kinds live
+    // there; a temporal column is a codec and carries no `encode`)
     expect(Column.info(Column.Nullable(Column.Instant))).toEqual({
       kind: "instant",
-      encode: expect.any(Function),
     });
     const buried = Column.Nullable(Column.Instant.pipe(Column.dbType("timestamptz(3)")));
     expect(Column.info(buried)).toEqual({
       kind: "instant",
       dbType: "timestamptz(3)",
-      encode: expect.any(Function),
     });
     // wrapper beats member key-by-key
     const both = Column.Nullable(
@@ -188,7 +185,6 @@ describe("column metadata", () => {
       default: null,
       kind: "instant",
       dbType: "outer",
-      encode: expect.any(Function),
     });
   });
 });

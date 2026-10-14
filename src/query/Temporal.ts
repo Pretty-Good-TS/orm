@@ -16,29 +16,14 @@ import { registerTemporal } from "record-tuple/kinds";
 // an application that also registers Temporal is a no-op.
 registerTemporal(Temporal);
 
-// Runtime discrimination and comparison for the Temporal value types the
-// column vocabulary produces (see Column.Instant and friends). Detection is
-// by Symbol.toStringTag — spec-defined on every Temporal type, so it works
-// across realms and across polyfill/native mixes; `instanceof` against one
-// implementation's classes would not.
+// Ordering for the Temporal value types the column vocabulary produces (see
+// Column.Instant and friends): this module holds `compare` only. Nothing
+// else about a Temporal value is decided here: a column is a codec
+// (model/Column.ts), so encoding is the codec's, equality is wire equality,
+// the type-level comparison gates read the column's kind brand, and no seam
+// recognizes a Temporal value by sight. Discrimination inside `compare` is
+// by Symbol.toStringTag, spec-defined on every Temporal type.
 namespace TemporalValues {
-  /** The Temporal types with a total order: `Instant` ↔ timestamptz,
-   * `PlainDateTime` ↔ timestamp, `PlainDate` ↔ date, `PlainTime` ↔ time.
-   * Drives the comparison (gt/lt) and min/max surfaces. (`ZonedDateTime`
-   * has no database type — despite its name, timestamptz stores a bare UTC
-   * instant and no zone; see the section note in model/Column.ts.) */
-  export type Orderable =
-    | Temporal.Instant
-    | Temporal.PlainDateTime
-    | Temporal.PlainDate
-    | Temporal.PlainTime;
-
-  /** Every Temporal value a column can hold: the orderable four plus
-   * `Duration` ↔ interval. `Duration` is NOT `Orderable` — it has no total
-   * order without a relativeTo, so an interval column carries equality
-   * only. This is what `is` detects and `encode` binds. */
-  export type Any = Orderable | Temporal.Duration;
-
   const kinds = {
     "Temporal.Instant": Temporal.Instant,
     "Temporal.PlainDateTime": Temporal.PlainDateTime,
@@ -49,13 +34,11 @@ namespace TemporalValues {
 
   export type Kind = keyof typeof kinds;
 
-  export const kindOf = (value: unknown): Kind | undefined => {
+  const kindOf = (value: unknown): Kind | undefined => {
     if (value === null || typeof value !== "object") return undefined;
     const tag = (value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag];
     return typeof tag === "string" && tag in kinds ? (tag as Kind) : undefined;
   };
-
-  export const is = (value: unknown): value is Any => kindOf(value) !== undefined;
 
   // A duration's magnitude in nanoseconds under Postgres's interval
   // convention: 1 year = 12 months, 1 week = 7 days, 1 month = 30 days,
@@ -113,11 +96,6 @@ namespace TemporalValues {
   // not `P30D`), which is what a text backend's `=` does and what
   // record-tuple interns by; Postgres compares by magnitude instead, and
   // that difference is a dialect override's job, not this module's.
-
-  /** Canonical ISO text — what SQL adapters bind as the parameter value
-   * (the database casts text to the column's type; every form here,
-   * including a Duration's `P…` string, is valid Postgres input). */
-  export const encode = (value: Any): string => value.toString();
 }
 
 export default TemporalValues;

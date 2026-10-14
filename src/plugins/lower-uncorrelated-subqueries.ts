@@ -25,10 +25,8 @@ const hasSubquery = (conditions: readonly Query.Condition[]): boolean =>
           ? hasSubquery([condition.not])
           : "exists" in condition
             ? hasSubquery(condition.exists.conditions)
-            : "operand" in condition
-              ? "subquery" in condition ||
-                hasSubquery(Query.Operand.scalarConditions(condition.operand))
-              : false,
+            : "subquery" in condition ||
+              hasSubquery(Query.Condition.scalarConditions(condition)),
   );
 
 const operandHasSubquery = (operand: Query.StatementOperand): boolean =>
@@ -93,16 +91,19 @@ const condition = async (
         conditions: await conditions(run, c.exists.conditions),
       },
     };
-  // A scalar passes through unlowered (its value varies per outer row — it
+  if ("subquery" in c)
+    return { operand: await loweredOperand(run, c.operand), op: "in", value: await values(run, c.subquery) };
+  // A scalar passes through unlowered (its value varies per outer row; it
   // gates on `scalarSubqueries` instead), but an uncorrelated subquery
   // nested inside its chain (an aggregate's `some()`-style filter) is still
-  // context-free and lowers in place, exactly as inside `exists`.
-  if ("operand" in c) {
-    const operand = await loweredOperand(run, c.operand);
-    if ("subquery" in c)
-      return { operand, op: "in", value: await values(run, c.subquery) };
-    return operand === c.operand ? c : { ...c, operand };
-  }
+  // context-free and lowers in place, exactly as inside `exists`, whichever
+  // arm the scalar sits in.
+  const operands = Query.Condition.operands(c);
+  if (operands.some(Query.Operand.hasScalar))
+    return Query.Condition.withOperands(
+      c,
+      await Promise.all(operands.map((operand) => loweredOperand(run, operand))),
+    );
   return c;
 };
 

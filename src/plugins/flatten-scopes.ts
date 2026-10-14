@@ -45,14 +45,11 @@ const condition = (c: Query.Condition): Query.Condition => {
         conditions: c.subquery.conditions.map(condition),
       },
     };
-  if ("operand" in c && Query.Operand.hasScalar(c.operand))
-    return {
-      ...c,
-      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
-        ...scalar,
-        conditions: scalar.conditions.map(condition),
-      })),
-    };
+  if (Query.Condition.operands(c).some(Query.Operand.hasScalar))
+    return Query.Condition.mapScalars(c, (scalar) => ({
+      ...scalar,
+      conditions: scalar.conditions.map(condition),
+    }));
   return c;
 };
 

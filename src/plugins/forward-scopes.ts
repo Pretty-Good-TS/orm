@@ -109,14 +109,11 @@ const condition = (
         conditions: c.subquery.conditions.map((m) => condition(m, kept)),
       },
     };
-  if ("operand" in c && Query.Operand.hasScalar(c.operand))
-    return {
-      ...c,
-      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
-        ...scalar,
-        conditions: scalar.conditions.map((m) => condition(m, kept)),
-      })),
-    };
+  if (Query.Condition.operands(c).some(Query.Operand.hasScalar))
+    return Query.Condition.mapScalars(c, (scalar) => ({
+      ...scalar,
+      conditions: scalar.conditions.map((m) => condition(m, kept)),
+    }));
   if ("native" in c)
     // The cure this plugin cannot apply (the partial-cure rule — it
     // contributed `nativeConditions`, so the gate let the statement

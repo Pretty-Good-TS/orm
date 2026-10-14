@@ -112,6 +112,11 @@ interface Adapter {
    * level: without it, eq/neq/in, groupBy, and distinct on a json column
    * are refused at compile time; isNull stays.
    *
+   * `compositeComparisons`: the adapter compiles `(a, b) <op> (x, y)` row
+   * comparisons (`Condition.composite`); absent, core refuses the arm
+   * before any round trip, and
+   * `@repo/orm/plugins/lower-composite-comparisons` cures it.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -123,6 +128,9 @@ interface Adapter {
     readonly nativeConditions?: boolean;
     readonly scalarSubqueries?: boolean;
     readonly orderableDurations?: boolean;
+    /** Row-value comparison (`Condition.composite`) compiles natively.
+     * Cured by @repo/orm/plugins/lower-composite-comparisons. */
+    readonly compositeComparisons?: boolean;
     readonly jsonEquality: boolean;
   };
   /**

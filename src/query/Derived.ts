@@ -1,7 +1,6 @@
 import Column from "../model/Column.js";
 import type Query from "./Query.js";
 import Decimal from "./Decimal.js";
-import TemporalValues from "./Temporal.js";
 
 /**
  * The shared machinery of DERIVATIONS (`Derivation.define`), the
@@ -118,7 +117,7 @@ namespace Derived {
 
   const integerKinds: ReadonlySet<Column.Kind> = new Set(["int16", "int32", "int64"]);
   const floatKinds: ReadonlySet<Column.Kind> = new Set(["float32", "float64"]);
-  const temporalParsers: { readonly [kind: string]: (text: string) => TemporalValues.Any } = {
+  const temporalParsers: { readonly [kind: string]: (text: string) => { toString(): string } } = {
     instant: (text) => Temporal.Instant.from(text),
     plainDateTime: (text) => Temporal.PlainDateTime.from(text),
     plainDate: (text) => Temporal.PlainDate.from(text),
@@ -169,7 +168,7 @@ namespace Derived {
     const parse = temporalParsers[kind];
     if (parse !== undefined) {
       try {
-        return TemporalValues.encode(parse(text));
+        return parse(text).toString();
       } catch {
         return undefined;
       }

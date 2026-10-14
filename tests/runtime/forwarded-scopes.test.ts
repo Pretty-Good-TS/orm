@@ -135,7 +135,12 @@ const makeEdges = (options?: {
     delete: (q) => Lower.delete_(backend, hop(q)),
     // A forwarding adapter declares what its BACKEND executes; natives come
     // from the forward-scopes contribution instead (the cure).
-    capabilities: { correlatedSubqueries: true, scalarSubqueries: true, jsonEquality: true },
+    capabilities: {
+      correlatedSubqueries: true,
+      scalarSubqueries: true,
+      compositeComparisons: true,
+      jsonEquality: true,
+    },
     plugins: [forwardScopes()],
   };
   return { backend, client, seen };
@@ -414,6 +419,19 @@ describe("the two-edge round trip", () => {
     expect(users.map((u) => u.id)).toEqual([1, 2]); // backend bank-counts: 1 and 1
     const condition = seen[0]!.query.conditions[0]! as any;
     expect(condition.operand.scalar.conditions).toContainEqual({
+      scope: { name: "featured", args: [] },
+      model: "WirePM",
+    });
+  });
+
+  test("position: a scalar component of a row-value comparison forwards its filter", async () => {
+    const { seen, client } = makeEdges();
+    const users = await WireUser.on(client)
+      .where((u) => Condition.composite(u.methods.count(WirePM.scopes.featured), u.id).gte([1, 0]))
+      .all();
+    expect(users.map((u) => u.id)).toEqual([1, 2]); // backend bank-counts: 1 and 1
+    const condition = seen[0]!.query.conditions[0]! as any;
+    expect(condition.composite[0].scalar.conditions).toContainEqual({
       scope: { name: "featured", args: [] },
       model: "WirePM",
     });

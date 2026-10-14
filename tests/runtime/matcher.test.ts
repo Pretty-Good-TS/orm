@@ -102,6 +102,17 @@ describe("matcher defaults (Postgres-flavored)", () => {
     ).toBe(false);
   });
 
+  test("only plain objects and arrays are json composites: two instances never compare equal by their entries", () => {
+    // Rows are wire forms, but a hand-written `Schema.Date` column still
+    // puts a Date in a row by identity. Entry-wise comparison would read
+    // every instance as `{}` and equate distinct values silently.
+    const at = { at: new Date(0) };
+    expect(m.evaluate({ operand: { column: "at" }, op: "eq", value: new Date(86400000) }, at)).toBe(false);
+    expect(m.evaluate({ operand: { column: "at" }, op: "eq", value: {} }, at)).toBe(false);
+    expect(m.evaluate({ operand: { column: "at" }, op: "neq", value: new Date(86400000) }, at)).toBe(true);
+    expect(m.evaluate({ operand: { column: "at" }, op: "eq", value: at.at }, at)).toBe(true);
+  });
+
   test("three-valued logic: NOT over NULL comparisons matches SQL", () => {
     // SQL: NOT (deleted_at = 'x') is UNKNOWN for a NULL column → excluded.
     expect(

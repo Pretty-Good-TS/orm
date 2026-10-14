@@ -2,7 +2,6 @@ import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
 import Derived from "./Derived.js";
 import Query from "./Query.js";
-import TemporalValues from "./Temporal.js";
 
 // In-memory evaluation of IR Conditions against already-loaded rows. Used to
 // serve a narrower preload demand from a broader loaded set (and later, live
@@ -145,19 +144,19 @@ namespace Matcher {
   // JSON values (plain objects/arrays — polymorphic refs under the json
   // layout, json columns generally) equality-compare SEMANTICALLY, matching
   // jsonb `=`: key order is irrelevant, numbers by value. A json value never
-  // equals a non-json value. Rows and condition values are WIRE forms here
-  // (temporal values travel as ISO text, encoded at the door), so a Temporal
-  // instance should not arrive; the exclusion is a guard, like the Date one,
-  // so a stray instance (a hand-seeded in-memory row) never compares as an
-  // empty object through entry-wise traversal of its internal slots. A JS
-  // Date is excluded for the same reason: the column vocabulary is Temporal
-  // (drivers pass temporal text through, see docs/designing/driver-dates.md),
-  // but a hand-written `Schema.Date` column could still surface one.
-  const isJsonComposite = (value: unknown): boolean =>
-    typeof value === "object" &&
-    value !== null &&
-    !(value instanceof Date) &&
-    !TemporalValues.is(value);
+  // equals a non-json value. Rows and condition values are wire forms (plain
+  // JSON), so a composite here is a parsed json value: an array or a plain
+  // object. Nothing is recognized by sight beyond that, but the plain-object
+  // bar matters: an instance (a hand-written `Schema.Date` column's Date,
+  // a declared column's class) keeps its state off its enumerable entries,
+  // and entry-wise comparison would read every one as `{}` and equate
+  // distinct values silently. An instance compares by identity instead.
+  const isJsonComposite = (value: unknown): boolean => {
+    if (typeof value !== "object" || value === null) return false;
+    if (Array.isArray(value)) return true;
+    const proto = Object.getPrototypeOf(value) as unknown;
+    return proto === null || proto === Object.prototype;
+  };
 
   const jsonEqual = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) {
@@ -531,6 +530,68 @@ namespace Matcher {
             `Arms are wire-only — mount the lower-scopes plugin ` +
             `(@repo/orm/plugins/lower-scopes) on the executing adapter.`,
         );
+      if ("composite" in condition) {
+        const table = stack[stack.length - 1]!.table;
+        const lefts = condition.composite.map((component) => ({
+          value: operandValue(component, stack),
+          context: { column: operandColumn(component, table) },
+        }));
+        const eq = ops["eq"];
+        const gt = ops["gt"];
+        const lt = ops["lt"];
+        // `in` decides each candidate row with equality.
+        const decider = ops[condition.op === "in" ? "eq" : condition.op];
+        if (!eq || !gt || !lt || !decider)
+          throw new Error(
+            `No in-memory evaluator registered for operator "${condition.op}" ` +
+              `(a row-value comparison needs "eq", "gt", "lt", and the operator itself).`,
+          );
+        // SQL's row rules (verified against Postgres). Equality is the AND
+        // of the pairs: one non-null unequal pair decides eq false and neq
+        // true, all equal decides the other way, and otherwise a null pair
+        // leaves UNKNOWN; `in` is eq against each candidate row. The
+        // ordering operators compare left to right and stop at the first
+        // pair that is unequal or null: null there is UNKNOWN, otherwise
+        // that pair decides through the operator's own evaluator; all equal
+        // is true for the inclusive forms and false for the strict ones.
+        // Each family judges "same pair" by its own rule: equality by the
+        // `eq` evaluator (durations by form, as documented), the ordering
+        // operators by the order itself (neither gt nor lt: durations by
+        // magnitude, as Postgres orders intervals).
+        const equality = condition.op === "eq" || condition.op === "neq" || condition.op === "in";
+        const samePair = (left: unknown, right: unknown, context: { column: unknown }): boolean | undefined => {
+          if (isNullish(left) || isNullish(right)) return undefined;
+          if (equality) return eq(left, right, context as never);
+          const above = gt(left, right, context as never);
+          const below = lt(left, right, context as never);
+          return above === undefined || below === undefined ? undefined : !above && !below;
+        };
+        const row = (rights: readonly unknown[]): boolean | undefined => {
+          let unknown = false;
+          for (const [i, left] of lefts.entries()) {
+            const right = rights[i];
+            const same = samePair(left.value, right, left.context);
+            if (same === undefined) {
+              if (!equality) return undefined;
+              unknown = true;
+              continue;
+            }
+            if (same) continue;
+            if (equality) return condition.op === "neq";
+            return decider(left.value, right, left.context);
+          }
+          if (unknown) return undefined;
+          return condition.op !== "neq" && condition.op !== "gt" && condition.op !== "lt";
+        };
+        if (condition.op !== "in") return row(condition.value);
+        let unknown = false;
+        for (const candidate of condition.value) {
+          const v = row(candidate);
+          if (v === true) return true;
+          if (v === undefined) unknown = true;
+        }
+        return unknown ? undefined : false;
+      }
       if ("operand" in condition) {
         const left = operandValue(condition.operand, stack);
         const context = { column: operandColumn(condition.operand, stack[stack.length - 1]!.table) };
@@ -585,6 +646,16 @@ namespace Matcher {
       );
     };
 
+    const operandOk = (operand: Query.Operand<any>): boolean =>
+      Query.Operand.fold<boolean>(operand, {
+        column: () => true,
+        scalar: (scalar) =>
+          tables !== undefined &&
+          (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
+          scalar.conditions.every(supportsOne),
+        derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
+      });
+
     const supportsOne = (condition: Query.Condition): boolean => {
       if ("or" in condition) return condition.or.every(supportsOne);
       if ("and" in condition) return condition.and.every(supportsOne);
@@ -600,17 +671,16 @@ namespace Matcher {
           customs[condition.custom] !== undefined ||
           CustomCondition.of(condition)?.matches !== undefined
         );
+      if ("composite" in condition)
+        return (
+          ops["eq"] !== undefined &&
+          ops["gt"] !== undefined &&
+          ops["lt"] !== undefined &&
+          ops[condition.op] !== undefined &&
+          condition.composite.every(operandOk)
+        );
       if ("operand" in condition) {
         if (ops[condition.op] === undefined) return false;
-        const operandOk = (operand: Query.Operand<any>): boolean =>
-          Query.Operand.fold<boolean>(operand, {
-            column: () => true,
-            scalar: (scalar) =>
-              tables !== undefined &&
-              (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
-              scalar.conditions.every(supportsOne),
-            derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
-          });
         const leafOk = operandOk(condition.operand);
         if (!leafOk) return false;
         if ("subquery" in condition)

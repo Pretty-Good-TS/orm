@@ -9,8 +9,8 @@ import {
   translateDriverDates,
 } from "../../src/plugins/translate-driver-dates.js";
 
-// The plugin is statement middleware that converts a driver's JS Dates back
-// to the Temporal values core wants, under a declared zone convention. A
+// The plugin is statement middleware that converts a driver's JS Dates to
+// the ISO text core's codecs decode, under a declared zone convention. A
 // FakeAdapter seeded with Dates stands in for a Date-minting driver (the
 // rows it returns are the raw driver rows the plugin post-processes before
 // core decodes them); the kysely integration proves the same against real

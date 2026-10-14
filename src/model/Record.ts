@@ -25,8 +25,8 @@ import {
   type ColumnPick,
   type ColumnRef,
   type NumericRef,
+  type IsComparable,
   type OrderedColumnRef,
-  type OrderableValue,
   type RefOf,
   type RelationQuery,
   type WhereRefs,
@@ -205,13 +205,20 @@ type BuilderVerbs<T extends Class, E> = {
   avg<V extends number | null, K>(
     pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
   ): AggMarker<"avg", K, number | null, E, InstanceType<T>>;
-  min<V extends MinMaxDomain, K>(
-    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  min<V, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => OrderedPick<V, K>,
   ): AggMarker<"min", K, Column.Untagged<NonNullable<V>> | null, E, InstanceType<T>>;
-  max<V extends MinMaxDomain, K>(
-    pick: (refs: WhereRefs<InstanceType<T>>) => ColumnRef<V, K>,
+  max<V, K>(
+    pick: (refs: WhereRefs<InstanceType<T>>) => OrderedPick<V, K>,
   ): AggMarker<"max", K, Column.Untagged<NonNullable<V>> | null, E, InstanceType<T>>;
 };
+
+/** The min/max pick in a demand: the column ref itself, so V infers from
+ * the alias with its kind brand on and the gate reads the kind off it. The
+ * gate wraps the alias rather than joining it: an intersection would
+ * flatten the alias away and inference would fall back to the untagged
+ * value, which carries no kind. */
+type OrderedPick<V, K> = IsComparable<V> extends true ? ColumnRef<V, K> : never;
 
 /** The demand-builder parameter of `Preload.aggregate(Model, (p) => …)`:
  * the demand reads exactly like the access site — scope calls chain
@@ -295,19 +302,17 @@ type ServedPickSigs<
     : never
 >;
 
-type MinMaxDomain = string | number | OrderableValue | null;
-
 /** The lazy aggregate verbs — PluralAggregates' shapes minus the filter
  * argument (handles scope by CHAINING scope calls; a callback filter has no
  * serializable identity, so it could never be served). */
 type LazyAggSigs<TI> = {
   sum(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
   avg(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
-  min<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  min<V, Kind>(
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
   ): Promise<Column.Untagged<NonNullable<V>> | null>;
-  max<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  max<V, Kind>(
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
   ): Promise<Column.Untagged<NonNullable<V>> | null>;
 };
 
@@ -316,11 +321,11 @@ type LazyAggSigs<TI> = {
 type FoldedAggSigs<TI> = {
   sum(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
   avg(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
-  min<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  min<V, Kind>(
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
   ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
-  max<V extends MinMaxDomain>(
-    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V>,
+  max<V, Kind>(
+    pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
   ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
 };
 

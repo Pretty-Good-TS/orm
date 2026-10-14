@@ -106,7 +106,7 @@ outbound value encoding in core (the builders encode at the door) rather
 than in a plugin mirroring `translate-driver-dates` in reverse. The three
 failure modes that decide
 that one are worked through in
-[custom-columns.md](../designing/custom-columns.md).
+[custom-columns.md](custom-columns.md).
 
 ## Raw vs. effective: the native-anchor rule
 
@@ -306,6 +306,18 @@ and/or the two select identically, so those splice — and a scalar
 nested inside a subquery/exists filter (correlated to that filter's own
 scope). The distinct hoist also hoists limit/offset (SQL bounds AFTER
 distinct). Record: [projection.md](projection.md)'s status header.)*
+
+*(Update 2026-10-13: `@repo/orm/plugins/lower-composite-comparisons` shipped
+with custom-columns slice 2 ([custom-columns.md](custom-columns.md) "As
+built, slice 2"): the cure for the `compositeComparisons` gate, a
+row-value comparison rewritten as its or-tree, equivalent under
+three-valued logic and pinned row by row against the native arm on the
+same null table. It contributes the capability; the kysely adapter
+declares it natively on all three dialects, so the plugin serves
+hand-written adapters. The same slice added `Query.Condition.operands`
+and `withOperands`, the one way a walker reaches a condition's operands:
+every plugin walker here reads them now, so a new arm with operands never
+needs a plugin patch.)*
 
 - **lower-scalar-aggregates** — the DECORRELATION plan for
   `Query.Scalar`, and the reason the scalar cure is a separate plugin

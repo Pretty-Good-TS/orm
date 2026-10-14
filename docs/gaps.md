@@ -131,7 +131,7 @@ constraints, composite keys) and the generator itself.*
   type-expressible and stays rename-safe — `Column.name("legacy_col")` beside
   `Column.dbType`, the shape of Prisma's `@map` — but the literal has to reach
   the type level, so it needs the same phantom-on-the-schema channel the
-  ordering declaration in [custom-columns.md](designing/custom-columns.md)
+  ordering declaration in [custom-columns.md](implemented/custom-columns.md)
   uses. A design with a known mechanism, not a quick win.*
 - **Kind to physical type as an extension point** — mapping `Column.Kind`
   to a dialect's spelling is plugin-shaped in principle, but there is
@@ -263,7 +263,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   paginator gems. Composes from `where`+`order`+`limit` today, by hand,
   and the multi-column cursor needs an or-tree by hand. *The condition
   half is designed: `Condition.composite(r.publishedAt, r.id).lt([...])`
-  in [custom-columns.md](designing/custom-columns.md), "Composite
+  in [custom-columns.md](implemented/custom-columns.md), "Composite
   comparison". A paginator helper over it is still open.*
 - **Ordering by association columns** — *designed 2026-07-07:
   [joins.md](partially-implemented/joins.md) (per-row association scalars in `OrderEntry`;
@@ -332,9 +332,9 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   from effect Schema (custom codecs work today) but it is undocumented
   and untested as a public path, and two of its seams are silently wrong
   (group keys collapse into one bucket, the binder stringifies an
-  instance). *Designed 2026-07-31, re-evaluated from first principles
-  2026-10-12 and 2026-10-13 against the built json and derived values:
-  [custom-columns.md](designing/custom-columns.md). A custom column is
+  instance). *Built 2026-10-13 ([custom-columns.md](implemented/custom-columns.md)),
+  after a first-principles re-evaluation on 2026-10-12 and 2026-10-13
+  against the built json and derived values. A custom column is
   an effect codec piped onto a base column (`Column.decodeTo(target, {
   decode, encode })`, the target a schema, a class spelled
   `Schema.instanceOf`), orders as its base by default, declares a sort

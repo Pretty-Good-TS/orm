@@ -59,10 +59,8 @@ const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
           ? hasScalar([c.not])
           : "exists" in c
             ? hasScalar(c.exists.conditions)
-            : "operand" in c
-              ? Query.Operand.hasScalar(c.operand) ||
-                ("subquery" in c && hasScalar(c.subquery.conditions))
-              : false,
+            : Query.Condition.operands(c).some(Query.Operand.hasScalar) ||
+              ("subquery" in c && hasScalar(c.subquery.conditions)),
   );
 
 const nodeHasScalar = (node: Query.IncludeNode): boolean =>
@@ -85,11 +83,9 @@ const disqualified = (conditions: readonly Query.Condition[]): boolean =>
           ? disqualified([c.not])
           : "exists" in c
             ? true
-            : "operand" in c
-              ? Query.Operand.hasScalar(c.operand) ||
-                ("subquery" in c && disqualified(c.subquery.conditions)) ||
-                "outerColumn" in c
-              : false,
+            : Query.Condition.operands(c).some(Query.Operand.hasScalar) ||
+              ("subquery" in c && disqualified(c.subquery.conditions)) ||
+              "outerColumn" in c,
   );
 
 // ---- shape classification -------------------------------------------------
@@ -338,6 +334,17 @@ const rewriteCondition = async (
     return { or: await rewriteConditions(adapter, run, table, condition.or) };
   if ("and" in condition)
     return { and: await rewriteConditions(adapter, run, table, condition.and) };
+  // The partial-cure rule: this plugin contributed `scalarSubqueries`, so
+  // the gate let a scalar component through, and the plugin has no plan
+  // for it; refuse by name rather than hand the arm to an adapter that
+  // never declared the capability.
+  if ("composite" in condition && condition.composite.some(Query.Operand.hasScalar))
+    throw new Error(
+      `lower-scalar-aggregates: a scalar inside a row-value comparison ` +
+        `(Condition.composite) has no group decorrelation: the per-group ` +
+        `constant would have to be compared as one component of a row. ` +
+        `Compare the scalar on its own, or ${ROUTE_OUT}`,
+    );
   if (
     "operand" in condition &&
     "value" in condition &&

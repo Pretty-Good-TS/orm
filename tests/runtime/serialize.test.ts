@@ -112,31 +112,39 @@ describe("toJSON: own columns", () => {
     expect(() => JSON.stringify(stamp)).toThrow(/tags/);
   });
 
-  test("Serialize.value converts a Temporal or bigint scalar and leaves every other value as it is", () => {
-    expect(Serialize.value(Temporal.PlainDate.from("2026-01-01"))).toBe("2026-01-01");
-    expect(Serialize.value(Temporal.Duration.from("PT1H"))).toBe("PT1H");
+  test("Serialize.value converts a bigint and leaves every other value as it is", () => {
     expect(Serialize.value(BigInt(1))).toBe("1");
     expect(Serialize.value(undefined)).toBeUndefined();
     expect(Serialize.value(null)).toBeNull();
     expect(Serialize.value(1.5)).toBe(1.5);
-    // no value-shape walk: a non-json column never holds a composite, and a
-    // json column converts through its schema, not here
-    const list = [BigInt(1)];
-    const object = { when: Temporal.PlainDate.from("2026-01-01") };
+    const list = [1, 2];
+    const object = { a: 1 };
     expect(Serialize.value(list)).toBe(list);
     expect(Serialize.value(object)).toBe(object);
+    // A Temporal value is not a scalar the serializer converts by sight;
+    // its column's codec converts it (Serialize.column).
+    const date = Temporal.PlainDate.from("2026-01-01");
+    expect(Serialize.value(date)).toBe(date);
   });
 
-  test("Column.jsonEncoder is built once per column, keeps unknown keys, and is absent for other columns", () => {
-    const column = Column.Nullable(Column.Json(Schema.Struct({ when: InstantText })));
-    const encoder = Column.jsonEncoder(column);
-    expect(encoder).toBe(Column.jsonEncoder(column));
-    expect(encoder!({ when: Temporal.Instant.from("2026-02-01T00:00:00Z"), note: "kept" })).toEqual({
-      when: "2026-02-01T00:00:00Z",
-      note: "kept",
-    });
-    expect(Column.jsonEncoder(Column.String)).toBeUndefined();
-    expect(Column.jsonEncoder(Column.Nullable(Column.Instant))).toBeUndefined();
+  test("Serialize.column converts a temporal value through its column's codec, a bigint through value", () => {
+    expect(Serialize.column(Column.PlainDate, Temporal.PlainDate.from("2026-01-01"))).toBe("2026-01-01");
+    expect(Serialize.column(Column.Nullable(Column.Duration), Temporal.Duration.from("PT1H"))).toBe("PT1H");
+    expect(Serialize.column(Column.Nullable(Column.Duration), null)).toBeNull();
+    expect(Serialize.column(Column.Int64.bigint, BigInt(7))).toBe("7");
+    expect(Serialize.column(Column.String, "text")).toBe("text");
+  });
+
+  test("Serialize.column serializes a json column as its schema's encoded object form, unknown keys kept", () => {
+    const Doc = Column.Json(Schema.Struct({ when: InstantText, n: Schema.Number }));
+    expect(
+      Serialize.column(Doc, { when: Temporal.Instant.from("2026-01-01T00:00:00Z"), n: 1, extra: "kept" }),
+    ).toEqual({ when: "2026-01-01T00:00:00Z", n: 1, extra: "kept" });
+    expect(Serialize.column(Column.Nullable(Doc), null)).toBeNull();
+    // a json column of string shape serializes as the string, not as text-in-text
+    expect(Serialize.column(Column.Json(Schema.String), "x")).toBe("x");
+    // no encoder is reachable for a column that is not a json column
+    expect("jsonEncoder" in Column).toBe(false);
   });
 });
 

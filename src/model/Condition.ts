@@ -1,5 +1,5 @@
 import CustomCondition from "../query/CustomCondition.js";
-import { native as native_ } from "./Relation.js";
+import { composite as composite_, native as native_ } from "./Relation.js";
 import type * as Relation_ from "./Relation.js";
 
 /**
@@ -31,6 +31,16 @@ namespace Condition {
    * table at `where`. (Same rule as `Condition.custom` → `Condition.Custom`:
    * `Condition.x` constructs a `Condition.X`.) */
   export type Native<T extends string> = Relation_.NativeWhereExpr<T>;
+
+  /** Row-value comparison: `Condition.composite(r.publishedAt, r.id).lt([at,
+   * id])`, SQL's `(a, b) < ($1, $2)`, for keyset pagination and tuple
+   * ordering. Components are any ref `order` accepts: own columns, derived
+   * refs, association scalars, declaration-ordered columns, sort-keyed json
+   * columns; values are decoded values per position; `in` takes rows.
+   * Gated by the `compositeComparisons` capability; cured on an adapter
+   * without it by @repo/orm/plugins/lower-composite-comparisons. */
+  export const composite: typeof composite_ = composite_;
+  export type Composite<Refs extends readonly unknown[]> = Relation_.Composite<Refs>;
 
   /**
    * Declare a CUSTOM condition — a named, portable, package-distributable

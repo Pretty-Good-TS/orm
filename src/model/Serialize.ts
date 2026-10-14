@@ -1,5 +1,4 @@
 import type { Brand } from "effect";
-import TemporalValues from "../query/Temporal.js";
 import type Association from "./Association.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
@@ -24,27 +23,26 @@ import Scope from "./Scope.js";
  * back-references, so the walk needs no visited set. */
 namespace Serialize {
   /** One column value as JSON.stringify would render it after the ORM's
-   * own conversions: a Temporal value as its ISO text, a bigint as a
-   * string (JSON.stringify throws on a bigint), everything else as is.
-   * Scalars only, by design: a non-json column never holds a composite,
-   * and a json column converts through its schema (`column`), so a
+   * own conversions: a bigint as a string (JSON.stringify throws on a
+   * bigint), everything else as is. Scalars only, by design: a non-json
+   * column never holds a composite, a temporal column converts through its
+   * codec and a json column through its schema (`column`), so a
    * value-shape walk here would be a second, divergent conversion path.
    * Applied on the explicit call too, so an explicit `toJSON()` and the
    * protocol yield the same object. */
-  export const value = (input: unknown): unknown => {
-    if (typeof input === "bigint") return input.toString();
-    if (TemporalValues.is(input)) return TemporalValues.encode(input);
-    return input;
-  };
+  export const value = (input: unknown): unknown =>
+    typeof input === "bigint" ? input.toString() : input;
 
-  /** One column's serialized value: a json column through its schema's
-   * encode (the developer's codecs decide its JSON form, and unknown keys
-   * are kept as the column's own encode keeps them; the encoder is built
-   * once per column), anything else through `value`. */
+  /** One column's serialized value: the wire form through the column's
+   * own codec (`Column.encode`), then by kind: a json column's canonical
+   * text parsed back to its object form (the schema's encoded side, unknown
+   * keys kept, as the json encode keeps them), every other kind through
+   * `value` (ISO text for a temporal column, the base's wire form for a
+   * custom column, identity for a plain one). */
   export const column = (schema: Column.Any, input: unknown): unknown => {
-    const encode = Column.jsonEncoder(schema);
-    if (encode !== undefined && input !== null && input !== undefined) return encode(input);
-    return value(input);
+    if (input === null || input === undefined) return input;
+    const wire = Column.encode(schema, input);
+    return Column.info(schema).kind === "json" ? (JSON.parse(wire as string) as unknown) : value(wire);
   };
 
   /** The record's serialization: columns by property name, then every
@@ -92,18 +90,34 @@ namespace Serialize {
    * schema's encoded side, exact (`Column.JsonSchemaOf<V>["Encoded"]`,
    * with null kept when the column is nullable). Every other column: the
    * kind brand off and the identity tag kept (`Column.Unkinded`, what
-   * `ids()` yields, so a serialized id is still an id), Temporal to
-   * string, bigint to string, the tag riding the string. */
+   * `ids()` yields, so a serialized id is still an id), then the kind's
+   * wire type when the decoded type is not already it (a Temporal, a
+   * custom column's value) and bigint to string always, the tag riding
+   * the result. A value with no kind is left as it is. */
   export type Value<V> = "json" extends Column.KindOf<V>
     ? (V extends null ? null : never) | Column.JsonSchemaOf<V>["Encoded"]
     : Column.Unkinded<V> extends infer U
-      ? U extends TemporalValues.Any
-        ? Tagged<string, V>
+      ? U extends null
+        ? null
         : U extends bigint
           ? Tagged<string, V>
-          : U
+          : [Column.KindOf<V>] extends [never]
+            ? U
+            : U extends Wire<Column.KindOf<V>>
+              ? U
+              : Tagged<Wire<Column.KindOf<V>>, V>
       : never;
   type Tagged<T, V> = [Column.TagOf<V>] extends [never] ? T : T & Brand.Brand<Column.TagOf<V>>;
+  /** A kind's JSON wire type: numbers for the number kinds (int64's
+   * number form included; its bigint form is caught above), boolean,
+   * else text. */
+  type Wire<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
+    ? number
+    : K extends "int64"
+      ? number | string
+      : K extends "boolean"
+        ? boolean
+        : string;
 
   type BranchOf<I, K> = K extends keyof I ? NonNullable<I[K]> : never;
   type RecordPart<IV> = RecordPartOfValue<NormalizeValue<IV>>;

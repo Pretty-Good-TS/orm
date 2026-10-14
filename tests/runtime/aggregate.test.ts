@@ -159,10 +159,10 @@ describe("groupBy buckets", () => {
   });
 
   test("raw Date group keys are refused loudly", async () => {
-    // A raw JS Date (only reachable through a hand-written schema now —
-    // the column vocabulary is Temporal) has no registered kind, so
-    // structural interning would read it as `{}` and silently collapse
-    // distinct instants.
+    // A raw JS Date (only reachable through a hand-written schema now;
+    // the column vocabulary is Temporal) has no codec to encode through,
+    // so it reaches the wire-form group key as an instance and is refused
+    // by name instead of interned as `{}`.
     class LegacyEvent extends Model.define("LegacyEvent", "events", {
       id: Column.Int32,
       at: Schema.Date,
@@ -172,7 +172,7 @@ describe("groupBy buckets", () => {
     });
     await expect(
       LegacyEvent.on(events).groupBy((e) => e.at).all(),
-    ).rejects.toThrow(/Date cannot key a group/);
+    ).rejects.toThrow(/groupBy key "at": a Date instance reached the wire unencoded/);
   });
 
   test("association members cannot key a group", () => {

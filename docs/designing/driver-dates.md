@@ -337,11 +337,11 @@ keys on `kind`, not `dbType`. `meta` gained `kind` and a structured
 adapters whose drivers cannot be configured to pass temporal text through.
 What landed matches the design below, with two scope notes:
 
-*Planned change (2026-10-13, [custom-columns.md](custom-columns.md) "One
-codec primitive"): the plugin will convert a driver Date to ISO TEXT
-rather than to a Temporal instance, because the temporal decoders become
-text-only codecs. The zone logic is unchanged; only the output form is.
-Seeds in FakeAdapter follow the same rule.*
+*Changed 2026-10-13 ([custom-columns.md](../implemented/custom-columns.md) "As built,
+slice 1"): the plugin converts a driver Date to ISO TEXT rather than to a
+Temporal instance, because the temporal decoders are text-only codecs.
+The zone logic is unchanged; only the output form is. Seeds in
+FakeAdapter follow the same rule.*
 
 - **Scope: the four date/time kinds.** `instant`, `plainDateTime`,
   `plainDate`, `plainTime`. `interval` (Column.Duration) is OUT: drivers
@@ -437,6 +437,14 @@ parsers as the primary route and this plugin as the fallback.
 ## Core removals (the payoff) — BUILT 2026-07-28
 
 Date left core. What landed:
+
+*Superseded in part 2026-10-13 by custom-columns slice 1
+([custom-columns.md](../implemented/custom-columns.md) "As built, slice 1"): the
+temporal columns are now text-only codecs (a Temporal instance at decode
+is refused too), the matcher's `isJsonComposite` keeps a plain-object bar
+rather than a Date exclusion, and groupBy refuses a Date key through the
+generic wire-form check instead of its own gate. The bullets below are
+the 2026-07-28 state.*
 
 - Codecs accept `Temporal | string`. The four Date arms and the
   `PlainDate` midnight branch are deleted; a Date reaching decode is an

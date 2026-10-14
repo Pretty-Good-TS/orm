@@ -49,10 +49,10 @@ const hasArm = (cs: readonly Query.Condition[]): boolean =>
           ? hasArm([c.not])
           : "exists" in c
             ? hasArm(c.exists.conditions)
-            : "operand" in c
-              ? hasArm(Query.Operand.scalarConditions(c.operand)) ||
-                ("subquery" in c && hasArm(c.subquery.conditions))
-              : "scope" in c,
+            : "scope" in c
+              ? true
+              : hasArm(Query.Condition.scalarConditions(c)) ||
+                ("subquery" in c && hasArm(c.subquery.conditions)),
   );
 
 const nodeHasArm = (node: Query.IncludeNode): boolean =>
@@ -118,14 +118,11 @@ const condition = (models: Models, c: Query.Condition): Query.Condition => {
         conditions: c.subquery.conditions.map((m) => condition(models, m)),
       },
     };
-  if ("operand" in c && Query.Operand.hasScalar(c.operand))
-    return {
-      ...c,
-      operand: Query.Operand.mapScalar(c.operand, (scalar) => ({
-        ...scalar,
-        conditions: scalar.conditions.map((m) => condition(models, m)),
-      })),
-    };
+  if (Query.Condition.operands(c).some(Query.Operand.hasScalar))
+    return Query.Condition.mapScalars(c, (scalar) => ({
+      ...scalar,
+      conditions: scalar.conditions.map((m) => condition(models, m)),
+    }));
   return c;
 };
 

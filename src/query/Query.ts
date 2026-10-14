@@ -160,6 +160,31 @@ namespace Query {
         readonly outerColumn: string;
         readonly outerTable: string;
       }
+    | {
+        /** Row-value comparison: `(a, b) <op> ($1, $2)`, every component an
+         * orderable operand and the value a row of wire forms, one per
+         * component. SQL's rules, which the matcher mirrors: the ordering
+         * operators compare left to right and stop at the first pair that
+         * is unequal or null (a null there is UNKNOWN, otherwise that pair
+         * decides); `eq` is the AND of the pairs and `neq` its negation (one
+         * non-null unequal pair decides them, a null pair otherwise leaves
+         * UNKNOWN). Its own arm (not a field on the operand arm) so every
+         * exhaustive consumer fails to compile until it handles it; walkers
+         * over nested conditions reach its components through
+         * `Condition.operands`, never by arm shape. */
+        readonly composite: readonly StatementOperand[];
+        readonly op: Exclude<Op, "in" | "isNull" | "like">;
+        readonly value: readonly unknown[];
+      }
+    | {
+        /** Row-value IN: a list of rows. A separate arm from the tuple
+         * form so a row and a list of rows cannot be confused on the wire;
+         * an empty list is emitted as the known-empty `in []` on the first
+         * component instead. */
+        readonly composite: readonly StatementOperand[];
+        readonly op: "in";
+        readonly value: readonly (readonly unknown[])[];
+      }
     | { readonly exists: Exists }
     | {
         /** A forwarded NATIVE predicate (`Condition.native`) — the one deliberate
@@ -503,6 +528,41 @@ namespace Query {
       operand: O,
       leaf: { readonly column: string } | { readonly scalar: Scalar },
     ): O => mapLeaf(operand, () => leaf);
+  }
+
+  /** The one way a walker reaches what a condition compares. Every arm
+   * that carries operands (the operand arms, the composite arms) answers
+   * here, so a walker over nested conditions (scalar filters inside the
+   * operands) never enumerates arm shapes: it reads `operands`, rewrites,
+   * and puts them back with `withOperands`. A new arm with operands is
+   * added in these two functions and nowhere else. */
+  export namespace Condition {
+    export const operands = (c: Condition): readonly StatementOperand[] =>
+      "composite" in c ? c.composite : "operand" in c ? [c.operand] : [];
+
+    /** The condition with its operands replaced positionally; the spread
+     * keeps the arm's other fields and any symbol annex. */
+    export const withOperands = (
+      c: Condition,
+      operands: readonly StatementOperand[],
+    ): Condition =>
+      "composite" in c
+        ? { ...c, composite: operands }
+        : "operand" in c
+          ? { ...c, operand: operands[0]! }
+          : c;
+
+    /** The conditions nested under the operands: every scalar leaf's own
+     * filter. What every walker over nested conditions descends into. */
+    export const scalarConditions = (c: Condition): readonly Condition[] =>
+      operands(c).flatMap(Operand.scalarConditions);
+
+    /** Every scalar leaf under the operands rewritten. */
+    export const mapScalars = (c: Condition, f: (scalar: Scalar) => Scalar): Condition =>
+      withOperands(
+        c,
+        operands(c).map((operand) => Operand.mapScalar(operand, f)),
+      );
   }
 
   export namespace Aggregate {

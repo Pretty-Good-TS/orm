@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** executed inline 2026-10-13, all five tasks plus the review fix and three review minors; 890 tests, typecheck clean; record in `docs/implemented/custom-columns.md` "As built, slice 1". Uncommitted at hand-off.
+
 **Goal:** Build the one codec primitive every column family shares, move the temporal columns onto it with text-only decoders, make the wire-form contract one loud refusal at the binder and the group key, and key group buckets by wire form through the column, all behavior-preserving on the existing suite except for instance decoding.
 
 **Architecture:** A column becomes an effect `decodeTo` codec from a wire node to a decoded value with the kind annotation and brand re-applied; `Column.encode` runs the codec's own encode direction. A `Wire` module owns the "wire values are JSON" check, applied by the kysely binder and by the group-key container. A `Buckets` class over `RecordTuple.Map` keys buckets by each component's wire form and exposes decoded keys, so nothing registers a class anywhere. `TemporalValues` shrinks to `compare` once no seam recognizes a Temporal value by sight.
@@ -40,7 +42,7 @@
 **Interfaces:**
 - Produces: `Wire.isJson(value: unknown): boolean` and `Wire.assert(value: unknown, position: string): void`, default-exported namespace `Wire` from `src/query/Wire.ts`. Task 3 calls `Wire.assert` at the group key. The refusal message always contains the word `unencoded`.
 
-- [ ] **Step 1: Write the failing unit test**
+- [x] **Step 1: Write the failing unit test**
 
 Create `tests/runtime/wire.test.ts`:
 
@@ -96,12 +98,12 @@ describe("Wire.assert", () => {
 });
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `pnpm vitest run tests/runtime/wire.test.ts`
 Expected: FAIL, cannot resolve `../../src/query/Wire.js`.
 
-- [ ] **Step 3: Write `src/query/Wire.ts`**
+- [x] **Step 3: Write `src/query/Wire.ts`**
 
 ```ts
 // The wire-form contract (docs/designing/custom-columns.md, principle 4):
@@ -177,12 +179,12 @@ namespace Wire {
 export default Wire;
 ```
 
-- [ ] **Step 4: Run the unit test to verify it passes**
+- [x] **Step 4: Run the unit test to verify it passes**
 
 Run: `pnpm vitest run tests/runtime/wire.test.ts`
 Expected: PASS, 4 tests.
 
-- [ ] **Step 5: Generalize the kysely binder**
+- [x] **Step 5: Generalize the kysely binder**
 
 In `src/adapters/kysely.ts`, replace the import of `TemporalValues` and the `bindValue` function (lines 32 to 50) with:
 
@@ -206,7 +208,7 @@ const bindValue = (value: unknown): unknown => {
 
 Check that `TemporalValues` has no other use in the file (`grep -n TemporalValues src/adapters/kysely.ts` prints nothing).
 
-- [ ] **Step 6: Extend the integration pin**
+- [x] **Step 6: Extend the integration pin**
 
 In `tests/integration/kysely.test.ts`, replace the `describe("wire-form contract at the binder", ...)` block (lines 2310 to 2328) with:
 
@@ -252,12 +254,12 @@ describe("wire-form contract at the binder", () => {
 });
 ```
 
-- [ ] **Step 7: Run the full suite and typecheck**
+- [x] **Step 7: Run the full suite and typecheck**
 
 Run: `pnpm test && pnpm typecheck`
 Expected: 870 plus 5 new tests pass (4 unit, 1 added integration), typecheck clean.
 
-- [ ] **Step 8: Stop for the user to commit**
+- [x] **Step 8: Stop for the user to commit**
 
 Report the test count. The user commits; never commit.
 
@@ -274,7 +276,7 @@ Report the test count. The user commits; never commit.
 - Consumes: nothing from Task 1.
 - Produces: a private `codec(wire, target, kind, label, { decode, encode })` in `Column.ts` returning `Schema.brand<Schema.decodeTo<To, From>, \`orm/${K}\`>`; the five temporal constructors built on it with the same exported names and value types as today; `Column.encode(column, value)` now encodes through the column's own codec when the column (or its `Nullable` member) carries an encoding link, else through `orm/encode`, else identity. `translate-driver-dates` emits ISO text.
 
-- [ ] **Step 1: Write the failing codec tests**
+- [x] **Step 1: Write the failing codec tests**
 
 In `tests/runtime/column-codec.test.ts`, replace the file header comment (lines 6 to 8) and the `describe("Column.encode", ...)` block (lines 17 to 33) with:
 
@@ -321,7 +323,7 @@ describe("Column.encode", () => {
 
 Add `import { Schema } from "effect";` at the top of the file.
 
-- [ ] **Step 2: Write the failing temporal decode tests**
+- [x] **Step 2: Write the failing temporal decode tests**
 
 In `tests/runtime/temporal.test.ts`, replace lines 7 to 10 (the module comment) with:
 
@@ -395,12 +397,12 @@ At line 123, replace `expect(TemporalValues.kindOf(newest)).toBe("Temporal.Insta
 
 Leave the `TemporalValues` import for now; the last test in the file still uses `TemporalValues.compare` and Task 4 revisits it.
 
-- [ ] **Step 3: Run the tests to verify they fail**
+- [x] **Step 3: Run the tests to verify they fail**
 
 Run: `pnpm vitest run tests/runtime/column-codec.test.ts tests/runtime/temporal.test.ts`
 Expected: FAIL. `Column.encode(Column.Instant, "2026-...")` returns the text instead of throwing; `Column.decode(Column.Instant, instance)` returns the instance instead of throwing; the malformed-text message does not name the column.
 
-- [ ] **Step 4: Add the codec primitive to `Column.ts`**
+- [x] **Step 4: Add the codec primitive to `Column.ts`**
 
 In `src/model/Column.ts`, change the first import line to:
 
@@ -529,7 +531,7 @@ Replace the temporal section from the comment `// values as canonical ISO text, 
 
 If `tsc` rejects `Temporal.Instant` against the `type` parameter (the constructor's static side has overloads of `from` wider than `(text: string) => T`), widen the parameter to `{ readonly from: (item: any) => T }`; the call sites pass only text.
 
-- [ ] **Step 5: Make `Column.encode` codec-first**
+- [x] **Step 5: Make `Column.encode` codec-first**
 
 Replace the `encode` export (lines 1175 to 1185) with:
 
@@ -563,7 +565,7 @@ Update the `encode` bullet of the `Info` comment (lines 931 to 934) to:
    *   direction. Absent means identity. */
 ```
 
-- [ ] **Step 6: Make `translate-driver-dates` emit text**
+- [x] **Step 6: Make `translate-driver-dates` emit text**
 
 In `src/plugins/translate-driver-dates.ts`, replace the `convert` function (lines 84 to 111) with:
 
@@ -604,19 +606,19 @@ const convert = (
 
 In the same file's module comment (lines 1 to 35), change every statement that the plugin converts Dates "to Temporal values" or "back to the Temporal values core wants" to say it converts them to the column's wire form, ISO text, before core decodes. In `tests/runtime/translate-driver-dates.test.ts` lines 11 to 16, make the same wording change in the comment ("converts a driver's JS Dates to the ISO text core's codecs decode").
 
-- [ ] **Step 7: Run the codec and temporal tests**
+- [x] **Step 7: Run the codec and temporal tests**
 
 Run: `pnpm vitest run tests/runtime/column-codec.test.ts tests/runtime/temporal.test.ts tests/runtime/translate-driver-dates.test.ts`
 Expected: PASS.
 
-- [ ] **Step 8: Run the full suite and typecheck**
+- [x] **Step 8: Run the full suite and typecheck**
 
 Run: `pnpm test && pnpm typecheck`
 Expected: every test passes (the count from Task 1 plus 3 new, minus none), typecheck clean. The `FakeAdapter` still normalizes instance seeds through `TemporalValues.encode`, so fixtures seeded with instances keep working; Task 4 moves that to the fixture itself.
 
 If `tests/types/columns.test-d.ts` reports a changed `typeof Column.Instant`, read the failing assertion: the value type (`Temporal.Instant & Brand<"orm/instant">`) is unchanged, so only an assertion on the schema interface itself could break, and it should be updated to `Schema.brand<Schema.decodeTo<Schema.instanceOf<Temporal.Instant>, typeof Schema.String>, "orm/instant">`.
 
-- [ ] **Step 9: Stop for the user to commit**
+- [x] **Step 9: Stop for the user to commit**
 
 Report the test count.
 
@@ -633,7 +635,7 @@ Report the test count.
 - Consumes: `Wire.assert` from Task 1; `Column.encode` from Task 2.
 - Produces: `class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E>`, default export of `src/model/Buckets.ts`, constructed as `new Buckets<E>(shape, entries)` where `shape` is `"bare" | "tuple" | "object"` and `entries` is `readonly { column: Column.Any | undefined; label: string; alias: string | undefined }[]`. `ResolvedGroupPick.entries[i]` gains `column: Column.Any | undefined`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `tests/runtime/buckets.test.ts`:
 
@@ -758,12 +760,12 @@ describe("a key component that is not JSON is refused by name", () => {
 
 Add `import { Effect, Option } from "effect";` and `import * as Issue from "effect/SchemaIssue";` beside the `Schema` import.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `pnpm vitest run tests/runtime/buckets.test.ts`
 Expected: the Temporal, null, json, tuple, and iteration tests pass already (record-tuple interns Temporal and plain objects today); the two refusal tests FAIL: the declared-column case resolves to one bucket of two rows instead of rejecting, and the Date case throws record-tuple's own foreign-object error instead of the named refusal.
 
-- [ ] **Step 3: Write `src/model/Buckets.ts`**
+- [x] **Step 3: Write `src/model/Buckets.ts`**
 
 ```ts
 import { RecordTuple } from "record-tuple";
@@ -882,7 +884,7 @@ export default Buckets;
 
 `pairs()` reads the superclass's own `values()` (the stored pairs), never the overridden one, because `super.values()` binds to the prototype method. `size` and `clear` are inherited unchanged.
 
-- [ ] **Step 4: Wire `Buckets` into `Relation.ts`**
+- [x] **Step 4: Wire `Buckets` into `Relation.ts`**
 
 Change the imports at lines 3 and 4 to:
 
@@ -955,19 +957,19 @@ In the aggregate form (`all` under `aggregated`, lines 3922 to 3931), replace th
 
 (The rest of that loop is unchanged: the aggregate values decode and `map.set(key, value)`.)
 
-- [ ] **Step 5: Run the buckets tests**
+- [x] **Step 5: Run the buckets tests**
 
 Run: `pnpm vitest run tests/runtime/buckets.test.ts`
 Expected: PASS, 7 tests.
 
-- [ ] **Step 6: Run the full suite and typecheck**
+- [x] **Step 6: Run the full suite and typecheck**
 
 Run: `pnpm test && pnpm typecheck`
 Expected: every test passes (Task 2's count plus 7), typecheck clean. The existing group pins (`tests/runtime/aggregate.test.ts`, `tests/runtime/json.test.ts` line 343, `tests/runtime/temporal.test.ts` line 160, `tests/runtime/translate-driver-dates.test.ts` lines 88 to 131) exercise Temporal, json, and derived keys through the new container unchanged.
 
 If `tsc` rejects `GroupedRelation.all()`'s declared `RecordTuple.Map<...>` return against the `Buckets<any>` value, the cause is the `private` fields on the subclass; make `shape` and `components` `readonly` non-private fields (a subclass with extra public fields is assignable to its base).
 
-- [ ] **Step 7: Stop for the user to commit**
+- [x] **Step 7: Stop for the user to commit**
 
 Report the test count.
 
@@ -989,7 +991,7 @@ Report the test count.
 - Consumes: `Column.encode` from Task 2.
 - Produces: `TemporalValues` exports only the types `Orderable` and `Any` and the function `compare`.
 
-- [ ] **Step 1: Write the failing serializer test**
+- [x] **Step 1: Write the failing serializer test**
 
 In `tests/runtime/serialize.test.ts`, replace the test at lines 115 to 128 (`"Serialize.value converts a Temporal or bigint scalar..."`) with:
 
@@ -1020,12 +1022,12 @@ In `tests/runtime/serialize.test.ts`, replace the test at lines 115 to 128 (`"Se
 
 If the file does not already import `Column`, add `import Column from "../../src/model/Column.js";`.
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `pnpm vitest run tests/runtime/serialize.test.ts`
 Expected: FAIL on `expect(Serialize.value(date)).toBe(date)` (today it returns the ISO text).
 
-- [ ] **Step 3: Shrink `TemporalValues`**
+- [x] **Step 3: Shrink `TemporalValues`**
 
 In `src/query/Temporal.ts`, inside the namespace: change `export const kindOf` to `const kindOf` (it stays as `compare`'s own discriminator), delete `export const is`, delete `export const encode` and its comment, and replace the namespace's leading comment (lines 20 to 24) with:
 
@@ -1038,7 +1040,7 @@ In `src/query/Temporal.ts`, inside the namespace: change `export const kindOf` t
 // spec-defined on every Temporal type.
 ```
 
-- [ ] **Step 4: Serializer through the codec**
+- [x] **Step 4: Serializer through the codec**
 
 In `src/model/Serialize.ts`, remove the `TemporalValues` value import if it becomes unused (it is still used as a type in `Value`; keep `import type TemporalValues from "../query/Temporal.js";`). Replace `value` and `column` (lines 25 to 47) with:
 
@@ -1067,7 +1069,7 @@ In `src/model/Serialize.ts`, remove the `TemporalValues` value import if it beco
   };
 ```
 
-- [ ] **Step 5: Matcher, JsonText, Derived, FakeAdapter, Distinct**
+- [x] **Step 5: Matcher, JsonText, Derived, FakeAdapter, Distinct**
 
 `src/query/Matcher.ts`: replace `isJsonComposite` (lines 156 to 160) and the comment above it with:
 
@@ -1135,19 +1137,19 @@ import "./Temporal.js";
 // default, never wire data (configure the parser to pass text through).
 ```
 
-- [ ] **Step 6: Update the remaining temporal test references**
+- [x] **Step 6: Update the remaining temporal test references**
 
 In `tests/runtime/temporal.test.ts`, the last test (lines 209 to 213) calls `TemporalValues.compare` directly; keep it, since `compare` stays exported. Confirm no `TemporalValues.kindOf`, `.is`, or `.encode` use remains anywhere:
 
 Run: `grep -rn "TemporalValues\.\(is\|encode\|kindOf\)" src tests`
 Expected: no output.
 
-- [ ] **Step 7: Run the full suite and typecheck**
+- [x] **Step 7: Run the full suite and typecheck**
 
 Run: `pnpm test && pnpm typecheck`
 Expected: every test passes (Task 3's count plus 1), typecheck clean.
 
-- [ ] **Step 8: Stop for the user to commit**
+- [x] **Step 8: Stop for the user to commit**
 
 Report the test count.
 
@@ -1160,7 +1162,7 @@ Report the test count.
 - Modify: `docs/designing/driver-dates.md:339-344` (the planned-change note becomes a built note)
 - Modify: memory `custom-columns-derived-values.md` and `MEMORY.md`
 
-- [ ] **Step 1: Append the as-built section to the spec**
+- [x] **Step 1: Append the as-built section to the spec**
 
 Insert before `## Sequencing & testing obligations` in `docs/designing/custom-columns.md`:
 
@@ -1210,26 +1212,26 @@ the brand, and the json column onto the primitive (it keeps `orm/encode`;
 
 In the sequencing list, change item 1's lead to `**The codec primitive, with the temporal columns as its first client** (built, above)`.
 
-- [ ] **Step 2: Update driver-dates.md**
+- [x] **Step 2: Update driver-dates.md**
 
 Replace the italic planned-change paragraph added on 2026-10-13 (lines 339 to 344) with:
 
 ```markdown
-*Changed 2026-10-13 ([custom-columns.md](custom-columns.md) "As built,
+*Changed 2026-10-13 ([custom-columns.md](../implemented/custom-columns.md) "As built,
 slice 1"): the plugin converts a driver Date to ISO TEXT rather than to a
 Temporal instance, because the temporal decoders are text-only codecs.
 The zone logic is unchanged; only the output form is. Seeds in
 FakeAdapter follow the same rule.*
 ```
 
-- [ ] **Step 3: Run the independent review**
+- [x] **Step 3: Run the independent review**
 
 Run `/code-review` over the working tree diff at high effort, fix every finding with a failing test first where the finding is behavioral, and rerun `pnpm test && pnpm typecheck`.
 
-- [ ] **Step 4: Update memory**
+- [x] **Step 4: Update memory**
 
 In `/Users/patrickw/.claude3/projects/-Users-patrickw-Projects-orm2/memory/custom-columns-derived-values.md`, add a line recording slice 1 as built: the test count, the plan path, whether the `tsc` fallbacks in Task 2 step 4 (widening `temporal`'s `type` parameter) and Task 3 step 6 (`Buckets` fields made non-private) were taken, and that `Buckets` stores `{ key, value }` pairs under wire keys in the superclass's own storage. Update the index line in `MEMORY.md` to say slice 1 is built.
 
-- [ ] **Step 5: Stop for the user to commit**
+- [x] **Step 5: Stop for the user to commit**
 
 Report the final test count and the list of files changed.

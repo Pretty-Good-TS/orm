@@ -1,4 +1,5 @@
-import { Association, Column, Model } from "../../../src/index.js";
+import { Schema } from "effect";
+import { Association, Column, Condition, Model } from "../../../src/index.js";
 import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
 
 // The dialect capability, NEGATIVE half. Duration comparison is gated on the
@@ -57,3 +58,28 @@ void Job.where((j) => j.detail.span.eq(d)); // equality still fine
 void Job.where((j) => j.detail.span.gt(d));
 // @ts-expect-error — ordering by a path duration is gated too
 void Job.order((j) => j.detail.span);
+
+// A custom column over a Duration base follows the same dialect gate: it
+// orders as its base, and its base does not order here.
+class Span {
+  constructor(readonly text: string) {}
+}
+const SpanColumn = Column.Duration.pipe(
+  Column.decodeTo(Schema.instanceOf(Span), {
+    decode: (duration) => new Span(duration.toString()),
+    encode: (span) => Temporal.Duration.from(span.text),
+  }),
+);
+class Task extends Model.define("Task", "tasks", { id: Column.Int32, span: SpanColumn }).base() {}
+void Task.where((t) => t.span.eq(new Span("PT1H")));
+// @ts-expect-error gt follows the Duration base, which the mysql dialect cannot order
+void Task.where((t) => t.span.gt(new Span("PT1H")));
+// @ts-expect-error order likewise
+void Task.order((t) => t.span);
+
+// A duration the dialect cannot order is not a composite component either,
+// own or through a path: the component floor is the order floor.
+// @ts-expect-error a non-orderable duration fails the component floor
+void Job.where((j) => Condition.composite(j.ran, j.id).gt([d, 1]));
+// @ts-expect-error the same through a singular path
+void Job.where((j) => Condition.composite(j.detail.span, j.id).gt([d, 1]));

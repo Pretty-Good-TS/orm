@@ -6,7 +6,8 @@ import { defineConfig } from "tsdown";
 // (lower-uncorrelated-subqueries: inline IN subqueries; lower-projection:
 // column projection; lower-scalar-aggregates: the scalar decorrelation
 // cure; forward-scopes / lower-scopes: the two edges of by-name scope
-// travel; flatten-scopes: the pre-grouping normalization). Separate entries
+// travel; flatten-scopes: the pre-grouping normalization;
+// lower-composite-comparisons: the row-value comparison or-tree). Separate entries
 // keep kysely out of frontend bundles entirely — and each plugin out of
 // every bundle that doesn't mount it.
 export default defineConfig({
@@ -21,6 +22,7 @@ export default defineConfig({
     "./src/plugins/forward-scopes.ts",
     "./src/plugins/lower-scopes.ts",
     "./src/plugins/translate-driver-dates.ts",
+    "./src/plugins/lower-composite-comparisons.ts",
   ],
   format: ["esm"],
   dts: true,

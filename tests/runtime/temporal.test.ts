@@ -5,9 +5,9 @@ import TemporalValues from "../../src/query/Temporal.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
 // Time is Temporal: one column constructor per database column type, each
-// decoding every spelling drivers actually hand back (the Temporal type
-// itself, the driver's JS Date, or database text), and the matcher
-// comparing through Temporal's own total order.
+// a text codec whose target is the Temporal class the ORM's own global
+// provides. Decoders read database text only (the wire form); the
+// matcher compares through Temporal's own total order.
 
 class Event extends Model.define("Event", "events", {
   id: Column.Int32,
@@ -21,11 +21,11 @@ class Event extends Model.define("Event", "events", {
 const iso = "2026-01-01T12:30:00.123Z";
 
 describe("temporal column decoding", () => {
-  test("each column decodes database text and Temporal values", async () => {
+  test("each column decodes database text", async () => {
     const adapter = new FakeAdapter({
       events: [
-        // the text spellings (drivers are configured to pass temporal columns
-        // through as text: space separator, bare-hour offset)
+        // the text spellings drivers hand back when configured to pass
+        // temporal columns through: space separator, bare-hour offset
         {
           id: 1,
           at: "2026-01-01 12:30:00.123+00",
@@ -40,20 +40,12 @@ describe("temporal column decoding", () => {
           on_day: "2026-02-01",
           wall: "2026-02-01 08:15:00",
           tod: "23:59:59",
-          ended_at: null,
-        },
-        // already-Temporal (in-memory fixtures): decode is idempotent
-        {
-          id: 3,
-          at: Temporal.Instant.from("2026-03-01T00:00:00Z"),
-          on_day: Temporal.PlainDate.from("2026-03-01"),
-          wall: Temporal.PlainDateTime.from("2026-03-01T01:02:03"),
-          tod: Temporal.PlainTime.from("01:02:03"),
-          ended_at: Temporal.Instant.from("2026-03-02T00:00:00Z"),
+          ended_at: "2026-03-02T00:00:00Z",
         },
       ],
     });
-    const [a, b, c] = await Event.on(adapter).order((e) => e.id).all();
+    const [a, b] = await Event.on(adapter).order((e) => e.id).all();
+    expect(a!.at).toBeInstanceOf(Temporal.Instant);
     expect(a!.at.toString()).toBe(iso);
     expect(a!.onDay.toString()).toBe("2026-01-01");
     expect(a!.wall.toString()).toBe("2026-01-01T12:30:00.5");
@@ -62,8 +54,24 @@ describe("temporal column decoding", () => {
     expect(b!.at.toString()).toBe("2026-02-01T00:00:00Z");
     expect(b!.onDay.toString()).toBe("2026-02-01");
     expect(b!.wall.toString()).toBe("2026-02-01T08:15:00");
-    expect(TemporalValues.kindOf(c!.at)).toBe("Temporal.Instant");
-    expect(c!.endedAt!.toString()).toBe("2026-03-02T00:00:00Z");
+    expect(b!.endedAt).toBeInstanceOf(Temporal.Instant);
+    expect(b!.endedAt!.toString()).toBe("2026-03-02T00:00:00Z");
+  });
+
+  test("a Temporal instance at decode is refused: the wire form is text", () => {
+    // A driver parser that mints Temporal values itself hands the codec a
+    // value that is not its wire form. The cure is the parser passing text
+    // through (docs/designing/driver-dates.md), never a tolerant decoder.
+    expect(() => Column.decode(Column.Instant, Temporal.Instant.from("2026-01-01T00:00:00Z"))).toThrow(
+      /Expected string/,
+    );
+    expect(() => Column.decode(Column.Nullable(Column.PlainDate), Temporal.PlainDate.from("2026-01-01"))).toThrow();
+    expect(Column.decode(Column.Nullable(Column.PlainDate), null)).toBeNull();
+  });
+
+  test("malformed text is a decode issue naming the column", () => {
+    expect(() => Column.decode(Column.Instant, "not a date")).toThrow(/Column\.Instant: /);
+    expect(() => Column.decode(Column.Duration, "P1X")).toThrow(/Column\.Duration: /);
   });
 
   test("a JS Date is refused at decode (core is Date-free)", async () => {
@@ -120,7 +128,7 @@ describe("temporal values in queries", () => {
     const adapter = seeded();
     const newest = await Event.on(adapter).max((e) => e.at);
     expect(newest!.toString()).toBe("2026-03-01T00:00:00Z");
-    expect(TemporalValues.kindOf(newest)).toBe("Temporal.Instant");
+    expect(newest).toBeInstanceOf(Temporal.Instant);
     const firstDay = await Event.on(adapter).min((e) => e.onDay);
     expect(firstDay!.toString()).toBe("2026-01-01");
     // empty relation keeps SQL's null
@@ -138,7 +146,7 @@ class Job extends Model.define("Job", "jobs", {
 }).base() {}
 
 describe("Duration / interval columns", () => {
-  test("decode a Temporal.Duration or ISO-8601 text, but not a driver object", async () => {
+  test("decodes ISO-8601 text, but not a driver object", async () => {
     const adapter = new FakeAdapter({
       jobs: [
         { id: 1, ran: Temporal.Duration.from({ hours: 1, minutes: 30 }) },
@@ -146,7 +154,7 @@ describe("Duration / interval columns", () => {
       ],
     });
     const [a, b] = await Job.on(adapter).order((j) => j.id).all();
-    expect(TemporalValues.kindOf(a!.ran)).toBe("Temporal.Duration");
+    expect(a!.ran).toBeInstanceOf(Temporal.Duration);
     expect(a!.ran.toString()).toBe("PT1H30M");
     expect(b!.ran.toString()).toBe("PT45M");
     // an interval OBJECT (postgres-interval shape) is not core's to decode —

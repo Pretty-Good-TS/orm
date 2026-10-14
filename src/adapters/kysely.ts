@@ -29,23 +29,19 @@ import Reflect_ from "../model/Reflect.js";
 import Adapter from "../query/Adapter.js";
 import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
-import TemporalValues from "../query/Temporal.js";
+import Wire from "../query/Wire.js";
 
 /** One value crossing into the driver, in WIRE form already: the builders
  * encode through the column at the door (Column.encode), so a temporal
- * value is canonical ISO text and a json value is canonical JSON text, both
- * of which Postgres parses for the compared column's type. Nothing is
- * recognized by shape here. A Temporal instance is a contract violation
- * (hand-built IR carrying an instance where the IR is plain JSON) and is
- * refused by name rather than JSON.stringified into a quoted string the
- * database would reject with a less useful error. */
+ * value is canonical ISO text and a json value is canonical JSON text,
+ * both of which Postgres parses for the compared column's type. Nothing
+ * is recognized by shape here. A value that is not JSON (hand-built IR
+ * carrying an instance where the IR is plain JSON) is a contract
+ * violation and is refused by name rather than JSON.stringified into
+ * something the database would mismatch silently or reject with a less
+ * useful error. */
 const bindValue = (value: unknown): unknown => {
-  if (TemporalValues.is(value))
-    throw new Error(
-      `KyselyAdapter: a Temporal value reached the adapter unencoded. The ` +
-        `IR carries wire forms (ISO text) — encode through the column at ` +
-        `the door (Column.encode), or pass the text.`,
-    );
+  Wire.assert(value, "KyselyAdapter");
   return value;
 };
 
@@ -85,13 +81,15 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
     ? qualifyCustom(table, condition)
     : "scope" in condition
     ? condition // wire-only by-name arm; no own column (compile refuses it)
-    : "operand" in condition
+    : Query.Condition.operands(condition).length > 0
     ? // A scalar leaf's own conditions live in the subquery's scope and the
       // outer-ref arm compiles qualified; mapColumn touches column leaves only.
-      {
-        ...condition,
-        operand: Query.Operand.mapColumn(condition.operand, (name) => `${table}.${name}`),
-      }
+      Query.Condition.withOperands(
+        condition,
+        Query.Condition.operands(condition).map((operand) =>
+          Query.Operand.mapColumn(operand, (name) => `${table}.${name}`),
+        ),
+      )
     : condition;
 
 // A custom condition's args are opaque to qualification except the ones
@@ -139,18 +137,18 @@ const aliasOuterRefs = (
           ),
         },
       }
-    : "operand" in condition
+    : Query.Condition.operands(condition).length > 0
     ? // Outer refs INSIDE a scalar leaf's chain follow the alias, and the
       // arm's own outerTable does too.
-      {
-        ...("outerColumn" in condition && condition.outerTable === from
+      Query.Condition.mapScalars(
+        "outerColumn" in condition && condition.outerTable === from
           ? { ...condition, outerTable: to }
-          : condition),
-        operand: Query.Operand.mapScalar(condition.operand, (scalar) => ({
+          : condition,
+        (scalar) => ({
           ...scalar,
           conditions: scalar.conditions.map((c) => aliasOuterRefs(from, to, c)),
-        })),
-      }
+        }),
+      )
     : condition;
 
 /** Table names an adapter's `DB` schema declares. */
@@ -267,7 +265,9 @@ export type Dialect = Adapter.Dialect;
  * declare. The SQL features every dialect supports are flat `true`;
  * `orderableDurations` follows the dialect; `jsonEquality` is true where
  * the database compares json by value (Postgres, MySQL) and otherwise only
- * under the `canonicalJson` declaration (json.md "Equality by dialect").
+ * under the `canonicalJson` declaration (json.md "Equality by dialect");
+ * `compositeComparisons` is native on all three (SQLite's row values take
+ * IN only against a subquery, so the IN arm is spelled with VALUES there).
  * A registration that names no dialect (the `Dialect` union) is unknown,
  * so both dialect-dependent flags read false there. */
 export type DialectCapabilities<
@@ -278,6 +278,7 @@ export type DialectCapabilities<
   readonly nativeConditions: true;
   readonly scalarSubqueries: true;
   readonly orderableDurations: [D] extends ["postgres"] ? true : false;
+  readonly compositeComparisons: true;
   readonly jsonEquality: [D] extends ["postgres" | "mysql"]
     ? true
     : [Declared] extends [{ readonly canonicalJson: true }]
@@ -294,6 +295,7 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     nativeConditions: true,
     scalarSubqueries: true,
     orderableDurations: dialect === "postgres",
+    compositeComparisons: true,
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
 
@@ -607,6 +609,33 @@ export class KyselyAdapter<
           `wire-only — mount the lower-scopes plugin ` +
           `(@repo/orm/plugins/lower-scopes) on the executing adapter.`
       );
+    if ("composite" in condition) {
+      // kysely's tuple builders are variadic at runtime; their overloads
+      // stop at five, so they are called through a loose signature.
+      const builder = eb as unknown as {
+        refTuple: (...parts: unknown[]) => Expression<unknown>;
+        tuple: (...parts: unknown[]) => Expression<unknown>;
+      };
+      const left = builder.refTuple(
+        ...condition.composite.map((component) => this.compileOperand(eb, component)),
+      );
+      if (condition.op === "in") {
+        if (condition.value.length === 0) return eb.lit(false);
+        // SQLite's row values take IN against a subquery only; a VALUES
+        // list is one. Postgres and MySQL take the tuple list natively.
+        if (this.dialect === "sqlite")
+          return sql<SqlBool>`${left} in (values ${sql.join(
+            condition.value.map((row) => sql`(${sql.join(row.map((value) => sql`${bindValue(value)}`))})`),
+          )})`;
+        const rows = condition.value.map((row) => builder.tuple(...row.map(bindValue)));
+        return eb(left as never, "in", rows as never) as Expression<SqlBool>;
+      }
+      return eb(
+        left as never,
+        OPERATORS[condition.op],
+        builder.tuple(...condition.value.map(bindValue)) as never,
+      ) as Expression<SqlBool>;
+    }
     if ("operand" in condition) {
       const left = this.compileOperand(eb, condition.operand);
       if ("subquery" in condition) {

@@ -126,7 +126,7 @@ below, so top-level null is never a value under any schema (see "Null").
 Unknown keys are preserved, not stripped (effect's default strips), so a
 decoded value still equals its stored row; a schema that wants to refuse
 them says so itself. This form is load-bearing for custom columns with
-struct bases ([custom-columns.md](../designing/custom-columns.md)).
+struct bases ([custom-columns.md](custom-columns.md)).
 
 Two forms were considered and dropped on 2026-10-10. A bare
 `Column.Json()` defaulting to freeform made the unchecked case the
@@ -234,9 +234,10 @@ data loads, not as a modeling choice. One decode branch, no other seam.
 ### Refuse what stringify would change
 
 The encoder deep-scans the authored value before stringifying and refuses,
-with the path named (`data.meta.at: Temporal values are not JSON; store
-ISO text explicitly`), anything `JSON.stringify` would silently alter or
-reject: `undefined` properties (dropped), `NaN` and `Infinity` (become
+with the path named (`data.meta.at: a value with its own toJSON is not
+JSON`, which is what a Temporal instance under a json value is since
+2026-10-13; it used to be named as a Temporal), anything `JSON.stringify`
+would silently alter or reject: `undefined` properties (dropped), `NaN` and `Infinity` (become
 `null`), `bigint` (throws), functions and symbols, class instances, and
 any value carrying its own `toJSON`. Values are condition-sized, so the
 scan is cheap. The `undefined` case is a live parity break today: the
@@ -247,7 +248,7 @@ stringified `{}` as equal.
 Revised 2026-10-12: the scan always runs; see "Revised 2026-10-12: json
 is json".
 
-Interlock with [custom-columns.md](../designing/custom-columns.md): a custom column's
+Interlock with [custom-columns.md](custom-columns.md): a custom column's
 value is a class instance until it is encoded, so its encoder runs before
 this scan or `where({ price: money })` is refused by the wrong guard.
 

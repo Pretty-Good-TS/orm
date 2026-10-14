@@ -36,12 +36,10 @@ namespace Lower {
           ? [c.not]
           : "exists" in c
             ? c.exists.conditions
-            : "operand" in c
-              ? [
-                  ...("subquery" in c ? c.subquery.conditions : []),
-                  ...Query.Operand.scalarConditions(c.operand),
-                ]
-              : [];
+            : [
+                ...("subquery" in c ? c.subquery.conditions : []),
+                ...Query.Condition.scalarConditions(c),
+              ];
 
   const hasExists = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) => "exists" in c || hasExists(nested(c)));
@@ -63,10 +61,17 @@ namespace Lower {
 
   const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some(
-      (c) =>
-        ("operand" in c && Query.Operand.hasScalar(c.operand)) ||
-        hasScalar(nested(c)),
+      (c) => Query.Condition.operands(c).some(Query.Operand.hasScalar) || hasScalar(nested(c)),
     );
+
+  const hasComposite = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) => "composite" in c || hasComposite(nested(c)));
+
+  const nodeHasComposite = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasComposite(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasComposite(node.conditions) || node.children.some(nodeHasComposite));
 
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
@@ -150,6 +155,18 @@ namespace Lower {
           `outer row, so it cannot be split client-side; execute through a ` +
           `capable adapter (the kysely adapter is one), or restructure the ` +
           `query without association scalars.`,
+      );
+    if (
+      capabilities.compositeComparisons !== true &&
+      (hasComposite(conditions) || includes?.some(nodeHasComposite))
+    )
+      throw new Error(
+        `This query carries a row-value comparison (\`Condition.composite\`), ` +
+          `and neither the adapter nor a mounted plugin declares the ` +
+          `\`compositeComparisons\` capability. Mount ` +
+          `@repo/orm/plugins/lower-composite-comparisons to rewrite it into ` +
+          `the equivalent or-tree, or execute through a capable adapter ` +
+          `(the kysely adapter is one).`,
       );
   };
 

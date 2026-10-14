@@ -1,11 +1,13 @@
+import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 
-// Column dispatch: a column carries its own wire ENCODER (`orm/encode`), the
-// builders apply it at the door, and execution surfaces compare wire forms
-// with the column's declared KIND. No value is ever recognized by sight.
+// Column dispatch: a column is a codec from its wire form to its decoded
+// value (the temporal columns are text codecs), the builders encode
+// through it at the door, and execution surfaces compare wire forms with
+// the column's declared KIND. No value is ever recognized by sight.
 
 class Event extends Model.define("Event", "events", {
   id: Column.Int32,
@@ -15,12 +17,23 @@ class Event extends Model.define("Event", "events", {
 }).base() {}
 
 describe("Column.encode", () => {
-  test("temporal columns encode to canonical ISO text, tolerating text input", () => {
+  test("temporal columns encode to canonical ISO text through their codec", () => {
     expect(Column.encode(Column.Instant, Temporal.Instant.from("2026-01-01T00:00:00+00:00"))).toBe(
       "2026-01-01T00:00:00Z",
     );
-    expect(Column.encode(Column.Instant, "2026-01-01T00:00:00Z")).toBe("2026-01-01T00:00:00Z");
     expect(Column.encode(Column.Duration, Temporal.Duration.from("P30D"))).toBe("P30D");
+    expect(Column.encode(Column.PlainTime, Temporal.PlainTime.from("10:00"))).toBe("10:00:00");
+  });
+
+  test("a value the codec's target refuses is refused naming the column, not passed through", () => {
+    // Text is the wire form, not a decoded value: the codec's own encode
+    // direction validates the target first, and the target carries the
+    // column's name so the refusal reads as the column's, not effect's.
+    expect(() => Column.encode(Column.Instant, "2026-01-01T00:00:00Z")).toThrow(
+      /Expected Column\.Instant, got "2026-01-01T00:00:00Z"/,
+    );
+    expect(() => Column.encode(Column.Instant, new Date(0))).toThrow(/Expected Column\.Instant/);
+    expect(() => Column.encode(Column.Nullable(Column.Duration), "PT1H")).toThrow(/Expected Column\.Duration/);
   });
 
   test("sees through Nullable; null, undefined, and no column are identity", () => {
@@ -29,6 +42,13 @@ describe("Column.encode", () => {
     expect(Column.encode(nullable, null)).toBeNull();
     expect(Column.encode(Column.String, "text")).toBe("text");
     expect(Column.encode(undefined, { a: 1 })).toEqual({ a: 1 });
+  });
+
+  test("a column with no codec and no encoder is identity, a json column still encodes canonically", () => {
+    expect(Column.encode(Column.Int32, 5)).toBe(5);
+    expect(Column.encode(Column.Json(Schema.Struct({ b: Schema.Number, a: Schema.String })), { b: 1, a: "x" })).toBe(
+      '{"a":"x","b":1}',
+    );
   });
 });
 

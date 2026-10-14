@@ -1,11 +1,11 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, SchemaGetter } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
-import * as SchemaParser from "effect/SchemaParser";
 import type Orm from "../Orm.js";
 import JsonText from "../query/JsonText.js";
 import Decimal from "../query/Decimal.js";
 import Derived from "../query/Derived.js";
+import type SortKey from "./SortKey.js";
 import TemporalValues from "../query/Temporal.js";
 
 // Column definitions. A column IS an effect Schema — the model property type
@@ -32,8 +32,12 @@ import TemporalValues from "../query/Temporal.js";
 // core never sniffs the annotation bag for keys it doesn't own, which keeps
 // effect's own vocabulary (brands, titles, JSON Schema hints) out of what the
 // ORM reports as the author's declarations.
-/** The phantom key a json value type carries its schema under (see
- * Column.Json). Type-level only: no value ever has the property. */
+// The json phantom: the schema a json value was declared with rides the
+// value type under this key so the ref surface (`at`, `contains`) and the
+// serializer read it from the type alone; a custom column over a json
+// base (Column.decodeTo) keeps the schema and adds the decoded type
+// beside it, so `Untagged` yields the decoded value, not the stored shape.
+// Type-level only: no value ever has the property.
 declare const jsonSchemaKey: unique symbol;
 
 namespace Column {
@@ -245,14 +249,15 @@ namespace Column {
   // Time is Temporal, not JS Date — one Temporal type per database column
   // type, so the model type SAYS what the column stores (an absolute
   // instant vs. a wall-clock datetime vs. a calendar date vs. a clock
-  // time). Decoding accepts the Temporal type itself or database text
-  // (Temporal parses SQL-style timestamps — space separator, bare-hour
-  // offsets — natively); a JS Date is NOT accepted (a Date reaching decode
-  // is an InvalidType issue). Drivers that would mint Dates are configured
-  // to pass temporal text through instead, or a translation plugin converts
-  // them at the boundary — core stays Date-free (docs/designing/driver-dates.md).
-  // Encoding to the database is the SQL adapters' job: they bind Temporal
-  // values as canonical ISO text, which Postgres casts.
+  // time). Each is a text codec (the primitive below): decoding reads
+  // database text only, the wire form (Temporal parses SQL-style timestamps
+  // natively: space separator, bare-hour offsets), and anything else at
+  // decode, a JS Date or a Temporal instance a driver minted, is a decode
+  // issue. Drivers that would mint Dates are configured to pass temporal
+  // text through instead, or a translation plugin converts them to text at
+  // the boundary (docs/designing/driver-dates.md). Encoding is the codec's
+  // own direction: canonical ISO text, which Postgres casts, applied by the
+  // builders at the door (Column.encode).
   //
   // Two mappings here contradict what the SQL names suggest, on purpose:
   //
@@ -276,8 +281,8 @@ namespace Column {
   // the edge: `record.at.toZonedDateTimeISO(record.tz)`. The constructor's
   // absence is the reminder that a single column cannot hold it.
 
-  /** Swallow-parse: Temporal `from` throws on malformed text; the schema
-   * turns that into its own InvalidType issue. */
+  /** Swallow-parse: Temporal `from` throws on malformed text; `compare`
+   * turns that into UNKNOWN. */
   const parsed = <T>(parse: () => T): T | undefined => {
     try {
       return parse();
@@ -286,78 +291,88 @@ namespace Column {
     }
   };
 
-  /** A declared schema over one Temporal type with a driver-tolerant
-   * decoder, and the column's ENCODE as an `orm/encode` annotation: the
-   * builders call it at the door (Column.encode) so the IR and the adapter
-   * carry canonical ISO text, never an instance. The encoder tolerates text
-   * already in wire form, the same two inputs decode accepts. (A declared
-   * schema has no encode direction of its own, which is why this is an
-   * annotation rather than an effect transform.) */
-  const temporal = <T, K extends Kind>(kind: K, decode: (input: unknown) => T | undefined) =>
+  // ---------------------------- the codec primitive ----------------------------
+  // Every column family is the same idea, "a codec from a wire node to a
+  // decoded value, with a kind" (docs/designing/custom-columns.md "One
+  // codec primitive"). This builds one: effect's `decodeTo` from the wire
+  // schema to the target, the author's two functions as the transformation,
+  // then the kind annotation and the `orm/<kind>` brand re-applied, because
+  // the composed schema's top node is the TARGET's and would otherwise carry
+  // neither. `Column.encode` runs the codec's own encode direction. A
+  // throwing `decode` becomes a decode issue naming the column; `encode`
+  // is not guarded, since it runs on values the type itself produced.
+
+  const codec = <From extends Schema.Top, To extends Schema.Top, K extends Kind>(
+    wire: From,
+    target: To,
+    kind: K,
+    label: string,
+    transformation: {
+      readonly decode: (encoded: From["Type"]) => To["Encoded"];
+      readonly encode: (decoded: To["Encoded"]) => From["Type"];
+    },
+  ): Schema.brand<Schema.decodeTo<To, From>, `orm/${K}`> =>
     kinded(
-      Schema.declareConstructor<T>()([], () => (input, ast) => {
-        const decoded = decode(input);
-        return decoded === undefined
-          ? Effect.fail(new Issue.InvalidType(ast, Option.some(input)))
-          : Effect.succeed(decoded);
-      }).annotate({
-        "orm/encode": (value: unknown) =>
-          TemporalValues.is(value) ? TemporalValues.encode(value) : value,
-      }),
+      Schema.decodeTo<To, From>(target, {
+        decode: SchemaGetter.transformOrFail((input: From["Type"]) => {
+          try {
+            return Effect.succeed(transformation.decode(input));
+          } catch (error) {
+            return Effect.fail(
+              new Issue.InvalidValue(Option.some(input), {
+                message: `${label}: ${error instanceof Error ? error.message : globalThis.String(error)}`,
+              }),
+            );
+          }
+        }),
+        encode: SchemaGetter.transform(transformation.encode),
+      })(wire),
       kind,
     );
 
-  /** An absolute point in time — `timestamptz` (Postgres) / any UTC-stored
-   * datetime. Decodes the Temporal value or database text (`Temporal.Instant`
-   * parses SQL-style timestamps natively — space separator, bare-hour
-   * offsets). (Not ZonedDateTime: timestamptz stores NO zone — see the
+  /** One Temporal column: a text codec whose target is the Temporal class
+   * the ORM's own global provides (src/query/Temporal.ts installs it; the
+   * interim before Temporal is native everywhere is short, so no second
+   * implementation is tolerated and `instanceOf` is the guard). Decodes
+   * database TEXT only, the wire form: `from` parses SQL spellings
+   * natively (space separator, bare-hour offset). Encodes the canonical
+   * ISO text `toString` gives, which Postgres casts. A driver that mints
+   * Temporal values itself has its rows refused by the codec; the cure is
+   * the parser passing text through (docs/designing/driver-dates.md). The
+   * target carries the column's name as its identifier, so a value the
+   * encode direction refuses (text, a Date) is refused as the column's:
+   * "Expected Column.Instant, got ...". */
+  const temporal = <K extends Kind, T extends { toString(): string }>(
+    kind: K,
+    type: (abstract new (...args: never[]) => T) & { readonly from: (text: string) => T },
+    label: string,
+  ) =>
+    codec(Schema.String, Schema.instanceOf(type, { identifier: label }) as Schema.instanceOf<T>, kind, label, {
+      decode: (text) => type.from(text),
+      encode: (value) => value.toString(),
+    });
+
+  /** An absolute point in time, `timestamptz` (Postgres) / any UTC-stored
+   * datetime. (Not ZonedDateTime: timestamptz stores NO zone, see the
    * section note.) */
-  export const Instant = temporal("instant", (input): Temporal.Instant | undefined => {
-    if (TemporalValues.kindOf(input) === "Temporal.Instant")
-      return input as Temporal.Instant;
-    if (typeof input === "string")
-      return parsed(() => Temporal.Instant.from(input));
-    return undefined;
-  });
+  export const Instant = temporal("instant", Temporal.Instant, "Column.Instant");
 
-  /** A wall-clock datetime with no zone — `timestamp` (without time zone).
-   * (Not an Instant: without a zone it has no instant identity — see the
-   * section note.) Decodes the Temporal value or database text. */
-  export const PlainDateTime = temporal(
-    "plainDateTime",
-    (input): Temporal.PlainDateTime | undefined => {
-      if (TemporalValues.kindOf(input) === "Temporal.PlainDateTime")
-        return input as Temporal.PlainDateTime;
-      if (typeof input === "string")
-        return parsed(() => Temporal.PlainDateTime.from(input));
-      return undefined;
-    },
-  );
+  /** A wall-clock datetime with no zone, `timestamp` (without time zone).
+   * (Not an Instant: without a zone it has no instant identity, see the
+   * section note.) */
+  export const PlainDateTime = temporal("plainDateTime", Temporal.PlainDateTime, "Column.PlainDateTime");
 
-  /** A calendar date — `date`. Decodes the Temporal value or database text. */
-  export const PlainDate = temporal("plainDate", (input): Temporal.PlainDate | undefined => {
-    if (TemporalValues.kindOf(input) === "Temporal.PlainDate")
-      return input as Temporal.PlainDate;
-    if (typeof input === "string")
-      return parsed(() => Temporal.PlainDate.from(input));
-    return undefined;
-  });
+  /** A calendar date, `date`. */
+  export const PlainDate = temporal("plainDate", Temporal.PlainDate, "Column.PlainDate");
 
-  /** A clock time — `time` (without time zone). Decodes the Temporal value
-   * or database text. */
-  export const PlainTime = temporal("plainTime", (input): Temporal.PlainTime | undefined => {
-    if (TemporalValues.kindOf(input) === "Temporal.PlainTime")
-      return input as Temporal.PlainTime;
-    if (typeof input === "string")
-      return parsed(() => Temporal.PlainTime.from(input));
-    return undefined;
-  });
+  /** A clock time, `time` (without time zone). */
+  export const PlainTime = temporal("plainTime", Temporal.PlainTime, "Column.PlainTime");
 
-  /** A span of time — `interval` on Postgres, a text column elsewhere.
-   * Decodes a `Temporal.Duration` or an ISO-8601 duration string
-   * (`"PT1H30M"`, `"P1M"`); a driver that hands back an interval OBJECT
-   * (node-postgres, PGlite) is converted by the translate plugin or
-   * driver config, not here (docs/designing/driver-dates.md).
+  /** A span of time, `interval` on Postgres, a text column elsewhere.
+   * Decodes an ISO-8601 duration string (`"PT1H30M"`, `"P1M"`); a driver
+   * that hands back an interval OBJECT (node-postgres, PGlite) is converted
+   * by driver config (`intervalstyle = iso_8601` plus a text parser), not
+   * here (docs/designing/driver-dates.md).
    *
    * The portable surface is storage plus BY-FORM equality. `eq`, `neq`,
    * and `in` compare by the written form (`"P1M"` equals `"P1M"`, not
@@ -365,9 +380,9 @@ namespace Column {
    * ORDER: comparing durations needs a convention (a month as 30 days, a
    * day as 24 hours) that is Postgres-specific, and non-Postgres databases
    * store durations as text, which cannot be ordered as a duration. So
-   * `gt`/`lt`/`min`/`max` are unavailable at the type level and `order`
-   * refuses a duration at build time; order intervals through the native
-   * query surface on Postgres.
+   * `gt`/`lt`/`min`/`max` and `order` are gated on the dialect capability
+   * (`orderableDurations`); order intervals through the native query
+   * surface elsewhere.
    *
    * Two Postgres facts to know (verified against PGlite). First, Postgres
    * NORMALIZES on write within each of its three stored fields (months,
@@ -380,13 +395,152 @@ namespace Column {
    * true and collapse to one group. The matcher applies no convention, so
    * on Postgres it diverges from SQL exactly on those cross-field pairs
    * and nowhere else; a text backend agrees with the matcher exactly. */
-  export const Duration = temporal("duration", (input): Temporal.Duration | undefined => {
-    if (TemporalValues.kindOf(input) === "Temporal.Duration")
-      return input as Temporal.Duration;
-    if (typeof input === "string")
-      return parsed(() => Temporal.Duration.from(input));
-    return undefined;
+  export const Duration = temporal("duration", Temporal.Duration, "Column.Duration");
+
+  // ------------------------------ custom columns -----------------------------
+  // A custom column is a codec piped onto a base column
+  // (docs/designing/custom-columns.md "The declaration"): the base supplies
+  // the wire node and the kind, the author supplies decode and encode as two
+  // plain functions, and the result is built through the same primitive the
+  // temporal columns use, so every seam reads it the same way. The base's
+  // kind rides on top (`kinded` re-applies the annotation and the brand,
+  // which effect's own decodeTo would drop: the composed schema's top node
+  // is the target's), and two facts about the stored value ride along as
+  // annotations: the numeric parameters and the json needle encoder. The
+  // literals and a declared order do not: they speak about decoded values.
+
+  /** A custom column's schema type: the target under the base's kind
+   * brand, and for a json base the schema phantom with the decoded type
+   * beside it, so `at`/`contains`/`has` stay typed from the base schema and
+   * `Untagged` yields the decoded value rather than the stored shape. */
+  export type DecodedTo<From extends Any, To extends Schema.Top> = Schema.brand<
+    Schema.decodeTo<Retargeted<From, To>, From>,
+    `orm/${KindOf<From["Type"]>}`
+  >;
+  type Retargeted<From extends Any, To extends Schema.Top> = "json" extends KindOf<From["Type"]>
+    ? To & {
+        readonly Type: To["Type"] & {
+          readonly [jsonSchemaKey]?: {
+            readonly schema: JsonSchemaOf<From["Type"]>;
+            readonly decoded: To["Type"];
+          };
+        };
+      }
+    : To;
+
+  const inheritedKeys = ["orm/numeric", "orm/encodeSubset"] as const;
+
+  /** Pipes a codec onto a base column: `Column.String.pipe(Column.decodeTo(
+   * Schema.instanceOf(RRule), { decode, encode }))`. `decode` receives the
+   * base's decoded value (text for a text base, a number for a numeric
+   * one, a Temporal for a temporal one, the stored shape for a json one)
+   * and returns the target's encoded side; `encode` is the reverse. A
+   * throwing `decode` is a decode issue naming the column; `encode` is not
+   * guarded. The base must be a column constructor (it supplies the kind)
+   * and must not be `Column.Nullable`: nullability wraps outside the codec,
+   * so null never reaches `decode` or `encode`. */
+  export const decodeTo =
+    <To extends Schema.Top, From extends Any>(
+      target: To,
+      transformation: {
+        readonly decode: (stored: NoInfer<Untagged<From["Type"]>>) => NoInfer<To["Encoded"]>;
+        readonly encode: (decoded: NoInfer<To["Encoded"]>) => NoInfer<Untagged<From["Type"]>>;
+      },
+    ) =>
+    (base: From): DecodedTo<From, To> => {
+      const ast = base.ast as Parameters<typeof nullableMember>[0] &
+        Parameters<typeof nodeAnnotations>[0];
+      if (nullableMember(ast) !== undefined)
+        throw new Error(
+          `Column.decodeTo: the base is Column.Nullable; wrap Nullable outside ` +
+            `the codec instead: Column.Nullable(Column.String.pipe(Column.decodeTo(...))).`,
+        );
+      const kind = info(base).kind;
+      if (kind === undefined)
+        throw new Error(
+          `Column.decodeTo: the base must be a column constructor (Column.String, ` +
+            `Column.Int32, Column.Json(schema), ...), which supplies the kind; ` +
+            `this schema declares none.`,
+        );
+      // The codec's top node is the target's, so a sort key on the base would
+      // vanish with the base's annotations; the order belongs after the codec.
+      if (info(base).sortKey !== undefined)
+        throw new Error(
+          `Column.decodeTo: the base declares a sort key; pipe Column.sortKey after ` +
+            `Column.decodeTo so the order rides the custom column.`,
+        );
+      const built = codec(base, target, kind, `Column.decodeTo over ${constructorNames[kind]}`, {
+        decode: transformation.decode as (encoded: From["Type"]) => To["Encoded"],
+        encode: transformation.encode as (decoded: To["Encoded"]) => From["Type"],
+      });
+      const annotations = nodeAnnotations(ast);
+      const inherited: { [key: string]: unknown } = {};
+      for (const key of inheritedKeys)
+        if (annotations[key] !== undefined) inherited[key] = annotations[key];
+      return (
+        Object.keys(inherited).length === 0 ? built : built.annotate(inherited)
+      ) as unknown as DecodedTo<From, To>;
+    };
+
+  // -------------------------------- sort keys --------------------------------
+  const sortKeyPathSym = Symbol("orm.sortKey.path");
+
+  /** The runtime of the pick surface: `at` validates the path against the
+   * column's own schema here, at declaration, and yields a token carrying
+   * the path and the leaf's output column. */
+  const sortKeyRefs = (column: Any) => ({
+    at: (...path: readonly (string | number)[]): SortKey.Path & { readonly [sortKeyPathSym]: true } => {
+      if (path.length === 0) throw new Error(`Column.sortKey: at needs at least one path step.`);
+      const shown = path.join(".");
+      const field = jsonFieldAt(column, path);
+      if (field === "subtree")
+        throw new Error(
+          `Column.sortKey: path "${shown}" yields a json value; a sort key orders by a scalar field.`,
+        );
+      if (field === undefined)
+        throw new Error(`Column.sortKey: the schema says nothing about path "${shown}".`);
+      return { path, output: field === "freeform" ? String : jsonPathOutput(field), [sortKeyPathSym]: true };
+    },
   });
+
+  const isSortKeyPath = (value: unknown): value is SortKey.Path =>
+    value !== null && typeof value === "object" && sortKeyPathSym in value;
+
+  /** Declares an order over a json base's stored shape:
+   * `Column.Json(Shape).pipe(Column.sortKey((stored) => stored.at("points")))`
+   * or a tuple of paths, ordered lexicographically. Usable on a plain json
+   * column or on a custom column over one; piped inside `Column.Nullable`.
+   * The paths are validated against the schema here, at declaration. The
+   * relation lowers them through `orm.json.at`: `order` emits one entry per
+   * path, `gt`/`lt` compare the paths read off the encoded value (one path
+   * directly, a tuple through `Condition.composite`), `eq`/`in`/group stay
+   * by value, `min`/`max` are refused by name. A scalar base is refused:
+   * it orders as itself. */
+  export const sortKey =
+    <S extends Any & { readonly Type: Brand.Brand<"orm/json"> }>(
+      pick: (stored: SortKey.Refs<JsonSchemaOf<S["Type"]>>) => SortKey.Pick,
+    ) =>
+    (column: S): Schema.brand<S["Rebuild"], "orm/sortKey"> => {
+      if (nullableMember(column.ast as Parameters<typeof nullableMember>[0]) !== undefined)
+        throw new Error(`Column.sortKey: pipe it onto the json column, inside Column.Nullable.`);
+      const kind = info(column).kind;
+      if (kind !== "json")
+        throw new Error(
+          `Column.sortKey declares an order over a json base's stored shape; this column is ` +
+            `${kind === undefined ? "not a column constructor" : constructorNames[kind]}, which orders as itself.`,
+        );
+      const picked = pick(sortKeyRefs(column) as never) as unknown;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      if (paths.length === 0) throw new Error(`Column.sortKey: an empty tuple orders by nothing; pick at least one path.`);
+      for (const path of paths)
+        if (!isSortKeyPath(path))
+          throw new Error(`Column.sortKey: the pick must return a path from \`at\` (or a tuple of them).`);
+      const stored: readonly SortKey.Path[] = (paths as readonly SortKey.Path[]).map((p) => ({ path: p.path, output: p.output }));
+      return column.annotate({ "orm/sortKey": stored }).pipe(Schema.brand("orm/sortKey")) as Schema.brand<
+        S["Rebuild"],
+        "orm/sortKey"
+      >;
+    };
 
   const temporalKinds = {
     instant: Temporal.Instant,
@@ -541,70 +695,73 @@ namespace Column {
     json: "Column.Json",
   };
 
-  /** A JSON column, wire form canonical text, kind `"json"`. The parsed
-   * text decodes through `schema` (unknown keys preserved, so a decoded
-   * value still equals its stored row); condition values and record values
-   * encode back through it (a codec field becomes its encoded form), then
-   * stringify canonically, and the scan refuses what is still not JSON,
-   * naming the path. The decoded type is the schema's minus top-level
-   * null, carrying the reserved `orm/json` brand the ref surface reads to
-   * narrow operators, and the schema itself as an optional phantom the
-   * json predicates and the serializer read; every value position strips
-   * both (Column.Untagged). A column constructor inside the schema is
-   * refused: json holds JSON values. Freeform: `Column.Json(Schema.Json)`. */
-  export const Json = <S extends Schema.Top>(
-    schema: S,
-  ): Schema.brand<
-    Schema.declareConstructor<
-      JsonValue<S> & { readonly [jsonSchemaKey]?: S },
-      JsonValue<S> & { readonly [jsonSchemaKey]?: S },
-      readonly [S]
+  /** The json column's schema type: a text codec whose target is the
+   * decoded json value under the `orm/json` brand, carrying the declared
+   * schema as a phantom. */
+  export type JsonColumn<S extends Schema.Top> = Schema.brand<
+    Schema.decodeTo<
+      Schema.declareConstructor<
+        JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } },
+        JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } },
+        readonly [S]
+      >,
+      typeof Schema.String
     >,
     "orm/json"
-  > => {
-    type T = JsonValue<S> & { readonly [jsonSchemaKey]?: S };
+  >;
+
+  /** A JSON column, wire form canonical text, kind `"json"`, built on the
+   * codec primitive: decode parses the text and runs the schema with
+   * unknown keys preserved (so a decoded value still equals its stored
+   * row); encode runs the schema's encode (a codec field becomes its
+   * encoded form), then stringifies canonically, and the scan refuses what
+   * is still not JSON, naming the path. The target is an identity
+   * declaration with one job: a stored top-level null is refused unless
+   * the column is piped through `Column.jsonNullAsNull`, which annotates
+   * the declaration the parser receives. The decoded type is the schema's
+   * minus top-level null, carrying the reserved `orm/json` brand the ref
+   * surface reads to narrow operators, and the schema itself as a phantom
+   * the json predicates and the serializer read; every value position
+   * strips both (Column.Untagged). A column constructor inside the schema
+   * is refused: json holds JSON values. Freeform: `Column.Json(Schema.Json)`. */
+  export const Json = <S extends Schema.Top>(schema: S): JsonColumn<S> => {
+    type T = JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } };
     refuseColumnConstructors(schema.ast as Node, undefined);
-    // Both directions keep unknown keys (effect's default strips them), so
-    // a decoded value encodes back to the text it was read from.
-    const encodeThrough = (value: unknown): unknown =>
-      Schema.encodeUnknownSync(schema as any)(value, { onExcessProperty: "preserve" });
-    return Schema.declareConstructor<T>()([schema], ([codec]) => (input, ast, options) => {
-      if (typeof input !== "string")
-        return Effect.fail(new Issue.InvalidType(ast, Option.some(input)));
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(input) as unknown;
-      } catch {
-        return Effect.fail(
-          new Issue.InvalidValue(Option.some(input), {
-            message: "Column.Json: malformed JSON text",
-          }),
-        );
-      }
-      if (parsed === null)
-        return (ast as { readonly annotations?: { readonly [key: string]: unknown } })
-          .annotations?.["orm/jsonNull"] === "asNull"
+    const decodeThrough = Schema.decodeUnknownSync(schema as any) as (
+      value: unknown,
+      options?: { readonly onExcessProperty: "preserve" },
+    ) => unknown;
+    const encodeThrough = Schema.encodeUnknownSync(schema as any) as (
+      value: unknown,
+      options?: { readonly onExcessProperty: "preserve" },
+    ) => unknown;
+    const target = Schema.declareConstructor<T>()([schema], () => (input, ast) =>
+      input === null
+        ? (ast as { readonly annotations?: { readonly [key: string]: unknown } }).annotations?.[
+            "orm/jsonNull"
+          ] === "asNull"
           ? Effect.succeed(null as unknown as T)
-          : Effect.fail(
-              new Issue.InvalidValue(Option.some(input), { message: jsonNullMessage }),
-            );
-      return SchemaParser.decodeUnknownEffect(codec as any)(parsed, {
-        ...options,
-        onExcessProperty: "preserve",
-      }) as Effect.Effect<T, Issue.Issue>;
-    })
-      .annotate({
-        "orm/kind": "json",
-        // The schema's encode direction first (a codec field becomes its
-        // encoded form), then canonical text; the scan refuses what is
-        // still not JSON at its path.
-        "orm/encode": (value: unknown) => JsonText.canonical(encodeThrough(value)),
-        // The containment needle: any subset of the shape, each leaf
-        // through its own node, then canonical text.
-        "orm/encodeSubset": (value: unknown) =>
-          JsonText.canonical(encodeSubset(schema.ast as Node, value)),
-      })
-      .pipe(Schema.brand("orm/json"));
+          : Effect.fail(new Issue.InvalidValue(Option.some(input), { message: jsonNullMessage }))
+        : Effect.succeed(input as T),
+    );
+    return codec(Schema.String, target, "json", "Column.Json", {
+      decode: (text) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text) as unknown;
+        } catch {
+          throw new Error("malformed JSON text");
+        }
+        return (parsed === null ? null : decodeThrough(parsed, { onExcessProperty: "preserve" })) as T;
+      },
+      encode: (value) => JsonText.canonical(encodeThrough(value, { onExcessProperty: "preserve" })),
+    }).annotate({
+      "orm/jsonSchema": schema,
+      // The containment needle: any subset of the shape, each leaf
+      // through its own node, then canonical text.
+      "orm/encodeSubset": (value: unknown) =>
+        JsonText.canonical(encodeSubset(schema.ast as Node, value)),
+    }) as unknown as JsonColumn<S>;
   };
 
   /** Encodes any SUBSET of a json schema's shape, the runtime twin of
@@ -666,37 +823,50 @@ namespace Column {
 
   /** The schema a json value type was declared with: what the builder's
    * json predicates and the serializer walk. `never` for any other value. */
-  export type JsonSchemaOf<V> = NonNullable<V> extends { readonly [jsonSchemaKey]?: infer S }
-    ? S extends Schema.Top
+  export type JsonSchemaOf<V> = NonNullable<V> extends { readonly [jsonSchemaKey]?: infer P }
+    ? P extends { readonly schema: infer S extends Schema.Top }
       ? S
       : never
     : never;
 
-  /** The schema a json column was declared with, through `Nullable`;
-   * undefined for a column that is not a json column. */
-  export const jsonSchema = (column: Any): Any | undefined => {
-    const declaration = descend(column.ast as Node);
-    if (declaration?.annotations?.["orm/kind"] !== "json") return undefined;
-    const inner = declaration.typeParameters?.[0];
-    return inner === undefined ? undefined : (Schema.make(inner as any) as Any);
+  /** The json declaration under a column: the column's own codec node when
+   * it is a json column, else the first node down its encoding links that
+   * is one (a custom column over a json base); through `Nullable`. */
+  const jsonDeclaration = (node: Node | undefined): Node | undefined => {
+    const start = descend(node);
+    if (start === undefined) return undefined;
+    if (nodeAnnotations(start)["orm/jsonSchema"] !== undefined) return start;
+    for (const link of start.encoding ?? []) {
+      const found = jsonDeclaration(link.to);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   };
 
-  /** A json column's encoder to its JSON object form, through the schema
-   * the column was declared with (the developer's codecs decide the form,
-   * unknown keys are kept), built once per column; undefined for any
-   * other column. What the serializer runs a json column through. */
-  export const jsonEncoder = (column: Any): ((value: unknown) => unknown) | undefined => {
-    if (jsonEncoders.has(column)) return jsonEncoders.get(column);
-    const schema = jsonSchema(column);
-    const encode = schema === undefined ? undefined : Schema.encodeUnknownSync(schema as any);
-    const encoder =
-      encode === undefined
-        ? undefined
-        : (value: unknown): unknown => encode(value, { onExcessProperty: "preserve" });
-    jsonEncoders.set(column, encoder);
-    return encoder;
+  /** The schema a json column was declared with, through `Nullable` and
+   * through a codec over it; undefined for a column that is not json. */
+  export const jsonSchema = (column: Any): Any | undefined => {
+    const declaration = jsonDeclaration(column.ast as Node);
+    return declaration === undefined
+      ? undefined
+      : (nodeAnnotations(declaration)["orm/jsonSchema"] as Any | undefined);
   };
-  const jsonEncoders = new WeakMap<Any, ((value: unknown) => unknown) | undefined>();
+
+  /** The output column for a json path: the leaf node itself, kinded by
+   * the wire primitive its encoded side is, so a comparison value encodes
+   * through the leaf's own codec at the door and a result decodes back
+   * through it. Built once per leaf node (jsonFieldAt memoizes the node). */
+  export const jsonPathOutput = (field: {
+    readonly node: Any;
+    readonly kind: "text" | "float64" | "boolean";
+  }): Any => {
+    const cached = pathOutputs.get(field.node);
+    if (cached) return cached;
+    const output = field.node.annotate({ "orm/kind": field.kind });
+    pathOutputs.set(field.node, output);
+    return output;
+  };
+  const pathOutputs = new WeakMap<Any, Any>();
 
   /** Reads a stored top-level json null as null, the value SQL NULL
    * decodes to, on a `Column.Nullable(Column.Json(...))` column:
@@ -862,10 +1032,12 @@ namespace Column {
    * key out, but the phantom carries the schema, and the schema's own
    * type minus top-level null IS the plain value type, exact for a
    * literal union or a tuple too. */
-  type StripJsonSchema<U> = U extends { readonly [jsonSchemaKey]?: infer S }
-    ? S extends Schema.Top
-      ? JsonValue<S>
-      : U
+  type StripJsonSchema<U> = U extends { readonly [jsonSchemaKey]?: infer P }
+    ? P extends { readonly decoded: infer D }
+      ? D
+      : P extends { readonly schema: infer S extends Schema.Top }
+        ? JsonValue<S>
+        : U
     : U;
 
   /** The value type with its identity tags, kind brand, and json schema
@@ -928,10 +1100,10 @@ namespace Column {
    *   order (`Column.declarationOrder`); absent means by value.
    * - `meta` — the app's own metadata (`Column.meta({ ... })`), carried and
    *   never read by core.
-   * - `encode` — the column's wire encoder (`orm/encode`), present on the
-   *   temporal columns and on any column whose decoded values are not
-   *   already their wire form. Builders apply it at the door (see
-   *   `Column.encode`); absent means identity. */
+   * - `sortKey`: a json column's declared order (`Column.sortKey`), the
+   *   stored paths in priority order.
+   * No encoder rides here: `Column.encode` runs a codec column's own
+   * encode direction, and a plain column is its wire form. */
   export interface Info {
     readonly primaryKey?: true;
     readonly generated?: true;
@@ -946,7 +1118,7 @@ namespace Column {
     readonly jsonNull?: "asNull";
     readonly tags?: readonly string[];
     readonly meta?: Meta;
-    readonly encode?: (value: unknown) => unknown;
+    readonly sortKey?: readonly SortKey.Path[];
     /** A json column's needle encoder: canonical text of any SUBSET of its
      * shape (`contains`), which the schema's own encode would refuse. */
     readonly encodeSubset?: (value: unknown) => string;
@@ -1076,11 +1248,9 @@ namespace Column {
       jsonNull?: "asNull";
       tags?: readonly string[];
       meta?: Meta;
-      encode?: (value: unknown) => unknown;
+      sortKey?: readonly SortKey.Path[];
       encodeSubset?: (value: unknown) => string;
     } = {};
-    if (typeof merged["orm/encode"] === "function")
-      out.encode = merged["orm/encode"] as (value: unknown) => unknown;
     if (typeof merged["orm/encodeSubset"] === "function")
       out.encodeSubset = merged["orm/encodeSubset"] as (value: unknown) => string;
     if (merged["orm/primaryKey"] === true) out.primaryKey = true;
@@ -1095,6 +1265,7 @@ namespace Column {
     if (Array.isArray(merged["orm/literals"]))
       out.literals = merged["orm/literals"] as readonly (string | number | boolean)[];
     if (merged["orm/order"] === "declaration") out.order = "declaration";
+    if (Array.isArray(merged["orm/sortKey"])) out.sortKey = merged["orm/sortKey"] as readonly SortKey.Path[];
     if (merged["orm/jsonNull"] === "asNull") out.jsonNull = "asNull";
     // Reserved `orm/` brands (the json column's) are the ORM's, not tags.
     if (Array.isArray(merged["brands"])) {
@@ -1173,13 +1344,16 @@ namespace Column {
   export const decode = (column: Any, value: unknown): unknown =>
     Schema.decodeUnknownSync(column as any)(value);
 
-  /** A decoded value in wire form, through the column's `orm/encode`;
-   * identity for columns without one, and for null. `column` may be
-   * undefined (a property that is not a column), which is also identity. */
+  /** A decoded value in wire form: the column's own encode direction (a
+   * codec: the temporal columns, the json column, a custom column), else
+   * identity (a plain column is its wire form). Identity for null and
+   * undefined, and when `column` is undefined (a property that is not a
+   * column). Sees through `Nullable`. */
   export const encode = (column: Any | undefined, value: unknown): unknown => {
     if (column === undefined || value === null || value === undefined) return value;
-    const encoder = info(column).encode;
-    return encoder === undefined ? value : encoder(value);
+    const ast = column.ast as Node;
+    const member = (nullableMember(ast) as Node | undefined) ?? ast;
+    return member.encoding === undefined ? value : encoderOf(member)(value);
   };
 
   /** Same-kind ORDER comparison of two values in wire OR decoded form

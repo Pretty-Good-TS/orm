@@ -1,4 +1,3 @@
-import TemporalValues from "./Temporal.js";
 
 /**
  * Canonical JSON text, the leaf half of the json vocabulary: what the json
@@ -21,8 +20,9 @@ namespace JsonText {
 
   /** The refusal scan: anything `JSON.stringify` would silently alter or
    * reject. Runs on the authored value, before stringify, so the path it
-   * names is the author's. A Temporal value is refused: json holds JSON,
-   * and a Temporal that reaches the scan means no codec encoded it. */
+   * names is the author's. A Temporal value is refused as a value with its
+   * own toJSON: json holds JSON, and a Temporal that reaches the scan
+   * means no codec encoded it. */
   const check = (value: unknown, path: string | undefined): void => {
     if (value === null) return;
     switch (typeof value) {
@@ -41,11 +41,6 @@ namespace JsonText {
         return refuse(path, "a function");
       case "symbol":
         return refuse(path, "a symbol");
-    }
-    if (TemporalValues.is(value)) {
-      throw new Error(
-        `${path ?? "value"}: Temporal values are not JSON; store ISO text explicitly`,
-      );
     }
     if (value instanceof Date) refuse(path, "a Date");
     if (Array.isArray(value)) {

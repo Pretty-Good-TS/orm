@@ -39,6 +39,10 @@
       "types": "./dist/plugins/translate-driver-dates.d.mts",
       "import": "./dist/plugins/translate-driver-dates.mjs"
     },
+    "./plugins/lower-composite-comparisons": {
+      "types": "./dist/plugins/lower-composite-comparisons.d.mts",
+      "import": "./dist/plugins/lower-composite-comparisons.mjs"
+    },
     "./babel": {
       "types": "./dist/babel.d.mts",
       "import": "./dist/babel.mjs"
