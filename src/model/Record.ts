@@ -16,13 +16,18 @@ import type { Serialized } from "./Serialize.js";
 // the other's bindings at module-evaluation time.
 import {
   aggregateServeKey,
+  annotationValue,
   decodeAggregate,
   foldAggregate,
+  foldIncludeArgument,
   mergeIncludes,
   resolveAggregatePick,
   resolveIncludes,
   scopeChainConditions,
   type ColumnPick,
+  type FoldIncludes,
+  type IncludeTrees,
+  type LinkIncludes,
   type ColumnRef,
   type NumericRef,
   type IsComparable,
@@ -156,6 +161,50 @@ type ChainAtCap<Chain> = Chain extends readonly [
 // marker.
 export const aggKey = Symbol("orm.preload.aggregates");
 export const recordsKey = Symbol("orm.preload.records");
+
+// `annotationsKey`: the include-tree slot for annotation specs
+// (annotations.md). A spec is `{ [annotationsKey]: [{ pick, options }] }`;
+// it sits at the root of a tree or under an association key beside a child
+// tree, and composition APPENDS slots in order. The picks run at include
+// time against the resolving position's model, and their keys fold
+// last-wins in that order.
+export const annotationsKey = Symbol("orm.preload.annotations");
+/** The resolved tree keeps the spec list it resolved from under this key,
+ * so record state can hand it back to `record.include`. */
+export const specsKey = Symbol("orm.preload.annotationSpecs");
+
+/** What a spec stores: the pick, unrun, and its options. */
+export type AnnotationSpec = {
+  readonly pick: (refs: any) => any;
+  readonly options: { readonly enumerable?: boolean } | undefined;
+};
+
+export type AnnotationDefinition = {
+  readonly value: Query.StatementOperand;
+  readonly decode: (raw: unknown) => unknown;
+  /** The schema the value decodes through (its column, a derivation's
+   * output column, or the canonical column of an aggregate's kind): what
+   * the serializer encodes it back through. */
+  readonly schema: Column.Any;
+  /** Per-spec visibility; undefined defers to Orm.config.annotations. */
+  readonly enumerable: boolean | undefined;
+};
+export type AnnotationDefinitions = { readonly [key: string]: AnnotationDefinition };
+export type ResolvedAnnotation = AnnotationDefinition & { readonly key: string };
+
+declare const annotationType: unique symbol;
+/** A definition carrying its value type as a phantom (the spec's typing). */
+export type AnnotationEntry<T> = AnnotationDefinition & { readonly [annotationType]?: T };
+
+export type AnnotationsOf<I> = I extends { readonly [annotationsKey]: infer A } ? A : {};
+/** The record's annotation members: one read-only property per key, typed
+ * by the entry's phantom. Homomorphic over the slot so each key's type is
+ * the LAST definition's (MergeIncludes folds the slot by spread). */
+export type AnnotationMembers<I> = {
+  readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>
+    ? T
+    : never;
+};
 
 /** One authored aggregate demand (a builder verb's result — see
  * AggregateBuilder): the verb; the picked column's PROPERTY name (`null`
@@ -795,13 +844,16 @@ export type RecordType<Inst, I = {}> = {
   // to nothing). The result type is the computed MERGE — monotone: scoped
   // branches OR together, so loadedness only ever grows.
   include<const I2 extends Includes<Inst>>(
-    includes: I2 & Includes<Inst>,
+    includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
   ): Promise<RecordType<Inst, MergeIncludes<I, I2>>>;
+  include<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
+    trees: IncludeTrees<Inst, Trees>,
+  ): Promise<RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>>>;
   /** The JSON protocol method, typed by the include tree: columns, and
    * every branch whose bare access is served, recursively (json.md
    * grain 3). `JSON.stringify(record)` calls it. */
   toJSON(): Serialized<Inst, I>;
-};
+} & AnnotationMembers<I>;
 
 // Filtering-only `as` remap: association keys survive unchanged, everything
 // else is dropped. Filtering remaps keep rename/navigation; key-RENAMING
@@ -819,6 +871,22 @@ export type Includes<Inst> = {
           ? true
           : false
       >;
+} & {
+  /** The annotation slot (Preload.annotate, annotations.md); never
+   * authored by hand. */
+  readonly [annotationsKey]?: { readonly [key: string]: AnnotationEntry<unknown> };
+  /** A tree is never an array: the array form is every include door's
+   * second overload. Said explicitly because the door's single-tree
+   * parameter intersects the link walk, which is not a weak type, so the
+   * weak-type check alone no longer rejects a tuple there. */
+  readonly [Symbol.iterator]?: never;
+  /** A spec built by `Preload.spec` carries its model under `specKey`;
+   * one built for another model cannot fold into this tree. The same
+   * reason as the line above: the structural refusal (no property in
+   * common) stopped firing once the link walk joined the parameter, and
+   * the constraint's fallback hides the real argument, so the refusal
+   * lives here where every door and `Preload.spec` reach it. */
+  readonly [specKey]?: { readonly prototype: Inst };
 };
 
 /** A polymorphic branch loads whole or not at all: no scope expressions (a
@@ -830,6 +898,7 @@ export type PolymorphicIncludeValue = {
   readonly [Scope.scopedKey]?: never;
   readonly [aggKey]?: never;
   readonly [recordsKey]?: never;
+  readonly [annotationsKey]?: never;
   readonly [key: string]: never;
 };
 
@@ -860,7 +929,7 @@ type RecordIncludeValue<TI> =
 /** One demand. Plural members additionally take aggregate demands —
  * `Preload.aggregate(Target, (p) => p.someScope().count())` — or the
  * merged combined form carrying a record branch under `recordsKey`. */
-type SingleIncludeValue<TI, Plural extends boolean> =
+export type SingleIncludeValue<TI, Plural extends boolean> =
   | RecordIncludeValue<TI>
   | (Plural extends true
       ? {
@@ -938,7 +1007,7 @@ type MergeValueTop<A, B> = [AggsOfValue<A> | AggsOfValue<B>] extends [never]
     >;
 
 export type MergeIncludes<A, B> = {
-  [K in Exclude<keyof A | keyof B, typeof specKey>]: K extends keyof A
+  [K in Exclude<keyof A | keyof B, typeof specKey | typeof annotationsKey>]: K extends keyof A
     ? K extends keyof B
       ? MergeValueTop<
           NormalizeValue<NonNullable<A[K]>>,
@@ -948,7 +1017,14 @@ export type MergeIncludes<A, B> = {
     : K extends keyof B
       ? B[K]
       : never;
-};
+} & ([keyof AnnotationsOf<A> | keyof AnnotationsOf<B>] extends [never]
+  ? {}
+  : {
+      // The annotation slot folds by OBJECT SPREAD (last wins), never by the
+      // branch merge (annotations.md "Conflicts").
+      readonly [annotationsKey]: Omit<AnnotationsOf<A>, keyof AnnotationsOf<B>> &
+        AnnotationsOf<B>;
+    });
 
 // Specs built by `Preload.spec` carry their model as a phantom, so the
 // demand side can be derived from the spec alone (`Preloaded<typeof spec>`).
@@ -996,7 +1072,9 @@ type IncludeValueArgsLiteral<V> = V extends readonly unknown[]
 export type SpecArgsLiteral<I> = [keyof I] extends [never]
   ? true
   : {
-        [K in keyof I]-?: K extends typeof specKey
+        // The model phantom and the annotation slot (annotations.md) are
+        // not branches: both skip. An annotation carries no scope args.
+        [K in keyof I]-?: K extends typeof specKey | typeof annotationsKey
           ? true
           : IncludeValueArgsLiteral<NonNullable<I[K]>>;
       }[keyof I] extends true
@@ -1043,7 +1121,20 @@ export type ResolvedInclude = {
   /** Aggregate demands riding this branch (aggregate-preloads.md). */
   readonly aggregates?: readonly ResolvedAggregate[];
 };
-export type ResolvedTree = { readonly [key: string]: ResolvedInclude };
+export type ResolvedTree = {
+  readonly [key: string]: ResolvedInclude;
+  readonly [annotationsKey]?: readonly ResolvedAnnotation[];
+  readonly [specsKey]?: readonly AnnotationSpec[];
+};
+
+/** A resolved tree's include nodes, in key order: each branch's record
+ * node (absent for an aggregate-only branch) plus one aggregate node per
+ * resolved demand. (Object.values skips the symbol-keyed slots.) */
+export const includeNodesOf = (tree: ResolvedTree): Query.IncludeNode[] =>
+  (Object.values(tree) as ResolvedInclude[]).flatMap((entry) => [
+    ...(entry.node === undefined ? [] : [entry.node]),
+    ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
+  ]);
 
 type PreloadBranch = {
   readonly dnf: Scope.RuntimeDNF | "all";
@@ -1073,6 +1164,13 @@ export type RecordState = {
   readonly chains: Map<string, Map<string, unknown>>;
   /** Memoized in-flight/settled lazy loads, same two-level shape. */
   readonly lazy: Map<string, Map<string, Promise<unknown>>>;
+  /** Decoded annotation values by member name (annotations.md), with the
+   * resolved entry beside each (the serializer encodes through its
+   * schema). */
+  readonly annotations: Map<string, { readonly value: unknown; readonly entry: ResolvedAnnotation }>;
+  /** The specs the stored values resolved from; record.include re-runs
+   * them merged with the new demand. */
+  rawAnnotations: readonly AnnotationSpec[];
 };
 
 /** The per-chain memo map for one association, created on first use. */
@@ -1131,6 +1229,8 @@ export const materialize = (
     rawIncludes: new Map(),
     chains: new Map(),
     lazy: new Map(),
+    annotations: new Map(),
+    rawAnnotations: [],
   };
   Object.defineProperty(record, $state, { value: state });
   const decoded = meta.decode(row);
@@ -1153,7 +1253,42 @@ export const materialize = (
     value: (includes: unknown) => includeInto(record, includes),
   });
 
+  storeAnnotations(record, tree[specsKey] ?? [], tree[annotationsKey] ?? [], row);
+
   return record;
+};
+
+/** Decodes each entry from its positional alias into state and defines the
+ * member: an own read-only data property when enumerable (spreads, keys,
+ * snapshots see it; assignment throws in strict mode), else a hidden getter
+ * reading state, the association-handle shape. A missing alias is refused
+ * by name (annotationValue): an adapter may never return rows without the
+ * arm. */
+const storeAnnotations = (
+  record: any,
+  specs: readonly AnnotationSpec[],
+  entries: readonly ResolvedAnnotation[],
+  row: Adapter.Row,
+): void => {
+  const state = stateOf(record);
+  const what = `includes on model ${Reflect_.of(state.cls).name}`;
+  state.rawAnnotations = specs;
+  entries.forEach((entry, index) => {
+    const value = entry.decode(annotationValue(row, index, what));
+    state.annotations.set(entry.key, { value, entry });
+    const enumerable = entry.enumerable ?? Orm.config.annotations?.enumerable ?? true;
+    Object.defineProperty(
+      record,
+      entry.key,
+      enumerable
+        ? { value, enumerable: true, writable: false, configurable: true }
+        : {
+            get: () => state.annotations.get(entry.key)?.value,
+            enumerable: false,
+            configurable: true,
+          },
+    );
+  });
 };
 
 // A polymorphic row's class comes from the PARENT row's stored reference.
@@ -1910,9 +2045,14 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     throw new Error(
       `Cannot include(...) on a ${meta.name} record with no "id" column value.`,
     );
-  const loaded: { [key: string]: unknown } = {};
+  const loaded: { [key: string]: unknown; [annotationsKey]?: readonly AnnotationSpec[] } = {};
   for (const [key, raw] of state.rawIncludes) loaded[key] = raw;
-  const tree = await resolveIncludes(state.cls, mergeIncludes(loaded, includes));
+  // Annotation specs already loaded ride along, so the merged demand is
+  // re-resolved whole: earlier members refresh, new ones are added, and
+  // last-wins folds in composition order (annotations.md).
+  if (state.rawAnnotations.length > 0) loaded[annotationsKey] = state.rawAnnotations;
+  const tree = await resolveIncludes(state.cls, foldIncludeArgument(state.cls, loaded, includes));
+  const annotations = tree[annotationsKey] ?? [];
   const rows = await Lower.select(state.adapter, {
     type: "select",
     model: meta.name,
@@ -1920,10 +2060,10 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     conditions: [{ operand: { column: "id" }, op: "eq", value: id }],
     order: [],
     limit: 1,
-    includes: Object.values(tree).flatMap((entry) => [
-      ...(entry.node === undefined ? [] : [entry.node]),
-      ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
-    ]),
+    includes: includeNodesOf(tree),
+    ...(annotations.length === 0
+      ? {}
+      : { annotations: { entries: annotations.map((entry) => entry.value) } }),
   });
   const row = rows[0];
   if (!row)
@@ -1932,5 +2072,6 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     );
   for (const [key, entry] of Object.entries(tree))
     storePreload(record, key, entry, row);
+  storeAnnotations(record, tree[specsKey] ?? [], annotations, row);
   return record;
 };

@@ -117,6 +117,8 @@ describe("rename propagation", () => {
       "Preload.spec(Author, { books: {} }, spec)",
       "books"
     );
+    // the second element of the include door's array form
+    expectSite(targets, fixture("queries.ts"), "Author.includes([{ latestBook: {} }, { books: {} }])", "books");
     // an existence filter in the expression builder (WhereRefs projection)
     expectSite(targets, fixture("usage.ts"), "a.books.some", "books");
     // NOT asserted: the hand-written TYPE-literal demand (`Preloaded<...,
@@ -196,6 +198,33 @@ describe("rename propagation", () => {
     );
     // ...and as a correlated outer reference inside a some() builder
     expectSite(fullName, fixture("usage.ts"), "eq(a.fullName)", "fullName");
+    // ...and inside an annotation spec's pick (the typed refs)
+    expectSite(fullName, fixture("queries.ts"), "({ d: a.fullName, n: a.books.count() })", "fullName");
+  });
+
+  test("a nested array branch value links every element", () => {
+    const targets = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "author = Association.belongsTo", "author")
+    );
+    expectSite(targets, fixture("queries.ts"), "{ books: [{ tags: {} }, { author: {} }] }", "author");
+    expectSite(targets, fixture("queries.ts"), "Preload.spec(Author, { books: [{ tags: {} }, { author: {} }] })", "author");
+  });
+
+  test("a nested array inside a scoped value's children links every element", () => {
+    const targets = renameTargets(
+      fixture("Tagging.ts"),
+      positionOf(fixture("Tagging.ts"), "book = Association.belongsTo(Book,", "book")
+    );
+    expectSite(targets, fixture("queries.ts"), "{ taggings: [{ tag: {} }, { book: {} }] }", "book");
+  });
+
+  test("association declaration reaches an annotation pick's aggregate path", () => {
+    const books = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "books = Association.hasMany", "books")
+    );
+    expectSite(books, fixture("queries.ts"), "n: a.books.count()", "books");
   });
 
   test("json schema field ↔ record reads and toJSON reads (effect 4 stable maps Struct.Type homomorphically)", () => {

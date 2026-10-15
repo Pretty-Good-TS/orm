@@ -21,12 +21,13 @@
     (4 completed by [projection](implemented/projection.md)); 5 is the
     native anchor by design.
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
-    grain 2 (annotations) is [annotations](designing/annotations.md)'s.
+    grain 2 (annotations) is [annotations](implemented/annotations.md)'s,
+    built 2026-10-14.
 - **[designing/](designing/)** — designs awaiting build (the
   Effect-first rework, concerns, typed capabilities, the eslint plugin,
   custom columns, the plugin matcher, driver dates, narrowed where-refs,
-  include execution, adapter authoring, and annotations, the last a recorded FORK, deliberately
-  deferred). Implementation-ready or close; not started.
+  include execution, and adapter authoring). Implementation-ready or
+  close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.

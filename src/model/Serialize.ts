@@ -4,6 +4,8 @@ import type Class from "./Class.js";
 import Column from "./Column.js";
 import {
   $state,
+  type AnnotationEntry,
+  type AnnotationsOf,
   type NormalizeValue,
   type RecordPartOfValue,
   type RecordState,
@@ -56,9 +58,14 @@ namespace Serialize {
       if (prop in rec)
         out[prop] = column(meta.columns[prop]!, (rec as { [key: string]: unknown })[prop]);
     const state = (rec as { [$state]?: RecordState })[$state];
-    if (state !== undefined)
+    if (state !== undefined) {
       for (const [key, branch] of state.preloads)
         if (branch.dnf === "all") out[key] = branchValue(branch.value);
+      // Every annotation, enumerable or not (annotations.md): the loaded
+      // value, encoded back through the schema it decoded through.
+      for (const [key, { value: loaded, entry }] of state.annotations)
+        out[key] = column(entry.schema, loaded);
+    }
     return out;
   };
 
@@ -173,6 +180,10 @@ namespace Serialize {
    * namespace; the runtime walk is the lowercase `record`.) */
   export type Record<Inst, I = {}> = {
     readonly [K in keyof Inst as Key<Inst[K], BranchOf<I, K>, K>]: Member<Inst[K], BranchOf<I, K>>;
+  } & {
+    readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>
+      ? Value<T>
+      : never;
   };
 }
 

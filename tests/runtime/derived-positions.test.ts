@@ -195,16 +195,39 @@ describe("applying a definition: group keys and aggregates", () => {
     ).toThrow(/sum on model PaymentMethod must pick a column reference or a derivation over one/);
   });
 
-  test("the buckets form keys by the derived value through the matcher", async () => {
+  test("the buckets form keys by the derived value through the annotation arm", async () => {
     const fake = new FakeAdapter(seed(), { models: [Charge] });
     const buckets = await Charge.on(fake).groupBy((c) => twice(c.amount, { by: 2 })).all();
     expect([...buckets.keys()].sort((a, b) => a! - b!)).toEqual([50, 100, 200]);
     expect(buckets.get(200)!.map((c) => c.id)).toEqual([1]);
+    // The key rides the annotation arm (annotations.md): the database
+    // computes it beside each row, never the matcher over loaded records.
+    const query = (fake.calls.at(-1) as { query: Query.Select }).query;
+    expect(json(query.annotations)).toEqual({ entries: [twiceNode({ column: "amount" }, 2)] });
     const opaqueKey = Derivation.define("test.opaqueKey", Column.Int32)<
       Record<string, never>
     >().output(Column.Int32);
+    // An opaque key is no longer refused by core: it reaches the adapter,
+    // which on FakeAdapter is the matcher.
     await expect(Charge.on(fake).groupBy((c) => opaqueKey(c.amount)).all()).rejects.toThrow(
-      /groupBy on model Charge: the derivation "test\.opaqueKey" has no in-memory semantics/,
+      /"test\.opaqueKey" has no in-memory semantics/,
+    );
+  });
+
+  test("the buckets form refuses an adapter that drops the annotation arm", async () => {
+    // The adapter contract (annotations.md): an adapter that does not
+    // understand `annotations` must throw, never return rows without the
+    // aliases. The decode side backstops it: a missing alias is refused
+    // by name rather than bucketed as null.
+    class Dropping extends FakeAdapter {
+      override select(query: Query.Select) {
+        const { annotations: _dropped, ...rest } = query;
+        return super.select(rest);
+      }
+    }
+    const fake = new Dropping(seed(), { models: [Charge] });
+    await expect(Charge.on(fake).groupBy((c) => twice(c.amount, { by: 2 })).all()).rejects.toThrow(
+      /groupBy on model Charge: the adapter returned rows without the annotation alias "\$a:0"/,
     );
   });
 

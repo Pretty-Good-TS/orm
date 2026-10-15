@@ -69,13 +69,26 @@ const projectionHasArm = (projection: Query.Select["projection"]): boolean =>
     hasArm(Query.Operand.scalarConditions(entry.value)),
   );
 
+const annotationsHaveArm = (annotations: Query.Annotations | undefined): boolean =>
+  (annotations?.entries ?? []).some((entry) =>
+    hasArm(Query.Operand.scalarConditions(entry)),
+  );
+
+/** Annotation lists ride plain nodes at every level (annotations.md). */
+const nodeHasAnnotationArm = (node: Query.IncludeNode): boolean =>
+  "children" in node &&
+  (annotationsHaveArm(node.annotations) || node.children.some(nodeHasAnnotationArm));
+
 const requestHasArm = (request: Adapter.Request): boolean => {
   if (hasArm(request.query.conditions)) return true;
   if (request.kind !== "select" && request.kind !== "count") return false;
   return (
     request.query.includes.some(nodeHasArm) ||
     orderHasArm(request.query.order) ||
-    projectionHasArm(request.query.projection)
+    projectionHasArm(request.query.projection) ||
+    (request.kind === "select" &&
+      (annotationsHaveArm(request.query.annotations) ||
+        request.query.includes.some(nodeHasAnnotationArm)))
   );
 };
 
@@ -160,6 +173,11 @@ const projection = (
   ),
 });
 
+/** Annotation entries (annotations.md) walk like projection entries: a
+ * scalar entry's target-side conditions resolve in place. */
+const annotations = (models: Models, a: Query.Annotations): Query.Annotations =>
+  Query.Annotations.mapScalarConditions(a, (cs) => conditions(models, cs));
+
 const node = (models: Models, n: Query.IncludeNode): Query.IncludeNode =>
   n.kind === "aggregate"
     ? {
@@ -174,6 +192,9 @@ const node = (models: Models, n: Query.IncludeNode): Query.IncludeNode =>
           ...n,
           conditions: conditions(models, n.conditions),
           children: n.children.map((child) => node(models, child)),
+          ...(n.annotations === undefined
+            ? {}
+            : { annotations: annotations(models, n.annotations) }),
         }
       : n;
 
@@ -193,6 +214,9 @@ const resolveRequest = (
         ...(query.projection === undefined
           ? {}
           : { projection: projection(models, query.projection) }),
+        ...(query.annotations === undefined
+          ? {}
+          : { annotations: annotations(models, query.annotations) }),
       },
     };
   }

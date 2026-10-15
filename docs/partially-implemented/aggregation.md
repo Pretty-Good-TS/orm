@@ -8,10 +8,13 @@ rides is now BUILT ([scalar.md](../implemented/scalar.md), 2026-07-10); what's l
 the projection-side surface (`Select.computed`, entry codecs at the
 result seam — projection.md). *(Update 2026-07-11: grain 2 split out of
 projection.md into its own fork record —
-[annotations.md](../designing/annotations.md), deliberately deferred;
-`Select.computed` was decided against — annotations would ride the
+[annotations.md](../implemented/annotations.md). Design decided and
+BUILT 2026-10-14: an `annotations` entries list on each level's fetch,
+needed by derived values, with `Preload.annotate` as the face and the
+relation verb as sugar. The 2026-07-11 ruling that annotations ride the
 aggregate include nodes of
-[aggregate preloads](../implemented/aggregate-preloads.md).)* Dates: 2026-07-07 (split out of
+[aggregate preloads](../implemented/aggregate-preloads.md) is reversed.
+All three grains are now built.)* Dates: 2026-07-07 (split out of
 [joins.md](joins.md) as the grouped-output sketch), 2026-07-08 (reframed
 around all three grains; whole-relation form added; `groupBy` alone now
 returns record buckets — `aggregate` is the world switch; grouping
@@ -65,10 +68,10 @@ const newest = await SomeModel.max((m) => m.createdAt);       // Date | null
 ## Projected scalars: per-record aggregates
 
 *(Update 2026-07-11: this grain is now
-[annotations.md](../designing/annotations.md)'s — a fork record split
-from projection.md, deliberately deferred. The `Select.computed` IR
-bullet below is superseded: the decided execution rides aggregate
-include nodes, no new `Select` field. Kept as drafted for the record.)*
+[annotations.md](../implemented/annotations.md)'s — a fork record split
+from projection.md, built 2026-10-14. The `Select.computed` IR bullet
+below is superseded: the built execution is an `annotations` entries
+list on each level's fetch. Kept as drafted for the record.)*
 
 "Each user with their membership count" is a record plus a computed
 value — the scalar primitive in a third position:

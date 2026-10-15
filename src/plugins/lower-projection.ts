@@ -26,14 +26,104 @@ import Query from "../query/Query.js";
 // the lower-scalar-aggregates cure, mounted OUTERMOST of this plugin,
 // intercepts scalar-carrying projections first and delegates the
 // column-only residue inward.
+//
+// The annotation arm (annotations.md) lowers the same way at EVERY level:
+// `annotations` is stripped from the select and from each plain include
+// node, the plain select runs, and column-rooted entries map onto the rows
+// under `$a:<index>` (root rows and nested child rows alike). Scalar
+// entries intercept-and-throw exactly as projection's do.
 
 const NAME = "lower-projection";
+
+const hasAnnotations = (query: Query.Select): boolean =>
+  query.annotations !== undefined || query.includes.some(nodeHasAnnotations);
+
+const nodeHasAnnotations = (node: Query.IncludeNode): boolean =>
+  "children" in node &&
+  (node.annotations !== undefined || node.children.some(nodeHasAnnotations));
+
+/** Strips the arm at every level (the node keeps everything else). */
+const stripNode = (node: Query.IncludeNode): Query.IncludeNode => {
+  if (!("children" in node)) return node;
+  const { annotations: _dropped, ...rest } = node;
+  return { ...rest, children: node.children.map(stripNode) };
+};
+
+const refuseScalars = (
+  adapter: Adapter,
+  entries: readonly Query.StatementOperand[],
+): void => {
+  if (entries.some(Query.Operand.hasScalar))
+    throw new Error(
+      `${NAME}: this annotation carries an association scalar (a ` +
+        `per-outer-row computed value), which cannot be recomputed from ` +
+        `fetched rows. Execute through an adapter with native annotations ` +
+        `and \`scalarSubqueries\`, or mount the lower-scalar-aggregates ` +
+        `cure OUTERMOST of this plugin.`,
+    );
+  for (const entry of entries) Lower.assertEvaluable(adapter, entry, NAME);
+};
+
+const refuseNode = (adapter: Adapter, node: Query.IncludeNode): void => {
+  if (!("children" in node)) return;
+  if (node.annotations !== undefined) refuseScalars(adapter, node.annotations.entries);
+  for (const child of node.children) refuseNode(adapter, child);
+};
+
+/** Maps entries onto rows in place (rows are fresh per query), then
+ * descends plain children with their own lists. A belongsTo child may be
+ * ONE object shared by several parents (the kysely adapter attaches by
+ * id), so each object is annotated once per plan. */
+const annotateRows = (
+  adapter: Adapter,
+  rows: readonly Adapter.Row[],
+  table: string,
+  annotations: Query.Annotations | undefined,
+  nodes: readonly Query.IncludeNode[],
+  visited: WeakSet<object> = new WeakSet(),
+): void => {
+  for (const row of rows) {
+    if (visited.has(row)) continue;
+    visited.add(row);
+    const mutable = row as { [key: string]: unknown };
+    annotations?.entries.forEach((entry, index) => {
+      mutable[`$a:${index}`] = Lower.operandOver(adapter, entry, row, table) ?? null;
+    });
+    for (const node of nodes) {
+      if (!("children" in node)) continue;
+      const child = mutable[node.key];
+      const children = Array.isArray(child)
+        ? (child as Adapter.Row[])
+        : child !== null && typeof child === "object"
+          ? [child as Adapter.Row]
+          : [];
+      annotateRows(adapter, children, node.table, node.annotations, node.children, visited);
+    }
+  }
+};
 
 const execute = async (
   request: Adapter.Request,
   next: (request: Adapter.Request) => Promise<unknown>,
   context: { readonly adapter: Adapter },
 ): Promise<unknown> => {
+  if (
+    request.kind === "select" &&
+    request.query.projection === undefined &&
+    hasAnnotations(request.query)
+  ) {
+    const query = request.query;
+    if (query.annotations !== undefined)
+      refuseScalars(context.adapter, query.annotations.entries);
+    for (const node of query.includes) refuseNode(context.adapter, node);
+    const { annotations: _dropped, ...stripped } = query;
+    const rows = (await next({
+      kind: "select",
+      query: { ...stripped, includes: query.includes.map(stripNode) },
+    })) as readonly Adapter.Row[];
+    annotateRows(context.adapter, rows, query.table, query.annotations, query.includes);
+    return rows;
+  }
   if (request.kind !== "select" || request.query.projection === undefined)
     return next(request);
   const { projection, ...query } = request.query;

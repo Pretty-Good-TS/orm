@@ -20,6 +20,11 @@ import type {
   IdOf,
   GroupedRelation,
   IdValue,
+  AnnotationTree,
+  FoldIncludes,
+  IncludeTrees,
+  LinkIncludes,
+  RefusePick,
   NativeWhereExpr,
   NumericRef,
   OpaqueWhereExpr,
@@ -136,8 +141,20 @@ export type ModelStatics<
   >;
   includes<This extends Class, const I extends Includes<InstanceType<This>>>(
     this: This,
-    tree: I & Includes<InstanceType<This>>,
+    tree: I & Includes<InstanceType<This>> & LinkIncludes<InstanceType<This>, I>,
   ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
+  includes<
+    This extends Class,
+    const Trees extends readonly [Includes<InstanceType<This>>, ...Includes<InstanceType<This>>[]],
+  >(
+    this: This,
+    trees: IncludeTrees<InstanceType<This>, Trees>,
+  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table>;
+  annotate<This extends Class, R extends ProjectionPick>(
+    this: This,
+    pick: (refs: WhereRefs<InstanceType<This>>) => R & RefusePick<InstanceType<This>, R>,
+    options?: { readonly enumerable?: boolean },
+  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table>;
   order<This extends Class>(
     this: This,
     pick: (
@@ -310,6 +327,7 @@ const relationMethods = [
   "where",
   "narrow",
   "includes",
+  "annotate",
   "order",
   "limit",
   "offset",

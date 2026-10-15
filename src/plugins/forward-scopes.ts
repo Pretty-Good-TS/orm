@@ -166,6 +166,11 @@ const projection = (
   ),
 });
 
+/** Annotation entries (annotations.md) walk like projection entries: a
+ * scalar entry's target-side conditions swap in place. */
+const annotations = (a: Query.Annotations): Query.Annotations =>
+  Query.Annotations.mapScalarConditions(a, conditions);
+
 /** Include nodes keep their `scope` field untouched (the SERVING identity,
  * a different consumer); their conditions swap like every other position. */
 const node = (n: Query.IncludeNode): Query.IncludeNode =>
@@ -179,6 +184,7 @@ const node = (n: Query.IncludeNode): Query.IncludeNode =>
           ...n,
           conditions: conditions(n.conditions),
           children: n.children.map(node),
+          ...(n.annotations === undefined ? {} : { annotations: annotations(n.annotations) }),
         }
       : n;
 
@@ -198,6 +204,9 @@ const execute = async (
         ...(query.projection === undefined
           ? {}
           : { projection: projection(query.projection) }),
+        ...(query.annotations === undefined
+          ? {}
+          : { annotations: annotations(query.annotations) }),
       },
     });
   }

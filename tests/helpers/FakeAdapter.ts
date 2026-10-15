@@ -189,6 +189,25 @@ export class FakeAdapter implements Adapter {
     return rows;
   }
 
+  /** Annotation entries evaluated per row through the matcher (the same
+   * fold that evaluates scalar conditions and order entries), attached
+   * under the positional aliases. Full parity by construction. */
+  private annotate(
+    rows: Row[],
+    annotations: Query.Annotations | undefined,
+    table: string,
+    matcher: Matcher.Instance = this.evaluator(),
+  ): Row[] {
+    if (annotations === undefined || annotations.entries.length === 0) return rows;
+    return rows.map((row) => {
+      const out: Row = { ...row };
+      annotations.entries.forEach((entry, index) => {
+        out[`$a:${index}`] = matcher.operand(entry, row, table) ?? null;
+      });
+      return out;
+    });
+  }
+
   private attach(rows: Row[], nodes: readonly Query.IncludeNode[]): Row[] {
     if (nodes.length === 0) return rows;
     const matcher = this.evaluator();
@@ -225,11 +244,15 @@ export class FakeAdapter implements Adapter {
         const candidates = (this.tables[node.table] ?? []).filter((child) =>
           matcher.evaluateAll(node.conditions, child, node.table),
         );
+        // Annotations ride the rows that attach to THIS parent (the node's
+        // fetch), evaluated once per attached row.
+        const annotated = (matched: Row[]) =>
+          this.annotate(matched, node.annotations, node.table, matcher);
         if (node.kind === "belongsTo") {
           const match =
             candidates.find((child) => child["id"] === row[node.foreignKey]) ??
             null;
-          out[node.key] = match ? this.attach([match], node.children)[0]! : null;
+          out[node.key] = match ? this.attach(annotated([match]), node.children)[0]! : null;
         } else {
           // `via`: join values are whole refs computed from owner type + id
           // (single-column polymorphic layouts); plain ids otherwise.
@@ -246,9 +269,9 @@ export class FakeAdapter implements Adapter {
           );
           out[node.key] =
             node.kind === "hasMany"
-              ? this.attach(matches, node.children)
+              ? this.attach(annotated(matches), node.children)
               : matches[0]
-                ? this.attach([matches[0]], node.children)[0]!
+                ? this.attach(annotated([matches[0]]), node.children)[0]!
                 : null;
         }
       }
@@ -260,7 +283,10 @@ export class FakeAdapter implements Adapter {
     this.calls.push({ method: "select", query });
     const projection = query.projection;
     if (projection === undefined)
-      return this.attach(this.rowsFor(query), query.includes);
+      return this.attach(
+        this.annotate(this.rowsFor(query), query.annotations, query.table),
+        query.includes,
+      );
     // Projects directly — full parity by construction: entries map per row
     // (`matcher.scalar` for scalar entries, the same fold that evaluates
     // scalar conditions and order entries) under the positional aliases;

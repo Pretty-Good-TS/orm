@@ -63,8 +63,11 @@ namespace Model {
     TI = unknown,
   >(
     expr: E,
+    // The link walk rides here, not the include door's descent: this call
+    // owns the children's contextual type (the target is inferred from the
+    // include position), and a walk from the door would resolve it first.
     children?: C &
-      (unknown extends TI ? object : Record_.Includes<TI>) & {
+      (unknown extends TI ? object : Record_.Includes<TI> & Relation_.LinkIncludes<TI, C>) & {
         readonly [Record_.aggKey]?: never;
       },
   ): Scope_.Scoped<E, NoInfer<C>> & Scope_.ScopedTarget<TI>;

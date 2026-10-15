@@ -15,12 +15,21 @@ import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
 import {
+  $state,
   aggKey,
+  annotationsKey,
+  includeNodesOf,
   materialize,
   recordsKey,
+  specsKey,
+  type AnnotationEntry,
+  type AnnotationSpec,
+  type ResolvedAnnotation,
+  type SingleIncludeValue,
   type Includes,
   type MergeIncludes,
   type Overlay,
+  type RecordState,
   type RecordType,
   type ResolvedAggregate,
   type ResolvedTree,
@@ -221,6 +230,120 @@ export type ValidTags<Inst, C> = {
         C[K] extends readonly (infer E)[] ? E : C[K]
       >
     : unknown;
+};
+
+// ---- the include door's link walk (annotations.md "Conflicts") ----------
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+/** This level's slot keys that name an existing member of the record, as
+ * message strings carrying the path. Shallow: one level only. */
+type RootCollisions<Inst, Tree, Path extends string> = Tree extends {
+  readonly [annotationsKey]: infer A;
+}
+  ? {
+      // An entry typed `unknown` is the `any` degrade (a pick written over
+      // `any` refs): it carries no type, so it is not refused here either;
+      // the runtime twin still checks it.
+      [K in keyof A]: unknown extends AnnotationValueOf<A[K]>
+        ? never
+        : K extends keyof RecordType<Inst>
+          ? `annotation "${Path}${K & string}" collides with an existing member of the record`
+          : never;
+    }[keyof A]
+  : never;
+
+type AnnotationValueOf<E> = E extends AnnotationEntry<infer T> ? T : never;
+
+/** The refusal at one level: a TypeError the literal cannot satisfy when
+ * this level collides, else `unknown`. `any` short-circuits. */
+type RefuseLevel<Inst, Tree, Path extends string> = IsAny<Tree> extends true
+  ? unknown
+  : [RootCollisions<Inst, Tree, Path>] extends [never]
+    ? unknown
+    : Orm.TypeError<RootCollisions<Inst, Tree, Path>>;
+
+/** The walk into association branches. A mapped OBJECT, so each branch is
+ * evaluated only when compared (never eagerly per overload candidate), and
+ * only REQUIRED keys are walked: a literal's keys are required, the wide
+ * constraint's are all optional, so inference-time walks over the
+ * constraint stop here instead of cycling the association graph. Two jobs
+ * per level, one walk: refuse collisions, and LINK array branch values
+ * element-wise onto the target's single-demand type (the branch value
+ * type is a union of one demand and a tuple of demands, and a rename does
+ * not reach the second element through the union's rest arm; the mapped
+ * form keeps it, probed 2026-10-14). */
+type LinkNested<Inst, Tree, Path extends string> = {
+  readonly [K in keyof Tree & keyof Inst as {} extends Pick<Tree, K> ? never : K]: [
+    Association.Target<Inst[K]>,
+  ] extends [never]
+    ? unknown
+    : LinkIn<
+        Association.Target<Inst[K]>,
+        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" } ? true : false,
+        Tree[K],
+        `${Path}${K & string}.`
+      >;
+};
+type LinkIn<TI, Plural extends boolean, V, Path extends string> = V extends readonly unknown[]
+  ? { readonly [J in keyof V]: V[J] & SingleIncludeValue<TI, Plural> & LinkAt<TI, V[J], Path> }
+  : LinkAt<TI, V, Path>;
+/** A scoped value (`Model.scoped(expr, children)`, a bare expression) is
+ * refused at its own level but NOT descended from here: its children are
+ * contextually typed by Model.scoped's own target inference, and a walk
+ * that inspected them from the door would resolve that call before its
+ * target is inferred (probed 2026-10-14 against the rename rig). The walk
+ * for those children rides Model.scoped's own `children` parameter
+ * instead, the call that owns their contextual type. The key clause above
+ * must not inspect the value type either, for the same reason: a
+ * conditional on an unresolved value defers the whole key set. */
+type LinkAt<Inst, Tree, Path extends string> = Tree extends
+  | { readonly [Scope.scopedKey]: any }
+  | { readonly [Scope.exprBrand]: any }
+  ? RefuseLevel<Inst, Tree, Path>
+  : RefuseLevel<Inst, Tree, Path> & LinkNested<Inst, Tree, Path>;
+
+/** The third intersected constraint on every include door (`includes`,
+ * `record.include`, the static, `Preload.spec`) and on `Model.scoped`'s
+ * children: refuses an annotation key that names an existing record
+ * member, root and nested, with the path in the message, and links array
+ * branch elements for rename. Degrades to `unknown` under `any`. */
+export type LinkIncludes<Inst, Tree> = LinkAt<Inst, Tree, "">;
+
+/** The include tree one annotation pick contributes: the slot alone, each
+ * key typed through projection's entry types (annotations.md). Shared by
+ * `Preload.annotate` and the `annotate` verb, so the verb IS the spec. */
+export type AnnotationTree<R> = {
+  readonly [annotationsKey]: {
+    readonly [K in keyof R]: AnnotationEntry<ProjectedValue<{}, R[K]>>;
+  };
+};
+
+/** The verb's collision refusal, on the pick's RETURN type (the same
+ * channel as the door's, one level up): a key naming an existing record
+ * member maps to a TypeError the entry cannot satisfy, so the error lands
+ * on the colliding entry's ref. An `any` entry degrades. */
+export type RefusePick<Inst, R> = {
+  readonly [K in keyof R]: IsAny<R[K]> extends true
+    ? unknown
+    : K extends keyof RecordType<Inst>
+      ? Orm.TypeError<`annotation "${K & string}" collides with an existing member of the record`>
+      : unknown;
+};
+
+/** Left fold of the runtime reduce (the Preload.spec MergeAll shape), so
+ * the declared type IS the merge the value performs. */
+export type FoldIncludes<Trees extends readonly unknown[]> = Trees extends readonly [infer H]
+  ? H
+  : Trees extends readonly [infer H, infer H2, ...infer Rest]
+    ? FoldIncludes<[MergeIncludes<H, H2>, ...Rest]>
+    : {};
+
+/** The include door's array parameter: a tuple mapped element-wise onto a
+ * plain tree, never a union of tree and array (the union loses rename
+ * linking for array elements; annotations.md "The include door"). */
+export type IncludeTrees<Inst, Trees extends readonly unknown[]> = {
+  readonly [K in keyof Trees]: Trees[K] & Includes<Inst> & LinkIncludes<Inst, Trees[K]>;
 };
 
 type TagsAgree<V, W> = [Column.TagOf<V>] extends [never]
@@ -1217,8 +1340,21 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
   // `const` keeps ARRAY demand values as tuples — a widened element-union
   // array would normalize to nothing at the type level.
   includes<const I2 extends Includes<Inst>>(
-    tree: I2 & Includes<Inst>,
+    tree: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
   ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
+  /** One array of trees, folded left to right exactly as chained calls
+   * fold (annotations.md "The include door"); no variadic form. */
+  includes<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
+    trees: IncludeTrees<Inst, Trees>,
+  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T>;
+  /** Computed members beside the records, ad hoc: sugar for
+   * `includes(Preload.annotate(Self, pick, options))` (annotations.md). The
+   * pick surface is projection's; `enumerable` is the member's visibility
+   * to plain JavaScript (per call over `Orm.config.annotations`). */
+  annotate<R extends ProjectionPick>(
+    pick: (refs: WhereRefs<Inst>) => R & RefusePick<Inst, R>,
+    options?: { readonly enumerable?: boolean },
+  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T>;
   /** Order by an own column — or by an association scalar (an aggregate
    * over a plural member, a singular path's column): the pick surface is
    * `where`'s refs. Rows with no scalar value (empty set, missing row)
@@ -3044,9 +3180,7 @@ const mergeValues = (previous: any, next: any): any => {
       scopedChildren(previous),
       scopedChildren(next),
     );
-    return Object.keys(children).length === 0
-      ? expr
-      : { [Scope.scopedKey]: expr, ...children };
+    return hasDemands(children) ? { [Scope.scopedKey]: expr, ...children } : expr;
   }
   if (previousScoped || nextScoped) {
     // Full-set + scoped: the full set serves every subset, so keep the
@@ -3099,6 +3233,26 @@ export const normalizeIncludeValue = (value: unknown): unknown => {
   return value.reduce((merged, demand) => mergeTop(merged, demand));
 };
 
+/** The two overloads of every include door meet here: an array argument
+ * is the list, a tree is a list of one. The fold is left to right. An
+ * empty array is refused, the `normalizeIncludeValue` precedent. */
+export const includeTreesOf = (model: any, argument: unknown): readonly unknown[] => {
+  if (!Array.isArray(argument)) return [argument];
+  if (argument.length === 0)
+    throw new Error(
+      `includes([]) on model ${Reflect_.of(model).name} loads nothing; pass at least one tree.`,
+    );
+  return argument;
+};
+
+/** One include-door argument folded onto an already-merged tree, left to
+ * right: what `includes` and `record.include` both do. */
+export const foldIncludeArgument = (model: any, base: unknown, argument: unknown): unknown =>
+  includeTreesOf(model, argument).reduce<unknown>(
+    (merged, tree) => mergeIncludes(merged, tree),
+    base,
+  );
+
 export const mergeIncludes = (base: any, extra: any): any => {
   const merged: any = { ...base };
   for (const key of Object.keys(extra ?? {})) {
@@ -3106,8 +3260,19 @@ export const mergeIncludes = (base: any, extra: any): any => {
     const next = normalizeIncludeValue(extra[key]);
     merged[key] = previous === undefined ? next : mergeTop(previous, next);
   }
+  // Annotation specs append in composition order; keys fold last-wins when
+  // the picks run at resolve (annotations.md "Conflicts"). Symbol keys are
+  // invisible to Object.keys, so the slot merges explicitly.
+  const slot = extra?.[annotationsKey];
+  if (slot !== undefined)
+    merged[annotationsKey] = [...(base?.[annotationsKey] ?? []), ...slot];
   return merged;
 };
+
+/** Whether a child tree carries anything to load: a string key, or the
+ * annotation slot (symbol keys are invisible to Object.keys). */
+const hasDemands = (tree: object): boolean =>
+  Object.keys(tree).length > 0 || annotationsKey in tree;
 
 // ------------------------ scope → conditions -----------------------------
 
@@ -3332,7 +3497,11 @@ export const resolveIncludes = async (
   includes: unknown,
 ): Promise<ResolvedTree> => {
   const meta = Reflect_.of(model);
-  const tree: { [key: string]: any } = {};
+  const tree: {
+    [key: string]: any;
+    [annotationsKey]?: readonly ResolvedAnnotation[];
+    [specsKey]?: readonly AnnotationSpec[];
+  } = {};
   for (const [key, rawValue] of Object.entries(
     (includes ?? {}) as { [key: string]: unknown },
   )) {
@@ -3358,11 +3527,12 @@ export const resolveIncludes = async (
       // Whole-branch loads only: a scope belongs to exactly one model, and a
       // child key would have to exist on every target — both rejected at the
       // type level; this is the same rule for dynamic (untyped) specs.
-      if (isScopedValue(raw) || Object.keys((raw ?? {}) as object).length > 0)
+      if (isScopedValue(raw) || hasDemands((raw ?? {}) as object))
         throw new Error(
           `Polymorphic association "${key}" on model ${meta.name} can only ` +
-            `be included whole ({ ${key}: {} }): scopes and children are ` +
-            `per-model, and this branch spans ${meta.name}'s declared targets.`,
+            `be included whole ({ ${key}: {} }): scopes, children, and ` +
+            `annotations are per-model, and this branch spans ` +
+            `${meta.name}'s declared targets.`,
         );
       const targets = await Reflect_.polymorphicTargets(model, key, association);
       const targetsByType = new Map(
@@ -3464,10 +3634,8 @@ export const resolveIncludes = async (
         foreignKey: last.outFk,
         scope: expr === null ? null : Scope.toScopeExpr(expr),
         conditions: scopeCondition === undefined ? [] : [scopeCondition],
-        children: Object.values(children).flatMap((c: any) => [
-          ...(c.node === undefined ? [] : [c.node]),
-          ...(c.aggregates ?? []).map((aggregate: any) => aggregate.node),
-        ]),
+        children: includeNodesOf(children),
+        ...nodeAnnotations(children),
       };
       const path: string[] = [last.outKey];
       for (let index = hops.length - 2; index >= 0; index -= 1) {
@@ -3547,11 +3715,9 @@ export const resolveIncludes = async (
         ...(scopeCondition === undefined ? [] : [scopeCondition]),
         ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
       ],
-      children: Object.values(children).flatMap((child: any) => [
-        ...(child.node === undefined ? [] : [child.node]),
-        ...(child.aggregates ?? []).map((aggregate: any) => aggregate.node),
-      ]),
+      children: includeNodesOf(children),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
+      ...nodeAnnotations(children),
     };
     tree[key] = {
       association,
@@ -3563,8 +3729,22 @@ export const resolveIncludes = async (
       ...(aggregates === undefined ? {} : { aggregates }),
     };
   }
+  // The annotation slot: the picks run HERE, at include time, against the
+  // model of the resolving position (the root, or the association's target
+  // one level down), never at spec creation (annotations.md).
+  const specs = (includes as any)?.[annotationsKey] as readonly AnnotationSpec[] | undefined;
+  if (specs !== undefined && specs.length > 0) {
+    tree[annotationsKey] = resolveAnnotationSpecs(model, specs, `includes on model ${meta.name}`);
+    tree[specsKey] = specs;
+  }
   return tree;
 };
+
+/** The nested annotation list of a resolved child tree, as the IR field. */
+const nodeAnnotations = (children: ResolvedTree): { readonly annotations?: Query.Annotations } =>
+  (children[annotationsKey]?.length ?? 0) === 0
+    ? {}
+    : { annotations: { entries: children[annotationsKey]!.map((entry) => entry.value) } };
 
 // --------------------------- aggregation runtime -------------------------
 
@@ -3825,6 +4005,25 @@ type ResolvedProjectionEntry = {
   readonly key: string;
   readonly value: Query.StatementOperand;
   readonly decode: (raw: unknown) => unknown;
+  /** The schema the value decodes through (decodeScalar's codec, as a
+   * column): what an annotation's serializer encodes back through. */
+  readonly schema: Column.Any;
+};
+
+/** The schema a scalar's value decodes through: count/sum/avg by declared
+ * kind, min/max and singular-path columns by the terminal column, a derived
+ * singular select (or min/max over a derivation) by its output. */
+const scalarSchema = (root: any, scalar: Query.Scalar): Column.Any => {
+  const select = scalar.select;
+  const column = "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
+  if ("agg" in select && (select.agg === "count" || select.agg === "sum" || select.agg === "avg"))
+    return Column.ofKind(select.kind ?? (select.agg === "count" ? "int64" : "float64"));
+  if (column === undefined) {
+    const output = Derived.outputOf((select.operand as { derived: object }).derived);
+    return output ?? Column.ofKind("text");
+  }
+  const target = modelByName(root, scalar.model);
+  return Reflect_.of(target).columns[propForColumn(target, column)]!;
 };
 
 /** Classifies one picked ref as a projection entry and pairs it with its
@@ -3844,6 +4043,7 @@ const resolveProjectionEntry = (
       key,
       value: (ref as any)[operandSym] as Query.StatementOperand,
       decode: (raw) => (raw === null || raw === undefined ? null : Column.decode(output, raw)),
+      schema: output,
     };
   }
   if (ref !== null && typeof ref === "object" && scalarSym in ref) {
@@ -3852,11 +4052,18 @@ const resolveProjectionEntry = (
       key,
       value: { scalar },
       decode: (raw) => decodeScalar(model, scalar, raw),
+      schema: scalarSchema(model, scalar),
     };
   }
   if (ref !== null && typeof ref === "object" && columnSym in ref) {
-    const decode = columnDecoder(model, (ref as any)[propSym] as string);
-    return { key, value: { column: (ref as any)[columnSym] as string }, decode };
+    const prop = (ref as any)[propSym] as string;
+    const decode = columnDecoder(model, prop);
+    return {
+      key,
+      value: { column: (ref as any)[columnSym] as string },
+      decode,
+      schema: Reflect_.of(model).columns[prop]!,
+    };
   }
   throw new Error(
     `${what} picks column references or association scalars (an aggregate ` +
@@ -3866,15 +4073,116 @@ const resolveProjectionEntry = (
   );
 };
 
+// ------------------------------ annotations ------------------------------
+
+const RESERVED_RECORD_MEMBERS = new Set(["include", "toJSON"]);
+
+/** An object pick is a plain object of refs: never a bare ref of any root
+ * (column, scalar, derived), never an array. */
+const isObjectPick = (picked: unknown): picked is { readonly [key: string]: unknown } =>
+  picked !== null &&
+  typeof picked === "object" &&
+  !Array.isArray(picked) &&
+  !(columnSym in picked) &&
+  !(scalarSym in picked) &&
+  !(operandSym in picked);
+
+/** A key may never shadow something the record already has: a column, an
+ * association, a method or getter on the class, or core's own record
+ * surface. Type-level refusal is LinkIncludes on the include doors; this
+ * is its runtime twin, before any row loads. */
+export const assertNoMemberCollision = (
+  model: any,
+  key: string,
+  what: string,
+  instance: object = new model(),
+): void => {
+  const meta = Reflect_.of(model);
+  // `key in instance` walks the prototype chain: a getter or method in the
+  // class body, and an own field a constructor installs (the class fields
+  // records are built from, `new cls()` in materialize).
+  const reason =
+    key in meta.columns
+      ? "a column"
+      : meta.associations.has(key)
+        ? "an association"
+        : RESERVED_RECORD_MEMBERS.has(key)
+          ? "part of the record surface"
+          : key in instance
+            ? "a member of the class"
+            : undefined;
+  if (reason !== undefined)
+    throw new Error(
+      `${what}: annotation "${key}" collides with an existing member of the ` +
+        `record (${reason}). Pick another key.`,
+    );
+};
+
+/** Runs each annotation spec's pick against the model's refs, in order,
+ * classifies every entry exactly as a projection pick (the same surface,
+ * the same codecs), and folds keys last-wins: a later spec's definition
+ * replaces an earlier one's, enumerable setting included. */
+export const resolveAnnotationSpecs = (
+  model: any,
+  specs: readonly AnnotationSpec[],
+  what: string,
+): readonly ResolvedAnnotation[] => {
+  const definitions = new Map<string, ResolvedAnnotation>();
+  const instance = new model();
+  for (const spec of specs) {
+    if (typeof spec.pick !== "function")
+      throw new Error(`${what} takes a pick callback ((m) => ({ key: m.column, ... })).`);
+    const picked = spec.pick(whereRefs(model));
+    if (!isObjectPick(picked))
+      throw new Error(`${what} takes an object pick ((m) => ({ key: m.column, ... })).`);
+    const keys = Object.keys(picked);
+    if (keys.length === 0)
+      throw new Error(`${what}: an empty pick annotates nothing; pick at least one entry.`);
+    for (const key of keys) {
+      assertNoMemberCollision(model, key, what, instance);
+      const entry = resolveProjectionEntry(model, key, picked[key], `${what}, entry "${key}",`);
+      // Map insertion order is first-definition order; delete first so a
+      // replaced key takes the LATER position, matching the type-level
+      // object-spread fold.
+      definitions.delete(key);
+      definitions.set(key, {
+        key,
+        value: entry.value,
+        decode: entry.decode,
+        schema: entry.schema,
+        enumerable: spec.options?.enumerable,
+      });
+    }
+  }
+  return [...definitions.values()];
+};
+
 // ------------------------------ execution -------------------------------
 
 const resolveAdapter = (state: State): Adapter =>
   state.adapter ?? state.model.adapter ?? Orm.adapter();
 
+/** One annotation alias off a raw row. A missing alias is the forbidden
+ * failure class (annotations.md): an adapter that does not understand the
+ * field must throw, never return rows without the aliases, since an absent
+ * alias would decode as a wrong value. The decode side backstops that
+ * contract by name. */
+export const annotationValue = (row: Adapter.Row, index: number, what: string): unknown => {
+  const alias = `$a:${index}`;
+  if (!(alias in row))
+    throw new Error(
+      `${what}: the adapter returned rows without the annotation alias ` +
+        `"${alias}". An adapter must compute the \`annotations\` entries ` +
+        `natively or mount a lowering plugin (lower-projection, ` +
+        `lower-scalar-aggregates); it may never return rows without them.`,
+    );
+  return row[alias];
+};
+
 const buildSelect = (
   state: State,
   tree: ResolvedTree,
-  overrides?: Partial<Pick<Query.Select, "order" | "limit">>,
+  overrides?: Partial<Pick<Query.Select, "order" | "limit" | "annotations">>,
 ): Query.Select => {
   const meta = Reflect_.of(state.model);
   const limit = overrides?.limit ?? state.limit;
@@ -3888,16 +4196,29 @@ const buildSelect = (
     ...(state.offset === undefined ? {} : { offset: state.offset }),
     // A branch contributes its record node (absent for aggregate-only
     // branches) plus one aggregate node per resolved entry.
-    includes: Object.values(tree).flatMap((entry) => [
-      ...(entry.node === undefined ? [] : [entry.node]),
-      ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
-    ]),
+    includes: includeNodesOf(tree),
+    // One list: the tree's resolved annotations first (record members, read
+    // back by position in storeAnnotations), then any caller-side entries
+    // (the buckets form's derived keys), which read back from the offset
+    // the tree's count sets.
+    ...annotationsOf(tree, overrides?.annotations),
   };
+};
+
+const annotationsOf = (
+  tree: ResolvedTree,
+  extra: Query.Annotations | undefined,
+): { readonly annotations?: Query.Annotations } => {
+  const entries = [
+    ...(tree[annotationsKey] ?? []).map((entry) => entry.value),
+    ...(extra?.entries ?? []),
+  ];
+  return entries.length === 0 ? {} : { annotations: { entries } };
 };
 
 const runAll = async (
   state: State,
-  overrides?: Partial<Pick<Query.Select, "order" | "limit">>,
+  overrides?: Partial<Pick<Query.Select, "order" | "limit" | "annotations">>,
 ): Promise<any[]> => {
   const adapter = resolveAdapter(state);
   const tree = await resolveIncludes(state.model, state.includes);
@@ -4101,22 +4422,31 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // all) and the partition happens here — exactly the rows the ungrouped
     // .all() would load, reshaped. SQL GROUP BY never runs for this form.
     all: async () => {
-      const adapter = resolveAdapter(state);
-      const meta = Reflect_.of(model);
-      // A derived key is evaluated over each record's wire row through the
-      // matcher (the path derived preload serving takes); an opaque
-      // derivation is refused by name before any row loads.
-      for (const e of pick.entries)
-        if (e.prop === undefined)
-          Lower.assertEvaluable(adapter, e.operand, `groupBy on model ${meta.name}`);
-      const records = await runAll(state);
+      // Derived keys are computed by the database beside each row (the
+      // annotation arm, annotations.md), never by the matcher: the group
+      // statement already evaluates keys in the database, and the two
+      // forms must agree. Each derived entry reads back from the raw row
+      // under its positional alias.
+      const derived = pick.entries.filter((e) => e.prop === undefined);
+      const records = await runAll(
+        state,
+        derived.length === 0
+          ? undefined
+          : { annotations: { entries: derived.map((e) => e.operand) } },
+      );
       const map = bucketsOf(pick);
+      const meta = Reflect_.of(model);
       for (const record of records) {
+        const state = record[$state] as RecordState;
+        // The relation's own annotations come first in the statement's list
+        // (buildSelect); the derived keys follow them, so they read back
+        // from the offset the record's member count sets.
+        let derivedIndex = state.annotations.size;
         const key = groupKeyOf(
           pick,
           pick.entries.map((e) =>
             e.prop === undefined
-              ? e.decode(Lower.operandOver(adapter, e.operand, meta.rowOf(record), meta.table))
+              ? e.decode(annotationValue(state.row, derivedIndex++, `groupBy on model ${meta.name}`))
               : record[e.prop],
           ),
         );
@@ -4217,8 +4547,11 @@ export const create = (model: any, seed?: Partial<State>): any => {
         conditions: [...state.conditions, ...whereConditions(model, argument)],
       }),
     narrow: () => relation,
-    includes: (tree: unknown) =>
-      chain({ includes: mergeIncludes(state.includes, tree) }),
+    includes: (argument: unknown) =>
+      chain({ includes: foldIncludeArgument(model, state.includes, argument) as any }),
+    // The verb normalizes to a root spec: one mechanism (annotations.md).
+    annotate: (pick: unknown, options?: { readonly enumerable?: boolean }) =>
+      relation.includes({ [annotationsKey]: [{ pick, options }] }),
     order: (
       pick: (refs: any) => any,
       direction: "asc" | "desc" = "asc",
@@ -4288,13 +4621,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           `${what} takes a pick callback ((m) => ({ key: m.column, ... })).`,
         );
       const picked = (pick as (refs: any) => any)(whereRefs(model));
-      if (
-        picked === null ||
-        typeof picked !== "object" ||
-        Array.isArray(picked) ||
-        columnSym in picked ||
-        scalarSym in picked
-      )
+      if (!isObjectPick(picked))
         throw new Error(
           `${what} takes an object pick ((m) => ({ key: m.column, ... })) — ` +
             `for one unwrapped value, use pluck.`,

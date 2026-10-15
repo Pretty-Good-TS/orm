@@ -250,11 +250,13 @@ and the lower-uncorrelated-subqueries plugin descend its scalar's conditions
 
 ## Future
 
-`annotate` ([annotations.md](../designing/annotations.md) — split from
-projection.md 2026-07-11, a deliberately deferred fork) is this
-design's execution shape landing as typed members instead of demands —
-the adapter emission is shared BY DECISION (aggregate include nodes, no
-`Select.computed`) if a contender ever builds. The lower-scalar-aggregates
+`annotate` ([annotations.md](../implemented/annotations.md), split from
+projection.md 2026-07-11, built 2026-10-14) lands typed members
+instead of demands. It no longer shares this design's emission: since
+2026-10-14 annotations ride an `annotations` entries list on each level's
+own fetch, because a derivation over an own column cannot be a
+correlated scalar. The aggregate include node stays the execution of
+aggregate PRELOADS, which carry a serving identity. The lower-scalar-aggregates
 plugin (BUILT 2026-07-11 with projection — plugins.md "Planned plugins")
 could give incapable adapters a client-side plan for these nodes by
 decorrelating into one `group` round trip per node — its v1 deliberately

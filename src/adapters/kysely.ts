@@ -793,6 +793,22 @@ export class KyselyAdapter<
     return expression(eb, sql);
   }
 
+  /** The row-loading select of one level with its annotation entries
+   * appended: every entry compiles like a projection entry, under the
+   * positional alias (`$a:<index>`, never a caller key). */
+  private selectRows(
+    table: string,
+    annotations: Query.Annotations | undefined
+  ): SelectQueryBuilder<any, any, any> {
+    const all = this.raw.selectFrom(table).selectAll();
+    if (annotations === undefined || annotations.entries.length === 0) return all;
+    return all.select((eb) =>
+      annotations.entries.map((entry, index) =>
+        (this.compileOperand(eb, entry) as any).as(`$a:${index}`)
+      )
+    );
+  }
+
   async select(query: Query.Select): Promise<readonly Adapter.Row[]> {
     const projection = query.projection;
     // Projection compiles natively: one aliased expression per entry, under
@@ -803,7 +819,7 @@ export class KyselyAdapter<
     // field's contract, so the attach pass never runs.
     let qb: SelectQueryBuilder<any, any, any> =
       projection === undefined
-        ? this.raw.selectFrom(query.table).selectAll()
+        ? this.selectRows(query.table, query.annotations)
         : this.raw.selectFrom(query.table).select((eb) =>
             projection.entries.map((entry, index) =>
               (this.compileOperand(eb, entry.value) as any).as(`$p:${index}`),
@@ -900,7 +916,7 @@ export class KyselyAdapter<
             ? []
             : await this.attachIncludes(
                 await this.withConditions(
-                  this.raw.selectFrom(node.table).selectAll(),
+                  this.selectRows(node.table, node.annotations),
                   node.conditions
                 )
                   .where("id", "in", keys)
@@ -941,7 +957,7 @@ export class KyselyAdapter<
             ? []
             : await this.attachIncludes(
                 await this.withConditions(
-                  this.raw.selectFrom(node.table).selectAll(),
+                  this.selectRows(node.table, node.annotations),
                   node.conditions
                 )
                   .where(node.foreignKey, "in", inValues)

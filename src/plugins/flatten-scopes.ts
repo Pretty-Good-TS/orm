@@ -87,6 +87,11 @@ const projection = (
   ),
 });
 
+/** Annotation entries (annotations.md) walk like projection entries: a
+ * scalar entry's target-side conditions rewrite in place. */
+const annotations = (a: Query.Annotations): Query.Annotations =>
+  Query.Annotations.mapScalarConditions(a, conditions);
+
 const node = (n: Query.IncludeNode): Query.IncludeNode =>
   n.kind === "aggregate"
     ? {
@@ -98,6 +103,7 @@ const node = (n: Query.IncludeNode): Query.IncludeNode =>
           ...n,
           conditions: conditions(n.conditions),
           children: n.children.map(node),
+          ...(n.annotations === undefined ? {} : { annotations: annotations(n.annotations) }),
         }
       : n;
 
@@ -117,6 +123,9 @@ const execute = async (
         ...(query.projection === undefined
           ? {}
           : { projection: projection(query.projection) }),
+        ...(query.annotations === undefined
+          ? {}
+          : { annotations: annotations(query.annotations) }),
       },
     });
   }

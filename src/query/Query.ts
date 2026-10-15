@@ -319,6 +319,10 @@ namespace Query {
           /** The owner's type value (its model name). */
           readonly type: string;
         };
+        /** Annotations computed on THIS node's fetch (the select over
+         * `table` that loads these rows), each back under `$a:<index>` on
+         * the child rows. Same contract as `Select.annotations`. */
+        readonly annotations?: Annotations;
       }
     | {
         /** Association member name on the parent model (diagnostics; adapters
@@ -360,6 +364,30 @@ namespace Query {
         }[];
       };
 
+  /** An ordered entries list; the index is the row alias (`$a:<index>`). */
+  export type Annotations = {
+    readonly entries: readonly StatementOperand[];
+  };
+
+  export namespace Annotations {
+    /** The per-position walk every condition-rewriting plugin owes the arm:
+     * each scalar entry's target-side conditions through `f`, column
+     * entries untouched. */
+    export const mapScalarConditions = (
+      annotations: Annotations,
+      f: (conditions: readonly Condition[]) => readonly Condition[],
+    ): Annotations => ({
+      entries: annotations.entries.map((entry) =>
+        Operand.hasScalar(entry)
+          ? Operand.mapScalar(entry, (scalar) => ({
+              ...scalar,
+              conditions: f(scalar.conditions),
+            }))
+          : entry,
+      ),
+    });
+  }
+
   export type Select = {
     readonly type: "select";
     /** Model name, e.g. "User". */
@@ -396,6 +424,19 @@ namespace Query {
       }[];
       readonly distinct?: boolean;
     };
+    /**
+     * Annotations (annotations.md): computed values beside the row's own
+     * columns, each coming back under the positional alias `$a:<index>`
+     * (the `$p:<index>` rule: the index IS the alias, caller keys never
+     * reach SQL). Unlike projection this keeps the record world: rows are
+     * full rows plus the aliases, includes still attach. Scalar entries gate
+     * on `scalarSubqueries` like every scalar position. An adapter that
+     * cannot compute them natively mounts lower-projection (column-rooted
+     * entries) and lower-scalar-aggregates (scalar entries); one with
+     * neither must THROW on the field, never return rows without the
+     * aliases.
+     */
+    readonly annotations?: Annotations;
   };
 
   /** One aggregate value to compute per group: `count` without a column is

@@ -57,7 +57,7 @@ back, what shape they take, and how values that aren't plain columns
 decode.
 
 *(Update 2026-07-11: `annotate` — aggregation.md's grain 2 — is SPLIT
-OUT to [annotations.md](../designing/annotations.md): an annotation
+OUT to [annotations.md](../implemented/annotations.md): an annotation
 extends the record world rather than leaving it, so it is an extension
 riding the aggregate-include machinery, not a projection. This doc owns
 the VALUE world only.)*
@@ -216,8 +216,12 @@ readonly projection?: {
   positional aliasing. The array gives the index a natural home.
 
 *(The draft's second field here — `computed`, the annotation arm — was
-decided AGAINST: annotations ride the built `aggregate` IncludeNode
-instead, no new `Select` field ever — [annotations.md](../designing/annotations.md).)*
+decided AGAINST on 2026-07-11 (annotations would ride the built
+`aggregate` IncludeNode). REVERSED 2026-10-14: a derivation over an own
+column cannot be a correlated scalar, so an `annotations` entries list
+on `Select` and on plain include nodes is decided, with `$a:<index>`
+aliases on this field's positional rule; see
+[annotations.md](../implemented/annotations.md).)*
 
 ## Capabilities and the two plugins
 
@@ -301,7 +305,7 @@ projection outputs aren't all columns. Each entry kind owns its codec:
 
 The table is shared by all three aggregation.md grains: whole-relation
 verbs decode their one row through it, annotations
-([annotations.md](../designing/annotations.md)) decode their computed entries
+([annotations.md](../implemented/annotations.md)) decode their computed entries
 through it, and group rows use column codecs for keys plus this table
 for aggregates. What is genuinely NEW for this build:
 
@@ -475,5 +479,5 @@ project; whether client-side `distinct` ever needs a per-adapter
 override — narrowed to drivers whose RAW representation is not
 canonical per value (none known; revisit on evidence). *(The
 whole-record pick entry and the `annotate` naming question moved to
-[annotations.md](../designing/annotations.md) with the rest of the annotation
+[annotations.md](../implemented/annotations.md) with the rest of the annotation
 fork.)*

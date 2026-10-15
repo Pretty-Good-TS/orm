@@ -124,6 +124,12 @@ namespace Orm {
     polymorphic?: {
       readonly delimiter?: string;
     };
+    /** Annotation members' visibility to plain JavaScript (spread, keys,
+     * snapshots; annotations.md): the program default, overridden per spec
+     * by `Preload.annotate(..., { enumerable })`. Built-in default true. */
+    annotations?: {
+      readonly enumerable?: boolean;
+    };
   };
 
   export const config: Configuration = {};

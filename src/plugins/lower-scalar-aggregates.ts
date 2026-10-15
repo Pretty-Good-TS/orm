@@ -69,6 +69,13 @@ const nodeHasScalar = (node: Query.IncludeNode): boolean =>
     : "conditions" in node &&
       (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
 
+/** Annotation scalars on include nodes (annotations.md): v1 refuses them
+ * with the include refusal, like aggregate preload nodes. */
+const nodeHasAnnotationScalar = (node: Query.IncludeNode): boolean =>
+  "children" in node &&
+  ((node.annotations?.entries.some(Query.Operand.hasScalar) ?? false) ||
+    node.children.some(nodeHasAnnotationScalar));
+
 /** Anything inside a scalar's target-side filter that breaks the one-group
  * plan: correlation of its own (outer refs), nested exists (multi-hop
  * chains, correlated filters), nested scalars. Uncorrelated subqueries are
@@ -356,19 +363,32 @@ const rewriteCondition = async (
 
 // ---- the projection-position plan ------------------------------------------
 
+/** The shapes of a value-position list (projection or annotation entries):
+ * each scalar entry classified and refused by name if it has no plan, with
+ * its derivation chain (if any) required to be evaluable here; column
+ * entries are `undefined`. Runs once, in dispatch, BEFORE any round trip,
+ * and the plans consume the result. */
+const classifyEntries = (
+  adapter: Adapter,
+  table: string,
+  entries: readonly Query.StatementOperand[],
+): readonly (Routed | undefined)[] =>
+  entries.map((entry) => {
+    if (!Query.Operand.hasScalar(entry)) return undefined;
+    const shape = classify(scalarOf(entry), table);
+    if (typeof shape === "string") throw new Error(shape);
+    Lower.assertEvaluable(adapter, entry, NAME);
+    return shape;
+  });
+
 const projectedPlan = async (
   adapter: Adapter,
   run: Adapter.Execute,
   query: Query.Select,
   conditions: readonly Query.Condition[],
+  shapes: readonly (Routed | undefined)[],
 ): Promise<readonly Adapter.Row[]> => {
   const projection = query.projection!;
-  const shapes = projection.entries.map((entry) => {
-    if (!Query.Operand.hasScalar(entry.value)) return undefined;
-    const shape = classify(scalarOf(entry.value), query.table);
-    if (typeof shape === "string") throw new Error(shape);
-    return shape;
-  });
   // The inner residue: column entries (original order) plus one entry per
   // outer column the scalars route on. Keys are decode-side only and this
   // row shape never reaches the decode side — empty by construction.
@@ -433,6 +453,67 @@ const projectedPlan = async (
   return merged;
 };
 
+// ---- the annotation-position plan -----------------------------------------
+
+/** Root annotation scalars (annotations.md): run the select with its scalar
+ * entries removed (column-rooted entries stay, the adapter computes them
+ * natively), fetch each scalar's grouped values once, and attach
+ * `$a:<index>` per row keyed by the row's own outer column. Rows are whole,
+ * so no extra entry is needed to carry the key. */
+const annotationsPlan = async (
+  adapter: Adapter,
+  run: Adapter.Execute,
+  query: Query.Select,
+  conditions: readonly Query.Condition[],
+  shapes: readonly (Routed | undefined)[],
+): Promise<readonly Adapter.Row[]> => {
+  const entries = query.annotations!.entries;
+  const innerIndex = new Map<number, number>();
+  const innerEntries: Query.StatementOperand[] = [];
+  entries.forEach((entry, index) => {
+    if (shapes[index] === undefined) {
+      innerIndex.set(index, innerEntries.length);
+      innerEntries.push(entry);
+    }
+  });
+  // The field is DELETED (not set undefined) when nothing remains:
+  // hand-built-IR consumers compare the arrived statement structurally.
+  const { annotations: _dropped, ...stripped } = query;
+  const rows = await run({
+    kind: "select",
+    query: {
+      ...stripped,
+      conditions,
+      ...(innerEntries.length === 0 ? {} : { annotations: { entries: innerEntries } }),
+    },
+  });
+  const valueMaps = await Promise.all(
+    entries.map((entry, index) =>
+      shapes[index] === undefined
+        ? Promise.resolve(undefined)
+        : groupValues(run, scalarOf(entry), shapes[index]!),
+    ),
+  );
+  return rows.map((row) => {
+    // The residue's aliases were positional over the residue; the full
+    // list renumbers them, so the row is rebuilt without them first.
+    const out: { [alias: string]: unknown } = Object.fromEntries(
+      Object.entries(row).filter(([key]) => !key.startsWith("$a:")),
+    );
+    entries.forEach((entry, index) => {
+      const shape = shapes[index];
+      if (shape === undefined) {
+        out[`$a:${index}`] = row[`$a:${innerIndex.get(index)!}`] ?? null;
+        return;
+      }
+      const raw = valueMaps[index]!.get(row[shape.outerColumn]);
+      const base = raw === undefined ? (shape.agg.agg === "count" ? 0 : null) : raw;
+      out[`$a:${index}`] = overGroupValue(adapter, entry, scalarOf(entry).table, base) ?? null;
+    });
+    return out;
+  });
+};
+
 // ---- dispatch ---------------------------------------------------------------
 
 const execute = async (
@@ -447,12 +528,21 @@ const execute = async (
     "order" in query &&
     query.order.some((entry) => Query.Operand.hasScalar(entry.operand));
   const includesCarry =
-    select !== undefined && select.includes.some(nodeHasScalar);
+    select !== undefined &&
+    select.includes.some((node) => nodeHasScalar(node) || nodeHasAnnotationScalar(node));
   const scalarEntries =
     select?.projection?.entries.some((entry) =>
       Query.Operand.hasScalar(entry.value),
     ) === true;
-  if (!conditionsCarry && !orderCarries && !includesCarry && !scalarEntries)
+  const annotationEntries =
+    select?.annotations?.entries.some(Query.Operand.hasScalar) === true;
+  if (
+    !conditionsCarry &&
+    !orderCarries &&
+    !includesCarry &&
+    !scalarEntries &&
+    !annotationEntries
+  )
     return next(request);
   // Refusals and classification run BEFORE any round trip (the gate
   // discipline).
@@ -465,18 +555,21 @@ const execute = async (
   if (includesCarry)
     throw new Error(
       `${PREFIX} an include node carries an association scalar (an ` +
-        `aggregate preload, or a scoped include filtering on one) — v1 ` +
-        `covers scalar conditions and projection entries on the statement ` +
-        `itself. ${ROUTE_OUT}`,
+        `aggregate preload, a scoped include filtering on one, or a nested ` +
+        `annotation) — v1 covers scalar conditions, projection entries, ` +
+        `and annotation entries on the statement itself. ${ROUTE_OUT}`,
     );
   validate(context.adapter, query.table, query.conditions);
-  if (scalarEntries)
-    for (const entry of select!.projection!.entries)
-      if (Query.Operand.hasScalar(entry.value)) {
-        const shape = classify(scalarOf(entry.value), query.table);
-        if (typeof shape === "string") throw new Error(shape);
-        Lower.assertEvaluable(context.adapter, entry.value, NAME);
-      }
+  const projectionShapes = scalarEntries
+    ? classifyEntries(
+        context.adapter,
+        query.table,
+        select!.projection!.entries.map((entry) => entry.value),
+      )
+    : undefined;
+  const annotationShapes = annotationEntries
+    ? classifyEntries(context.adapter, query.table, select!.annotations!.entries)
+    : undefined;
   if (!context.adapter.group)
     throw new Error(
       `${PREFIX} decorrelation computes per-outer-id values with one ` +
@@ -487,8 +580,10 @@ const execute = async (
   const conditions = conditionsCarry
     ? await rewriteConditions(context.adapter, context.run, query.table, query.conditions)
     : query.conditions;
-  if (select !== undefined && scalarEntries)
-    return projectedPlan(context.adapter, context.run, select, conditions);
+  if (select !== undefined && projectionShapes !== undefined)
+    return projectedPlan(context.adapter, context.run, select, conditions, projectionShapes);
+  if (select !== undefined && annotationShapes !== undefined)
+    return annotationsPlan(context.adapter, context.run, select, conditions, annotationShapes);
   return next({ ...request, query: { ...query, conditions } } as Adapter.Request);
 };
 

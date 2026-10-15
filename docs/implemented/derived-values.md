@@ -515,10 +515,11 @@ SomeModel.where((r) => r.data.at("weight").gt(3))   // the json sugar, same mach
   `sum`/`avg`/`min`/`max`, the plural aggregate picks, group keys, and
   the buckets form (`groupBy(...).all()`, which evaluates a derived key
   over each loaded record's wire row through the matcher, as derived
-  preload serving does) all accept one. The buckets form therefore
-  refuses an opaque derivation by name; it moves onto a Select-level
-  annotation arm when one exists, which lifts that restriction
-  ([annotations.md](../designing/annotations.md), revisit note 2026-10-11).
+  preload serving does) all accept one. *(Update 2026-10-14: the buckets
+  form now rides the annotation arm, so the database computes every
+  derived key beside each row and an opaque derivation is no longer
+  refused by core;
+  [annotations.md](../implemented/annotations.md), built 2026-10-14.)*
 
 **The output column disappears on the json sugar.**
 `Column.Json(Schema.Struct({ weight: Schema.Number }))` carries the field
@@ -633,9 +634,9 @@ out by name, and each piece belongs to another design:
   identity is a column name, and an operand identity for serving is an
   aggregate-preloads question. Record handle verbs with a derived pick
   run lazily instead.
-- **The buckets form with an opaque derivation** is refused; it lifts
-  with the Select-level annotation arm in
-  [annotations.md](../designing/annotations.md) (revisit note 2026-10-11).
+- **The buckets form with an opaque derivation** was refused until the
+  annotation arm in [annotations.md](../implemented/annotations.md)
+  (built 2026-10-14); it now keys in the database like the group form.
 - **The type-level `min`/`max` refusal** for declaration-ordered columns
   is runtime only; it rides the sort-key brand in
   [custom-columns.md](custom-columns.md), which treats
@@ -985,9 +986,10 @@ declaration-ordered columns, aggregate preloads over a derived pick
   evaluating it over each loaded record's wire row through the matcher
   (`Lower.operandOver`), the path derived preload serving already takes;
   an opaque derivation is refused by name before any row loads
-  (`Lower.assertEvaluable`). It moves onto a Select-level annotation arm
-  when one exists (annotations.md, revisit note 2026-10-11), which lifts
-  that restriction.
+  (`Lower.assertEvaluable`). *(Superseded 2026-10-14: it rides the
+  annotation arm, every derived key, not only opaque ones; the key is
+  computed by the database beside each row and read back by position.
+  [annotations.md](../implemented/annotations.md).)*
 - **Record handle verbs with a derived pick are never served**: they skip
   the serving lookup and run the lazy query. Only `Preload.aggregate`
   refuses a derived pick, because its served overload is a type-level

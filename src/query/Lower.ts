@@ -79,30 +79,41 @@ namespace Lower {
       : "conditions" in node &&
         (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
 
-  /** Scalars are the first condition-like IR that appears in ORDER position;
-   * the gates walk order entries as pseudo-conditions so every walker
-   * (exists/native inside a scalar's chain included) covers them. */
-  const orderConditions = (
-    order: readonly Query.OrderEntry[] | undefined,
+  /** Scalars appear in VALUE positions too (order entries, projection
+   * entries, annotation entries); each scalar-carrying operand there walks
+   * as a pseudo-condition so every walker (exists/native inside a scalar's
+   * chain included) covers it. Column operands carry nothing
+   * condition-like. */
+  const pseudoConditions = (
+    operands: readonly Query.StatementOperand[],
   ): readonly Query.Condition[] =>
-    (order ?? []).flatMap((entry) =>
-      Query.Operand.hasScalar(entry.operand)
-        ? [{ operand: entry.operand, op: "isNull", value: null } as Query.Condition]
+    operands.flatMap((operand) =>
+      Query.Operand.hasScalar(operand)
+        ? [{ operand, op: "isNull", value: null } as Query.Condition]
         : [],
     );
 
-  /** Projection entries reify the same way (projection.md): a scalar entry
-   * carries the same per-outer-row IR as a scalar order entry, so it walks
-   * as a pseudo-condition through every gate. Column entries carry nothing
-   * condition-like. */
+  const orderConditions = (
+    order: readonly Query.OrderEntry[] | undefined,
+  ): readonly Query.Condition[] => pseudoConditions((order ?? []).map((entry) => entry.operand));
+
   const projectionConditions = (
     projection: Query.Select["projection"],
   ): readonly Query.Condition[] =>
-    (projection?.entries ?? []).flatMap((entry) =>
-      Query.Operand.hasScalar(entry.value)
-        ? [{ operand: entry.value, op: "isNull", value: null } as Query.Condition]
-        : [],
-    );
+    pseudoConditions((projection?.entries ?? []).map((entry) => entry.value));
+
+  /** Nested nodes carry their own annotation list (annotations.md). */
+  const annotationConditions = (
+    annotations: Query.Annotations | undefined,
+  ): readonly Query.Condition[] => pseudoConditions(annotations?.entries ?? []);
+
+  const nodeAnnotationConditions = (node: Query.IncludeNode): readonly Query.Condition[] =>
+    "children" in node
+      ? [
+          ...annotationConditions(node.annotations),
+          ...node.children.flatMap(nodeAnnotationConditions),
+        ]
+      : [];
 
   const assertCapabilities = (
     adapter: Adapter,
@@ -110,12 +121,15 @@ namespace Lower {
     includes?: readonly Query.IncludeNode[],
     order?: readonly Query.OrderEntry[],
     projection?: Query.Select["projection"],
+    annotations?: Query.Annotations,
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
       ...statementConditions,
       ...orderConditions(order),
       ...projectionConditions(projection),
+      ...annotationConditions(annotations),
+      ...(includes ?? []).flatMap(nodeAnnotationConditions),
     ];
     if (
       capabilities.correlatedSubqueries !== true &&
@@ -229,6 +243,7 @@ namespace Lower {
         request.kind === "select" || request.kind === "count"
           ? request.query.projection
           : undefined,
+        request.kind === "select" ? request.query.annotations : undefined,
       );
       return chain(request);
     };

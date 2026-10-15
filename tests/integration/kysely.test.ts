@@ -15,6 +15,7 @@ import {
   translateDriverDates,
 } from "../../src/plugins/translate-driver-dates.js";
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
+import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import type Adapter from "../../src/query/Adapter.js";
 import Lower from "../../src/query/Lower.js";
@@ -1650,6 +1651,23 @@ describe("derived positions on real SQL", () => {
       .all();
     expect(distinct.map((r) => r.pm).sort()).toEqual([1, 3]);
   });
+
+  test("the buckets form keys an opaque derivation in the database", async () => {
+    const opaqueKey = Derivation.define("test.opaqueKey", Column.Int32)<
+      Record<string, never>
+    >().output(Column.Int32);
+    const binding = KyselyAdapter.Derivation.define(
+      opaqueKey,
+      () => (of) => (eb, sqlTag) => sqlTag`(${of(eb, sqlTag)} * 2)`,
+    );
+    const bound = new KyselyAdapter(db, {
+      dialect: "postgres",
+      plugins: [{ name: "test.opaque", derivations: [binding] }],
+    });
+    const buckets = await Charge.on(bound).groupBy((c) => opaqueKey(c.amount)).all();
+    expect([...buckets.keys()].sort((a, b) => a! - b!)).toEqual([50, 100, 200]);
+    expect(buckets.get(200)!.map((c) => c.id)).toEqual([1]);
+  });
 });
 
 describe("Column.declarationOrder on real SQL", () => {
@@ -2866,5 +2884,153 @@ describe("json columns", () => {
     expect((await Doc.on(adapter).find(1))!.blob).toBeNull();
     await db.updateTable("docs").set({ label: "null" }).where("id", "=", 1).execute();
     await expect(Doc.on(adapter).find(1)).rejects.toThrow(/stored top-level json null/);
+  });
+});
+
+describe("the annotation arm on kysely", () => {
+  const chargesCount: Query.StatementOperand = {
+    scalar: {
+      model: "Charge",
+      table: "charges",
+      select: { agg: "count", kind: "int64" },
+      conditions: [
+        {
+          operand: { column: "payment_method_id" },
+          op: "eq",
+          outerColumn: "id",
+          outerTable: "payment_methods",
+        },
+      ],
+    },
+  };
+
+  test("root entries are selected beside the row under $a:<index>", async () => {
+    capturedSql.length = 0;
+    const rows = await capturing.select({
+      type: "select",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      conditions: [],
+      order: [{ operand: { column: "id" }, direction: "asc" }],
+      includes: [],
+      annotations: { entries: [{ column: "charges_count" }, chargesCount] },
+    });
+    expect(rows.map((row) => [row["id"], row["$a:0"], Number(row["$a:1"])])).toEqual([
+      [1, 10, 2],
+      [2, 0, 0],
+      [3, 2, 1],
+      [4, 7, 0],
+    ]);
+    expect(capturedSql[0]).toMatch(/as "\$a:0"/);
+    expect(capturedSql[0]).toMatch(/as "\$a:1"/);
+    expect(capturedSql).toHaveLength(1);
+  });
+
+  test("nested entries ride the include node's own fetch", async () => {
+    const rows = await adapter.select({
+      type: "select",
+      model: "User",
+      table: "users",
+      conditions: [{ operand: { column: "id" }, op: "eq", value: 1 }],
+      order: [],
+      includes: [
+        {
+          key: "paymentMethods",
+          kind: "hasMany",
+          model: "PaymentMethod",
+          table: "payment_methods",
+          foreignKey: "user_id",
+          scope: null,
+          conditions: [],
+          children: [],
+          annotations: { entries: [chargesCount] },
+        },
+      ],
+    });
+    const pms = (rows[0]!["paymentMethods"] as { [key: string]: unknown }[])
+      .map((pm) => [pm["id"], Number(pm["$a:0"])])
+      .sort((a, b) => (a[0] as number) - (b[0] as number));
+    expect(pms).toEqual([
+      [1, 2],
+      [2, 0],
+      [3, 1],
+    ]);
+  });
+});
+
+describe("annotations end to end", () => {
+  test("root spec, verb sugar, nested spec, and a derived member", async () => {
+    const bound = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const pms = await PaymentMethod.on(bound)
+      .includes(
+        Preload.annotate(PaymentMethod, (pm) => ({
+          n: pm.charges.count(),
+          total: pm.charges.sum((c) => c.amount),
+          doubled: twice(pm.chargesCount, { by: 2 }),
+          owner: pm.user.email,
+        })),
+      )
+      .annotate((pm) => ({ top: pm.charges.max((c) => c.amount) }))
+      .order((pm) => pm.id)
+      .all();
+    expect(pms.map((pm) => [pm.id, pm.n, pm.total, pm.doubled, pm.owner, pm.top])).toEqual([
+      [1, 2, 150, 20, "a@x.com", 100],
+      [2, 0, null, 0, "a@x.com", null],
+      [3, 1, 25, 4, "a@x.com", 25],
+      [4, 0, null, 14, "b@x.com", null],
+    ]);
+    expect(pms[0]!.toJSON()).toMatchObject({ n: 2, total: 150, doubled: 20, owner: "a@x.com", top: 100 });
+
+    const user = (await User.on(adapter)
+      .includes({
+        paymentMethods: [
+          { charges: {} },
+          Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })),
+        ],
+      })
+      .find(1))!;
+    expect(
+      user.paymentMethods.map((pm) => [pm.id, pm.n, pm.charges.length]).sort((a, b) => a[0]! - b[0]!),
+    ).toEqual([
+      [1, 2, 2],
+      [2, 0, 0],
+      [3, 1, 1],
+    ]);
+  });
+
+  test("one statement per level: the root carries its aliases inline", async () => {
+    capturedSql.length = 0;
+    await PaymentMethod.on(capturing)
+      .annotate((pm) => ({ n: pm.charges.count() }))
+      .includes({ charges: {} })
+      .all();
+    expect(capturedSql).toHaveLength(2);
+    expect(capturedSql[0]).toMatch(/as "\$a:0"/);
+  });
+
+  test("the buckets form keys a derived value beside each row", async () => {
+    const bound = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
+    const buckets = await Charge.on(bound).groupBy((c) => twice(c.amount, { by: 2 })).all();
+    expect([...buckets.keys()].sort((a, b) => a! - b!)).toEqual([50, 100, 200]);
+    expect(buckets.get(100)!.map((c) => c.id)).toEqual([2]);
+  });
+});
+
+describe("lower-projection over kysely's shared belongsTo children", () => {
+  test("a child object shared by several parents is annotated once", async () => {
+    let evaluations = 0;
+    const counted = Derivation.define("test.counted", Column.Int32)<Record<string, never>>((value) => {
+      evaluations += 1;
+      return value;
+    }).output(Column.Int32);
+    const lowered = new KyselyAdapter(db, { dialect: "postgres", plugins: [lowerProjection()] });
+    const charges = await Charge.on(lowered)
+      .includes({ paymentMethod: Preload.annotate(PaymentMethod, (pm) => ({ c: counted(pm.chargesCount) })) })
+      .order((c) => c.id)
+      .all();
+    expect(charges.map((c) => c.paymentMethod!.c)).toEqual([10, 10, 2]);
+    // charges 1 and 2 share payment method 1; the kysely adapter attaches
+    // one object to both, so two distinct children evaluate twice, not three
+    expect(evaluations).toBe(2);
   });
 });

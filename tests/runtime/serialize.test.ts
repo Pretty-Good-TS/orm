@@ -6,7 +6,7 @@ import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import Serialize from "../../src/model/Serialize.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { Note, PaymentMethod, Profile, User, seed } from "../helpers/models.js";
+import { Charge, Note, PaymentMethod, Profile, User, seed } from "../helpers/models.js";
 
 const InstantText = Schema.String.pipe(
   Schema.decodeTo(Schema.instanceOf(Temporal.Instant), {
@@ -326,5 +326,48 @@ describe("toJSON: served branches", () => {
       { id: 1, email: "a@x.com", role: "admin", profile: { id: 1, userId: 1, bio: "hi" } },
       { id: 2, email: "b@x.com", role: "member", profile: null },
     ]);
+  });
+});
+
+describe("toJSON: annotations", () => {
+  test("every annotation serializes, enumerable or not, through its schema", async () => {
+    const adapter = new FakeAdapter(seed(), { models: [PaymentMethod, Charge, User] });
+    const pm = (await PaymentMethod.on(adapter)
+      .includes([
+        Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })),
+        Preload.annotate(PaymentMethod, (pm) => ({ owner: pm.user.email }), { enumerable: false }),
+      ])
+      .find(1))!;
+    expect(pm.toJSON()).toEqual({
+      id: 1,
+      userId: 1,
+      kind: "card",
+      status: "ok",
+      chargesCount: 10,
+      n: 2,
+      owner: "a@x.com",
+    });
+    expect(JSON.parse(JSON.stringify(pm))).toMatchObject({ n: 2, owner: "a@x.com" });
+  });
+
+  test("a bigint-kinded annotation serializes as a string, a temporal as text, a null as null", async () => {
+    const stamp = (await Stamp.on(stamps())
+      .includes(Preload.annotate(Stamp, (s) => ({ b: s.big, when: s.at, e: s.endedAt })))
+      .first())!;
+    expect(stamp.toJSON()).toMatchObject({
+      b: "9223372036854775807",
+      when: "2026-01-01T12:30:00.123Z",
+      e: null,
+    });
+  });
+
+  test("a nested record's annotations ride its branch", async () => {
+    const adapter = new FakeAdapter(seed(), { models: [PaymentMethod, Charge, User] });
+    const user = (await User.on(adapter)
+      .includes({
+        paymentMethods: Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })),
+      })
+      .find(1))!;
+    expect(user.toJSON().paymentMethods.map((pm) => pm.n)).toEqual([2, 0, 1]);
   });
 });

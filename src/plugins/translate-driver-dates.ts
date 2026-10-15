@@ -122,15 +122,13 @@ const convertible = (kind: Kind | undefined): Kind | undefined =>
     ? kind
     : undefined;
 
-/** A model's convertible temporal columns as `[databaseColumnName, kind]`. */
-const temporalColumns = (
-  cls: { readonly modelName: string },
-): readonly (readonly [string, Kind])[] => {
+/** A model's convertible temporal columns by database column name. */
+const temporalColumns = (cls: { readonly modelName: string }): ReadonlyMap<string, Kind> => {
   const meta = Reflect_.of(cls);
-  const out: [string, Kind][] = [];
+  const out = new Map<string, Kind>();
   for (const [prop, column] of meta.columnNames) {
     const kind = convertible(Column.info(meta.columns[prop]!).kind);
-    if (kind !== undefined) out.push([column, kind]);
+    if (kind !== undefined) out.set(column, kind);
   }
   return out;
 };
@@ -143,29 +141,61 @@ export const translateDriverDates = (
   // inside a circular import hits a target's TDZ). Column maps are computed
   // and cached on first use.
   const classes = new Map(options.models.map((cls) => [cls.modelName, cls]));
-  const columnCache = new Map<string, readonly (readonly [string, Kind])[]>();
-  const columnsFor = (
-    modelName: string,
-  ): readonly (readonly [string, Kind])[] => {
+  const columnCache = new Map<string, ReadonlyMap<string, Kind>>();
+  const columnsFor = (modelName: string): ReadonlyMap<string, Kind> => {
     const cached = columnCache.get(modelName);
     if (cached) return cached;
     const cls = classes.get(modelName);
-    const cols = cls ? temporalColumns(cls) : [];
+    const cols = cls ? temporalColumns(cls) : new Map<string, Kind>();
     columnCache.set(modelName, cols);
     return cols;
   };
 
+  /** Annotation entries under `$a:<index>` (annotations.md): a bare column
+   * by its column's kind, a derived entry by the node's declared kind, a
+   * scalar by its aggregate's declared kind (count/sum/avg never convert)
+   * or, for a singular-path column or min/max, by the terminal column's
+   * kind through the scalar's model. */
+  const annotationKinds = (
+    modelName: string,
+    annotations: Query.Annotations | undefined,
+  ): readonly (Kind | undefined)[] =>
+    (annotations?.entries ?? []).map((entry) => {
+      const column = Query.Operand.columnName(entry);
+      if (column !== undefined) return columnsFor(modelName).get(column);
+      if ("derived" in entry) return convertible(entry.derived.kind);
+      const leaf = Query.Operand.leaf(entry);
+      if (!("scalar" in leaf)) return undefined;
+      const select = leaf.scalar.select;
+      if (
+        "agg" in select &&
+        (select.agg === "count" || select.agg === "sum" || select.agg === "avg")
+      )
+        return undefined;
+      if (!("operand" in select)) return undefined;
+      // A derived select (a derivation inside the singular path, or min/max
+      // over one): the derivation's declared kind, like a derived group key.
+      if ("derived" in select.operand) return convertible(select.operand.derived.kind);
+      const inner = Query.Operand.columnName(select.operand);
+      return inner === undefined ? undefined : columnsFor(leaf.scalar.model).get(inner);
+    });
+
   // Converts each row's own temporal columns in place (the rows are freshly
-  // produced per query, never shared), then descends plain include children
-  // — the nested shape the adapter attaches (`row[key]` is the child rows).
-  // Aggregate and polymorphic include nodes are left untouched (their
+  // produced per query, never shared), then the level's annotation aliases,
+  // then descends plain include children — the nested shape the adapter
+  // attaches (`row[key]` is the child rows). One call per LEVEL: the
+  // children of every row at this level are gathered first, so a node's
+  // column and alias kinds resolve once per statement, not once per parent
+  // row. Aggregate and polymorphic include nodes are left untouched (their
   // temporal values, if any, reach decode as Dates and fail loudly).
   const walk = (
     rows: readonly Adapter.Row[],
     modelName: string,
     includes: readonly Query.IncludeNode[],
+    annotations: Query.Annotations | undefined,
   ): void => {
     const cols = columnsFor(modelName);
+    const aliasKinds = annotationKinds(modelName, annotations);
     for (const row of rows) {
       const mutable = row as { [key: string]: unknown };
       for (const [column, kind] of cols)
@@ -176,18 +206,26 @@ export const translateDriverDates = (
             options,
             `${modelName}.${column}`,
           );
-      for (const node of includes) {
-        if (
-          node.kind !== "hasMany" &&
-          node.kind !== "hasOne" &&
-          node.kind !== "belongsTo"
-        )
-          continue;
-        const child = mutable[node.key];
-        if (Array.isArray(child)) walk(child, node.model, node.children);
-        else if (child !== null && typeof child === "object")
-          walk([child as Adapter.Row], node.model, node.children);
+      aliasKinds.forEach((kind, index) => {
+        const alias = `$a:${index}`;
+        if (kind !== undefined && alias in mutable)
+          mutable[alias] = convert(mutable[alias], kind, options, `${modelName}.${alias}`);
+      });
+    }
+    for (const node of includes) {
+      if (node.kind !== "hasMany" && node.kind !== "hasOne" && node.kind !== "belongsTo")
+        continue;
+      // A belongsTo child may be one object shared by several parents (the
+      // kysely adapter attaches by id); converting it twice would re-parse
+      // already-converted text, so each object is gathered once.
+      const children = new Set<Adapter.Row>();
+      for (const row of rows) {
+        const child = (row as { [key: string]: unknown })[node.key];
+        if (Array.isArray(child)) for (const member of child) children.add(member as Adapter.Row);
+        else if (child !== null && typeof child === "object") children.add(child as Adapter.Row);
       }
+      if (children.size > 0)
+        walk([...children], node.model, node.children, node.annotations);
     }
   };
 
@@ -199,7 +237,7 @@ export const translateDriverDates = (
     modelName: string,
     keys: readonly Query.LocalOperand[],
   ): void => {
-    const cols = new Map(columnsFor(modelName));
+    const cols = columnsFor(modelName);
     const kinds = keys.map((key) => {
       const column = Query.Operand.columnName(key);
       if (column !== undefined) return cols.get(column);
@@ -223,7 +261,12 @@ export const translateDriverDates = (
     ) => {
       const result = await next(request);
       if (request.kind === "select")
-        walk(result as Adapter.Row[], request.query.model, request.query.includes);
+        walk(
+          result as Adapter.Row[],
+          request.query.model,
+          request.query.includes,
+          request.query.annotations,
+        );
       else if (request.kind === "group")
         walkGroup(result as Adapter.Row[], request.query.model, request.query.keys);
       return result;

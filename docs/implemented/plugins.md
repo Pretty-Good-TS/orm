@@ -319,6 +319,19 @@ and `withOperands`, the one way a walker reaches a condition's operands:
 every plugin walker here reads them now, so a new arm with operands never
 needs a plugin patch.)*
 
+*(Update 2026-10-14: the annotation arm
+([annotations.md](annotations.md), `Select.annotations` and the same list
+on plain include nodes, `$a:<index>` aliases) reached every plugin here.
+The four synchronous rewriting plugins call one walk,
+`Query.Annotations.mapScalarConditions`; lower-uncorrelated-subqueries has
+its async twin; lower-projection strips the field at every level,
+evaluates column-rooted entries client-side and refuses scalar entries by
+name; lower-scalar-aggregates decorrelates ROOT scalar entries through one
+group round trip per entry and refuses nested ones with its include-node
+refusal (v1); translate-driver-dates converts the aliases by the entry's
+kind at every level. An adapter that returns rows without the aliases is
+also caught on the decode side (`Relation.annotationValue`).)*
+
 - **lower-scalar-aggregates** — the DECORRELATION plan for
   `Query.Scalar`, and the reason the scalar cure is a separate plugin
   from the correlated fallback: unlike general `exists`, a scalar's

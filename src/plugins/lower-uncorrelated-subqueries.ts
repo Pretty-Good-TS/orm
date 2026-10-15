@@ -136,6 +136,26 @@ const projection = async (
   ),
 });
 
+/** Annotation entries (annotations.md) lower like projection entries. */
+const annotationsHaveSubquery = (annotations: Query.Annotations | undefined): boolean =>
+  (annotations?.entries ?? []).some(operandHasSubquery);
+
+const nodeHasAnnotationSubquery = (node: Query.IncludeNode): boolean =>
+  "children" in node &&
+  (annotationsHaveSubquery(node.annotations) ||
+    node.children.some(nodeHasAnnotationSubquery));
+
+const annotations = async (
+  run: Adapter.Execute,
+  a: Query.Annotations,
+): Promise<Query.Annotations> => ({
+  entries: await Promise.all(
+    a.entries.map(async (entry) =>
+      operandHasSubquery(entry) ? loweredOperand(run, entry) : entry,
+    ),
+  ),
+});
+
 const node = async (
   run: Adapter.Execute,
   n: Query.IncludeNode,
@@ -150,13 +170,16 @@ const node = async (
           },
         }
       : n
-    : "conditions" in n && nodeHasSubquery(n)
+    : "conditions" in n && (nodeHasSubquery(n) || nodeHasAnnotationSubquery(n))
       ? {
           ...n,
           conditions: await conditions(run, n.conditions),
           children: await Promise.all(
             n.children.map((child) => node(run, child)),
           ),
+          ...(n.annotations !== undefined && annotationsHaveSubquery(n.annotations)
+            ? { annotations: await annotations(run, n.annotations) }
+            : {}),
         }
       : n;
 
@@ -184,7 +207,9 @@ const execute = async (
     if (
       !hasSubquery(query.conditions) &&
       !query.includes.some(nodeHasSubquery) &&
-      !projectionHasSubquery(query.projection)
+      !projectionHasSubquery(query.projection) &&
+      !annotationsHaveSubquery(query.annotations) &&
+      !query.includes.some(nodeHasAnnotationSubquery)
     )
       return next(request);
     const lowered = await conditions(run, query.conditions);
@@ -198,6 +223,10 @@ const execute = async (
         ...(query.projection !== undefined &&
         projectionHasSubquery(query.projection)
           ? { projection: await projection(run, query.projection) }
+          : {}),
+        ...(query.annotations !== undefined &&
+        annotationsHaveSubquery(query.annotations)
+          ? { annotations: await annotations(run, query.annotations) }
           : {}),
       },
     });

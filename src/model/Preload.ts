@@ -1,6 +1,12 @@
 import type Class from "./Class.js";
 import * as Record_ from "./Record.js";
-import { mergeIncludes } from "./Relation.js";
+import {
+  mergeIncludes,
+  type AnnotationTree,
+  type LinkIncludes,
+  type ProjectionPick,
+  type WhereRefs,
+} from "./Relation.js";
 import Scope_ from "./Scope.js";
 
 /**
@@ -44,7 +50,9 @@ namespace Preload {
   >(
     model: M,
     ...specs: {
-      [K in keyof Specs]: Specs[K] & Record_.Includes<InstanceType<M>>;
+      [K in keyof Specs]: Specs[K] &
+        Record_.Includes<InstanceType<M>> &
+        LinkIncludes<InstanceType<M>, Specs[K]>;
     }
   ): Spec<M, MergeAll<Specs>>;
   export function spec(_model: Class, ...specs: unknown[]): any {
@@ -175,6 +183,33 @@ namespace Preload {
           `least one verb result.`,
       );
     return { [Record_.aggKey]: entries };
+  }
+
+  // ----------------------------- annotations -----------------------------
+  // annotations.md. A spec stores its pick UNRUN under the annotation slot;
+  // resolveAnnotationSpecs runs it at include time against the resolving
+  // position's model, so a spec authored at module scope beside its class
+  // never reflects a target class eagerly (the Preload.aggregate precedent;
+  // lower-scopes refuses mount-time reflection for the same TDZ reason).
+
+  export namespace Annotate {
+    /** CLOSED, the Scope.Options precedent: `enumerable` is core's whole
+     * vocabulary here. */
+    export type Options = { readonly enumerable?: boolean };
+  }
+
+  /** Demand computed members beside the records: one callback returning an
+   * object, projection's pick surface (own columns, singular-path columns,
+   * association aggregates, derivations over any of them). The spec sits
+   * anywhere a preload spec does; `SomeModel.annotate(pick)` is sugar for
+   * `includes(Preload.annotate(SomeModel, pick))`. */
+  export function annotate<M extends Class, R extends ProjectionPick>(
+    model: M,
+    pick: (refs: WhereRefs<InstanceType<M>>) => R,
+    options?: Annotate.Options,
+  ): Spec<M, AnnotationTree<R>>;
+  export function annotate(_model: Class, pick: (refs: any) => any, options?: Annotate.Options): any {
+    return { [Record_.annotationsKey]: [{ pick, options }] };
   }
 
   // The demand gate shared by both Resolved forms. Scope args in a demand

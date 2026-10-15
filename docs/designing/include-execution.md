@@ -11,7 +11,7 @@ because the inline emission stays reachable later with zero design
 change. This doc records why that is true, what the strategies are, what
 each one costs, and the order they'd be worth building. It deliberately
 does NOT decide `annotate`'s shape — that stays
-[annotations.md](annotations.md)'s (split out of projection.md later
+[annotations.md](../implemented/annotations.md)'s (split out of projection.md later
 the same day).
 
 Examples reuse the generic cast: `SomeModel` (table `some_models`) with
@@ -283,10 +283,11 @@ than the AR pair they replace, and they stay invisible.
 
 ## Triggers (no rung is scheduled)
 
-- **`annotate` landing** ([annotations.md](annotations.md); aggregate-node
-  reuse is now DECIDED there — the cheap option this doc makes safe):
-  rung 2 upgrades aggregate preloads AND `annotate` at once, and closes
-  the two-query snapshot skew at every level.
+- **`annotate` landing** ([annotations.md](../implemented/annotations.md), built
+  2026-10-14): no longer a trigger. Annotations ride an entries list on each
+  level's own fetch (the annotation arm), not aggregate include nodes,
+  so they carry no snapshot skew of their own. Rung 2 now upgrades
+  aggregate preloads only.
 - **A latency-sensitive adapter materializing** (HTTP forwarding,
   pg-over-TLS serverless): rung 3's entire value is round trips, and
   it earns its complexity only where round trips dominate.

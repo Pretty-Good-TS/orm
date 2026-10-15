@@ -119,3 +119,25 @@ export const pageCounts = () => Book.pluck((b) => b.stats.at((f) => f.pages));
 export const authorsOfLongLatest = () =>
   Author.where((a) => a.latestBook.stats.at((f) => f.press.runs).gt(1)).all();
 export const statsPages = async () => (await Book.first())!.stats.pages;
+
+// the array overload of the include door: every element must rename
+export const arrayDoor = () => Author.includes([{ latestBook: {} }, { books: {} }]).all();
+// a nested ARRAY branch value: the second element must rename too
+export const nestedArray = () => Author.includes({ books: [{ tags: {} }, { author: {} }] }).all();
+
+// a nested ARRAY branch value inside a Preload.spec literal, and inside a
+// scoped value's children: the second element must rename in both
+export const specNestedArray = Preload.spec(Author, { books: [{ tags: {} }, { author: {} }] });
+export const scopedNestedArray = () =>
+  Author.includes({
+    books: Model.scoped(Book.scopes.recent, { taggings: [{ tag: {} }, { book: {} }] }),
+  }).all();
+
+// an annotation spec: the pick's ref renames, and the member key is the
+// author's own (read back on the record)
+export const annotated = async () => {
+  const author = (await Author.includes(
+    Preload.annotate(Author, (a) => ({ d: a.fullName, n: a.books.count() })),
+  ).first())!;
+  return [author.d, author.n];
+};

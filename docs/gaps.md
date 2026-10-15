@@ -185,7 +185,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   and adds computed scalars, `distinct` exists only in the projected
   world, and per-entry codecs own the aggregate decode).* *Update
   2026-07-11: `annotate` split out to
-  [annotations.md](designing/annotations.md) — a fork record,
+  [annotations.md](implemented/annotations.md) — a fork record,
   deliberately deferred (aggregate preloads absorbed the headline
   case); projection ships the value world only.* *Update 2026-07-11
   (later): BUILT — `select`/`pluck`/`ids`/`distinct`, scalar entries,
@@ -212,9 +212,15 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   [aggregate preloads](implemented/aggregate-preloads.md) (handle verbs +
   `Preload.aggregate(...)` demands); `annotate` (typed members) remains
   the projection-world residual.* *Update 2026-07-11: that residual is
-  now its own fork record — [annotations.md](designing/annotations.md),
+  now its own fork record — [annotations.md](implemented/annotations.md),
   split from projection.md and deliberately deferred; `Select.computed`
   decided against (annotations would ride aggregate include nodes).*
+  *Update 2026-10-14: design decided and BUILT the same day. An
+  `annotations` entries list on each level's fetch (needed by derived
+  values: an own-column derivation cannot be a correlated scalar), with
+  `Preload.annotate` as the face and the relation verb as sugar; the
+  aggregate-include-node ruling is reversed; the doc moved to
+  implemented/.*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
   *Fit: natural (keyset pagination over `id`).*
