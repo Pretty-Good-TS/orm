@@ -38,17 +38,28 @@ new SimpleRestAdapter({ plugins: [tracing()] });
 construction-time composition — defaults + the consumer's `plugins`
 option — arrived 2026-07-11, section below.)
 
-`Adapter.Plugin = { name, capabilities?, conditions?, execute? }`. `execute(request,
-next, context)` receives a reified `Adapter.Request` (select / count /
-group / update / delete, results typed per kind), may transform the
-request, short-circuit (return without calling `next`), observe, or
-retry. Plugins wrap **outermost-first**; core drives every portable
-statement through the stack (`Lower`), so a plugin cannot be applied to
+`Adapter.Plugin = { name, capabilities?, conditions?, derivations?, execute? }`.
+`execute(request, next, context)` receives a reified `Adapter.Request`
+(select / count / group / update / delete, results typed per kind), may
+transform the request, short-circuit (return without calling `next`),
+observe, or retry. `next(request)` is an `Orm.EffectPromise`: a
+promise-style plugin awaits it, an Effect-style plugin yields it.
+`context` carries `adapter`, `run` (full-stack re-entry, the same dual
+value) and `signal` (the statement's interruption signal). The return is
+an `Adapter.Outcome`: a promise, or an Effect failing with the adapter's
+failure type. Plugins wrap **outermost-first**; core drives every portable
+statement through the stack (`Execute`), so a plugin cannot be applied to
 `select` but forgotten on `update`. `context.run` re-enters the FULL
 stack — a plugin's inner round trips are first-class requests that outer
 plugins observe. A transforming plugin carries the standing parity
 obligation: identical IR selects the same rows through it as everywhere
-else. Gate refusals are rejections, like every execution failure.
+else.
+
+Classification (effect.md "Errors"): a rejection from a promise-style
+plugin goes through the adapter's `classifyError` into the typed failure
+channel; an Effect-style plugin fails with the typed error directly. IR a
+plugin cannot run is refused by throwing `Adapter.Refusal`, which stays a
+defect (never classified), as a gate refusal does.
 
 ## Capabilities are gates only
 

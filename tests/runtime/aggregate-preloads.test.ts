@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
@@ -52,7 +53,7 @@ describe("aggregate preloads", () => {
       },
     });
     adapter.calls = [];
-    const counts = users.map((user) => user.paymentMethods.count().value);
+    const counts = users.map((user) => user.paymentMethods.count());
     expect(counts).toEqual([3, 1]);
     // Awaiting yields the same value — the lazy path's expression.
     expect(await users[0]!.paymentMethods.count()).toBe(3);
@@ -84,11 +85,11 @@ describe("aggregate preloads", () => {
     expect(aggregateNodes(adapter.lastSelect())).toHaveLength(2);
     adapter.calls = [];
     const sums = users.map(
-      (user) => user.paymentMethods.sum((pm) => pm.chargesCount).value,
+      (user) => user.paymentMethods.sum((pm) => pm.chargesCount),
     );
     expect(sums).toEqual([12, 7, null]); // empty set → null, never 0
     const mins = users.map(
-      (user) => user.paymentMethods.min((pm) => pm.chargesCount).value,
+      (user) => user.paymentMethods.min((pm) => pm.chargesCount),
     );
     expect(mins).toEqual([0, 7, null]);
     expect(adapter.calls).toHaveLength(0);
@@ -125,7 +126,7 @@ describe("aggregate preloads", () => {
       { and: [{ operand: { column: "kind" }, op: "eq", value: "bank" }] },
     ]);
     adapter.calls = [];
-    expect(user!.paymentMethods.byKind("bank").count().value).toBe(1);
+    expect(user!.paymentMethods.byKind("bank").count()).toBe(1);
     expect(adapter.calls).toHaveLength(0);
     // Different args, and the unscoped demand: both lazy (exact identity).
     expect(await user!.paymentMethods.byKind("card").count()).toBe(2);
@@ -144,8 +145,8 @@ describe("aggregate preloads", () => {
       .find(1);
     expect(aggregateNodes(adapter.lastSelect())).toHaveLength(2);
     adapter.calls = [];
-    expect(user!.paymentMethods.cards().count().value).toBe(2);
-    expect(user!.paymentMethods.byKind("bank").count().value).toBe(1);
+    expect(user!.paymentMethods.cards().count()).toBe(2);
+    expect(user!.paymentMethods.byKind("bank").count()).toBe(1);
     expect(adapter.calls).toHaveLength(0);
   });
 
@@ -181,7 +182,7 @@ describe("aggregate preloads", () => {
     ]);
     adapter.calls = [];
     expect(user!.paymentMethods).toHaveLength(3); // records, synchronously
-    expect(user!.paymentMethods.cards().count().value).toBe(2); // exact hit
+    expect(user!.paymentMethods.cards().count()).toBe(2); // exact hit
     expect(adapter.calls).toHaveLength(0);
   });
 
@@ -202,9 +203,9 @@ describe("aggregate preloads", () => {
     // The scoped RECORD branch: rows, synchronously.
     expect(user!.paymentMethods.cards().map((pm) => pm.id)).toEqual([1, 2]);
     // The differently-scoped aggregate: exact store hit.
-    expect(user!.paymentMethods.byKind("bank").count().value).toBe(1);
+    expect(user!.paymentMethods.byKind("bank").count()).toBe(1);
     // The record branch also folds aggregates on ITS OWN chain.
-    expect(user!.paymentMethods.cards().count().value).toBe(2);
+    expect(user!.paymentMethods.cards().count()).toBe(2);
     expect(adapter.calls).toHaveLength(0);
     // The aggregate's subset was never loaded as rows: it stays lazy.
     const banks = await user!.paymentMethods.byKind("bank");
@@ -219,16 +220,16 @@ describe("aggregate preloads", () => {
       .all();
     adapter.calls = [];
     const [a, , c] = users;
-    expect(a!.paymentMethods.count().value).toBe(3);
-    expect(a!.paymentMethods.sum((pm) => pm.chargesCount).value).toBe(12);
-    expect(a!.paymentMethods.avg((pm) => pm.chargesCount).value).toBe(4);
-    expect(a!.paymentMethods.max((pm) => pm.chargesCount).value).toBe(10);
+    expect(a!.paymentMethods.count()).toBe(3);
+    expect(a!.paymentMethods.sum((pm) => pm.chargesCount)).toBe(12);
+    expect(a!.paymentMethods.avg((pm) => pm.chargesCount)).toBe(4);
+    expect(a!.paymentMethods.max((pm) => pm.chargesCount)).toBe(10);
     // Derived subsets matcher-filter first, then fold.
-    expect(a!.paymentMethods.cards().count().value).toBe(2);
-    expect(a!.paymentMethods.busy().count().value).toBe(1);
+    expect(a!.paymentMethods.cards().count()).toBe(2);
+    expect(a!.paymentMethods.busy().count()).toBe(1);
     // Empty set: count 0, everything else null.
-    expect(c!.paymentMethods.count().value).toBe(0);
-    expect(c!.paymentMethods.sum((pm) => pm.chargesCount).value).toBe(null);
+    expect(c!.paymentMethods.count()).toBe(0);
+    expect(c!.paymentMethods.sum((pm) => pm.chargesCount)).toBe(null);
     expect(adapter.calls).toHaveLength(0);
   });
 
@@ -239,16 +240,16 @@ describe("aggregate preloads", () => {
         organizations: Preload.aggregate(Organization, (o) => o.count()),
       })
       .find(1);
-    expect(preloaded!.organizations.count().value).toBe(2);
+    expect(preloaded!.organizations.count()).toBe(2);
     const folded = await User.on(adapter)
       .includes({ organizations: {} })
       .find(1);
-    expect(folded!.organizations.count().value).toBe(2);
+    expect(folded!.organizations.count()).toBe(2);
     // Multi-hop: org 1 → features {1, 2}, org 2 → feature 1; distinct = 2.
     const features = await User.on(adapter)
       .includes({ features: Preload.aggregate(Feature, (f) => f.count()) })
       .find(1);
-    expect(features!.features.count().value).toBe(2);
+    expect(features!.features.count()).toBe(2);
   });
 
   test("aggregates nest under record branches (per-level batching)", async () => {
@@ -261,7 +262,7 @@ describe("aggregate preloads", () => {
       .find(1);
     adapter.calls = [];
     const counts = user!.paymentMethods.map(
-      (pm) => [pm.id, pm.charges.count().value] as const,
+      (pm) => [pm.id, pm.charges.count()] as const,
     );
     expect(counts).toEqual([
       [1, 2],
@@ -288,11 +289,11 @@ describe("aggregate preloads", () => {
     expect(await user!.organizations.count()).toBe(2);
   });
 
-  test(".value on an unserved aggregate throws the backstop", async () => {
+  test("an unserved aggregate is the dual value, never a number", async () => {
     const user = await User.on(adapter).find(1);
-    expect(() => (user!.paymentMethods.count() as any).value).toThrow(
-      /preloaded/,
-    );
+    const lazy = user!.paymentMethods.count();
+    expect(typeof lazy).not.toBe("number");
+    expect(Effect.isEffect(lazy)).toBe(true);
   });
 
   test("record.include(...) adds aggregates and preserves them across merges", async () => {
@@ -300,11 +301,11 @@ describe("aggregate preloads", () => {
     const withCount = await user!.include({
       paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.count()),
     });
-    expect(withCount.paymentMethods.count().value).toBe(3);
+    expect(withCount.paymentMethods.count()).toBe(3);
     // A later include of a sibling branch keeps the aggregate served.
     const withProfile = await withCount.include({ profile: {} });
     adapter.calls = [];
-    expect(withProfile.paymentMethods.count().value).toBe(3);
+    expect(withProfile.paymentMethods.count()).toBe(3);
     expect(adapter.calls).toHaveLength(0);
   });
 

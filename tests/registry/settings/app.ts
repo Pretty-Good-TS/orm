@@ -33,7 +33,7 @@ void full.paymentMethods.length;
 // @ts-expect-error — a derived chain types as a lazy query now
 void full.paymentMethods.cards()[0];
 // the aggregate fold over a derived subset is gated the same way
-const lazyCount: Promise<number> = full.paymentMethods.cards().count();
+const lazyCount: number | Orm.EffectPromise<number, Orm.ReadError, never> = full.paymentMethods.cards().count();
 void lazyCount;
 
 declare const exact: Model.RecordType<
@@ -48,7 +48,7 @@ void exact.paymentMethods.cards().ok()[0];
 // @ts-expect-error — the bare member is a larger set (existing rule)
 void exact.paymentMethods[0];
 // ...and the aggregate fold over the exact branch still folds in memory
-const exactCount: Model.Aggregate.Loaded<number> = exact.paymentMethods
+const exactCount: number = exact.paymentMethods
   .cards()
   .count();
 void exactCount;

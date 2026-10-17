@@ -1,4 +1,4 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Query from "../query/Query.js";
 
 // The REQUESTING edge of forwarded scopes (forwarded-scopes.md): a
@@ -118,7 +118,7 @@ const condition = (
     // The cure this plugin cannot apply (the partial-cure rule — it
     // contributed `nativeConditions`, so the gate let the statement
     // through; refuse before the round trip).
-    throw new Error(
+    throw new Adapter.Refusal(
       kept === undefined
         ? `forward-scopes: this statement carries a forwarded native ` +
           `predicate (Condition.native on "${c.table}") outside any scope. ` +
@@ -188,10 +188,12 @@ const node = (n: Query.IncludeNode): Query.IncludeNode =>
         }
       : n;
 
-const execute = async (
+// Synchronous: the transformed request goes straight to `next`, so the
+// hop stays on the calling fiber (no promise adoption, no nested fiber).
+const execute = (
   request: Adapter.Request,
-  next: (request: Adapter.Request) => Promise<unknown>,
-): Promise<unknown> => {
+  next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
+): Adapter.Outcome<unknown> => {
   if (request.kind === "select" || request.kind === "count") {
     const query = request.query;
     return next({
@@ -231,6 +233,6 @@ export const forwardScopes = (): Adapter.Plugin => ({
   capabilities: { nativeConditions: true },
   execute: ((
     request: Adapter.Request,
-    next: (request: Adapter.Request) => Promise<unknown>,
+    next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
   ) => execute(request, next)) as Adapter.Plugin["execute"],
 });

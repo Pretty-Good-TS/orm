@@ -3,6 +3,7 @@ import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
+import Orm from "../../src/Orm.js";
 import {
   Charge,
   Organization,
@@ -12,21 +13,21 @@ import {
 } from "../helpers/models.js";
 
 describe("typed aggregate preloads", () => {
-  test("count(): Loaded when preloaded, Promise when not", async () => {
+  test("count(): the bare value when preloaded, lazy when not", async () => {
     const served = await User.includes({
       paymentMethods: Preload.aggregate(PaymentMethod, (p) => p.count()),
     }).first();
-    expectTypeOf(served!.paymentMethods.count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
-    >();
-    expectTypeOf(served!.paymentMethods.count().value).toEqualTypeOf<number>();
+    expectTypeOf(served!.paymentMethods.count()).toEqualTypeOf<number>();
     // Awaiting is the same expression as the lazy path.
     expectTypeOf(await served!.paymentMethods.count()).toEqualTypeOf<number>();
 
     const bare = await User.relation().first();
-    expectTypeOf(bare!.paymentMethods.count()).toEqualTypeOf<Promise<number>>();
-    // @ts-expect-error — not preloaded: no sync door
-    void bare!.paymentMethods.count().value;
+    expectTypeOf(bare!.paymentMethods.count()).toEqualTypeOf<
+      number | Orm.EffectPromise<number, Orm.ReadError, never>
+    >();
+    // @ts-expect-error — not preloaded: a lazy count is the dual, not a number
+    const n: number = bare!.paymentMethods.count();
+    void n;
   });
 
   test("picked verbs serve by column identity (the refName phantom)", async () => {
@@ -37,14 +38,14 @@ describe("typed aggregate preloads", () => {
     }).first();
     expectTypeOf(
       user!.paymentMethods.sum((pm) => pm.chargesCount),
-    ).toEqualTypeOf<Model.Aggregate.Loaded<number | null>>();
+    ).toEqualTypeOf<number | null>();
     // A DIFFERENT numeric column falls through to the lazy signature.
     expectTypeOf(user!.paymentMethods.sum((pm) => pm.id)).toEqualTypeOf<
-      Promise<number | null>
+      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
     // Other verbs over the same column are their own demands — lazy.
     expectTypeOf(user!.paymentMethods.avg((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
   });
 
@@ -55,10 +56,10 @@ describe("typed aggregate preloads", () => {
       ),
     }).first();
     expectTypeOf(user!.paymentMethods.min((pm) => pm.kind)).toEqualTypeOf<
-      Model.Aggregate.Loaded<"card" | "bank" | null>
+      "card" | "bank" | null
     >();
     expectTypeOf(user!.paymentMethods.max((pm) => pm.kind)).toEqualTypeOf<
-      Promise<"card" | "bank" | null>
+      "card" | "bank" | null | Orm.EffectPromise<"card" | "bank" | null, Orm.ReadError, never>
     >();
   });
 
@@ -69,16 +70,16 @@ describe("typed aggregate preloads", () => {
       ),
     }).first();
     expectTypeOf(user!.paymentMethods.byKind("bank").count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     // The unscoped demand, different args, and dynamic args all stay lazy.
-    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<Promise<number>>();
+    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
     expectTypeOf(user!.paymentMethods.byKind("card").count()).toEqualTypeOf<
-      Promise<number>
+      number | Orm.EffectPromise<number, Orm.ReadError, never>
     >();
     const kind = Math.random() > 0.5 ? ("card" as const) : ("bank" as const);
     expectTypeOf(user!.paymentMethods.byKind(kind).count()).toEqualTypeOf<
-      Promise<number>
+      number | Orm.EffectPromise<number, Orm.ReadError, never>
     >();
   });
 
@@ -90,35 +91,35 @@ describe("typed aggregate preloads", () => {
       ]),
     }).first();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     expectTypeOf(
       user!.paymentMethods.cards().sum((pm) => pm.chargesCount),
-    ).toEqualTypeOf<Model.Aggregate.Loaded<number | null>>();
+    ).toEqualTypeOf<number | null>();
     // The two demands stay distinct: the scoped sum's chain does not serve
     // the unscoped sum, nor the scoped count.
     expectTypeOf(user!.paymentMethods.sum((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
     expectTypeOf(user!.paymentMethods.cards().count()).toEqualTypeOf<
-      Promise<number>
+      number | Orm.EffectPromise<number, Orm.ReadError, never>
     >();
   });
 
   test("a loaded record branch serves every aggregate on its chain", async () => {
     const user = await User.includes({ paymentMethods: {} }).first();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     expectTypeOf(user!.paymentMethods.sum((pm) => pm.id)).toEqualTypeOf<
-      Model.Aggregate.Loaded<number | null>
+      number | null
     >();
     expectTypeOf(user!.paymentMethods.max((pm) => pm.kind)).toEqualTypeOf<
-      Model.Aggregate.Loaded<"card" | "bank" | null>
+      "card" | "bank" | null
     >();
     // Chained subsets too: the full set matcher-filters, then folds.
     expectTypeOf(user!.paymentMethods.cards().count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
   });
 
@@ -135,14 +136,14 @@ describe("typed aggregate preloads", () => {
     >();
     // The differently-scoped aggregate demand.
     expectTypeOf(user!.paymentMethods.byKind("bank").count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     // The record branch folds aggregates on ITS chain.
     expectTypeOf(user!.paymentMethods.cards().count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     // Nothing widened: the whole set stays lazy.
-    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<Promise<number>>();
+    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
   });
 
   test("through associations take demands like any plural member", async () => {
@@ -150,7 +151,7 @@ describe("typed aggregate preloads", () => {
       organizations: Preload.aggregate(Organization, (o) => o.count()),
     }).first();
     expectTypeOf(user!.organizations.count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
   });
 
@@ -180,7 +181,7 @@ describe("typed aggregate preloads", () => {
     });
     const readCount = Preload.fn(
       spec,
-      (user) => user.paymentMethods.count().value,
+      (user) => user.paymentMethods.count(),
     );
     const exact = await User.includes(spec).first();
     void readCount(exact!);
@@ -202,7 +203,7 @@ describe("typed aggregate preloads", () => {
     });
     const readCards = Preload.fn(
       spec,
-      (user) => user.paymentMethods.cards().count().value,
+      (user) => user.paymentMethods.cards().count(),
     );
 
     const exact = (await User.includes(spec).first())!;
@@ -242,7 +243,7 @@ describe("typed aggregate preloads", () => {
           p.byKind("bank").count(),
         ),
       }),
-      (user) => user.paymentMethods.byKind("bank").count().value,
+      (user) => user.paymentMethods.byKind("bank").count(),
     );
     const otherArg = (await User.includes({
       paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
@@ -258,7 +259,7 @@ describe("typed aggregate preloads", () => {
           p.cards().sum((pm) => pm.chargesCount),
         ),
       }),
-      (user) => user.paymentMethods.cards().sum((pm) => pm.chargesCount).value,
+      (user) => user.paymentMethods.cards().sum((pm) => pm.chargesCount),
     );
     const otherVerb = (await User.includes({
       paymentMethods: Preload.aggregate(PaymentMethod, (p) =>
@@ -282,7 +283,7 @@ describe("typed aggregate preloads", () => {
     });
     const readMember = Preload.fn(
       memberSpec,
-      (user) => user.paymentMethods.cards().count().value,
+      (user) => user.paymentMethods.cards().count(),
     );
 
     // The caller folds the callee's demand in by reference.
@@ -309,7 +310,7 @@ describe("typed aggregate preloads", () => {
       Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
     >();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
   });
 });

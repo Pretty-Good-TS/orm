@@ -1,7 +1,7 @@
 import Column from "../model/Column.js";
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Distinct from "../query/Distinct.js";
-import Lower from "../query/Lower.js";
+import Evaluate from "../query/Evaluate.js";
 import Matcher from "../query/Matcher.js";
 import Query from "../query/Query.js";
 
@@ -116,7 +116,7 @@ const overGroupValue = (
   table: string,
   raw: unknown,
 ): unknown =>
-  Lower.operandOver(
+  Evaluate.operandOver(
     adapter,
     Query.Operand.replaceLeaf(operand, { column: "value" }),
     { value: raw },
@@ -198,30 +198,30 @@ const validate = (
     else if ("and" in condition) validate(adapter, table, condition.and);
     else if ("not" in condition) {
       if (hasScalar([condition.not]))
-        throw new Error(
+        throw new Adapter.Refusal(
           `${PREFIX} a scalar under NOT cannot be spliced as an in-list ` +
             `(three-valued logic: NOT of UNKNOWN stays UNKNOWN, but NOT of ` +
             `a spliced FALSE would select) — v1 refuses it. ${ROUTE_OUT}`,
         );
     } else if ("operand" in condition && Query.Operand.hasScalar(condition.operand)) {
       if ("outerColumn" in condition)
-        throw new Error(
+        throw new Adapter.Refusal(
           `${PREFIX} a scalar compared against an outer COLUMN has no ` +
             `per-group constant to evaluate against — v1 refuses it. ` +
             ROUTE_OUT,
         );
       const shape = classify(scalarOf(condition.operand), table);
-      if (typeof shape === "string") throw new Error(shape);
+      if (typeof shape === "string") throw new Adapter.Refusal(shape);
       // A derivation over the scalar folds client-side: refused by name
       // before any round trip when the matcher cannot evaluate it.
-      Lower.assertEvaluable(adapter, condition.operand, NAME);
+      Evaluate.assertEvaluable(adapter, condition.operand, NAME);
     } else if (("operand" in condition && "subquery" in condition) || "exists" in condition) {
       const nested =
         "subquery" in condition
           ? condition.subquery.conditions
           : condition.exists.conditions;
       if (hasScalar(nested))
-        throw new Error(
+        throw new Adapter.Refusal(
           `${PREFIX} a scalar nested inside a subquery/exists filter is ` +
             `correlated to that filter's own scope — v1 decorrelates ` +
             `statement-level scalars only. ${ROUTE_OUT}`,
@@ -280,11 +280,11 @@ const spliced = async (
 ): Promise<Query.Condition> => {
   const scalar = scalarOf(condition.operand);
   const shape = classify(scalar, table);
-  if (typeof shape === "string") throw new Error(shape);
+  if (typeof shape === "string") throw new Adapter.Refusal(shape);
   const values = await groupValues(run, scalar, shape);
   const evaluate = Matcher.defaults[condition.op];
   if (!evaluate)
-    throw new Error(`${PREFIX} no evaluator for operator "${condition.op}".`);
+    throw new Adapter.Refusal(`${PREFIX} no evaluator for operator "${condition.op}".`);
   // The comparison context the matcher's own evaluation would hand the
   // operator: the operand's column (the derivation's output, or the
   // aggregate's declared kind).
@@ -292,7 +292,7 @@ const spliced = async (
   // compares as the number its text denotes, as it did before casts.
   const context = {
     column:
-      Lower.matcherOf(adapter).operandColumn(condition.operand, table) ?? Column.ofKind("float64"),
+      Evaluate.matcherOf(adapter).operandColumn(condition.operand, table) ?? Column.ofKind("float64"),
   };
   const over = (raw: unknown) => overGroupValue(adapter, condition.operand, scalar.table, raw);
   const passing = [...values]
@@ -346,7 +346,7 @@ const rewriteCondition = async (
   // for it; refuse by name rather than hand the arm to an adapter that
   // never declared the capability.
   if ("composite" in condition && condition.composite.some(Query.Operand.hasScalar))
-    throw new Error(
+    throw new Adapter.Refusal(
       `lower-scalar-aggregates: a scalar inside a row-value comparison ` +
         `(Condition.composite) has no group decorrelation: the per-group ` +
         `constant would have to be compared as one component of a row. ` +
@@ -376,8 +376,8 @@ const classifyEntries = (
   entries.map((entry) => {
     if (!Query.Operand.hasScalar(entry)) return undefined;
     const shape = classify(scalarOf(entry), table);
-    if (typeof shape === "string") throw new Error(shape);
-    Lower.assertEvaluable(adapter, entry, NAME);
+    if (typeof shape === "string") throw new Adapter.Refusal(shape);
+    Evaluate.assertEvaluable(adapter, entry, NAME);
     return shape;
   });
 
@@ -516,11 +516,12 @@ const annotationsPlan = async (
 
 // ---- dispatch ---------------------------------------------------------------
 
-const execute = async (
-  request: Adapter.Request,
-  next: (request: Adapter.Request) => Promise<unknown>,
-  context: { readonly adapter: Adapter; readonly run: Adapter.Execute },
-): Promise<unknown> => {
+type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
+
+/** What a statement carries in scalar positions, decided synchronously so
+ * an untouched statement hands the dual value straight back (the hop
+ * stays on the calling fiber). */
+const carriage = (request: Adapter.Request) => {
   const query = request.query;
   const select = request.kind === "select" ? request.query : undefined;
   const conditionsCarry = hasScalar(query.conditions);
@@ -536,24 +537,40 @@ const execute = async (
     ) === true;
   const annotationEntries =
     select?.annotations?.entries.some(Query.Operand.hasScalar) === true;
-  if (
-    !conditionsCarry &&
-    !orderCarries &&
-    !includesCarry &&
-    !scalarEntries &&
-    !annotationEntries
-  )
-    return next(request);
-  // Refusals and classification run BEFORE any round trip (the gate
+  const any =
+    conditionsCarry || orderCarries || includesCarry || scalarEntries || annotationEntries;
+  return { select, conditionsCarry, orderCarries, includesCarry, scalarEntries, annotationEntries, any };
+};
+
+const execute = (
+  request: Adapter.Request,
+  next: Next,
+  context: Adapter.Context,
+): Adapter.Outcome<unknown> => {
+  const carried = carriage(request);
+  if (!carried.any) return next(request);
+  return lower(request, next, context, carried);
+};
+
+const lower = async (
+  request: Adapter.Request,
+  next: Next,
+  context: Adapter.Context,
+  carried: ReturnType<typeof carriage>,
+): Promise<unknown> => {
+  const query = request.query;
+  const { select, conditionsCarry, orderCarries, includesCarry, scalarEntries, annotationEntries } =
+    carried;
+  // Refusals and classification run before any round trip (the gate
   // discipline).
   if (orderCarries)
-    throw new Error(
+    throw new Adapter.Refusal(
       `${PREFIX} a scalar in ORDER position has no in-list decorrelation ` +
         `(per-outer-row values would have to sort client-side) — v1 ` +
         `refuses it. ${ROUTE_OUT}`,
     );
   if (includesCarry)
-    throw new Error(
+    throw new Adapter.Refusal(
       `${PREFIX} an include node carries an association scalar (an ` +
         `aggregate preload, a scoped include filtering on one, or a nested ` +
         `annotation) — v1 covers scalar conditions, projection entries, ` +
@@ -571,7 +588,7 @@ const execute = async (
     ? classifyEntries(context.adapter, query.table, select!.annotations!.entries)
     : undefined;
   if (!context.adapter.group)
-    throw new Error(
+    throw new Adapter.Refusal(
       `${PREFIX} decorrelation computes per-outer-id values with one ` +
         `\`group\` round trip, and this adapter implements no \`group\` ` +
         `method. Execute through a group-capable adapter, or one with ` +
@@ -601,7 +618,7 @@ export const lowerScalarAggregates = (): Adapter.Plugin => ({
   // promises — the lower-uncorrelated-subqueries precedent.
   execute: ((
     request: Adapter.Request,
-    next: (request: Adapter.Request) => Promise<unknown>,
-    context: { readonly adapter: Adapter; readonly run: Adapter.Execute },
+    next: Next,
+    context: Adapter.Context,
   ) => execute(request, next, context)) as Adapter.Plugin["execute"],
 });

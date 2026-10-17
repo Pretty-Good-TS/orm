@@ -174,53 +174,54 @@ export type ModelStatics<
   find<This extends Class>(
     this: This,
     id: IdOf<InstanceType<This>>,
-  ): Promise<RecordType<InstanceType<This>> | undefined>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>> | undefined, Orm.ReadError>;
   find<This extends Class>(
     this: This,
     ...ids: readonly IdOf<InstanceType<This>>[]
-  ): Promise<RecordType<InstanceType<This>>[]>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
   findBy<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
     criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
-  ): Promise<
+  ): Orm.EffectPromise<
     | Overlay<
         RecordType<InstanceType<This>>,
         CriteriaNarrow<InstanceType<This>, C>
       >
-    | undefined
+    | undefined,
+    Orm.ReadError
   >;
   first<This extends Class>(
     this: This,
-  ): Promise<RecordType<InstanceType<This>> | undefined>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>> | undefined, Orm.ReadError>;
   first<This extends Class>(
     this: This,
     count: number,
-  ): Promise<RecordType<InstanceType<This>>[]>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
   last<This extends Class>(
     this: This,
-  ): Promise<RecordType<InstanceType<This>> | undefined>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>> | undefined, Orm.ReadError>;
   last<This extends Class>(
     this: This,
     count: number,
-  ): Promise<RecordType<InstanceType<This>>[]>;
-  all<This extends Class>(this: This): Promise<RecordType<InstanceType<This>>[]>;
-  count(): Promise<number>;
+  ): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
+  all<This extends Class>(this: This): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
+  count(): Orm.EffectPromise<number, Orm.Failure>;
   sum<This extends Class>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => NumericRef,
-  ): Promise<number | null>;
+  ): Orm.EffectPromise<number | null, Orm.ReadError>;
   avg<This extends Class>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => NumericRef,
-  ): Promise<number | null>;
+  ): Orm.EffectPromise<number | null, Orm.ReadError>;
   min<This extends Class, V, Kind>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): Orm.EffectPromise<Column.Untagged<NonNullable<V>> | null, Orm.ReadError>;
   max<This extends Class, V, Kind>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): Orm.EffectPromise<Column.Untagged<NonNullable<V>> | null, Orm.ReadError>;
   groupBy<This extends Class, const R extends GroupPick>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R,
@@ -232,14 +233,14 @@ export type ModelStatics<
   pluck<This extends Class, E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => E,
-  ): Promise<ProjectedValue<{}, E>[]>;
-  ids<This extends Class>(this: This): Promise<IdValue<InstanceType<This>, {}>[]>;
-  exists(): Promise<boolean>;
+  ): Orm.EffectPromise<ProjectedValue<{}, E>[], Orm.ReadError>;
+  ids<This extends Class>(this: This): Orm.EffectPromise<IdValue<InstanceType<This>, {}>[], Orm.ReadError>;
+  exists(): Orm.EffectPromise<boolean, Orm.Failure>;
   updateAll<This extends Class, const C extends Partial<ColumnValues<InstanceType<This>>>>(
     this: This,
     changes: C & Partial<ColumnValues<InstanceType<This>>> & ValidTags<InstanceType<This>, C>,
-  ): Promise<number>;
-  deleteAll(): Promise<number>;
+  ): Orm.EffectPromise<number, Orm.WriteError>;
+  deleteAll(): Orm.EffectPromise<number, Orm.WriteError>;
 } & {
   [K in keyof Scopes]: <This extends Class>(
     this: This,
@@ -278,7 +279,9 @@ export type ReservedScopeName =
   | "include"
   | "then"
   | "catch"
-  | "finally";
+  | "finally"
+  | "pipe"
+  | "asEffect";
 
 type NoReservedScopes = { readonly [K in ReservedScopeName]?: never };
 
@@ -363,9 +366,13 @@ const reservedScopeNames = new Set<string>([
   "modelName",
   "table",
   "include",
+  // the thenable protocol on lazy handles
   "then",
   "catch",
   "finally",
+  // the Effect protocol on lazy handles
+  "pipe",
+  "asEffect",
 ]);
 
 const defineChain = (

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
-import Lower from "../../src/query/Lower.js";
+import Statements from "../helpers/statements.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
@@ -119,7 +119,7 @@ describe("lower-scalar-aggregates: condition position", () => {
     };
     const adapter = stripped({ plugins: [lowerScalarAggregates(), textual] });
     // hand-built: a sum node without `kind`, as a numeric column or older IR yields
-    const rows = await Lower.select(adapter, {
+    const rows = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",

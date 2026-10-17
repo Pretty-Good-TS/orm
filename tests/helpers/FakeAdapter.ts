@@ -1,4 +1,5 @@
 import Adapter from "../../src/query/Adapter.js";
+import Orm from "../../src/Orm.js";
 import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
@@ -32,8 +33,13 @@ export class FakeAdapter implements Adapter {
     | { method: "group"; query: Query.Group }
     | { method: "update"; query: Query.Update }
     | { method: "delete"; query: Query.Delete }
-    | { method: "transaction"; query: null }
+    | { method: "begin" | "commit" | "rollback"; query: null }
   )[] = [];
+  /** Set to make the next commit reject (classified by `classifyError`). */
+  failCommit: Error | undefined;
+  /** Set to make the next rollback THROW synchronously (a driver asserting
+   * its state), the harder case for "a rollback failure never masks". */
+  failRollback: Error | undefined;
   tables: { [table: string]: Row[] };
   matcher: Matcher.Extension;
   /** Capable by default (mirrors a real database adapter); construct with
@@ -439,9 +445,42 @@ export class FakeAdapter implements Adapter {
     return affected;
   }
 
-  async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
-    this.calls.push({ method: "transaction", query: null });
-    return fn(this);
+  /** The authoring primitive (effect.md §7): the fake has no isolation, so
+   * a transaction is itself with commit and rollback recorded. */
+  async begin(): Promise<Adapter.Transaction> {
+    this.calls.push({ method: "begin", query: null });
+    return {
+      adapter: this,
+      commit: async () => {
+        this.calls.push({ method: "commit", query: null });
+        if (this.failCommit) {
+          const error = this.failCommit;
+          this.failCommit = undefined;
+          throw error;
+        }
+      },
+      rollback: () => {
+        this.calls.push({ method: "rollback", query: null });
+        if (this.failRollback) {
+          const error = this.failRollback;
+          this.failRollback = undefined;
+          throw error;
+        }
+        return Promise.resolve();
+      },
+    };
+  }
+
+  /** The callback form, derived from `begin` the way `Adapter.Base`
+   * derives it (the fake implements the interface directly). */
+  transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
+    return Adapter.transactionOver(this, fn);
+  }
+
+  /** The fake declares no failure type: everything classifies into core's
+   * QueryFailed. */
+  classifyError(error: unknown): Orm.QueryFailed {
+    return new Orm.QueryFailed({ cause: error });
   }
 
   selects() {

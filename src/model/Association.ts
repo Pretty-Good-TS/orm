@@ -1,5 +1,7 @@
+import { Effect } from "effect";
 import type Class from "./Class.js";
 import type * as Brand from "effect/Brand";
+import type Orm from "../Orm.js";
 import type Column from "./Column.js";
 import { isSelf } from "./Self.js";
 
@@ -643,6 +645,13 @@ namespace Association {
     }
     return promise;
   };
+  /** Lifts a maybe-loaded association or aggregate value for `yield*`
+   * (effect.md §3): a loaded value succeeds, a lazy handle runs. Returns a
+   * plain Effect, never an EffectPromise; promise code just awaits. */
+  export const load = <T, E = never, R = never>(
+    value: T | Orm.EffectPromise<T, E, R>,
+  ): Effect.Effect<T, E, R> =>
+    Effect.isEffect(value) ? (value as Orm.EffectPromise<T, E, R>) : Effect.succeed(value as T);
 }
 
 export default Association;

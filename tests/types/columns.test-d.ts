@@ -5,6 +5,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import { PaymentMethod, User } from "../helpers/models.js";
+import Orm from "../../src/Orm.js";
 
 // Column metadata combinators are IDENTITY at the type level — a column with
 // annotations types exactly like the bare schema. Pinned with negative
@@ -64,7 +65,7 @@ describe("column metadata types", () => {
     void Gadget.where((g) => g.retiredAt.gte(Temporal.PlainDate.from("2026-01-01")));
     // min/max return the column's own domain, nullable
     expectTypeOf(Gadget.max((g) => g.retiredAt)).toEqualTypeOf<
-      Promise<Temporal.Instant | null>
+      Orm.EffectPromise<Temporal.Instant | null, Orm.ReadError>
     >();
     // @ts-expect-error — sum stays numeric; an Instant column cannot sum
     void Gadget.sum((g) => g.retiredAt);
@@ -89,10 +90,10 @@ describe("column metadata types", () => {
     void Job.where((j) => j.ran.gt(Temporal.Duration.from("PT1H")));
     void Job.order((j) => j.ran);
     expectTypeOf(Job.max((j) => j.ran)).toEqualTypeOf<
-      Promise<Temporal.Duration | null>
+      Orm.EffectPromise<Temporal.Duration | null, Orm.ReadError>
     >();
     expectTypeOf(Job.min((j) => j.ran)).toEqualTypeOf<
-      Promise<Temporal.Duration | null>
+      Orm.EffectPromise<Temporal.Duration | null, Orm.ReadError>
     >();
     // @ts-expect-error — like is a string operator
     void Job.where((j) => j.ran.like("PT%"));

@@ -6,6 +6,7 @@ import type { Kysely } from "kysely";
 import type { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
+import Orm from "../../src/Orm.js";
 
 class RRule {
   constructor(readonly text: string) {}
@@ -88,9 +89,9 @@ describe("Column.decodeTo types", () => {
   });
 
   test("sum and avg follow the numeric base kind; min and max return the decoded domain", () => {
-    expectTypeOf(Event.sum((e) => e.cents)).toEqualTypeOf<Promise<number | null>>();
-    expectTypeOf(Event.max((e) => e.cents)).toEqualTypeOf<Promise<Money | null>>();
-    expectTypeOf(Event.min((e) => e.rule)).toEqualTypeOf<Promise<RRule | null>>();
+    expectTypeOf(Event.sum((e) => e.cents)).toEqualTypeOf<Orm.EffectPromise<number | null, Orm.ReadError>>();
+    expectTypeOf(Event.max((e) => e.cents)).toEqualTypeOf<Orm.EffectPromise<Money | null, Orm.ReadError>>();
+    expectTypeOf(Event.min((e) => e.rule)).toEqualTypeOf<Orm.EffectPromise<RRule | null, Orm.ReadError>>();
     // @ts-expect-error a text base does not sum
     void Event.sum((e) => e.rule);
   });

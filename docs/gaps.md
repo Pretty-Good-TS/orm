@@ -366,17 +366,24 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Sequelize `logging`, Drizzle logger. We have no way to observe a query.
   *Fit: natural and cheap: one wrapper seam where relations hand IR to
   adapters (`Orm.configure({ onQuery })`), plus adapter-level timing.*
-  *Update 2026-07-08: the durable form is designed — [effect.md](designing/effect.md)
-  §5 (`Effect.withSpan` around adapter calls, serving both consumption
-  styles); a plain `onQuery` hook may still ship earlier.*
+  *Update 2026-07-08, built 2026-10-15:
+  [effect.md](implemented/effect.md) "The execution seam" (one attributed
+  span per statement, OpenTelemetry database attributes, internals as
+  `Effect.fn`; promise users see spans through
+  `Orm.configure({ context })`). No separate `onQuery` hook.*
 - **Error taxonomy** — `RecordNotFound` (we return `undefined` — a
   legitimate choice, but there is no `findOrFail`/`sole` for the
   throwing style), unique-violation mapping, typed constraint errors,
   stale-object errors. Prerequisite for `findOrCreateBy` and optimistic
-  locking. *Update 2026-07-08: designed — [effect.md](designing/effect.md) §3
-  (closed wire-codable `DbError` union, per-verb `ReadError`/`WriteError`,
-  adapter `classifyError` hook; buildable standalone in the promise world
-  before the Effect rework lands).*
+  locking. *Update 2026-07-08, built 2026-10-15:
+  [effect.md](implemented/effect.md) "Errors". The failure type is the
+  adapter's, read through the Registry (`Adapter.FailureOf`), following
+  Effect's one-error-with-a-`reason`-union convention; the kysely adapter
+  declares `effect/sql/SqlError`, whose reasons cover unique violations,
+  the constraint family and the retryable cases. Core owns only
+  `QueryFailed` and `DecodeFailed`. No `RecordNotFound` and no
+  `findOrFail`: `Effect.filterOrFail` is the Effect form, `undefined`
+  checks the promise form.*
 - **Multiple databases / replicas** — per-model `adapter` override and
   `.on(adapter)` cover manual routing well (arguably cleaner than AR
   `connects_to`), but there is no automatic read/write splitting, role

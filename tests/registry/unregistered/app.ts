@@ -19,6 +19,9 @@ type Expect<T extends true> = T;
 // Without a registration, the default adapter type falls back to the plain
 // Adapter interface — untyped but honest.
 type _default = Expect<Equal<ReturnType<typeof Orm.adapter>, Adapter>>;
+// ...and so does the failure type: core's own QueryFailed until an adapter
+// declares one.
+type _failure = Expect<Equal<Orm.Failure, Orm.QueryFailed>>;
 
 declare const db: Kysely<{ users: { id: number; email: string; role: string } }>;
 

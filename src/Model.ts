@@ -166,16 +166,6 @@ namespace Model {
 
   export type Includes<Inst> = Record_.Includes<Inst>;
 
-  /** The aggregate preload vocabulary — namespaced so the name says what
-   * it covers: `Model.Aggregate.Loaded` is for AGGREGATE demands (the
-   * count/sum/avg/min/max verbs) only; loaded records and collections keep
-   * their direct value∩Promise intersections. */
-  export namespace Aggregate {
-    /** A served aggregate preload: awaiting yields the bare value;
-     * `.value` is the sync door, typed exactly when preloaded. */
-    export type Loaded<T> = Record_.Aggregate.Loaded<T>;
-  }
-
   // Preload (specs, fn, aggregate demands, Resolved) is its OWN public
   // namespace — `import { Preload } from "@repo/orm"` — like Column and
   // Association: a definition vocabulary, used directly, never forwarded

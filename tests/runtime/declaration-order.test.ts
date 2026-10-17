@@ -98,7 +98,8 @@ describe("Column.declarationOrder", () => {
 
   test("min/max over a declaration-ordered column are refused", async () => {
     const fake = new FakeAdapter(seed(), { models: [OrderedPaymentMethod] });
-    await expect(OrderedPaymentMethod.on(fake).min((pm) => pm.kind)).rejects.toThrow(
+    // builder misuse throws at the call, like every other pick
+    expect(() => OrderedPaymentMethod.on(fake).min((pm) => pm.kind)).toThrow(
       /min over "kind" is refused: the column declares its order/,
     );
     expect(() =>

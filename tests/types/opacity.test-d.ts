@@ -5,6 +5,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Condition from "../../src/model/Condition.js";
 import type { OpaqueWhereExpr } from "../../src/model/Relation.js";
+import Orm from "../../src/Orm.js";
 
 // The type half of opacity (native-escape-hatch.md, "Opacity: the shared
 // machinery"): a scope whose body the matcher cannot evaluate loses DERIVED
@@ -178,9 +179,9 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
 
     // aggregate fold rides the same gate: transparent folds, opaque stays lazy
     expectTypeOf(u.methods.cards().count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
-    expectTypeOf(u.methods.heavy().count()).toEqualTypeOf<Promise<number>>();
+    expectTypeOf(u.methods.heavy().count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
   });
 
   test("exact-identity serving of an opaque branch is untouched", async () => {
@@ -188,7 +189,7 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
     // the database already filtered this set; identity proves the demand
     void u.methods.heavy()[0];
     expectTypeOf(u.methods.heavy().count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     // @ts-expect-error — the bare member is a LARGER set (existing rule)
     void u.methods[0];
@@ -227,7 +228,7 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
     void u.methods.cards().weird()[0]; // set semantics: either call order
     // the aggregate fold rides the exact arm too
     expectTypeOf(u.methods.cards().weird().count()).toEqualTypeOf<
-      Model.Aggregate.Loaded<number>
+      number
     >();
     // @ts-expect-error — a bare prefix is a LARGER set; the opaque entry
     // poisons the derived path that could otherwise re-filter

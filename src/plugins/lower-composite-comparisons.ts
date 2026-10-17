@@ -124,10 +124,12 @@ const node = (n: Query.IncludeNode): Query.IncludeNode =>
         }
       : n;
 
-const execute = async (
+// Synchronous: the transformed request goes straight to `next`, so the
+// hop stays on the calling fiber (no promise adoption, no nested fiber).
+const execute = (
   request: Adapter.Request,
-  next: (request: Adapter.Request) => Promise<unknown>,
-): Promise<unknown> => {
+  next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
+): Adapter.Outcome<unknown> => {
   if (request.kind === "select" || request.kind === "count") {
     const query = request.query;
     return next({
@@ -158,6 +160,6 @@ export const lowerCompositeComparisons = (): Adapter.Plugin => ({
   // request's kind (transform-in-place, never a kind change).
   execute: ((
     request: Adapter.Request,
-    next: (request: Adapter.Request) => Promise<unknown>,
+    next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
   ) => execute(request, next)) as Adapter.Plugin["execute"],
 });

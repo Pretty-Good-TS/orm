@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import Derived from "../../src/query/Derived.js";
-import Lower from "../../src/query/Lower.js";
+import Evaluate from "../../src/query/Evaluate.js";
+import Statements from "../helpers/statements.js";
 import Matcher from "../../src/query/Matcher.js";
 import type Query from "../../src/query/Query.js";
 import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
@@ -199,8 +200,8 @@ describe("matcher evaluation of derived operands", () => {
 
 test("the client-side evaluation seam reuses one matcher per adapter", () => {
   const fake = new FakeAdapter(seed());
-  expect(Lower.matcherOf(fake)).toBe(Lower.matcherOf(fake));
-  expect(Lower.matcherOf(fake)).not.toBe(Lower.matcherOf(new FakeAdapter(seed())));
+  expect(Evaluate.matcherOf(fake)).toBe(Evaluate.matcherOf(fake));
+  expect(Evaluate.matcherOf(fake)).not.toBe(Evaluate.matcherOf(new FakeAdapter(seed())));
 });
 
 test("FakeAdapter evaluates an order operand once per row, not per comparison", async () => {
@@ -212,7 +213,7 @@ test("FakeAdapter evaluates an order operand once per row, not per comparison", 
     },
   ).output(Column.Int32);
   const fake = new FakeAdapter(seed());
-  const rows = await Lower.select(fake, {
+  const rows = await Statements.select(fake, {
     type: "select",
     model: "Charge",
     table: "charges",
@@ -242,7 +243,7 @@ describe("plugin survival with a derived operand", () => {
     const fake = new FakeAdapter(seed(), {
       plugins: [lowerUncorrelatedSubqueries(), lowerScalarAggregates()],
     });
-    const rows = await Lower.select(fake, select({}));
+    const rows = await Statements.select(fake, select({}));
     expect(rows.map((r) => r.id)).toEqual([1, 2]);
   });
 
@@ -250,13 +251,13 @@ describe("plugin survival with a derived operand", () => {
     const fake = new FakeAdapter(seed(), {
       plugins: [flattenScopes(), lowerScopes({ models: [] })],
     });
-    const rows = await Lower.select(fake, select({}));
+    const rows = await Statements.select(fake, select({}));
     expect(rows.map((r) => r.id)).toEqual([1, 2]);
   });
 
   test("lower-projection evaluates a derived projection entry over the fetched rows", async () => {
     const fake = new FakeAdapter(seed(), { plugins: [lowerProjection()] });
-    const rows = await Lower.select(
+    const rows = await Statements.select(
       fake,
       select({ projection: { entries: [{ key: "x", value: amountTwice }] } }),
     );

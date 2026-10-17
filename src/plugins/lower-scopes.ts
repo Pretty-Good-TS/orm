@@ -1,4 +1,4 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Query from "../query/Query.js";
 import { scopeChainConditions } from "../model/Relation.js";
 
@@ -98,7 +98,7 @@ const condition = (models: Models, c: Query.Condition): Query.Condition => {
   if ("scope" in c) {
     const cls = models.get(c.model);
     if (!cls)
-      throw new Error(
+      throw new Adapter.Refusal(
         `lower-scopes: no model named "${c.model}" is mounted, so the ` +
           `by-name scope arm "${c.scope.name}" cannot resolve. Add the ` +
           `class to this adapter's lowerScopes({ models: [...] }).`,
@@ -248,10 +248,12 @@ export const lowerScopes = (options: {
     name: "lower-scopes",
     // No `capabilities` contribution: arms have no gate flag by design (an
     // annexed group executes identically everywhere; arms are wire-only).
-    execute: (async (
+    // Synchronous either way: the pass-through and the re-entry both hand
+    // back the dual value, so the hop stays on the calling fiber.
+    execute: ((
       request: Adapter.Request,
-      next: (request: Adapter.Request) => Promise<unknown>,
-      context: { readonly run: Adapter.Execute },
+      next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
+      context: Adapter.Context,
     ) => {
       if (!requestHasArm(request)) return next(request);
       return context.run(resolveRequest(models, request)); // re-entry

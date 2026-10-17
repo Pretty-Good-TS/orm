@@ -197,11 +197,12 @@ const knownEmpty = (cs: readonly Query.Condition[]): boolean =>
       c.value.length === 0,
   );
 
-const execute = async (
-  request: Adapter.Request,
-  next: (request: Adapter.Request) => Promise<unknown>,
-  run: Adapter.Execute,
-): Promise<unknown> => {
+type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
+
+/** The pass-through decision is synchronous, so an untouched statement
+ * hands the dual value straight back (the hop stays on the calling
+ * fiber); only a statement carrying a subquery awaits its round trips. */
+const execute = (request: Adapter.Request, next: Next, run: Adapter.Execute): Adapter.Outcome<unknown> => {
   if (request.kind === "select") {
     const query = request.query;
     if (
@@ -212,6 +213,19 @@ const execute = async (
       !query.includes.some(nodeHasAnnotationSubquery)
     )
       return next(request);
+    return lowerSelect(request, next, run);
+  }
+  if (!hasSubquery(request.query.conditions)) return next(request);
+  return lowerOther(request, next, run);
+};
+
+const lowerSelect = async (
+  request: Extract<Adapter.Request, { kind: "select" }>,
+  next: Next,
+  run: Adapter.Execute,
+): Promise<unknown> => {
+  {
+    const query = request.query;
     const lowered = await conditions(run, query.conditions);
     if (knownEmpty(lowered)) return [];
     return next({
@@ -231,8 +245,14 @@ const execute = async (
       },
     });
   }
+};
+
+const lowerOther = async (
+  request: Adapter.Request,
+  next: Next,
+  run: Adapter.Execute,
+): Promise<unknown> => {
   const query = request.query;
-  if (!hasSubquery(query.conditions)) return next(request);
   const lowered = await conditions(run, query.conditions);
   // The known-empty short-circuit skips the round trip — but NEVER for
   // `group`, whose zero-key contract requires the adapter's single
@@ -253,7 +273,7 @@ export const lowerUncorrelatedSubqueries = (): Adapter.Plugin => ({
   // a kind change), which is what the generic signature promises.
   execute: ((
     request: Adapter.Request,
-    next: (request: Adapter.Request) => Promise<unknown>,
-    context: { readonly run: Adapter.Execute },
+    next: Next,
+    context: Adapter.Context,
   ) => execute(request, next, context.run)) as Adapter.Plugin["execute"],
 });

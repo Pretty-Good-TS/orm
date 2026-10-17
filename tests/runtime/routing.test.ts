@@ -108,6 +108,7 @@ describe("execution routing", () => {
       count: async () => 0,
       update: async () => 0,
       delete: async () => 0,
+      classifyError: (error) => new Orm.QueryFailed({ cause: error }),
     };
     configureAdapter(incapable);
     await expect(Orm.transaction(async () => {})).rejects.toThrow(

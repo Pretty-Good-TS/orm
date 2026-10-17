@@ -40,7 +40,7 @@ describe("through association types", () => {
     expectTypeOf(user.organizations.map((o) => o.name)).toEqualTypeOf<
       Column.Branded<string, "text">[]
     >();
-    // still awaitable (LoadedMany is also a promise)
+    // awaiting the plain array returns it unchanged
     void (await user.organizations);
     const withPrimary = (await User.includes({
       primaryOrganization: {},

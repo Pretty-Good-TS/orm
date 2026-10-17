@@ -63,3 +63,7 @@ declare module "../../src/index.js" {
  * resolution. */
 export const configureAdapter = (adapter: Adapter | undefined): void =>
   Orm.configure({ adapter: adapter as Orm.DefaultAdapter | undefined });
+
+/** The same opt-out for the Effect edge: `Orm.layer` over a FakeAdapter,
+ * cast through the structural interface. */
+export const layerOf = (adapter: Adapter) => Orm.layer(adapter as Orm.DefaultAdapter);

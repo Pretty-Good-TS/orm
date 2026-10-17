@@ -1,5 +1,8 @@
+import { Effect } from "effect";
 import type Adapter from "../query/Adapter.js";
-import Lower from "../query/Lower.js";
+import EffectPromise from "../query/EffectPromise.js";
+import Execute from "../query/Execute.js";
+import Failure from "../query/Failure.js";
 import Matcher from "../query/Matcher.js";
 import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
@@ -59,33 +62,22 @@ type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
 
-/** Preloaded plural values: usable synchronously AND awaitable. The
- * intersection makes a more-preloaded record a subtype of a less-preloaded
- * one, and lets preload-agnostic code `await record.assoc` uniformly. */
-export type LoadedMany<R> = R[] & Promise<R[]>;
+/** Preloaded plural values are the plain array (effect.md §3). A
+ * less-preloaded record types the member as `R[] | Lazy<R[]>`: the honest
+ * "may or may not be loaded", under which a more-preloaded record is a
+ * subtype by union membership. `await` is uniform; `yield*` is for the
+ * lazy arm, and `Association.load` lifts the union. */
+export type LoadedMany<R> = R[];
 
-/** The AGGREGATE preload vocabulary — namespaced so the name says what it
- * covers: `Aggregate.Loaded` is for aggregate demands (the count/sum/avg/
- * min/max verbs) ONLY; loaded records and collections keep their direct
- * value∩Promise intersections (LoadedMany, the loaded singular shapes).
- * ("Aggregate" is the public word — it names the operation; the IR keeps
- * "scalar" (Query.Scalar, scalarSubqueries), the SQL term for the shape
- * adapter authors work with.) */
-export namespace Aggregate {
-  /** A served aggregate preload (aggregate-preloads.md): awaiting yields
-   * the bare value, the same expression as the lazy path, and `.value` is
-   * the type-gated sync door. Records and arrays intersect with their
-   * Promise directly (strictly more ergonomic); primitives can't, hence
-   * the box. A NOMINAL interface, not an intersection alias: hovers read
-   * `Aggregate.Loaded<number>`, and the named type is the seam where the
-   * Effect-first rework's Yieldable dual attaches. Runtime: an ORM
-   * thenable (handles are hand-rolled thenables too); `.value` on an
-   * unserved result — reachable only through `any` — throws an
-   * explanatory backstop. */
-  export interface Loaded<T> extends Promise<T> {
-    readonly value: T;
-  }
-}
+/** An unloaded association or aggregate value: the dual (awaitable and
+ * yieldable). Records capture their adapter as a value, so R is `never`. */
+export type Lazy<A> = Orm.EffectPromise<A, Orm.ReadError, never>;
+
+/** A value that may already be served: the served arm is the bare value,
+ * the other the dual. The same union as a maybe-loaded association member,
+ * for the same reason: a more-preloaded record must stay a subtype of a
+ * less-preloaded one. `await` is uniform; `Association.load` lifts it. */
+export type MaybeLazy<A> = A | Lazy<A>;
 
 /** Homomorphic narrowing overlay (query narrowing rides on records this way;
  * a bare intersection would wreck hovers and rename). */
@@ -348,7 +340,7 @@ type ServedPickSigs<
       ? {
           readonly [P in Verb]: (
             pick: (refs: WhereRefs<TI>) => ColumnPick<K>,
-          ) => Aggregate.Loaded<V>;
+          ) => V;
         }
       : never
     : never
@@ -358,40 +350,42 @@ type ServedPickSigs<
  * argument (handles scope by CHAINING scope calls; a callback filter has no
  * serializable identity, so it could never be served). */
 type LazyAggSigs<TI> = {
-  sum(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
-  avg(pick: (refs: WhereRefs<TI>) => NumericRef): Promise<number | null>;
+  sum(pick: (refs: WhereRefs<TI>) => NumericRef): MaybeLazy<number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => NumericRef): MaybeLazy<number | null>;
   min<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): MaybeLazy<Column.Untagged<NonNullable<V>> | null>;
   max<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): MaybeLazy<Column.Untagged<NonNullable<V>> | null>;
 };
 
 /** When the chain's RECORDS are loaded, the in-memory fold serves every
- * aggregate on it — the generic forms themselves go Loaded. */
+ * aggregate on it — the generic forms themselves return the bare value. */
 type FoldedAggSigs<TI> = {
-  sum(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
-  avg(pick: (refs: WhereRefs<TI>) => NumericRef): Aggregate.Loaded<number | null>;
+  sum(pick: (refs: WhereRefs<TI>) => NumericRef): number | null;
+  avg(pick: (refs: WhereRefs<TI>) => NumericRef): number | null;
   min<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
+  ): Column.Untagged<NonNullable<V>> | null;
   max<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): Aggregate.Loaded<Column.Untagged<NonNullable<V>> | null>;
+  ): Column.Untagged<NonNullable<V>> | null;
 };
 
 /** The aggregate verb surface of one plural handle at one chain depth:
  * count's servedness is a plain conditional (no pick, so it settles
  * concretely); the picked verbs are served overloads ahead of the generic
- * form; a record-branch load (ChainServed) flips the generic forms to
- * Loaded — the fold. */
+ * form; a record-branch load (ChainServed) flips the generic forms to the
+ * bare value — the fold. A served verb is its value (effect.md §3); an
+ * unserved one is `MaybeLazy<V>`, the union under which a served record
+ * stays a subtype. */
 type AggApi<T extends Class, B, Chain extends readonly unknown[], G> = {
   count(): [ServedAggEntries<G, "count", Chain>] extends [never]
     ? ChainServed<B, Chain> extends true
-      ? Aggregate.Loaded<number>
-      : Promise<number>
-    : Aggregate.Loaded<number>;
+      ? number
+      : MaybeLazy<number>
+    : number;
 } & ServedPickSigs<InstanceType<T>, "sum", "sum", G, Chain> &
   ServedPickSigs<InstanceType<T>, "avg", "avg", G, Chain> &
   ServedPickSigs<InstanceType<T>, "min", "min", G, Chain> &
@@ -435,7 +429,9 @@ type ManySubHandle<
   AggApi<T, B, Chain, G> &
   (ChainServed<B, Chain> extends true
     ? LoadedMany<Overlay<RecordType<InstanceType<T>, Children>, NAcc>>
-    : Promise<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
+    :
+        | Overlay<RecordType<InstanceType<T>>, NAcc>[]
+        | Lazy<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
 
 type OneScopeCalls<
   T extends Class,
@@ -469,12 +465,14 @@ type OneSubHandle<
 > = ChainServed<B, Chain> extends true
   ?
       | (Overlay<RecordType<InstanceType<T>, Children>, NAcc> &
-          Promise<Overlay<RecordType<InstanceType<T>, Children>, NAcc> | undefined> &
           OneScopeCalls<T, B, Chain, Children, NAcc> &
           HandleQuery<T>)
       | undefined
   :
-      | (Promise<Overlay<RecordType<InstanceType<T>>, NAcc> | undefined> &
+      | ((
+          | Overlay<RecordType<InstanceType<T>>, NAcc>
+          | Lazy<Overlay<RecordType<InstanceType<T>>, NAcc> | undefined>
+        ) &
           OneScopeCalls<T, B, Chain, Children, NAcc> &
           HandleQuery<T>)
       | undefined;
@@ -666,7 +664,7 @@ type HasManyValue<T extends Class, IV> = HasManyBranch<
 >;
 
 type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
-  ? Promise<RecordType<InstanceType<T>>[]> &
+  ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
       ManyScopeCalls<T, "none", [], {}, {}, G> &
       AggApi<T, "none", [], G> &
       HandleQuery<T> &
@@ -674,7 +672,7 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
       AggServesPhantom<AggSpace<"none", G>> &
       ChildrenPhantom<T, {}>
   : IV extends { readonly [Scope.exprBrand]: any }
-    ? Promise<RecordType<InstanceType<T>>[]> &
+    ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
         ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, G> &
         AggApi<T, Scope.DNF<IV>, [], G> &
         HandleQuery<T> &
@@ -682,7 +680,7 @@ type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
         AggServesPhantom<AggSpace<Scope.DNF<IV>, G>> &
         ChildrenPhantom<T, {}>
     : IV extends { readonly [Scope.scopedKey]: infer E }
-      ? Promise<RecordType<InstanceType<T>>[]> &
+      ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
           ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, G> &
           AggApi<T, Scope.DNF<E>, [], G> &
           HandleQuery<T> &
@@ -725,7 +723,10 @@ type SingularBranch<
 > = [IV] extends [never]
   ? MaybeHandle<
       Kind,
-      Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
+      (
+        | RecordType<InstanceType<T>>
+        | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
+      ) &
         OneScopeCalls<T, "none", [], {}, {}> &
         HandleQuery<T> &
         ServesPhantom<never> &
@@ -734,7 +735,10 @@ type SingularBranch<
   : IV extends { readonly [Scope.exprBrand]: any }
     ? MaybeHandle<
         Kind,
-        Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
+        (
+          | RecordType<InstanceType<T>>
+          | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
+        ) &
           OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
           HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
@@ -743,7 +747,10 @@ type SingularBranch<
     : IV extends { readonly [Scope.scopedKey]: infer E }
       ? MaybeHandle<
           Kind,
-          Promise<RecordType<InstanceType<T>> | MaybeMissing<Kind>> &
+          (
+            | RecordType<InstanceType<T>>
+            | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
+          ) &
             OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
             HandleQuery<T> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
@@ -752,14 +759,12 @@ type SingularBranch<
       : Kind extends "hasOne"
         ?
             | (RecordType<InstanceType<T>, IV> &
-                Promise<RecordType<InstanceType<T>, IV> | undefined> &
                 OneScopeCalls<T, "all", [], IV, {}> &
                 HandleQuery<T> &
                 ServesPhantom<unknown> &
                 ChildrenPhantom<T, IV>)
             | undefined
         : RecordType<InstanceType<T>, IV> &
-            Promise<RecordType<InstanceType<T>, IV>> &
             OneScopeCalls<T, "all", [], IV, {}> &
             HandleQuery<T> &
             ServesPhantom<unknown> &
@@ -777,12 +782,12 @@ type PolyRecord<T extends Class> = T extends Class
 // The loaded handle distributes into a TOP-LEVEL union (not a union wrapped
 // in an intersection) so instanceof narrowing can drop constituents — the
 // else branch of `if (x instanceof Post)` must actually shrink.
-type PolyLoaded<T extends Class, All> = T extends Class
-  ? RecordType<InstanceType<T>> & Promise<All> & ServesPhantom<unknown>
+type PolyLoaded<T extends Class> = T extends Class
+  ? RecordType<InstanceType<T>> & ServesPhantom<unknown>
   : never;
 export type PolymorphicHandle<T extends Class, IV> = [IV] extends [never]
-  ? Promise<PolyRecord<T>> & ServesPhantom<never>
-  : PolyLoaded<T, PolyRecord<T>>;
+  ? (PolyRecord<T> | Lazy<PolyRecord<T>>) & ServesPhantom<never>
+  : PolyLoaded<T>;
 
 // The record shape a query resolves to: columns and methods pass through,
 // association members become lazy handles; only what `I` includes is typed as
@@ -845,10 +850,10 @@ export type RecordType<Inst, I = {}> = {
   // branches OR together, so loadedness only ever grows.
   include<const I2 extends Includes<Inst>>(
     includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
-  ): Promise<RecordType<Inst, MergeIncludes<I, I2>>>;
+  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, I2>>, Orm.ReadError, never>;
   include<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
     trees: IncludeTrees<Inst, Trees>,
-  ): Promise<RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>>>;
+  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>>, Orm.ReadError, never>;
   /** The JSON protocol method, typed by the include tree: columns, and
    * every branch whose bare access is served, recursively (json.md
    * grain 3). `JSON.stringify(record)` calls it. */
@@ -1162,8 +1167,13 @@ export type RecordState = {
    * keys never need a delimiter and a branch refresh is one delete) —
    * identity stability. */
   readonly chains: Map<string, Map<string, unknown>>;
-  /** Memoized in-flight/settled lazy loads, same two-level shape. */
-  readonly lazy: Map<string, Map<string, Promise<unknown>>>;
+  /** Memoized lazy loads per association then per scope chain:
+   * `Effect.cached` effects, so both views share one run per record
+   * (effect.md §2), in flight and settled alike, failures included. */
+  readonly lazy: Map<string, Map<string, Effect.Effect<unknown, Orm.ReadError>>>;
+  /** Memoized lazy aggregate statements, per association then per serve
+   * identity (verb, column, scope set), the same two-level shape. */
+  readonly lazyAggregates: Map<string, Map<string, Effect.Effect<unknown, Orm.ReadError>>>;
   /** Decoded annotation values by member name (annotations.md), with the
    * resolved entry beside each (the serializer encodes through its
    * schema). */
@@ -1229,15 +1239,22 @@ export const materialize = (
     rawIncludes: new Map(),
     chains: new Map(),
     lazy: new Map(),
+    lazyAggregates: new Map(),
     annotations: new Map(),
     rawAnnotations: [],
   };
   Object.defineProperty(record, $state, { value: state });
-  const decoded = meta.decode(row);
-  for (const prop of meta.columnNames.keys()) record[prop] = decoded[prop];
-
-  for (const [key, entry] of Object.entries(tree))
-    storePreload(record, key, entry, row);
+  // Everything this row decodes (its columns, its nested preloads, its
+  // aggregate and annotation values) names this model on failure: nested
+  // include rows decode through here too, and stamp their own.
+  try {
+    const decoded = meta.decode(row);
+    for (const prop of meta.columnNames.keys()) record[prop] = decoded[prop];
+    for (const [key, entry] of Object.entries(tree)) storePreload(record, key, entry, row);
+    storeAnnotations(record, tree[specsKey] ?? [], tree[annotationsKey] ?? [], row);
+  } catch (error) {
+    throw Failure.fromModel(error, meta.name);
+  }
 
   for (const key of meta.associations.keys())
     Object.defineProperty(record, key, {
@@ -1250,10 +1267,8 @@ export const materialize = (
 
   Object.defineProperty(record, "include", {
     configurable: true,
-    value: (includes: unknown) => includeInto(record, includes),
+    value: (includes: unknown) => EffectPromise.make(() => includeInto(record, includes)),
   });
-
-  storeAnnotations(record, tree[specsKey] ?? [], tree[annotationsKey] ?? [], row);
 
   return record;
 };
@@ -1368,6 +1383,7 @@ const storePreload = (
     // previous branch of this association still refresh.
     state.chains.delete(key);
     state.lazy.delete(key);
+    state.lazyAggregates.delete(key);
     return;
   }
   const raw = row[key];
@@ -1405,6 +1421,7 @@ const storePreload = (
   // Refresh anything derived from the previous branch of this association.
   state.chains.delete(key);
   state.lazy.delete(key);
+  state.lazyAggregates.delete(key);
 };
 
 const handleFor = (
@@ -1530,7 +1547,7 @@ const handleConditions = (
  * hop, innermost first:
  * `id IN (SELECT <exit fk> FROM <hop n> WHERE <entry fk> IN ( … WHERE
  * <hop 0 entry fk> = <owner id>))`.
- * Shared by lazy loads (where `Lower` picks the plan: inline SQL or a
+ * Shared by lazy loads (where the executing stack picks the plan: inline SQL or a
  * client-side split, recursively) and the native anchor (where the adapter
  * must inline it — see handleQuery's capability demand). All hop classes
  * must already be resolved. DISTINCT by target id by construction: `IN`
@@ -1661,49 +1678,55 @@ const chainProp = (
   return prop in Object.prototype ? undefined : chained;
 };
 
-const promiseMethods = (make: () => Promise<unknown>) => ({
-  then: (onFulfilled?: any, onRejected?: any) => make().then(onFulfilled, onRejected),
-  catch: (onRejected?: any) => make().catch(onRejected),
-  finally: (onFinally?: any) => make().finally(onFinally),
-});
+/** One memoized run shared by both views: `Effect.cached` memoizes the
+ * first Exit, in flight included, failures included (what the stored
+ * promise did). The one `runSync` in the library: `cached` only builds the
+ * memo, it runs nothing. */
+const memoized = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  Effect.runSync(Effect.cached(effect));
+
+/** The two protocols a lazy handle answers from the dual value itself,
+ * never from a scope chain: the thenable one and the Effect one. */
+const HANDLE_RESERVED = new Set(["then", "catch", "finally", "pipe", "asEffect"]);
+
+/** A lazy handle: a Proxy over the dual value, so `await`, `yield*` and
+ * `pipe` reach the EffectPromise while scope chains, `query` and the
+ * aggregate verbs stay the handle's. Symbols (`Symbol.iterator`), the
+ * runtime's own `~effect/` string keys (the type ids, the evaluate key),
+ * and the reserved names go to the real instance, bound to it, so
+ * `this.make` reads off the instance and not through the trap; nothing of
+ * the fiber's protocol can reach the optimistic scope chaining a not yet
+ * resolved code-split target falls back to. */
+const lazyHandle = (
+  pending: EffectPromise<unknown, Orm.ReadError, never>,
+  get: (prop: string) => unknown,
+): any =>
+  new Proxy(pending, {
+    get(target, prop) {
+      if (typeof prop === "symbol" || prop.startsWith("~effect/"))
+        return Reflect.get(target, prop, target);
+      if (HANDLE_RESERVED.has(prop)) {
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      const own = get(prop);
+      if (own !== undefined) return own;
+      // Fall through to the instance (Object.prototype included) so
+      // String(handle), inspection and the like behave.
+      return Reflect.get(target, prop, target);
+    },
+  });
 
 // ----------------------- aggregate verbs (runtime) ------------------------
 
 const AGGREGATE_VERBS = ["count", "sum", "avg", "min", "max"] as const;
 type AggregateVerb = (typeof AGGREGATE_VERBS)[number];
 
-/** The Aggregate.Loaded<T> runtime: an ORM thenable whose sync door is the
- * stored, decoded value; awaiting resolves the same value. */
-const loadedValue = (value: unknown) => ({
-  ...promiseMethods(() => Promise.resolve(value)),
-  value,
-});
-
-/** The lazy twin: a thenable over the (memoized, lazily started) query.
- * `.value` is reachable only through `any` — the types gate it — so it
- * throws the explanatory backstop instead of returning undefined. */
-const lazyValue = (run: () => Promise<unknown>) => {
-  let started: Promise<unknown> | undefined;
-  const methods = promiseMethods(() => (started ??= run()));
-  return {
-    then: methods.then,
-    catch: methods.catch,
-    finally: methods.finally,
-    get value(): unknown {
-      throw new Error(
-        `.value is only available when this aggregate was preloaded — add ` +
-          `it to the includes (Preload.count() / Preload.sum(Target, pick), ` +
-          `scoped via Model.scoped(expr, marker)), or await the call.`,
-      );
-    },
-  };
-};
-
 /** The lazy aggregate statement: the handle's routing conditions plus the
  * chain, collapsed by the adapter — `count` through the dedicated count
  * method, everything else as a zero-key `group` (exactly one row by
  * contract, empty relation included), decoded through the entry codecs. */
-const lazyAggregate = async (
+const lazyAggregate = Effect.fn("orm.Record.aggregate")(function* (
   record: any,
   key: string,
   association: Association.Any,
@@ -1711,10 +1734,10 @@ const lazyAggregate = async (
   agg: AggregateVerb,
   pick: unknown,
   what: string,
-): Promise<unknown> => {
+) {
   const state = stateOf(record);
-  const target = await Association.resolveTarget(
-    association as Association.Targeted,
+  const target = yield* Effect.promise(() =>
+    Association.resolveTarget(association as Association.Targeted),
   );
   const picked =
     agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
@@ -1723,7 +1746,7 @@ const lazyAggregate = async (
     association.kind === "hasManyThrough" ||
     association.kind === "hasOneThrough"
   ) {
-    const hopClasses = await Association.resolveHops(association);
+    const hopClasses = yield* Effect.promise(() => Association.resolveHops(association));
     // Validates the chain's scopes before any round trip.
     const chainConditions = scopeChainConditions(target, chain);
     const id = record.id;
@@ -1749,7 +1772,7 @@ const lazyAggregate = async (
     );
   const targetMeta = Reflect_.of(target);
   if (agg === "count")
-    return Lower.count(state.adapter, {
+    return yield* Execute.count(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
@@ -1762,7 +1785,7 @@ const lazyAggregate = async (
     operand: picked!.operand,
     kind: Query.Aggregate.kindOf(agg, picked!.kind),
   };
-  const rows = await Lower.group(state.adapter, {
+  const rows = yield* Execute.group(state.adapter, {
     type: "group",
     model: targetMeta.name,
     table: targetMeta.table,
@@ -1771,17 +1794,22 @@ const lazyAggregate = async (
     aggregates: { value: spec },
     having: [],
   });
-  return decodeAggregate(target, spec, picked!.prop, rows[0]?.["value"]);
-};
+  return yield* Failure.decoding(targetMeta.name, () =>
+    decodeAggregate(target, spec, picked!.prop, rows[0]?.["value"]),
+  );
+});
 
 /** One aggregate verb call on a plural handle. Serving order: the aggregate
  * store (exact (verb, column, scope-set) identity, decoded at preload
  * time), then the record branch (the in-memory fold over the served rows —
  * matcher-filtered for derived subsets by resolveServed), then the lazy
- * statement. Picks resolve against the target's refs like the where-side
- * verbs; a code-split target still in flight cannot have been preloaded
- * (resolveIncludes awaits targets), so it goes straight to the lazy path,
- * which awaits it. */
+ * statement. A served value is returned bare; the lazy statement is the
+ * dual, memoized per record by serve identity ("records always", effect.md
+ * §2) when the pick has a column identity. Picks resolve against the
+ * target's refs like the where-side verbs; a code-split target still in
+ * flight cannot have been preloaded (resolveIncludes awaits targets), so
+ * it goes straight to the lazy path, which awaits it, uncached (nothing to
+ * resolve the pick against yet). */
 const aggregateCall =
   (
     record: any,
@@ -1794,6 +1822,7 @@ const aggregateCall =
     const state = stateOf(record);
     const what = `"${key}".${agg}(...) on ${Reflect_.of(state.cls).name}`;
     const target = Association.syncTarget(association as Association.Targeted);
+    let cacheKey: string | undefined;
     if (target) {
       const picked =
         agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
@@ -1802,23 +1831,33 @@ const aggregateCall =
       if (picked === undefined || picked.prop !== undefined) {
         const serveKey = aggregateServeKey(agg, picked?.column, chain);
         const served = state.aggregates.get(key);
-        if (served !== undefined && served.has(serveKey))
-          return loadedValue(served.get(serveKey));
+        if (served !== undefined && served.has(serveKey)) return served.get(serveKey);
         const branch = resolveServed(record, key, association, chain);
         if (branch.served)
-          return loadedValue(
-            foldAggregate(
-              agg,
-              branch.value as readonly any[],
-              picked?.prop,
-              picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop!],
-            ),
+          return foldAggregate(
+            agg,
+            branch.value as readonly any[],
+            picked?.prop,
+            picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop!],
           );
+        cacheKey = serveKey;
       }
     }
-    return lazyValue(() =>
-      lazyAggregate(record, key, association, chain, agg, pick, what),
-    );
+    const run = () => lazyAggregate(record, key, association, chain, agg, pick, what);
+    // Memoized per returned value at least (what the old lazy thenable did);
+    // per record too when the serve identity is known.
+    if (cacheKey === undefined) {
+      const once = memoized(run());
+      return EffectPromise.make(() => once);
+    }
+    const cache = memoFor(state.lazyAggregates, key);
+    let effect = cache.get(cacheKey);
+    if (effect === undefined) {
+      effect = memoized(run());
+      cache.set(cacheKey, effect);
+    }
+    const cached = effect;
+    return EffectPromise.make(() => cached);
   };
 
 const manyHandle = (
@@ -1830,13 +1869,11 @@ const manyHandle = (
   const served = resolveServed(record, key, association, chain);
   if (served.served) {
     const records = served.value as unknown[];
-    // Awaiting resolves a plain copy: resolving a thenable with itself would
-    // re-adopt forever.
-    const methods = promiseMethods(() => Promise.resolve([...records]));
+    // A loaded handle is the plain array (effect.md §3): no thenable
+    // protocol, so `await` returns the proxy itself and `yield*` is a
+    // compile error on this arm.
     return new Proxy(records, {
       get(target, prop, receiver) {
-        if (prop === "then" || prop === "catch" || prop === "finally")
-          return methods[prop];
         // A loaded handle's `.query` is still the DATABASE anchor (fresh
         // native builders), never the in-memory set — the surface and its
         // meaning must not flip with preload state.
@@ -1860,27 +1897,13 @@ const manyHandle = (
       },
     });
   }
-  const load = () => lazyLoad(record, key, association, chain);
-  const methods = promiseMethods(load);
-  return new Proxy(
-    {},
-    {
-      get(target, prop) {
-        if (prop === "then" || prop === "catch" || prop === "finally")
-          return methods[prop];
-        if (prop === "query")
-          return handleQuery(record, key, association, chain);
-        if (
-          typeof prop === "string" &&
-          (AGGREGATE_VERBS as readonly string[]).includes(prop)
-        )
-          return aggregateCall(record, key, association, chain, prop as AggregateVerb);
-        const chained = chainProp(record, key, association, chain, prop);
-        if (chained) return chained;
-        // Fall through to Object.prototype so String(handle),
-        // handle.hasOwnProperty(...), inspection, etc. behave.
-        return Reflect.get(target, prop);
-      },
+  return lazyHandle(
+    EffectPromise.make(() => lazyLoad(record, key, association, chain)),
+    (prop) => {
+      if (prop === "query") return handleQuery(record, key, association, chain);
+      if ((AGGREGATE_VERBS as readonly string[]).includes(prop))
+        return aggregateCall(record, key, association, chain, prop as AggregateVerb);
+      return chainProp(record, key, association, chain, prop);
     },
   );
 };
@@ -1895,17 +1918,14 @@ const oneHandle = (
   if (served.served) {
     const target = served.value;
     if (target === null || target === undefined) return undefined;
-    // A proxy over the target record: property access is direct; awaiting
-    // resolves the underlying (non-thenable) record.
-    const methods = promiseMethods(() => Promise.resolve(target));
+    // A proxy over the target record: property access is direct, and the
+    // value is the record itself (no thenable protocol, effect.md §3).
     return new Proxy(target as object, {
       get(t, prop, receiver) {
-        if (prop === "then" || prop === "catch" || prop === "finally")
-          return methods[prop];
         // The native anchor — before the record's own properties, so the
         // surface doesn't flip with preload state (a target column literally
         // named `query` stays reachable on the awaited record, the same
-        // regime as then/catch/finally). Polymorphic members have no single
+        // regime as the aggregate verbs). Polymorphic members have no single
         // table to anchor; the name falls through to the record.
         if (prop === "query" && association.kind !== "polymorphicBelongsTo")
           return handleQuery(record, key, association, chain);
@@ -1918,20 +1938,12 @@ const oneHandle = (
       },
     });
   }
-  const load = () => lazyLoad(record, key, association, chain);
-  const methods = promiseMethods(load);
-  return new Proxy(
-    {},
-    {
-      get(target, prop) {
-        if (prop === "then" || prop === "catch" || prop === "finally")
-          return methods[prop];
-        if (prop === "query" && association.kind !== "polymorphicBelongsTo")
-          return handleQuery(record, key, association, chain);
-        const chained = chainProp(record, key, association, chain, prop);
-        if (chained) return chained;
-        return Reflect.get(target, prop);
-      },
+  return lazyHandle(
+    EffectPromise.make(() => lazyLoad(record, key, association, chain)),
+    (prop) => {
+      if (prop === "query" && association.kind !== "polymorphicBelongsTo")
+        return handleQuery(record, key, association, chain);
+      return chainProp(record, key, association, chain, prop);
     },
   );
 };
@@ -1941,20 +1953,35 @@ const lazyLoad = (
   key: string,
   association: Association.Any,
   chain: readonly Scope.RuntimeEntry[],
-): Promise<unknown> => {
+): Effect.Effect<unknown, Orm.ReadError> => {
   const state = stateOf(record);
   const lazy = memoFor(state.lazy, key);
   const chainKey = Scope.chainKey(chain);
   const pending = lazy.get(chainKey);
   if (pending) return pending;
-  const promise = (async () => {
+  const effect = memoized(loadStatement(record, key, association, chain));
+  lazy.set(chainKey, effect);
+  return effect;
+};
+
+/** The lazy-load statement itself (one per association and chain, memoized
+ * by `lazyLoad`). */
+const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
+  record: any,
+  key: string,
+  association: Association.Any,
+  chain: readonly Scope.RuntimeEntry[],
+) {
+    const state = stateOf(record);
     let target: any;
     const conditions: Query.Condition[] = [];
     if (association.kind === "polymorphicBelongsTo") {
       const ref = Reflect_.polymorphicRef(state.cls, key, association);
       const parsed = Polymorphic.read(ref, state.row);
       if (parsed === null) return undefined;
-      const targets = await Reflect_.polymorphicTargets(state.cls, key, association);
+      const targets = yield* Effect.promise(() =>
+        Reflect_.polymorphicTargets(state.cls, key, association),
+      );
       target = targets.find((cls) => Reflect_.of(cls).name === parsed.type);
       if (!target)
         throw new Error(
@@ -1981,8 +2008,8 @@ const lazyLoad = (
       // trip per hop + `id IN (literal fks)`. Identical rows either way,
       // and DISTINCT by target id by construction (preload extraction
       // dedupes to agree).
-      target = await Association.resolveTarget(association);
-      const hopClasses = await Association.resolveHops(association);
+      target = yield* Effect.promise(() => Association.resolveTarget(association));
+      const hopClasses = yield* Effect.promise(() => Association.resolveHops(association));
       // Validates the chain's scopes before any round trip.
       const chainConditions = scopeChainConditions(target, chain);
       const id = record.id;
@@ -1996,7 +2023,7 @@ const lazyLoad = (
         ...chainConditions,
       );
     } else {
-      target = await Association.resolveTarget(association);
+      target = yield* Effect.promise(() => Association.resolveTarget(association));
       if (association.kind === "belongsTo") {
         const foreignKey = Reflect_.belongsToForeignKey(state.cls, key, association);
         const foreignValue = state.row[foreignKey];
@@ -2012,7 +2039,7 @@ const lazyLoad = (
       conditions.push(...scopeChainConditions(target, chain));
     const plural =
       association.kind === "hasMany" || association.kind === "hasManyThrough";
-    const rows = await Lower.select(state.adapter, {
+    const rows = yield* Execute.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
@@ -2021,14 +2048,11 @@ const lazyLoad = (
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });
-    const records = rows.map((row) =>
-      materialize(target, row, state.adapter, {}),
+    const records = yield* Failure.decoding(targetMeta.name, () =>
+      rows.map((row) => materialize(target, row, state.adapter, {})),
     );
     return plural ? records : records[0];
-  })();
-  lazy.set(chainKey, promise);
-  return promise;
-};
+});
 
 /** `record.include({...})` — after-the-fact preloading in one adapter round
  * trip. The new spec is MERGED with every branch already in the preload
@@ -2037,7 +2061,7 @@ const lazyLoad = (
  * out from under a binding whose type still says it is loaded). The merge is
  * Relation.mergeIncludes — the SAME one relation.includes chaining and
  * Preload.spec use: additive, same-key scoped branches OR together. */
-const includeInto = async (record: any, includes: unknown): Promise<any> => {
+const includeInto = Effect.fn("orm.Record.include")(function* (record: any, includes: unknown) {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);
   const id = record.id;
@@ -2051,9 +2075,9 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
   // re-resolved whole: earlier members refresh, new ones are added, and
   // last-wins folds in composition order (annotations.md).
   if (state.rawAnnotations.length > 0) loaded[annotationsKey] = state.rawAnnotations;
-  const tree = await resolveIncludes(state.cls, foldIncludeArgument(state.cls, loaded, includes));
+  const tree = yield* resolveIncludes(state.cls, foldIncludeArgument(state.cls, loaded, includes));
   const annotations = tree[annotationsKey] ?? [];
-  const rows = await Lower.select(state.adapter, {
+  const rows = yield* Execute.select(state.adapter, {
     type: "select",
     model: meta.name,
     table: meta.table,
@@ -2070,8 +2094,9 @@ const includeInto = async (record: any, includes: unknown): Promise<any> => {
     throw new Error(
       `include(...) failed: the underlying ${meta.name} row (id ${String(id)}) no longer exists.`,
     );
-  for (const [key, entry] of Object.entries(tree))
-    storePreload(record, key, entry, row);
-  storeAnnotations(record, tree[specsKey] ?? [], annotations, row);
+  yield* Failure.decoding(meta.name, () => {
+    for (const [key, entry] of Object.entries(tree)) storePreload(record, key, entry, row);
+    storeAnnotations(record, tree[specsKey] ?? [], annotations, row);
+  });
   return record;
-};
+});

@@ -23,8 +23,8 @@ describe("scoped preloads (subset semantics)", () => {
     void banks[0];
     // children came along on served paths
     expectTypeOf(cards[0]!.charges[0]!.amount).toEqualTypeOf<Column.Branded<number, "int32">>();
-    // the bare member stays lazy
-    expectTypeOf(await user.paymentMethods).toEqualTypeOf<
+    // the bare member stays lazy; awaiting the union yields the array
+    expectTypeOf(await user.paymentMethods).toMatchTypeOf<
       Model.RecordType<PaymentMethod>[]
     >();
     // @ts-expect-error — full set never loaded: no synchronous access

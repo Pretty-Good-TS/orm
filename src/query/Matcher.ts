@@ -1,3 +1,4 @@
+import Adapter from "./Adapter.js";
 import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
 import Derived from "./Derived.js";
@@ -350,7 +351,7 @@ namespace Matcher {
         derived: (inner, node) => {
           const evaluator = derivationEvaluator(node);
           if (!evaluator)
-            throw new Error(
+            throw new Adapter.Refusal(
               `The derivation "${node.name}" has no in-memory semantics ` +
                 `here: its definition carries no \`evaluate\` (or never ` +
                 `traveled) and no override is configured. Add \`evaluate\` ` +
@@ -363,7 +364,7 @@ namespace Matcher {
 
     const needTables = () => {
       if (!tables)
-        throw new Error(
+        throw new Adapter.Refusal(
           `No in-memory evaluator for subquery/exists conditions. They need ` +
             `table access — provide it via the adapter's \`matcher\` ` +
             `extension ({ tables: (name) => rows }) or Orm.configure({ matcher }).`,
@@ -390,7 +391,7 @@ namespace Matcher {
     ): unknown => {
       for (let i = from; i >= 0; i--)
         if (stack[i]!.table === outerTable) return stack[i]!.row[outerColumn];
-      throw new Error(
+      throw new Adapter.Refusal(
         `Outer reference to "${outerTable}.${outerColumn}" has no ` +
           `enclosing scope — pass the root table to evaluate/evaluateAll.`,
       );

@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type * as Brand from "effect/Brand";
 import { RecordTuple } from "record-tuple";
 import Buckets from "./Buckets.js";
@@ -10,7 +10,9 @@ import Derivation from "./Derivation.js";
 import Derived from "../query/Derived.js";
 import JsonPath from "./JsonPath.js";
 import type JsonShape from "./JsonShape.js";
-import Lower from "../query/Lower.js";
+import EffectPromise from "../query/EffectPromise.js";
+import Execute from "../query/Execute.js";
+import Failure from "../query/Failure.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
@@ -1168,7 +1170,7 @@ export type AggValues<A> = {
  * group rows via the `group` statement; the record verbs are absent because
  * a group row is not a record. */
 export interface GroupedRelation<Inst, I, N, R> {
-  all(): Promise<RecordTuple.Map<BucketEntries<Inst, I, N, R>>>;
+  all(): Orm.EffectPromise<RecordTuple.Map<BucketEntries<Inst, I, N, R>>, Orm.ReadError>;
   aggregate<A extends { readonly [alias: string]: AggRef<any> }>(
     build: (g: AggRefs<Inst>) => A,
   ): AggregatedRelation<Inst, GroupKeyOf<R>, AggValues<A>>;
@@ -1178,7 +1180,7 @@ export interface GroupedRelation<Inst, I, N, R> {
  * the bucket form) and chains; entries AND together. */
 export interface AggregatedRelation<Inst, K, V> {
   having(build: (g: AggRefs<Inst>) => HavingExpr): AggregatedRelation<Inst, K, V>;
-  all(): Promise<RecordTuple.Map<[K, V]>>;
+  all(): Orm.EffectPromise<RecordTuple.Map<[K, V]>, Orm.ReadError>;
 }
 
 // ============================ projection =================================
@@ -1296,7 +1298,7 @@ export interface ProjectedRelation<Inst, N, R> {
   distinct(): HasGatedJson<R> extends true
     ? Orm.TypeError<"The registered adapter does not support distinct over a json column. Register your adapter type in the Registry, or declare canonicalJson: true on a dialect that stores json as text">
     : ProjectedRelation<Inst, N, R>;
-  all(): Promise<ProjectedRow<N, R>[]>;
+  all(): Orm.EffectPromise<ProjectedRow<N, R>[], Orm.ReadError>;
 }
 
 interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
@@ -1385,30 +1387,30 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * `db.selectFrom("users as u").where(User.admins().filterAs("u"))`
    * qualifies the conditions with `u` instead of the table. */
   readonly filterAs: RelationFilterAs<Orm.DefaultAdapter, T, Inst>;
-  find(id: IdOf<Inst>): Promise<Result<Inst, I, N> | undefined>;
-  find(...ids: readonly IdOf<Inst>[]): Promise<Result<Inst, I, N>[]>;
+  find(id: IdOf<Inst>): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
+  find(...ids: readonly IdOf<Inst>[]): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
   findBy<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
-  ): Promise<Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined>;
-  first(): Promise<Result<Inst, I, N> | undefined>;
-  first(count: number): Promise<Result<Inst, I, N>[]>;
-  last(): Promise<Result<Inst, I, N> | undefined>;
-  last(count: number): Promise<Result<Inst, I, N>[]>;
-  all(): Promise<Result<Inst, I, N>[]>;
-  count(): Promise<number>;
+  ): Orm.EffectPromise<Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined, Orm.ReadError>;
+  first(): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
+  first(count: number): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
+  last(): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
+  last(count: number): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
+  all(): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
+  count(): Orm.EffectPromise<number, Orm.Failure>;
   /** Whole-relation aggregates — chain-terminating like `count()`, with
    * SQL's semantics in every executor: over an empty relation they are null
    * (`count()` alone stays a plain number), and NULL data never
    * contributes. `sum`/`avg` picks are constrained numeric; `min`/`max`
    * return values from the column's own domain. */
-  sum(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
-  avg(pick: (refs: WhereRefs<Inst>) => NumericRef): Promise<number | null>;
+  sum(pick: (refs: WhereRefs<Inst>) => NumericRef): Orm.EffectPromise<number | null, Orm.ReadError>;
+  avg(pick: (refs: WhereRefs<Inst>) => NumericRef): Orm.EffectPromise<number | null, Orm.ReadError>;
   min<V, Kind>(
     pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): Orm.EffectPromise<Column.Untagged<NonNullable<V>> | null, Orm.ReadError>;
   max<V, Kind>(
     pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V, Kind>,
-  ): Promise<Column.Untagged<NonNullable<V>> | null>;
+  ): Orm.EffectPromise<Column.Untagged<NonNullable<V>> | null, Orm.ReadError>;
   /** Group these — a bare, tuple, or object pick of own columns keys the
    * result (structurally: RecordTuple.deep). What's asked next decides what
    * runs: `.all()` keeps records (buckets), `.aggregate(...)` collapses. */
@@ -1429,16 +1431,16 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * projected entry. */
   pluck<E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     pick: (refs: WhereRefs<Inst>) => E,
-  ): Promise<ProjectedValue<N, E>[]>;
+  ): Orm.EffectPromise<ProjectedValue<N, E>[], Orm.ReadError>;
   /** `pluck` of the primary key (`id` — the hardcoded-PK gap applies here
    * unchanged). */
-  ids(): Promise<IdValue<Inst, N>[]>;
-  exists(): Promise<boolean>;
+  ids(): Orm.EffectPromise<IdValue<Inst, N>[], Orm.ReadError>;
+  exists(): Orm.EffectPromise<boolean, Orm.Failure>;
   /** Write paths ignore `N`: the filter constrains reads, not writes. */
   updateAll<const C extends Partial<ColumnValues<Inst>>>(
     changes: C & Partial<ColumnValues<Inst>> & ValidTags<Inst, C>,
-  ): Promise<number>;
-  deleteAll(): Promise<number>;
+  ): Orm.EffectPromise<number, Orm.WriteError>;
+  deleteAll(): Orm.EffectPromise<number, Orm.WriteError>;
 }
 
 export type Relation<
@@ -1644,7 +1646,7 @@ const hasOuterRefs = (
  * association's routing — the same foreign-key resolution handles use.
  * Synchronous by design (conditions are plain data): code-split targets must
  * have settled, like the native-anchor path. UNCORRELATED filters emit the
- * `subquery` (IN) form, which every adapter can run (Lower splits it);
+ * `subquery` (IN) form, which every adapter can run (a lowering plugin splits it);
  * filters referencing the enclosing builder's columns emit the correlated
  * `exists` form, which adapters must execute themselves. */
 const existsRef = (
@@ -3490,21 +3492,46 @@ const resolveAggregates = (
   return [...resolved.values()];
 };
 
-// The async resolve pass: awaits all (possibly code-split) association
-// targets up front so IR construction itself stays synchronous.
-export const resolveIncludes = async (
+// The resolve pass: resolves all (possibly code-split) association targets
+// up front, in parallel, so IR construction itself stays synchronous.
+// Module-load promises (`resolveTarget`, `resolveHops`, `polymorphicTargets`)
+// stay memoized promises consumed through `Effect.promise`: an import
+// failure is a defect.
+export const resolveIncludes: (model: any, includes: unknown) => Effect.Effect<ResolvedTree> =
+  Effect.fn("orm.Relation.resolveIncludes")(function* (model: any, includes: unknown) {
+    const meta = Reflect_.of(model);
+    const entries = Object.entries((includes ?? {}) as { [key: string]: unknown });
+    const resolved = yield* Effect.forEach(
+      entries,
+      ([key, rawValue]) => resolveEntry(model, meta, key, rawValue),
+      { concurrency: "unbounded" },
+    );
+    const tree: {
+      [key: string]: any;
+      [annotationsKey]?: readonly ResolvedAnnotation[];
+      [specsKey]?: readonly AnnotationSpec[];
+    } = {};
+    for (const [key, entry] of resolved) tree[key] = entry;
+    // The annotation slot: the picks run HERE, at include time, against the
+    // model of the resolving position (the root, or the association's target
+    // one level down), never at spec creation (annotations.md).
+    const specs = (includes as any)?.[annotationsKey] as readonly AnnotationSpec[] | undefined;
+    if (specs !== undefined && specs.length > 0) {
+      tree[annotationsKey] = resolveAnnotationSpecs(model, specs, `includes on model ${meta.name}`);
+      tree[specsKey] = specs;
+    }
+    return tree as ResolvedTree;
+  });
+
+/** One include entry resolved to its tree node. A throw here is a defect:
+ * every refusal below is deterministic per (program, models). */
+const resolveEntry = (
   model: any,
-  includes: unknown,
-): Promise<ResolvedTree> => {
-  const meta = Reflect_.of(model);
-  const tree: {
-    [key: string]: any;
-    [annotationsKey]?: readonly ResolvedAnnotation[];
-    [specsKey]?: readonly AnnotationSpec[];
-  } = {};
-  for (const [key, rawValue] of Object.entries(
-    (includes ?? {}) as { [key: string]: unknown },
-  )) {
+  meta: Reflect_.Meta,
+  key: string,
+  rawValue: unknown,
+): Effect.Effect<readonly [string, unknown]> =>
+  Effect.gen(function* () {
     // Array values fold to their merge here too — nested branches reach
     // this recursion without passing through mergeIncludes.
     const raw = normalizeIncludeValue(rawValue);
@@ -3534,7 +3561,7 @@ export const resolveIncludes = async (
             `annotations are per-model, and this branch spans ` +
             `${meta.name}'s declared targets.`,
         );
-      const targets = await Reflect_.polymorphicTargets(model, key, association);
+      const targets = yield* Effect.promise(() => Reflect_.polymorphicTargets(model, key, association));
       const targetsByType = new Map(
         targets.map((cls) => [Reflect_.of(cls).name, cls]),
       );
@@ -3549,7 +3576,9 @@ export const resolveIncludes = async (
           idKind: Reflect_.idKind(cls),
         })),
       };
-      tree[key] = {
+      return [
+        key,
+        {
         association,
         target: undefined,
         targetsByType,
@@ -3557,10 +3586,10 @@ export const resolveIncludes = async (
         children: {},
         node,
         raw,
-      };
-      continue;
+        },
+      ] as const;
     }
-    const target = await Association.resolveTarget(association);
+    const target = yield* Effect.promise(() => Association.resolveTarget(association));
     if (
       aggEntries.length > 0 &&
       association.kind !== "hasMany" &&
@@ -3577,15 +3606,17 @@ export const resolveIncludes = async (
     if (recordRaw === undefined) {
       // Aggregate-only branch: no record node; the values ride the PARENT's
       // rows under their aliases and the store never materializes targets.
-      tree[key] = {
+      return [
+        key,
+        {
         association,
         target,
         dnf: null,
         children: {},
         raw,
         aggregates,
-      };
-      continue;
+        },
+      ] as const;
     }
     const expr = Scope.isExpr(recordRaw)
       ? recordRaw
@@ -3595,7 +3626,7 @@ export const resolveIncludes = async (
         ? (recordRaw as any)[Scope.scopedKey]
         : null;
     const childrenRaw = expr === null ? recordRaw : scopedChildren(recordRaw);
-    const children = await resolveIncludes(target, childrenRaw);
+    const children = yield* resolveIncludes(target, childrenRaw);
     const dnf = expr === null ? null : Scope.dnfOf(expr);
     const scopeCondition = dnf === null ? undefined : dnfCondition(target, dnf);
     const targetMeta = Reflect_.of(target);
@@ -3616,7 +3647,7 @@ export const resolveIncludes = async (
       // row, and a scoped include could then read null while the lazy path
       // (which scans all join rows) finds a match — extraction to a
       // singular value happens in the preload store, walking `path`.
-      const hopClasses = await Association.resolveHops(association);
+      const hopClasses = yield* Effect.promise(() => Association.resolveHops(association));
       const hops = Reflect_.throughHops(
         model,
         key,
@@ -3641,7 +3672,7 @@ export const resolveIncludes = async (
       for (let index = hops.length - 2; index >= 0; index -= 1) {
         const hop = hops[index]!;
         const next = hops[index + 1]!;
-        const middle = await Association.resolveTarget(hop.outMember);
+        const middle = yield* Effect.promise(() => Association.resolveTarget(hop.outMember));
         const middleMeta = Reflect_.of(middle);
         // The shared-node class's rows carry the next hop's join rows under
         // the join TABLE's name (there may be no member to borrow a name
@@ -3679,7 +3710,9 @@ export const resolveIncludes = async (
         conditions: [],
         children: [child],
       };
-      tree[key] = {
+      return [
+        key,
+        {
         association,
         target,
         dnf,
@@ -3688,8 +3721,8 @@ export const resolveIncludes = async (
         raw,
         through: { path },
         ...(aggregates === undefined ? {} : { aggregates }),
-      };
-      continue;
+        },
+      ] as const;
     }
     // An `as`-declared association rides through a polymorphic member on the
     // target. Under the two-column layout the type filter is an ordinary
@@ -3719,7 +3752,9 @@ export const resolveIncludes = async (
       ...(routing?.via === undefined ? {} : { via: routing.via }),
       ...nodeAnnotations(children),
     };
-    tree[key] = {
+    return [
+        key,
+        {
       association,
       target,
       dnf,
@@ -3727,18 +3762,9 @@ export const resolveIncludes = async (
       node,
       raw,
       ...(aggregates === undefined ? {} : { aggregates }),
-    };
-  }
-  // The annotation slot: the picks run HERE, at include time, against the
-  // model of the resolving position (the root, or the association's target
-  // one level down), never at spec creation (annotations.md).
-  const specs = (includes as any)?.[annotationsKey] as readonly AnnotationSpec[] | undefined;
-  if (specs !== undefined && specs.length > 0) {
-    tree[annotationsKey] = resolveAnnotationSpecs(model, specs, `includes on model ${meta.name}`);
-    tree[specsKey] = specs;
-  }
-  return tree;
-};
+    },
+    ] as const;
+  });
 
 /** The nested annotation list of a resolved child tree, as the IR field. */
 const nodeAnnotations = (children: ResolvedTree): { readonly annotations?: Query.Annotations } =>
@@ -4159,8 +4185,21 @@ export const resolveAnnotationSpecs = (
 
 // ------------------------------ execution -------------------------------
 
+/** The synchronous resolution, for surfaces built outside any fiber (a
+ * native `query` anchor, a composed `filter`): explicit `.on(adapter)`, then
+ * the per-model override, then the configured default. */
 const resolveAdapter = (state: State): Adapter =>
   state.adapter ?? state.model.adapter ?? Orm.adapter();
+
+/** The same order for execution, with the service as the last step
+ * (effect.md §5): explicit `.on(adapter)`, then the per-model override, then
+ * `Orm.Adapter`. The service is read as an Option so an unconfigured
+ * promise-edge run dies with the configure hint instead of Effect's generic
+ * missing-service defect. */
+export const executor = (state: State): Effect.Effect<Adapter, never, Orm.Adapter> => {
+  const bound = state.adapter ?? state.model.adapter;
+  return bound !== undefined ? Effect.succeed(bound) : (Orm.requireAdapter as Effect.Effect<Adapter, never, Orm.Adapter>);
+};
 
 /** One annotation alias off a raw row. A missing alias is the forbidden
  * failure class (annotations.md): an adapter that does not understand the
@@ -4216,15 +4255,17 @@ const annotationsOf = (
   return entries.length === 0 ? {} : { annotations: { entries } };
 };
 
-const runAll = async (
+const runAll = Effect.fn("orm.Relation.runAll")(function* (
   state: State,
   overrides?: Partial<Pick<Query.Select, "order" | "limit" | "annotations">>,
-): Promise<any[]> => {
-  const adapter = resolveAdapter(state);
-  const tree = await resolveIncludes(state.model, state.includes);
-  const rows = await Lower.select(adapter, buildSelect(state, tree, overrides));
-  return rows.map((row) => materialize(state.model, row, adapter, tree));
-};
+) {
+  const adapter = yield* executor(state);
+  const tree = yield* resolveIncludes(state.model, state.includes);
+  const rows = yield* Execute.select(adapter, buildSelect(state, tree, overrides));
+  return yield* Failure.decoding(Reflect_.of(state.model).name, () =>
+    rows.map((row) => materialize(state.model, row, adapter, tree)),
+  );
+});
 
 const invert = (order: readonly Query.OrderEntry[]): Query.OrderEntry[] =>
   order.map((entry) => ({
@@ -4234,6 +4275,72 @@ const invert = (order: readonly Query.OrderEntry[]): Query.OrderEntry[] =>
       ? {}
       : { nulls: entry.nulls === "first" ? "last" : "first" }),
   }));
+
+const projectedQuery = (
+  pstate: State,
+  entries: readonly ResolvedProjectionEntry[],
+  distinct: boolean,
+): Query.Select => {
+  const meta = Reflect_.of(pstate.model);
+  return {
+    type: "select",
+    model: meta.name,
+    table: meta.table,
+    conditions: pstate.conditions,
+    order: pstate.order,
+    ...(pstate.limit === undefined ? {} : { limit: pstate.limit }),
+    ...(pstate.offset === undefined ? {} : { offset: pstate.offset }),
+    // `projection` presence implies includes: [] — projected queries have
+    // no includes by construction (the builder type has no such method).
+    includes: [],
+    projection: {
+      entries: entries.map((entry) => ({ key: entry.key, value: entry.value })),
+      ...(distinct ? { distinct: true } : {}),
+    },
+  };
+};
+
+const projectedRows = Effect.fn("orm.Relation.projectedRows")(function* (
+  pstate: State,
+  entries: readonly ResolvedProjectionEntry[],
+  distinct: boolean,
+) {
+  const adapter = yield* executor(pstate);
+  return yield* Execute.select(adapter, projectedQuery(pstate, entries, distinct));
+});
+
+const groupQuery = (
+  state: State,
+  keys: readonly Query.LocalOperand[],
+  aggregates: Query.Group["aggregates"],
+  having: readonly Query.GroupHaving[],
+): Query.Group => {
+  const meta = Reflect_.of(state.model);
+  return {
+    type: "group",
+    model: meta.name,
+    table: meta.table,
+    conditions: state.conditions,
+    keys,
+    aggregates,
+    having,
+  };
+};
+
+/** A whole-relation aggregate: a grouping with zero keys (exactly one row
+ * by contract, empty relation included). The pick was resolved at the call
+ * (builder misuse throws there); only the round trip is deferred. */
+const wholeAggregate = Effect.fn("orm.Relation.aggregate")(function* (
+  state: State,
+  spec: Query.GroupAggregate,
+  prop: string | undefined,
+) {
+  const adapter = yield* executor(state);
+  const rows = yield* Execute.group(adapter, groupQuery(state, [], { value: spec }, []));
+  return yield* Failure.decoding(Reflect_.of(state.model).name, () =>
+    decodeAggregate(state.model, spec, prop, rows[0]?.["value"]),
+  );
+});
 
 export const create = (model: any, seed?: Partial<State>): any => {
   const state: State = {
@@ -4297,37 +4404,6 @@ export const create = (model: any, seed?: Partial<State>): any => {
 
   // ----------------------- projection (value world) -----------------------
 
-  const projectedQuery = (
-    pstate: State,
-    entries: readonly ResolvedProjectionEntry[],
-    distinct: boolean,
-  ): Query.Select => {
-    const meta = Reflect_.of(model);
-    return {
-      type: "select",
-      model: meta.name,
-      table: meta.table,
-      conditions: pstate.conditions,
-      order: pstate.order,
-      ...(pstate.limit === undefined ? {} : { limit: pstate.limit }),
-      ...(pstate.offset === undefined ? {} : { offset: pstate.offset }),
-      // `projection` presence implies includes: [] — projected queries have
-      // no includes by construction (the builder type has no such method).
-      includes: [],
-      projection: {
-        entries: entries.map((entry) => ({ key: entry.key, value: entry.value })),
-        ...(distinct ? { distinct: true } : {}),
-      },
-    };
-  };
-
-  const projectedRows = (
-    pstate: State,
-    entries: readonly ResolvedProjectionEntry[],
-    distinct: boolean,
-  ): Promise<readonly Adapter.Row[]> =>
-    Lower.select(resolveAdapter(pstate), projectedQuery(pstate, entries, distinct));
-
   /** The projected builder (ProjectedRelation's runtime): rows-only chain
    * state on the same State shape; no scope methods, no includes, no record
    * verbs. Decode maps the positional aliases back to caller keys. */
@@ -4362,48 +4438,23 @@ export const create = (model: any, seed?: Partial<State>): any => {
     offset: (count: number) =>
       projected({ ...pstate, offset: count }, entries, distinct),
     distinct: () => projected(pstate, entries, true),
-    all: async () => {
-      const rows = await projectedRows(pstate, entries, distinct);
-      return rows.map((row) => {
-        const out: { [key: string]: unknown } = {};
-        entries.forEach((entry, index) => {
-          out[entry.key] = entry.decode(row[`$p:${index}`]);
-        });
-        return out;
-      });
-    },
+    all: () =>
+      EffectPromise.make(() =>
+        projectedRows(pstate, entries, distinct).pipe(
+          Effect.flatMap((rows) =>
+            Failure.decoding(Reflect_.of(model).name, () =>
+              rows.map((row) => {
+                const out: { [key: string]: unknown } = {};
+                entries.forEach((entry, index) => {
+                  out[entry.key] = entry.decode(row[`$p:${index}`]);
+                });
+                return out;
+              }),
+            ),
+          ),
+        ),
+      ),
   });
-
-  const groupQuery = (
-    keys: readonly Query.LocalOperand[],
-    aggregates: Query.Group["aggregates"],
-    having: readonly Query.GroupHaving[],
-  ): Query.Group => {
-    const meta = Reflect_.of(model);
-    return {
-      type: "group",
-      model: meta.name,
-      table: meta.table,
-      conditions: state.conditions,
-      keys,
-      aggregates,
-      having,
-    };
-  };
-
-  const wholeAggregate = async (
-    agg: Query.GroupAggregate["agg"],
-    pick: unknown,
-  ): Promise<unknown> => {
-    const ref = (aggRefsFor(model) as any)[agg](pick);
-    const spec: Query.GroupAggregate = ref[aggSym];
-    const rows = await Lower.group(
-      resolveAdapter(state),
-      groupQuery([], { value: spec }, []),
-    );
-    // Zero keys means exactly one row by contract, empty relation included.
-    return decodeAggregate(model, spec, ref[aggPropSym], rows[0]?.["value"]);
-  };
 
   /** The bucket container for a pick: keyed by wire form through each
    * entry's column, a refusal naming the entry by its alias or property. */
@@ -4421,39 +4472,46 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // Buckets: the relation's ordinary select runs (records, preloads and
     // all) and the partition happens here — exactly the rows the ungrouped
     // .all() would load, reshaped. SQL GROUP BY never runs for this form.
-    all: async () => {
-      // Derived keys are computed by the database beside each row (the
-      // annotation arm, annotations.md), never by the matcher: the group
-      // statement already evaluates keys in the database, and the two
-      // forms must agree. Each derived entry reads back from the raw row
-      // under its positional alias.
-      const derived = pick.entries.filter((e) => e.prop === undefined);
-      const records = await runAll(
-        state,
-        derived.length === 0
-          ? undefined
-          : { annotations: { entries: derived.map((e) => e.operand) } },
-      );
-      const map = bucketsOf(pick);
-      const meta = Reflect_.of(model);
-      for (const record of records) {
-        const state = record[$state] as RecordState;
-        // The relation's own annotations come first in the statement's list
-        // (buildSelect); the derived keys follow them, so they read back
-        // from the offset the record's member count sets.
-        let derivedIndex = state.annotations.size;
-        const key = groupKeyOf(
-          pick,
-          pick.entries.map((e) =>
-            e.prop === undefined
-              ? e.decode(annotationValue(state.row, derivedIndex++, `groupBy on model ${meta.name}`))
-              : record[e.prop],
-          ),
-        );
-        map.getOrInsertComputed(key, () => []).push(record);
-      }
-      return map;
-    },
+    all: () =>
+      EffectPromise.make(() =>
+        Effect.gen(function* () {
+          // Derived keys are computed by the database beside each row (the
+          // annotation arm, annotations.md), never by the matcher: the group
+          // statement already evaluates keys in the database, and the two
+          // forms must agree. Each derived entry reads back from the raw row
+          // under its positional alias.
+          const derived = pick.entries.filter((e) => e.prop === undefined);
+          const records = yield* runAll(
+            state,
+            derived.length === 0
+              ? undefined
+              : { annotations: { entries: derived.map((e) => e.operand) } },
+          );
+          const meta = Reflect_.of(model);
+          return yield* Failure.decoding(meta.name, () => {
+            const map = bucketsOf(pick);
+            for (const record of records) {
+              const state = record[$state] as RecordState;
+              // The relation's own annotations come first in the statement's
+              // list (buildSelect); the derived keys follow them, so they
+              // read back from the offset the record's member count sets.
+              let derivedIndex = state.annotations.size;
+              const key = groupKeyOf(
+                pick,
+                pick.entries.map((e) =>
+                  e.prop === undefined
+                    ? e.decode(
+                        annotationValue(state.row, derivedIndex++, `groupBy on model ${meta.name}`),
+                      )
+                    : record[e.prop],
+                ),
+              );
+              map.getOrInsertComputed(key, () => []).push(record);
+            }
+            return map;
+          });
+        }),
+      ),
     // The world switch: collapse via the group statement. Group rows are
     // NOT records — no identity, no handles, never materialized — but they
     // are typed data, reshaped into the same structurally-keyed container.
@@ -4498,32 +4556,48 @@ export const create = (model: any, seed?: Partial<State>): any => {
             { agg, ...(operand === undefined ? {} : { operand }), op, value },
           ]);
         },
-        all: async () => {
-          const rows = await Lower.group(
-            resolveAdapter(state),
-            groupQuery(
-              pick.entries.map((e) => e.operand),
-              aggregates,
-              having,
-            ),
-          );
-          const map = bucketsOf(pick);
-          for (const row of rows) {
-            const key = groupKeyOf(
-              pick,
-              pick.entries.map((e, i) => e.decode(row[`$g:${i}`])),
-            );
-            const value: { [alias: string]: unknown } = {};
-            for (const [alias, aggSpec] of Object.entries(aggregates))
-              value[alias] = decodeAggregate(model, aggSpec, aggProps[alias], row[alias]);
-            map.set(key, value);
-          }
-          return map;
-        },
+        all: () =>
+          EffectPromise.make(() =>
+            Effect.gen(function* () {
+              const adapter = yield* executor(state);
+              const rows = yield* Execute.group(
+                adapter,
+                groupQuery(
+                  state,
+                  pick.entries.map((e) => e.operand),
+                  aggregates,
+                  having,
+                ),
+              );
+              return yield* Failure.decoding(Reflect_.of(model).name, () => {
+                const map = bucketsOf(pick);
+                for (const row of rows) {
+                  const key = groupKeyOf(
+                    pick,
+                    pick.entries.map((e, i) => e.decode(row[`$g:${i}`])),
+                  );
+                  const value: { [alias: string]: unknown } = {};
+                  for (const [alias, aggSpec] of Object.entries(aggregates))
+                    value[alias] = decodeAggregate(model, aggSpec, aggProps[alias], row[alias]);
+                  map.set(key, value);
+                }
+                return map;
+              });
+            }),
+          ),
       });
       return aggregated([]);
     },
   });
+
+  /** The pick resolves synchronously (builder misuse throws at the call);
+   * the statement is the deferred part. */
+  const aggregateVerb = (agg: Query.GroupAggregate["agg"], pick: unknown) => {
+    const ref = (aggRefsFor(model) as any)[agg](pick);
+    const spec: Query.GroupAggregate = ref[aggSym];
+    const prop: string | undefined = ref[aggPropSym];
+    return EffectPromise.make(() => wholeAggregate(state, spec, prop));
+  };
 
   const relation: any = {
     [relState]: state,
@@ -4566,50 +4640,62 @@ export const create = (model: any, seed?: Partial<State>): any => {
     find: (...ids: readonly (number | string)[]) =>
       // A spread of an empty array means "find nothing", not `id = undefined`.
       ids.length === 0
-        ? Promise.resolve([])
+        ? EffectPromise.succeed([])
         : ids.length === 1
-        ? runAll(
-            {
-              ...state,
-              conditions: [
-                ...state.conditions,
-                { operand: { column: "id" }, op: "eq", value: ids[0] },
-              ],
-            },
-            { limit: 1 },
-          ).then((records) => records[0])
-        : runAll({
-            ...state,
-            conditions: [
-              ...state.conditions,
-              { operand: { column: "id" }, op: "in", value: ids },
-            ],
-          }),
+          ? EffectPromise.make(() =>
+              runAll(
+                {
+                  ...state,
+                  conditions: [
+                    ...state.conditions,
+                    { operand: { column: "id" }, op: "eq", value: ids[0] },
+                  ],
+                },
+                { limit: 1 },
+              ).pipe(Effect.map((records) => records[0])),
+            )
+          : EffectPromise.make(() =>
+              runAll({
+                ...state,
+                conditions: [
+                  ...state.conditions,
+                  { operand: { column: "id" }, op: "in", value: ids },
+                ],
+              }),
+            ),
     findBy: (criteria: object) => relation.where(criteria).first(),
     first: (count?: number) =>
-      count === undefined
-        ? runAll(state, { order: defaultedOrder(), limit: 1 }).then(
-            (records) => records[0],
-          )
-        : runAll(state, { order: defaultedOrder(), limit: count }),
+      EffectPromise.make(() =>
+        count === undefined
+          ? runAll(state, { order: defaultedOrder(), limit: 1 }).pipe(
+              Effect.map((records) => records[0]),
+            )
+          : runAll(state, { order: defaultedOrder(), limit: count }),
+      ),
     last: (count?: number) =>
-      count === undefined
-        ? runAll(state, { order: invert(defaultedOrder()), limit: 1 }).then(
-            (records) => records[0],
-          )
-        : runAll(state, { order: invert(defaultedOrder()), limit: count }),
-    all: () => runAll(state),
+      EffectPromise.make(() =>
+        count === undefined
+          ? runAll(state, { order: invert(defaultedOrder()), limit: 1 }).pipe(
+              Effect.map((records) => records[0]),
+            )
+          : runAll(state, { order: invert(defaultedOrder()), limit: count }),
+      ),
+    all: () => EffectPromise.make(() => runAll(state)),
     count: () =>
-      Lower.count(resolveAdapter(state), buildSelect(state, {}, { order: [] })),
+      EffectPromise.make(() =>
+        Effect.flatMap(executor(state), (adapter) =>
+          Execute.count(adapter, buildSelect(state, {}, { order: [] })),
+        ),
+      ),
     // Whole-relation aggregates: a grouping with ZERO keys — SQL returns
     // exactly one row for an aggregate query without GROUP BY, empty input
     // included — so this is the group statement at key count 0, the same
     // adapter method as groupBy().aggregate(). (`count()` above keeps its
     // dedicated method — it predates this design; see aggregation.md.)
-    sum: (pick: unknown) => wholeAggregate("sum", pick),
-    avg: (pick: unknown) => wholeAggregate("avg", pick),
-    min: (pick: unknown) => wholeAggregate("min", pick),
-    max: (pick: unknown) => wholeAggregate("max", pick),
+    sum: (pick: unknown) => aggregateVerb("sum", pick),
+    avg: (pick: unknown) => aggregateVerb("avg", pick),
+    min: (pick: unknown) => aggregateVerb("min", pick),
+    max: (pick: unknown) => aggregateVerb("max", pick),
     groupBy: (pick: (refs: any) => any) => grouped(resolveGroupPick(model, pick)),
     // The world switch (projection.md): plain typed rows. The relation's
     // accumulated includes deliberately do NOT travel — projected queries
@@ -4635,27 +4721,37 @@ export const create = (model: any, seed?: Partial<State>): any => {
         );
       return projected(state, entries, false);
     },
-    // Chain-terminating like count(): one entry, no user-facing key.
+    // Chain-terminating like count(): one entry, no user-facing key. The
+    // pick is validated synchronously (builder misuse throws at the call);
+    // only the round trip is deferred.
     pluck: (pick: unknown) => {
       const what = `pluck on model ${Reflect_.of(model).name}`;
       if (typeof pick !== "function")
         throw new Error(`${what} takes a pick callback ((m) => m.column).`);
       const picked = (pick as (refs: any) => any)(whereRefs(model));
       const entry = resolveProjectionEntry(model, "", picked, what);
-      return projectedRows(state, [entry], false).then((rows) =>
-        rows.map((row) => entry.decode(row["$p:0"])),
+      return EffectPromise.make(() =>
+        projectedRows(state, [entry], false).pipe(
+          Effect.flatMap((rows) =>
+            Failure.decoding(Reflect_.of(model).name, () =>
+              rows.map((row) => entry.decode(row["$p:0"])),
+            ),
+          ),
+        ),
       );
     },
     ids: () => relation.pluck((m: any) => m.id),
-    exists: async () =>
-      (
-        await Lower.select(
-          resolveAdapter(state),
-          buildSelect(state, {}, { order: [], limit: 1 }),
-        )
-      ).length > 0,
-    updateAll: (changes: { [prop: string]: unknown }) =>
-      Lower.update(resolveAdapter(state), {
+    exists: () =>
+      EffectPromise.make(() =>
+        Effect.flatMap(executor(state), (adapter) =>
+          Execute.select(adapter, buildSelect(state, {}, { order: [], limit: 1 })),
+        ).pipe(Effect.map((rows) => rows.length > 0)),
+      ),
+    // The statement is built synchronously (encoding at the door is builder
+    // work, and a bad value should throw at the call); only the round trip
+    // is deferred.
+    updateAll: (changes: { [prop: string]: unknown }) => {
+      const query: Query.Update = {
         type: "update",
         model: Reflect_.of(model).name,
         table: Reflect_.of(model).table,
@@ -4667,14 +4763,22 @@ export const create = (model: any, seed?: Partial<State>): any => {
             Column.encode(Reflect_.of(model).columns[prop], value),
           ]),
         ),
-      }),
-    deleteAll: () =>
-      Lower.delete_(resolveAdapter(state), {
+      };
+      return EffectPromise.make(() =>
+        Effect.flatMap(executor(state), (adapter) => Execute.update(adapter, query)),
+      );
+    },
+    deleteAll: () => {
+      const query: Query.Delete = {
         type: "delete",
         model: Reflect_.of(model).name,
         table: Reflect_.of(model).table,
         conditions: state.conditions,
-      }),
+      };
+      return EffectPromise.make(() =>
+        Effect.flatMap(executor(state), (adapter) => Execute.delete_(adapter, query)),
+      );
+    },
   };
 
   // Scope methods: apply the def as today, read the conditions delta off

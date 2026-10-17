@@ -498,8 +498,8 @@ describe("rename propagation", () => {
     );
     // the demand key and the served verb on the loaded record
     expectSite(books, fixture("queries.ts"), "books: Preload.aggregate(Book, (p) => p.max", "books");
-    expectSite(books, fixture("queries.ts"), "author.books.max((b) => b.rating).value", "books");
-    expectSite(books, fixture("queries.ts"), ".books.recent().count().value", "books");
+    expectSite(books, fixture("queries.ts"), "author.books.max((b) => b.rating)", "books");
+    expectSite(books, fixture("queries.ts"), ".books.recent().count()", "books");
     // a filtered count in the expression builder
     expectSite(books, fixture("queries.ts"), "a.books.count((b)", "books");
     // loaded reads through Preload.Resolved and Preload.fn
@@ -541,7 +541,7 @@ describe("rename propagation", () => {
     expectSite(fromScopedChild, fixture("Book.ts"), "tags = Association.hasMany", "tags");
     const fromServed = renameTargets(
       fixture("queries.ts"),
-      positionOf(fixture("queries.ts"), "author.books.max((b) => b.rating).value", "books")
+      positionOf(fixture("queries.ts"), "author.books.max((b) => b.rating)", "books")
     );
     expectSite(fromServed, fixture("Author.ts"), "books = Association.hasMany", "books");
     const fromLoaded = renameTargets(
@@ -557,7 +557,7 @@ describe("rename propagation", () => {
       positionOf(fixture("Book.ts"), "recent: (q) => q.where", "recent")
     );
     expectSite(recent, fixture("queries.ts"), "(p) => p.recent().count()", "recent");
-    expectSite(recent, fixture("queries.ts"), ".books.recent().count().value", "recent");
+    expectSite(recent, fixture("queries.ts"), ".books.recent().count()", "recent");
     expectSite(recent, fixture("queries.ts"), "Model.scoped(Book.scopes.recent, { tags", "recent");
     expectSite(recent, fixture("queries.ts"), "Book.recent().updateAll", "recent");
     const fiction = renameTargets(

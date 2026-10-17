@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Condition from "../../src/model/Condition.js";
@@ -105,7 +106,7 @@ describe("matcher: { enabled } (derived serving switch)", () => {
     adapter.calls = [];
     // a derived fold would matcher-filter the stored rows first: lazy now
     const derived = user.paymentMethods.cards().count();
-    expect(() => (derived as any).value).toThrow(/preloaded/);
+    expect(Effect.isEffect(derived)).toBe(true);
     expect(await derived).toBe(2);
     expect(adapter.calls.length).toBeGreaterThan(0);
 
@@ -114,7 +115,7 @@ describe("matcher: { enabled } (derived serving switch)", () => {
       .includes({ paymentMethods: PaymentMethod.scopes.cards })
       .find(1))!;
     adapter.calls = [];
-    expect(exact.paymentMethods.cards().count().value).toBe(2);
+    expect(exact.paymentMethods.cards().count()).toBe(2);
     expect(adapter.calls).toHaveLength(0);
   });
 

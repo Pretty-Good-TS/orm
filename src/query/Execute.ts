@@ -1,0 +1,336 @@
+import { type Context, Effect } from "effect";
+import Adapter from "./Adapter.js";
+import EffectPromise from "./EffectPromise.js";
+import type Orm from "../Orm.js";
+import Query from "./Query.js";
+
+/**
+ * The execution seam (effect.md §6): gates, then the plugin onion
+ * (outermost first), then the adapter method, as one Effect. Adapters and
+ * plugins may return a promise or an Effect; `lift` normalizes both in one
+ * place. `context.run` re-enters the full stack, gates included. Core
+ * carries no execution plans of its own: an adapter that cannot compile an
+ * IR kind inline mounts the plugin that lowers it (statement middleware),
+ * and one with neither must throw an `Adapter.Refusal` on the IR it cannot
+ * run, never skip it.
+ */
+namespace Execute {
+  // ---- the capability gates ----------------------------------------------
+  // Every flag gates: it names an IR kind with no client-side plan, so a
+  // query carrying that IR is refused up front, before any round trip,
+  // with an error naming the capability, instead of failing somewhere inside
+  // the adapter. Gates consult the stack's effective capabilities (adapter
+  // plus plugin contributions): a plugin that executes an IR kind declares
+  // the flag and intercepts the statements carrying it. Correlated
+  // (`exists`) conditions gate because their truth varies per outer row:
+  // there is no literal to splice. Forwarded native predicates gate for a
+  // stronger reason: the condition is a function for one specific adapter's
+  // builder, and no other executor can ever stand in.
+
+  /** Conditions nested under one condition: subquery and exists bodies,
+   * and the conditions of any scalar leaf in the operand. */
+  const nested = (c: Query.Condition): readonly Query.Condition[] =>
+    "or" in c
+      ? c.or
+      : "and" in c
+        ? c.and
+        : "not" in c
+          ? [c.not]
+          : "exists" in c
+            ? c.exists.conditions
+            : [
+                ...("subquery" in c ? c.subquery.conditions : []),
+                ...Query.Condition.scalarConditions(c),
+              ];
+
+  const hasExists = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) => "exists" in c || hasExists(nested(c)));
+
+  const nodeHasExists = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasExists(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasExists(node.conditions) || node.children.some(nodeHasExists));
+
+  const hasNative = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) => "native" in c || hasNative(nested(c)));
+
+  const nodeHasNative = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasNative(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasNative(node.conditions) || node.children.some(nodeHasNative));
+
+  const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some(
+      (c) => Query.Condition.operands(c).some(Query.Operand.hasScalar) || hasScalar(nested(c)),
+    );
+
+  const hasComposite = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) => "composite" in c || hasComposite(nested(c)));
+
+  const nodeHasComposite = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasComposite(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasComposite(node.conditions) || node.children.some(nodeHasComposite));
+
+  const nodeHasScalar = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? true // the node IS a scalar, whatever its conditions carry
+      : "conditions" in node &&
+        (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+
+  /** Scalars appear in value positions too (order entries, projection
+   * entries, annotation entries); each scalar-carrying operand there walks
+   * as a pseudo-condition so every walker (exists/native inside a scalar's
+   * chain included) covers it. Column operands carry nothing
+   * condition-like. */
+  const pseudoConditions = (
+    operands: readonly Query.StatementOperand[],
+  ): readonly Query.Condition[] =>
+    operands.flatMap((operand) =>
+      Query.Operand.hasScalar(operand)
+        ? [{ operand, op: "isNull", value: null } as Query.Condition]
+        : [],
+    );
+
+  const orderConditions = (
+    order: readonly Query.OrderEntry[] | undefined,
+  ): readonly Query.Condition[] => pseudoConditions((order ?? []).map((entry) => entry.operand));
+
+  const projectionConditions = (
+    projection: Query.Select["projection"],
+  ): readonly Query.Condition[] =>
+    pseudoConditions((projection?.entries ?? []).map((entry) => entry.value));
+
+  /** Nested nodes carry their own annotation list (annotations.md). */
+  const annotationConditions = (
+    annotations: Query.Annotations | undefined,
+  ): readonly Query.Condition[] => pseudoConditions(annotations?.entries ?? []);
+
+  const nodeAnnotationConditions = (node: Query.IncludeNode): readonly Query.Condition[] =>
+    "children" in node
+      ? [
+          ...annotationConditions(node.annotations),
+          ...node.children.flatMap(nodeAnnotationConditions),
+        ]
+      : [];
+
+  const assertCapabilities = (
+    adapter: Adapter,
+    statementConditions: readonly Query.Condition[],
+    includes?: readonly Query.IncludeNode[],
+    order?: readonly Query.OrderEntry[],
+    projection?: Query.Select["projection"],
+    annotations?: Query.Annotations,
+  ): void => {
+    const capabilities = Adapter.effectiveCapabilities(adapter);
+    const conditions = [
+      ...statementConditions,
+      ...orderConditions(order),
+      ...projectionConditions(projection),
+      ...annotationConditions(annotations),
+      ...(includes ?? []).flatMap(nodeAnnotationConditions),
+    ];
+    if (
+      capabilities.correlatedSubqueries !== true &&
+      (hasExists(conditions) || includes?.some(nodeHasExists))
+    )
+      throw new Error(
+        `This query carries a correlated subquery (an \`exists\` condition, ` +
+          `whose truth varies per outer row), and neither the adapter nor ` +
+          `a mounted plugin declares the \`correlatedSubqueries\` ` +
+          `capability. Correlated conditions cannot be split client-side ` +
+          `the way plain subqueries are; execute through a capable adapter ` +
+          `(the kysely adapter is one), or restructure the filter without ` +
+          `outer references.`,
+      );
+    if (
+      capabilities.nativeConditions !== true &&
+      (hasNative(conditions) || includes?.some(nodeHasNative))
+    )
+      throw new Error(
+        `This query carries a forwarded native predicate (\`Condition.native\`, ` +
+          `a function written against a specific adapter's own query ` +
+          `builder), and the adapter does not declare the ` +
+          `\`nativeConditions\` capability. A native predicate is only ` +
+          `meaningful to the adapter it was typed for; execute through that ` +
+          `adapter (the kysely adapter declares it), or express the filter ` +
+          `portably.`,
+      );
+    if (
+      capabilities.scalarSubqueries !== true &&
+      (hasScalar(conditions) || includes?.some(nodeHasScalar))
+    )
+      throw new Error(
+        `This query carries a scalar subquery (a per-row computed value: ` +
+          `an association aggregate or singular-path column), and neither ` +
+          `the adapter nor a mounted plugin declares the ` +
+          `\`scalarSubqueries\` capability. A scalar's value varies per ` +
+          `outer row, so it cannot be split client-side; execute through a ` +
+          `capable adapter (the kysely adapter is one), or restructure the ` +
+          `query without association scalars.`,
+      );
+    if (
+      capabilities.compositeComparisons !== true &&
+      (hasComposite(conditions) || includes?.some(nodeHasComposite))
+    )
+      throw new Error(
+        `This query carries a row-value comparison (\`Condition.composite\`), ` +
+          `and neither the adapter nor a mounted plugin declares the ` +
+          `\`compositeComparisons\` capability. Mount ` +
+          `@repo/orm/plugins/lower-composite-comparisons to rewrite it into ` +
+          `the equivalent or-tree, or execute through a capable adapter ` +
+          `(the kysely adapter is one).`,
+      );
+  };
+
+  // ---- the plugin stack ----------------------------------------------------
+
+  /** Normalizes what an adapter or plugin returned: an Effect is adopted
+   * as already classified; a promise's rejection is a defect when it is an
+   * `Adapter.Refusal` and goes through `classifyError` otherwise. */
+  export const lift = <T, F extends Adapter.Failure>(
+    out: Adapter.Outcome<T, F>,
+    classify: (error: unknown) => F,
+  ): Effect.Effect<T, F> => {
+    if (Effect.isEffect(out)) return out;
+    if (typeof (out as { then?: unknown } | null)?.then !== "function")
+      return Effect.die(
+        new TypeError(
+          `An adapter method or plugin returned a plain value; the contract ` +
+            `is a promise or an Effect (Adapter.Outcome).`,
+        ),
+      );
+    return Effect.tryPromise({ try: () => out as Promise<T>, catch: (error) => error }).pipe(
+      Effect.catch((error) =>
+        error instanceof Adapter.Refusal ? Effect.die(error) : Effect.fail(classify(error)),
+      ),
+    );
+  };
+
+  /** One adapter or plugin call as an effect: a synchronous throw is a
+   * defect, the outcome is lifted (an Effect adopted, a promise's rejection
+   * classified unless it is a Refusal). `Execute.statement`'s hops and
+   * `Orm.transaction`'s steps share it. */
+  export const attempt = <T, F extends Adapter.Failure>(
+    thunk: () => Adapter.Outcome<T>,
+    classify: (error: unknown) => F,
+  ): Effect.Effect<T, F> =>
+    Effect.suspend(() => {
+      let out: Adapter.Outcome<T>;
+      try {
+        out = thunk();
+      } catch (error) {
+        return Effect.die(error);
+      }
+      return lift(out as Adapter.Outcome<T, F>, classify);
+    });
+
+  /** The innermost executor: the adapter method itself. `group` is a
+   * capability by construction (no method, no plan: a client-side stand-in
+   * would load every row, which is exactly what an aggregate exists to
+   * avoid), refused here so a mounted plugin may still intercept the
+   * request first. */
+  const dispatch = (
+    adapter: Adapter,
+    request: Adapter.Request,
+    signal: AbortSignal,
+  ): Adapter.Outcome<unknown> => {
+    switch (request.kind) {
+      case "select":
+        return adapter.select(request.query, { signal });
+      case "count":
+        return adapter.count(request.query, { signal });
+      case "group":
+        if (!adapter.group)
+          throw new Adapter.Refusal(
+            `This query aggregates (a \`group\` statement), and the ` +
+              `adapter implements no \`group\` method. Aggregation has no ` +
+              `client-side fallback; execute through a capable adapter ` +
+              `(the kysely adapter is one), or load records and reduce ` +
+              `in app code.`,
+          );
+        return adapter.group(request.query, { signal });
+      case "update":
+        return adapter.update(request.query, { signal });
+      case "delete":
+        return adapter.delete(request.query, { signal });
+    }
+  };
+
+  /** OpenTelemetry database semantic-convention attributes. */
+  const spanAttributes = (adapter: Adapter, request: Adapter.Request) => ({
+    "db.operation.name": request.kind,
+    "db.collection.name": request.query.table,
+    ...("dialect" in adapter && typeof adapter.dialect === "string"
+      ? { "db.system.name": adapter.dialect }
+      : {}),
+  });
+
+  /** One statement: gates (a refusal is a defect), one AbortController
+   * whose signal rides to the adapter and to every plugin through
+   * `context`, the onion, a span. A plugin's or the adapter's synchronous
+   * throw is a defect; a rejection goes through `classifyError`. */
+  export const statement = <R extends Adapter.Request>(
+    adapter: Adapter,
+    request: R,
+  ): Effect.Effect<Adapter.Result<R["kind"]>, Orm.Failure> =>
+    Effect.gen(function* () {
+      try {
+        assertCapabilities(
+          adapter,
+          request.query.conditions,
+          request.kind === "select" ? request.query.includes : undefined,
+          "order" in request.query ? request.query.order : undefined,
+          request.kind === "select" || request.kind === "count"
+            ? request.query.projection
+            : undefined,
+          request.kind === "select" ? request.query.annotations : undefined,
+        );
+      } catch (error) {
+        return yield* Effect.die(error);
+      }
+      const classify = (error: unknown) => adapter.classifyError(error) as Orm.Failure;
+      const controller = new AbortController();
+      const fiberContext = (yield* Effect.context<never>()) as Context.Context<any>;
+      const binding: EffectPromise.Binding = { context: fiberContext, signal: controller.signal };
+      const context: Adapter.Context = {
+        adapter,
+        signal: controller.signal,
+        run: (<R2 extends Adapter.Request>(inner: R2) =>
+          EffectPromise.make(() => statement(adapter, inner), binding)) as Adapter.Next,
+      };
+      /** One hop of the onion: a dual value over one attempted call. */
+      const hop = (thunk: (inner: Adapter.Request) => Adapter.Outcome<unknown>): Adapter.Next =>
+        ((inner: Adapter.Request) =>
+          EffectPromise.make(() => attempt(() => thunk(inner), classify), binding)) as Adapter.Next;
+      const innermost = hop((inner) => dispatch(adapter, inner, controller.signal));
+      const chain = (adapter.plugins ?? []).reduceRight<Adapter.Next>(
+        (next, plugin) =>
+          plugin.execute === undefined
+            ? next
+            : hop((inner) => plugin.execute!(inner, next as any, context)),
+        innermost,
+      );
+      return yield* (
+        chain(request).asEffect() as Effect.Effect<Adapter.Result<R["kind"]>, Orm.Failure>
+      ).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())));
+    }).pipe(
+      Effect.withSpan(`orm.${request.kind}`, { attributes: spanAttributes(adapter, request) }),
+    );
+
+  export const select = (adapter: Adapter, query: Query.Select) =>
+    statement(adapter, { kind: "select", query });
+  export const count = (adapter: Adapter, query: Query.Select) =>
+    statement(adapter, { kind: "count", query });
+  export const group = (adapter: Adapter, query: Query.Group) =>
+    statement(adapter, { kind: "group", query });
+  export const update = (adapter: Adapter, query: Query.Update) =>
+    statement(adapter, { kind: "update", query });
+  export const delete_ = (adapter: Adapter, query: Query.Delete) =>
+    statement(adapter, { kind: "delete", query });
+}
+
+export default Execute;

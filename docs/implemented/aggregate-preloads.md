@@ -112,23 +112,22 @@ element-union array would normalize to nothing at the type level. The
 merged combined form (record part under `recordsKey`) remains
 merge-produced, never authored.
 
-**3. Served shape: `interface Aggregate.Loaded<T> extends Promise<T> {
-value: T }`.** Awaiting yields the bare value — the *same expression* as the
-lazy path (surface-never-flips) — and `.value` is the type-gated sync door.
-The box exists because primitives cannot intersect with a Promise the way
-records and arrays do; records keep the strictly-more-ergonomic direct
-intersection (`LoadedMany`), so `Loaded` lives under an `Aggregate`
-NAMESPACE (`Model.Aggregate.Loaded<T>`) — the name itself says it is for
-aggregate demands only, never a universal wrapper. ("Aggregate" is the
-public word — it names the operation users think in; the IR keeps "scalar"
-(`Query.Scalar`, `scalarSubqueries`), the SQL term for the shape adapter
-authors work with. If non-aggregate scalar preloads ever ship — singular-
-path columns — the nominal-interface-behind-one-alias structure makes the
-revisit mechanical.) Nominal on purpose: hovers read
-`Aggregate.Loaded<number>`, and the named interface is the seam where the
-Effect-first rework's `Yieldable` dual attaches. Runtime is an ORM
-thenable; `.value` on an unserved result (reachable only through `any`)
-throws an explanatory backstop.
+**3. Served shape: the bare value.** A served verb returns `T` itself
+(`number` for a count); an unserved one returns the dual value,
+`Orm.EffectPromise<T, Orm.ReadError, never>` (await it, or `yield*` it).
+Awaiting is the *same expression* in both states (surface-never-flips),
+and the type of a verb on a record whose preload state is unknown is the
+union `T | Orm.EffectPromise<T, ...>`, under which a served record stays a
+subtype of a bare one; `Association.load` lifts the union for `yield*`.
+(As designed 2026-07-10 the served shape was a nominal box,
+`Aggregate.Loaded<T> extends Promise<T> { value: T }`, with `.value` as
+the type-gated sync door, because a primitive cannot intersect with a
+Promise. The Effect-first rework, [effect.md](effect.md) "Loaded
+associations are plain values", built 2026-10-15, made every loaded value
+plain and dissolved the box, the `.value` door and its backstop.
+"Aggregate" stays the public word for the operation; the IR keeps
+"scalar" (`Query.Scalar`, `scalarSubqueries`), the SQL term adapter
+authors work with.)
 
 **4. Serving: exact identity from the store, subset+fold from records.**
 An aggregate is ONE value over ONE row set — there are no rows to

@@ -170,6 +170,9 @@ class RestishAdapter extends Adapter.Base<string> {
   delete(query: Query.Delete) {
     return this.fake.delete(query);
   }
+  classifyError(error: unknown) {
+    return this.fake.classifyError(error);
+  }
   /** The protected resolution surface, exposed for the mounting pins. */
   resolve(condition: { custom: string; args: unknown }) {
     return this.customPredicate(condition);

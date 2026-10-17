@@ -198,7 +198,8 @@ describe("Column.sortKey", () => {
   });
 
   test("min and max are refused by name under a sort key", async () => {
-    await expect(Review.on(reviews()).max((r) => r.score as never)).rejects.toThrow(
+    // builder misuse throws at the call, like every other pick
+    expect(() => Review.on(reviews()).max((r) => r.score as never)).toThrow(
       /max over "score" is refused: the column declares a sort key/,
     );
     expect(() =>

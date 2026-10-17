@@ -389,8 +389,9 @@ describe("preloads", () => {
   test("handles behave under object-protocol probes", async () => {
     const user = await User.on(adapter).find(1);
     const handle = user!.paymentMethods; // unloaded lazy handle
-    // coercion and inspection go through Object.prototype, not bogus chains
-    expect(String(handle)).toBe("[object Object]");
+    // coercion and inspection go through the dual value's own prototype
+    // (an Effect renders as one), never through bogus scope chains
+    expect(String(handle)).toContain("Effect");
     expect(handle.hasOwnProperty("nope")).toBe(false);
     expect(handle.valueOf()).toBe(handle);
     // and unknown props are not silently chainable scope calls (untyped

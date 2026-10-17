@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Column from "../../src/model/Column.js";
 import { PaymentMethod, Profile, User } from "../helpers/models.js";
+import Orm from "../../src/Orm.js";
 
 // Aggregation types (aggregation.md): whole-relation verbs terminate the
 // chain with SQL's empty-set semantics in the return type; groupBy alone
@@ -10,15 +11,15 @@ import { PaymentMethod, Profile, User } from "../helpers/models.js";
 describe("whole-relation aggregate types", () => {
   test("sum/avg are numeric and nullable; count stays a plain number", () => {
     expectTypeOf(PaymentMethod.sum((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      Orm.EffectPromise<number | null, Orm.ReadError>
     >();
     expectTypeOf(PaymentMethod.avg((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      Orm.EffectPromise<number | null, Orm.ReadError>
     >();
-    expectTypeOf(PaymentMethod.count()).toEqualTypeOf<Promise<number>>();
+    expectTypeOf(PaymentMethod.count()).toEqualTypeOf<Orm.EffectPromise<number, Orm.Failure>>();
     // scopes compose before aggregating
     expectTypeOf(PaymentMethod.cards().sum((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      Orm.EffectPromise<number | null, Orm.ReadError>
     >();
   });
 
@@ -31,13 +32,13 @@ describe("whole-relation aggregate types", () => {
 
   test("min/max return values from the column's own domain, nullable", () => {
     expectTypeOf(PaymentMethod.max((pm) => pm.status)).toEqualTypeOf<
-      Promise<"ok" | "expired" | null>
+      Orm.EffectPromise<"ok" | "expired" | null, Orm.ReadError>
     >();
     expectTypeOf(PaymentMethod.min((pm) => pm.chargesCount)).toEqualTypeOf<
-      Promise<number | null>
+      Orm.EffectPromise<number | null, Orm.ReadError>
     >();
     // a nullable column's null collapses into the empty-set null
-    expectTypeOf(Profile.max((p) => p.bio)).toEqualTypeOf<Promise<string | null>>();
+    expectTypeOf(Profile.max((p) => p.bio)).toEqualTypeOf<Orm.EffectPromise<string | null, Orm.ReadError>>();
   });
 });
 

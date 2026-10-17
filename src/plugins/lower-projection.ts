@@ -1,6 +1,6 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Distinct from "../query/Distinct.js";
-import Lower from "../query/Lower.js";
+import Evaluate from "../query/Evaluate.js";
 import Query from "../query/Query.js";
 
 // The client-side plan for COLUMN projection entries, as statement
@@ -11,7 +11,7 @@ import Query from "../query/Query.js";
 // full rows — bandwidth is the price), and the plugin maps each entry out
 // by index under the positional aliases (`$p:<index>`) the decode side
 // expects. A derivation over a column is evaluated over the fetched row
-// through the adapter's matcher (Lower.operandOver); an opaque one is
+// through the adapter's matcher (Evaluate.operandOver); an opaque one is
 // refused by name before the round trip. With `distinct`, it dedupes the
 // mapped raw tuples (SQL DISTINCT semantics — NULLs equal, jsonb
 // structural; Distinct.rows). Semantics identical everywhere; an adapter
@@ -54,14 +54,14 @@ const refuseScalars = (
   entries: readonly Query.StatementOperand[],
 ): void => {
   if (entries.some(Query.Operand.hasScalar))
-    throw new Error(
+    throw new Adapter.Refusal(
       `${NAME}: this annotation carries an association scalar (a ` +
         `per-outer-row computed value), which cannot be recomputed from ` +
         `fetched rows. Execute through an adapter with native annotations ` +
         `and \`scalarSubqueries\`, or mount the lower-scalar-aggregates ` +
         `cure OUTERMOST of this plugin.`,
     );
-  for (const entry of entries) Lower.assertEvaluable(adapter, entry, NAME);
+  for (const entry of entries) Evaluate.assertEvaluable(adapter, entry, NAME);
 };
 
 const refuseNode = (adapter: Adapter, node: Query.IncludeNode): void => {
@@ -87,7 +87,7 @@ const annotateRows = (
     visited.add(row);
     const mutable = row as { [key: string]: unknown };
     annotations?.entries.forEach((entry, index) => {
-      mutable[`$a:${index}`] = Lower.operandOver(adapter, entry, row, table) ?? null;
+      mutable[`$a:${index}`] = Evaluate.operandOver(adapter, entry, row, table) ?? null;
     });
     for (const node of nodes) {
       if (!("children" in node)) continue;
@@ -102,33 +102,53 @@ const annotateRows = (
   }
 };
 
-const execute = async (
+type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
+
+/** The pass-through decision is synchronous, so an untouched statement
+ * hands the dual value straight back (the hop stays on the calling
+ * fiber); only the two lowering paths await. */
+const execute = (
   request: Adapter.Request,
-  next: (request: Adapter.Request) => Promise<unknown>,
+  next: Next,
   context: { readonly adapter: Adapter },
-): Promise<unknown> => {
+): Adapter.Outcome<unknown> => {
   if (
     request.kind === "select" &&
     request.query.projection === undefined &&
     hasAnnotations(request.query)
-  ) {
-    const query = request.query;
-    if (query.annotations !== undefined)
-      refuseScalars(context.adapter, query.annotations.entries);
-    for (const node of query.includes) refuseNode(context.adapter, node);
-    const { annotations: _dropped, ...stripped } = query;
-    const rows = (await next({
-      kind: "select",
-      query: { ...stripped, includes: query.includes.map(stripNode) },
-    })) as readonly Adapter.Row[];
-    annotateRows(context.adapter, rows, query.table, query.annotations, query.includes);
-    return rows;
-  }
+  )
+    return annotate(request.query, next, context);
   if (request.kind !== "select" || request.query.projection === undefined)
     return next(request);
-  const { projection, ...query } = request.query;
+  return project(request.query, next, context);
+};
+
+const annotate = async (
+  query: Query.Select,
+  next: Next,
+  context: { readonly adapter: Adapter },
+): Promise<unknown> => {
+  if (query.annotations !== undefined)
+    refuseScalars(context.adapter, query.annotations.entries);
+  for (const node of query.includes) refuseNode(context.adapter, node);
+  const { annotations: _dropped, ...stripped } = query;
+  const rows = (await next({
+    kind: "select",
+    query: { ...stripped, includes: query.includes.map(stripNode) },
+  })) as readonly Adapter.Row[];
+  annotateRows(context.adapter, rows, query.table, query.annotations, query.includes);
+  return rows;
+};
+
+const project = async (
+  full: Query.Select,
+  next: Next,
+  context: { readonly adapter: Adapter },
+): Promise<unknown> => {
+  const { projection, ...query } = full;
+  if (projection === undefined) return next({ kind: "select", query: full });
   if (projection.entries.some((entry) => Query.Operand.hasScalar(entry.value)))
-    throw new Error(
+    throw new Adapter.Refusal(
       `${NAME}: this projection carries an association scalar (a ` +
         `per-outer-row computed value), which cannot be recomputed from ` +
         `fetched rows. Execute through an adapter with native projection ` +
@@ -139,7 +159,7 @@ const execute = async (
   // every entry is a column or a derivation over one, and each derivation
   // must have in-memory semantics here.
   for (const entry of projection.entries)
-    Lower.assertEvaluable(context.adapter, entry.value, NAME);
+    Evaluate.assertEvaluable(context.adapter, entry.value, NAME);
   const rows = (await next({
     kind: "select",
     query,
@@ -148,7 +168,7 @@ const execute = async (
     const out: { [alias: string]: unknown } = {};
     projection.entries.forEach((entry, index) => {
       out[`$p:${index}`] =
-        Lower.operandOver(context.adapter, entry.value, row, query.table) ?? null;
+        Evaluate.operandOver(context.adapter, entry.value, row, query.table) ?? null;
     });
     return out;
   });
@@ -166,7 +186,7 @@ export const lowerProjection = (): Adapter.Plugin => ({
   // promises — the lower-uncorrelated-subqueries precedent.
   execute: ((
     request: Adapter.Request,
-    next: (request: Adapter.Request) => Promise<unknown>,
+    next: Next,
     context: { readonly adapter: Adapter },
   ) => execute(request, next, context)) as Adapter.Plugin["execute"],
 });

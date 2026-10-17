@@ -71,7 +71,7 @@ export const aggregateSpec = {
 } satisfies Model.Includes<Author>;
 export const topRating = async () => {
   const author = (await Author.includes(aggregateSpec).first())!;
-  return author.books.max((b) => b.rating).value;
+  return author.books.max((b) => b.rating);
 };
 
 // loaded branches read through a resolved type, and through Preload.fn
@@ -95,7 +95,7 @@ export const recentCountSpec = {
   books: Preload.aggregate(Book, (p) => p.recent().count()),
 } satisfies Model.Includes<Author>;
 export const recentCount = async () =>
-  (await Author.includes(recentCountSpec).first())!.books.recent().count().value;
+  (await Author.includes(recentCountSpec).first())!.books.recent().count();
 
 // nested include keys under a scoped branch
 export const scopedDeep = () =>

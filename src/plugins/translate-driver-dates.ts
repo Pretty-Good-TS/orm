@@ -1,4 +1,5 @@
-import type Adapter from "../query/Adapter.js";
+import { Effect } from "effect";
+import Adapter from "../query/Adapter.js";
 import Query from "../query/Query.js";
 import Column from "../model/Column.js";
 import Reflect_ from "../model/Reflect.js";
@@ -97,7 +98,7 @@ const convert = (
   if (kind === "instant") return instant.toString();
   const zone = zones[zoneKeys[kind as keyof typeof zoneKeys]];
   if (zone === undefined)
-    throw new Error(
+    throw new Adapter.Refusal(
       `translate-driver-dates: the driver returned a JS Date for ${label} ` +
         `(a "${kind}" column), but no zone convention is declared for ` +
         `"${kind}". Fix one of: mount a preset (translateDriverDates({ ` +
@@ -255,21 +256,23 @@ export const translateDriverDates = (
 
   return {
     name: "translate-driver-dates",
-    execute: (async (
+    // Maps over the dual value in place of awaiting it, so the hop stays on
+    // the calling fiber.
+    execute: ((
       request: Adapter.Request,
-      next: (request: Adapter.Request) => Promise<unknown>,
-    ) => {
-      const result = await next(request);
-      if (request.kind === "select")
-        walk(
-          result as Adapter.Row[],
-          request.query.model,
-          request.query.includes,
-          request.query.annotations,
-        );
-      else if (request.kind === "group")
-        walkGroup(result as Adapter.Row[], request.query.model, request.query.keys);
-      return result;
-    }) as Adapter.Plugin["execute"],
+      next: (request: Adapter.Request) => Effect.Effect<unknown, Adapter.Failure>,
+    ) =>
+      Effect.map(next(request), (result) => {
+        if (request.kind === "select")
+          walk(
+            result as Adapter.Row[],
+            request.query.model,
+            request.query.includes,
+            request.query.annotations,
+          );
+        else if (request.kind === "group")
+          walkGroup(result as Adapter.Row[], request.query.model, request.query.keys);
+        return result;
+      })) as Adapter.Plugin["execute"],
   };
 };

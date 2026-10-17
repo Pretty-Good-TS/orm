@@ -95,8 +95,8 @@ namespace Preload {
   // aggregate-preloads.md. An aggregate demand is a spec VALUE written
   // EXACTLY like its access site: `Preload.aggregate(Post, (p) =>
   // p.published().count())` is read back as
-  // `record.posts.published().count()` — an `Aggregate.Loaded<number>`
-  // (await works either way; `.value` is the type-gated sync door). The
+  // `record.posts.published().count()` — a bare `number` when served, the
+  // dual value when not (await works either way). The
   // builder's scope calls chain (their (name, args) set IS the serving
   // identity — and a chain cannot spell OR, so the unreachable-demand
   // shape is unwritable); the aggregate verbs terminate; picks are typed

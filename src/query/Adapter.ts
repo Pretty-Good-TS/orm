@@ -1,6 +1,9 @@
+import { Effect } from "effect";
 import CustomCondition from "./CustomCondition.js";
 import type Column from "../model/Column.js";
 import Derived from "./Derived.js";
+import type EffectPromise from "./EffectPromise.js";
+import type Failure_ from "./Failure.js";
 import type Matcher from "./Matcher.js";
 import type Query from "./Query.js";
 
@@ -33,13 +36,17 @@ interface Adapter {
    * An adapter that cannot project natively mounts the lower-projection
    * plugin (`@repo/orm/plugins/lower-projection`); one with neither must THROW on
    * the field — never return unprojected rows.
+   *
+   * Every method returns an `Adapter.Outcome` (effect.md §6): a promise, or
+   * an Effect already failing with the declared failure type. `options`
+   * carries the statement's interruption signal; ignoring it is always safe.
    */
-  select(query: Query.Select): Promise<readonly Adapter.Row[]>;
-  count(query: Query.Select): Promise<number>;
+  select(query: Query.Select, options?: Adapter.Options): Adapter.Outcome<readonly Adapter.Row[]>;
+  count(query: Query.Select, options?: Adapter.Options): Adapter.Outcome<number>;
   /** Returns the number of affected rows. */
-  update(query: Query.Update): Promise<number>;
+  update(query: Query.Update, options?: Adapter.Options): Adapter.Outcome<number>;
   /** Returns the number of affected rows. */
-  delete(query: Query.Delete): Promise<number>;
+  delete(query: Query.Delete, options?: Adapter.Options): Adapter.Outcome<number>;
   /**
    * Aggregation (Query.Group): one row per group — key columns by NAME plus
    * aggregate values by ALIAS, flat. With `keys: []` (a whole-relation
@@ -50,14 +57,31 @@ interface Adapter {
    * lacks the method, and core refuses the statement up front — there is no
    * client-side fallback that wouldn't load every row.
    */
-  group?(query: Query.Group): Promise<readonly Adapter.Row[]>;
+  group?(query: Query.Group, options?: Adapter.Options): Adapter.Outcome<readonly Adapter.Row[]>;
   /** Live queries (ElectricSQL/PGlite). Optional capability. */
   subscribe?(
     query: Query.Select,
     onRows: (rows: readonly Adapter.Row[]) => void,
   ): () => void;
-  /** Transactions. Optional capability; `tx` is the same interface, scoped. */
+  /** Transactions, the controlled form (effect.md §7): begin, then commit or
+   * roll back explicitly. Optional capability, and the one an adapter
+   * author implements; `transaction` below is derived from it. A guarded
+   * transaction's own `begin` joins it (same adapter, no-op commit and
+   * rollback). */
+  begin?(): Adapter.Outcome<Adapter.Transaction>;
+  /** The user-facing callback form, kept (it is what `tx.transaction(fn)`
+   * reads as inside a transaction). `Adapter.Base` derives it from `begin`
+   * (commit on return, roll back on throw); the guard's joins. An adapter
+   * implementing the interface directly derives it the same way. */
   transaction?<T>(fn: (tx: Adapter) => Promise<T>): Promise<T>;
+  /**
+   * Maps a rejection from this adapter into its declared failure type
+   * (effect.md §4). Required and total: own the unknown arm (an
+   * `UnknownError` reason, or `QueryFailed` for an adapter with nothing
+   * finer to say). An Effect returned by a method is trusted as already
+   * classified; core wraps nothing.
+   */
+  classifyError(error: unknown): Adapter.Failure;
   /**
    * Optional matcher overrides so in-memory evaluation matches this
    * database's semantics (e.g. case-insensitive `like`).
@@ -140,7 +164,7 @@ interface Adapter {
    * trips for adapters that can't compile them inline), observability,
    * caching, routing, capability contributions, custom-condition bindings
    * (`Plugin.conditions`). Core drives every portable statement through the
-   * stack (`Lower`), so a plugin cannot be applied to `select` but
+   * stack (`Execute`), so a plugin cannot be applied to `select` but
    * forgotten on `update`. Plugins do NOT see the native surfaces
    * (`query`/`filter`) — those execute later, outside statement dispatch.
    * `Adapter.Base` adapters compose the stack at CONSTRUCTION: plugins the
@@ -186,6 +210,45 @@ interface Adapter {
 namespace Adapter {
   export type Row = { readonly [key: string]: unknown };
 
+  export type Failure = Failure_.Base;
+
+  /** What an adapter method or a plugin returns: a promise, or an Effect
+   * already failing with the declared failure type. Core normalizes both
+   * in one place (`Execute.lift`). */
+  export type Outcome<T, F extends Failure = Failure> = Promise<T> | Effect.Effect<T, F>;
+
+  /** Per-call options core passes to adapter methods. Ignoring `signal` is
+   * always safe (the fiber detaches and the query completes in the void). */
+  export type Options = { readonly signal?: AbortSignal };
+
+  export type Transaction = {
+    readonly adapter: Adapter;
+    commit(): Outcome<void>;
+    rollback(): Outcome<void>;
+  };
+
+  /** Phantom under which an adapter declares its failure type, beside
+   * `queryTypes`: `declare readonly [Adapter.failureType]?: SqlError`.
+   * `Adapter.Base<P, E, F>` sets it from its third parameter. */
+  export const failureType = Symbol("orm.adapter.failureType");
+
+  /** The registered adapter's failure type, `QueryFailed` when none is
+   * declared (the unregistered program, or an adapter that classifies into
+   * core's own error). */
+  export type FailureOf<A> = A extends { readonly [failureType]?: infer F extends Failure }
+    ? F
+    : Failure_.QueryFailed;
+
+  /** What an adapter or plugin throws for IR it cannot run (the contract:
+   * execute every condition kind you receive or throw, never skip). A
+   * refusal is deterministic per (program, adapter), so it is a defect,
+   * never a classified failure: `Execute.lift` dies on it instead of
+   * calling `classifyError`. Thrown synchronously or as a rejection, same
+   * result. */
+  export class Refusal extends Error {
+    override readonly name = "AdapterRefusal";
+  }
+
   /** The database dialects core knows the semantics of. Declared on an
    * adapter at construction, never sniffed (driver-dates.md). */
   export type Dialect = "postgres" | "mysql" | "sqlite";
@@ -214,10 +277,21 @@ namespace Adapter {
 
   /** Runs one request through a full execution stack (gates, every plugin,
    * the adapter) — what `context.run` re-enters for a plugin's own inner
-   * round trips, so outer plugins observe them too. */
-  export type Execute = <R extends Request>(
+   * round trips, so outer plugins observe them too. The value is the dual
+   * (effect.md §6): a promise-style plugin awaits it, an Effect-style
+   * plugin yields it. */
+  export type Next = <R extends Request>(
     request: R,
-  ) => Promise<Result<R["kind"]>>;
+  ) => EffectPromise<Result<R["kind"]>, Failure, never>;
+  export type Execute = Next;
+
+  export type Context = {
+    readonly adapter: Adapter;
+    /** Re-enters the full stack, gates included. */
+    readonly run: Next;
+    /** The statement's interruption signal; `context.run` re-entries share it. */
+    readonly signal: AbortSignal;
+  };
 
   /**
    * One plugin: statement middleware and/or declarative contributions.
@@ -256,9 +330,9 @@ namespace Adapter {
     readonly derivations?: readonly Derivations.Binding<E>[];
     readonly execute?: <R extends Request>(
       request: R,
-      next: (request: R) => Promise<Result<R["kind"]>>,
-      context: { readonly adapter: Adapter; readonly run: Execute },
-    ) => Promise<Result<R["kind"]>>;
+      next: (request: R) => EffectPromise<Result<R["kind"]>, Failure, never>,
+      context: Context,
+    ) => Outcome<Result<R["kind"]>>;
   };
 
   /** One entry of a plugins MOUNTING list (the Vite composition shape): a
@@ -402,14 +476,31 @@ namespace Adapter {
     });
   }
 
-  export abstract class Base<P, E = P> implements Adapter {
+  export abstract class Base<P, E = P, F extends Failure = Failure_.QueryFailed> implements Adapter {
+    /** The declared failure type (effect.md §4), read by `FailureOf`. */
+    declare readonly [failureType]?: F;
     /** Declared by every adapter class (`Adapter.capabilities`): the one
      * required flag is `jsonEquality`. */
     abstract readonly capabilities: Adapter["capabilities"];
-    abstract select(query: Query.Select): Promise<readonly Row[]>;
-    abstract count(query: Query.Select): Promise<number>;
-    abstract update(query: Query.Update): Promise<number>;
-    abstract delete(query: Query.Delete): Promise<number>;
+    abstract select(query: Query.Select, options?: Options): Outcome<readonly Row[], F>;
+    abstract count(query: Query.Select, options?: Options): Outcome<number, F>;
+    abstract update(query: Query.Update, options?: Options): Outcome<number, F>;
+    abstract delete(query: Query.Delete, options?: Options): Outcome<number, F>;
+    abstract classifyError(error: unknown): F;
+    begin?(): Outcome<Transaction, F>;
+
+    /** The callback form, derived from `begin` (`Adapter.transactionOver`).
+     * Reachable only when the subclass implements `begin`; without it the
+     * derived form refuses with the same message `Orm.transaction` gives. */
+    transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
+      if (!this.begin)
+        throw new Error(
+          `${this.constructor.name} does not support transactions (no ` +
+            `\`begin\` capability). HTTP-style adapters typically don't; ` +
+            `run this against a database-backed adapter.`,
+        );
+      return transactionOver(this as Adapter & { begin: NonNullable<Adapter["begin"]> }, fn);
+    }
 
     /** The composed stack (`Adapter.plugins`): consumer-mounted plugins
      * (the `plugins` option) OUTERMOST, then the implementation's default
@@ -572,6 +663,51 @@ namespace Adapter {
         | ((defaults: readonly Plugin<P, E>[]) => readonly PluginEntry<P, E>[]);
     };
   }
+
+  /** Runs an `Outcome` to a promise, for the derived promise-world doors
+   * (`Base.transaction`): an Effect is run on its own, under no services
+   * (a transaction effect an adapter returns must be self-contained to come
+   * through this door; `Orm.transaction` runs it on the caller's fiber), a
+   * promise is itself. Statement execution never comes through here
+   * (`Execute.lift`). */
+  export const settle = <T>(out: Outcome<T, any>): Promise<T> =>
+    Effect.isEffect(out) ? Effect.runPromise(out) : out;
+
+  /** The callback transaction form derived from `begin`, shared by
+   * `Adapter.Base` and any adapter implementing the interface directly:
+   * commit on return, roll back on throw, and roll back after a failed
+   * commit too (the server already has; the driver releases its connection
+   * on the call) before rethrowing the commit's error. A rollback failure
+   * never masks the error that caused it. */
+  export const transactionOver = async <T>(
+    adapter: { begin(): Outcome<Transaction, any> },
+    fn: (tx: Adapter) => Promise<T>,
+  ): Promise<T> => {
+    const tx = await settle(adapter.begin());
+    // A rollback failure, thrown or rejected, never masks the error that
+    // caused the rollback.
+    const rollback = async () => {
+      try {
+        await settle(tx.rollback());
+      } catch {
+        // swallowed on purpose
+      }
+    };
+    let result: T;
+    try {
+      result = await fn(tx.adapter);
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    try {
+      await settle(tx.commit());
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    return result;
+  };
 
   /** Phantom key an adapter declares its per-table native query map under:
    * `declare readonly [Adapter.queryTypes]?: { [T in tables]: { model: ...;

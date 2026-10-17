@@ -47,14 +47,18 @@ export const db: Kysely<Database> = Orm.adapter().db;
 
 // The transaction callback carries it too — the guard prototype-delegates,
 // so the concrete surface is honest, not aspirational.
-void Orm.transaction(async (tx) => {
-  const inner: Kysely<Database> = tx.db;
-  void inner;
-  void tx.filter(User.admins());
-  // The tx-scoped native surface: User.query resolves the AMBIENT adapter,
-  // so inside a transaction the anchor comes from tx.
-  void tx.query(User).update.set({ role: "member" }).where("users.id", "=", 1);
-});
+// (Awaited: a transaction is lazy, so an unconsumed one is a no-op.)
+async function transactionPins() {
+  await Orm.transaction(async (tx) => {
+    const inner: Kysely<Database> = tx.db;
+    void inner;
+    void tx.filter(User.admins());
+    // The tx-scoped native surface: User.query resolves the AMBIENT adapter,
+    // so inside a transaction the anchor comes from tx.
+    void tx.query(User).update.set({ role: "member" }).where("users.id", "=", 1);
+  });
+}
+void transactionPins;
 
 // Model.query is the registered adapter's native surface for the model's
 // table — select/insert/update/delete builders, fully typed by Database.

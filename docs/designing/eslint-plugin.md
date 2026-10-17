@@ -130,9 +130,18 @@ rewrite) is what distinguishes it from generic `no-await-in-loop`.
   advantage — seeing the closure itself — is not needed, because every
   capability door is call-shaped in the type surface.
 - **Transaction-scope misuse** (statements bypassing the transaction's
-  scoped adapter inside a `transaction` callback) — deliberately
-  deferred, not declined: the Effect-first rework
-  ([effect.md](effect.md)) puts the adapter in `R` and transactions
-  become scoped provides, making the mistake structurally impossible —
-  the rule would be obsolete on arrival. Revisit only if that rework
-  dies.
+  scoped adapter inside a `transaction` callback): resolved by the
+  Effect-first rework ([effect.md](../implemented/effect.md), built
+  2026-10-15) for the common case. The Effect form provides the
+  transaction's adapter as the `Orm.Adapter` service for the body, so an
+  unbound terminal cannot escape it. The two explicit routes still win
+  over the service by the documented resolution order (`.on(adapter)`,
+  then a per-model override, then the service), so a model with an
+  override set runs outside the transaction in both forms; a rule for
+  that is declined for the reasons above (a terminal built elsewhere is
+  not visible to lint).
+- **Floating terminals** (`@typescript-eslint/no-floating-promises` with
+  `checkThenables: true`): required, not optional, since the rework:
+  every terminal is a lazy `Orm.EffectPromise`, so a dropped
+  `relation.updateAll({...})` runs nothing. The thenable check is the
+  stock rule's own option; the plugin's recommended config enables it.

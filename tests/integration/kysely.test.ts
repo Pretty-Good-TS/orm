@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { Schema, SchemaGetter } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 import { Kysely, sql, type SqlBool } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { codeSplit } from "../helpers/codeSplit.js";
@@ -18,7 +18,7 @@ import { forwardScopes } from "../../src/plugins/forward-scopes.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import type Adapter from "../../src/query/Adapter.js";
-import Lower from "../../src/query/Lower.js";
+import Statements from "../helpers/statements.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import Condition from "../../src/model/Condition.js";
@@ -114,6 +114,10 @@ beforeAll(async () => {
     id integer primary key,
     organization_id integer not null references organizations(id),
     feature_id integer not null references features(id)
+  )`.execute(db);
+  await sql`create table deferred_children (
+    id integer primary key,
+    parent_id integer not null references users(id) deferrable initially deferred
   )`.execute(db);
   await sql`create table docs (
     id integer primary key,
@@ -409,6 +413,46 @@ describe("kysely + PGlite integration", () => {
     expect(await PaymentMethod.on(adapter).limit(2).count()).toBe(2);
     expect(await PaymentMethod.on(adapter).offset(3).count()).toBe(1);
     expect(await PaymentMethod.on(adapter).count()).toBe(4);
+  });
+
+  test("driver errors classify into SqlError reasons, catchable by reason", async () => {
+    Orm.configure({ adapter });
+    // a primary key collision is a unique violation
+    await expect(User.where({ id: 1 }).updateAll({ id: 2 })).rejects.toMatchObject({
+      _tag: "SqlError",
+      reason: { _tag: "UniqueViolation" },
+    });
+    // deleting a referenced row is a constraint error
+    await expect(User.where({ id: 1 }).deleteAll()).rejects.toMatchObject({
+      _tag: "SqlError",
+      reason: { _tag: "ConstraintError" },
+    });
+    const caught = await Effect.runPromise(
+      User.where({ id: 1 })
+        .updateAll({ id: 2 })
+        .pipe(
+          Effect.catchReason("SqlError", "UniqueViolation", (reason) =>
+            Effect.succeed(reason.constraint),
+          ),
+          Effect.provide(Orm.layer(adapter)),
+        ),
+    );
+    expect(caught).toContain("users");
+  });
+
+  test("a failing commit is classified and releases the connection", async () => {
+    Orm.configure({ adapter });
+    // a deferred constraint violation surfaces at COMMIT, not at the insert
+    await expect(
+      Orm.transaction(async (tx) => {
+        await sql`insert into deferred_children (id, parent_id) values (1, 999)`.execute(tx.db);
+      }),
+    ).rejects.toMatchObject({ _tag: "SqlError", reason: { _tag: "ConstraintError" } });
+    // the connection came back (PGlite has exactly one): the next statement runs
+    expect(await User.count()).toBe(seed().users!.length);
+    expect(
+      (await sql`select count(*)::int as n from deferred_children`.execute(db)).rows[0],
+    ).toEqual({ n: 0 });
   });
 
   test("nested transactions join the current one instead of crashing", async () => {
@@ -1043,7 +1087,7 @@ describe("NULL placement on real SQL", () => {
   // sorts NULLs last ascending and first descending; the `nulls` flag
   // overrides; FakeAdapter mirrors both under its default dialect.
   test("the dialect default and the nulls flag agree with FakeAdapter", async () => {
-    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+    const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
       (await relation.all()).map((n) => n.id);
     const bySubject = (adapter: Adapter, direction: "asc" | "desc" = "asc") =>
       Note.on(adapter).order((n) => n.subjectId, direction).order((n) => n.id);
@@ -1084,7 +1128,7 @@ describe("NULL placement on a MySQL-declared adapter", () => {
       transformResult: async (args) => args.result,
     });
     const mysql = new KyselyAdapter(spied, { dialect: "mysql" });
-    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+    const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
       (await relation.all()).map((n) => n.id);
     expect(
       await ids(
@@ -1395,7 +1439,7 @@ describe("derivations on real SQL", () => {
   test("a mounted binding compiles a derived operand in where and order", async () => {
     const mounted = new KyselyAdapter(db, { dialect: "postgres", plugins: [twiceDerivations] });
     // hand-built IR: no builder emits a third-party derivation yet
-    const rows = await Lower.select(mounted, {
+    const rows = await Statements.select(mounted, {
       type: "select",
       model: "Charge",
       table: "charges",
@@ -1408,7 +1452,7 @@ describe("derivations on real SQL", () => {
 
   test("an unmounted derivation is refused loudly, naming it", async () => {
     await expect(
-      Lower.select(adapter, {
+      Statements.select(adapter, {
         type: "select",
         model: "Charge",
         table: "charges",
@@ -1437,7 +1481,7 @@ describe("derivations on real SQL", () => {
     Derived.node(Derivation.among[Derived.ref], { list }, { column: "kind" }, "text", Column.Int32, "test");
 
   test("among is mounted by default: 0-based position, NULL on a miss", async () => {
-    const rows = await Lower.select(adapter, {
+    const rows = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
@@ -1449,7 +1493,7 @@ describe("derivations on real SQL", () => {
       includes: [],
     });
     expect(rows.map((r) => r.id)).toEqual([1, 2, 3, 4]);
-    const reversed = await Lower.select(adapter, {
+    const reversed = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
@@ -1460,7 +1504,7 @@ describe("derivations on real SQL", () => {
     expect(reversed.map((r) => r.id)).toEqual([3, 4]);
     // a value outside the list is NULL: it fails every comparison, and
     // sorts by the dialect's NULL placement (Postgres: last ascending)
-    const partial = await Lower.select(adapter, {
+    const partial = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
@@ -1472,7 +1516,7 @@ describe("derivations on real SQL", () => {
       includes: [],
     });
     expect(partial.map((r) => r.id)).toEqual([3, 4, 1, 2]);
-    const none = await Lower.select(adapter, {
+    const none = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
@@ -1492,7 +1536,7 @@ describe("derivations on real SQL", () => {
       Column.Int32,
       "test",
     );
-    const features = await Lower.select(adapter, {
+    const features = await Statements.select(adapter, {
       type: "select",
       model: "Feature",
       table: "features",
@@ -1512,7 +1556,7 @@ describe("derivations on real SQL", () => {
       Column.Int32,
       "test",
     );
-    const methods = await Lower.select(adapter, {
+    const methods = await Statements.select(adapter, {
       type: "select",
       model: "PaymentMethod",
       table: "payment_methods",
@@ -1530,7 +1574,7 @@ describe("derivations on real SQL", () => {
   test("dropping the defaults drops among, and the refusal names it", async () => {
     const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
     await expect(
-      Lower.select(bare, {
+      Statements.select(bare, {
         type: "select",
         model: "PaymentMethod",
         table: "payment_methods",
@@ -1972,9 +2016,9 @@ describe("aggregate preloads on real SQL", () => {
       })
       .order((u) => u.id)
       .all();
-    expect(users.map((u) => u.paymentMethods.count().value)).toEqual([3, 1]);
+    expect(users.map((u) => u.paymentMethods.count())).toEqual([3, 1]);
     expect(
-      users.map((u) => u.paymentMethods.cards().count().value),
+      users.map((u) => u.paymentMethods.cards().count()),
     ).toEqual([2, 0]);
     // Awaiting a served aggregate is the same value, no round trip.
     expect(await users[0]!.paymentMethods.count()).toBe(3);
@@ -1995,9 +2039,9 @@ describe("aggregate preloads on real SQL", () => {
         features: Preload.aggregate(Feature, (f) => f.count()),
       })
       .find(1))!;
-    expect(user.organizations.count().value).toBe(2);
-    expect(user.organizations.sum((o) => o.id).value).toBe(3); // 1 + 2, once
-    expect(user.features.count().value).toBe(2); // multi-hop, distinct
+    expect(user.organizations.count()).toBe(2);
+    expect(user.organizations.sum((o) => o.id)).toBe(3); // 1 + 2, once
+    expect(user.features.count()).toBe(2); // multi-hop, distinct
   });
 
   test("aggregates nest under record branches; empty sets follow SQL", async () => {
@@ -2012,7 +2056,7 @@ describe("aggregate preloads on real SQL", () => {
       .find(1))!;
     const sums = [...user.paymentMethods]
       .sort((a, b) => a.id - b.id)
-      .map((pm) => pm.charges.sum((c) => c.amount).value);
+      .map((pm) => pm.charges.sum((c) => c.amount));
     expect(sums).toEqual([150, null, 25]); // pm 2 has no charges → null
   });
 });
@@ -2317,10 +2361,11 @@ describe("forwarded scopes on real SQL", () => {
     const hop = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
     const client: Adapter = {
       capabilities: backend.capabilities,
-      select: (q) => Lower.select(backend, hop(q)),
-      count: (q) => Lower.count(backend, hop(q)),
-      update: (q) => Lower.update(backend, hop(q)),
-      delete: (q) => Lower.delete_(backend, hop(q)),
+      select: (q) => Statements.select(backend, hop(q)),
+      count: (q) => Statements.count(backend, hop(q)),
+      update: (q) => Statements.update(backend, hop(q)),
+      delete: (q) => Statements.delete_(backend, hop(q)),
+      classifyError: (error) => backend.classifyError(error),
       plugins: [forwardScopes()],
     };
     expect(
@@ -2437,7 +2482,7 @@ describe("custom columns on real SQL", () => {
       { custom_events: await db.selectFrom("custom_events").selectAll().execute() },
       { models: [CustomEvent] },
     );
-    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+    const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
       (await relation.all()).map((r) => r.id).sort();
     for (const executor of [adapter, fake]) {
       const on = CustomEvent.on(executor);
@@ -2681,7 +2726,7 @@ describe("json columns", () => {
       { models: [Doc] },
     );
     for (const executor of [adapter, fake]) {
-      const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
         (await relation.all()).map((d) => d.id);
       expect(await ids(Doc.on(executor).where((d) => d.data.at((f) => f.weight).gt(2)))).toEqual([1]);
       expect(await ids(Doc.on(executor).where((d) => d.data.at((f) => f.tags[-1]).eq("b")))).toEqual([1]);
@@ -2731,7 +2776,7 @@ describe("json columns", () => {
       { models: [Doc, Holder] },
     );
     for (const executor of [adapter, fake]) {
-      const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+      const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
         (await relation.all()).map((h) => h.id);
       expect(await ids(Holder.on(executor).where((h) => h.doc.data.at((f) => f.weight).gt(2)))).toEqual([1]);
       expect(await ids(Holder.on(executor).where((h) => h.doc.data.at((f) => f.weight).isNull()))).toEqual([3, 4]);
@@ -2817,7 +2862,7 @@ describe("json columns", () => {
       { docs: await db.selectFrom("docs").selectAll().execute() },
       { models: [Doc] },
     );
-    const ids = async (relation: { all(): Promise<readonly { id: number }[]> }) =>
+    const ids = async (relation: { all(): PromiseLike<readonly { id: number }[]> }) =>
       (await relation.all()).map((d) => d.id);
     const needles: readonly unknown[] = [
       { b: { c: 2 } }, {}, { a: "1" }, { a: 1.0 }, [3, 1], [1, 1], [], [[1, 3]], [1, 3], [[1]], 1, "b", { a: 1 }, [1],

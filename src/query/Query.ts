@@ -193,7 +193,7 @@ namespace Query {
          * with an expression builder and its `sql` tag). Explicitly
          * NON-PORTABLE: nothing else can execute it — not the matcher, not a
          * lowering plan, not a serializing adapter — so the
-         * `nativeConditions` capability GATES it (Lower refuses up front)
+         * `nativeConditions` capability GATES it (Execute refuses up front)
          * and the matcher reports it unsupported (derived preload serving
          * degrades to a lazy query). `table` names the scope the predicate
          * was written against; the builder validates it against the table

@@ -12,8 +12,10 @@ type MethodRecord = Model.RecordType<PaymentMethod>;
 describe("polymorphic associations", () => {
   test("a bare polymorphic member is a lazy union", async () => {
     const note = (await Note.first())!;
+    // awaiting the maybe-loaded union yields the record either way (the
+    // loaded arm keeps its phantom, so this is a match, not an identity)
     const subject = await note.subject;
-    expectTypeOf(subject).toEqualTypeOf<UserRecord | MethodRecord>();
+    expectTypeOf(subject).toMatchTypeOf<UserRecord | MethodRecord>();
     // @ts-expect-error — not loaded: no synchronous member access
     void note.subject.id;
   });
@@ -33,9 +35,9 @@ describe("polymorphic associations", () => {
     } else {
       expectTypeOf(note.subject.kind).toEqualTypeOf<Column.Branded<"card" | "bank", "text">>();
     }
-    // still awaitable when loaded
+    // still awaitable when loaded (await returns the loaded value itself)
     const awaited = await note.subject;
-    expectTypeOf(awaited).toEqualTypeOf<UserRecord | MethodRecord>();
+    expectTypeOf(awaited).toMatchTypeOf<UserRecord | MethodRecord>();
   });
 
   test("plain instanceof offers the model's columns on the true branch", async () => {

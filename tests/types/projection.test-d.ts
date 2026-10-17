@@ -3,6 +3,7 @@ import type * as Brand from "effect/Brand";
 import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import { Charge, PaymentMethod, User } from "../helpers/models.js";
+import Orm from "../../src/Orm.js";
 
 // Projection types (projection.md): `select` returns plain typed rows — the
 // return type IS the world switch. Entry types narrow by the chain's `N` at
@@ -18,7 +19,7 @@ describe("projected row types", () => {
       n: pm.charges.count(),
     })).all();
     expectTypeOf(rows).toEqualTypeOf<
-      Promise<{ readonly k: "card" | "bank"; readonly n: number }[]>
+      Orm.EffectPromise<{ readonly k: "card" | "bank"; readonly n: number }[], Orm.ReadError>
     >();
   });
 
@@ -28,7 +29,7 @@ describe("projected row types", () => {
       top: pm.charges.max((c) => c.amount),
     })).all();
     expectTypeOf(rows).toEqualTypeOf<
-      Promise<{ readonly total: number | null; readonly top: number | null }[]>
+      Orm.EffectPromise<{ readonly total: number | null; readonly top: number | null }[], Orm.ReadError>
     >();
   });
 
@@ -37,7 +38,7 @@ describe("projected row types", () => {
       email: c.paymentMethod.user.email,
     })).all();
     expectTypeOf(rows).toEqualTypeOf<
-      Promise<{ readonly email: string | null }[]>
+      Orm.EffectPromise<{ readonly email: string | null }[], Orm.ReadError>
     >();
   });
 
@@ -49,7 +50,7 @@ describe("projected row types", () => {
       .distinct()
       .all();
     expectTypeOf(rows).toEqualTypeOf<
-      Promise<{ readonly k: "card" | "bank" }[]>
+      Orm.EffectPromise<{ readonly k: "card" | "bank" }[], Orm.ReadError>
     >();
   });
 });
@@ -61,38 +62,38 @@ describe("entry narrowing", () => {
       k: pm.kind,
     })).all();
     expectTypeOf(viaScope).toEqualTypeOf<
-      Promise<{ readonly s: "ok"; readonly k: "card" | "bank" }[]>
+      Orm.EffectPromise<{ readonly s: "ok"; readonly k: "card" | "bank" }[], Orm.ReadError>
     >();
     const viaCriteria = User.where({ role: "admin" })
       .select((u) => ({ r: u.role }))
       .all();
     expectTypeOf(viaCriteria).toEqualTypeOf<
-      Promise<{ readonly r: "admin" }[]>
+      Orm.EffectPromise<{ readonly r: "admin" }[], Orm.ReadError>
     >();
   });
 
   test("untagged scopes keep the declared union — N's reach, as on records", () => {
     const rows = PaymentMethod.cards().select((pm) => ({ k: pm.kind })).all();
     expectTypeOf(rows).toEqualTypeOf<
-      Promise<{ readonly k: "card" | "bank" }[]>
+      Orm.EffectPromise<{ readonly k: "card" | "bank" }[], Orm.ReadError>
     >();
   });
 
   test("pluck narrows its single ref identically", () => {
     expectTypeOf(PaymentMethod.ok().pluck((pm) => pm.status)).toEqualTypeOf<
-      Promise<"ok"[]>
+      Orm.EffectPromise<"ok"[], Orm.ReadError>
     >();
     expectTypeOf(PaymentMethod.pluck((pm) => pm.kind)).toEqualTypeOf<
-      Promise<("card" | "bank")[]>
+      Orm.EffectPromise<("card" | "bank")[], Orm.ReadError>
     >();
     expectTypeOf(User.pluck((u) => u.paymentMethods.count())).toEqualTypeOf<
-      Promise<number[]>
+      Orm.EffectPromise<number[], Orm.ReadError>
     >();
     expectTypeOf(User.pluck((u) => u.profile.bio)).toEqualTypeOf<
-      Promise<(string | null)[]>
+      Orm.EffectPromise<(string | null)[], Orm.ReadError>
     >();
     expectTypeOf(User.ids()).toEqualTypeOf<
-      Promise<(number & Brand.Brand<"User.id">)[]>
+      Orm.EffectPromise<(number & Brand.Brand<"User.id">)[], Orm.ReadError>
     >();
   });
 
@@ -149,13 +150,13 @@ describe("derived projection entries", () => {
 
   test("a derived entry's value is its output type, nullable, whatever its root", () => {
     const rows = Charge.select((c) => ({ twice: twice(c.amount, { by: 2 }) })).all();
-    expectTypeOf(rows).toEqualTypeOf<Promise<{ readonly twice: number | null }[]>>();
+    expectTypeOf(rows).toEqualTypeOf<Orm.EffectPromise<{ readonly twice: number | null }[], Orm.ReadError>>();
     const over = PaymentMethod.select((pm) => ({
       over: twice(pm.charges.count(), { by: 10 }),
     })).all();
-    expectTypeOf(over).toEqualTypeOf<Promise<{ readonly over: number | null }[]>>();
+    expectTypeOf(over).toEqualTypeOf<Orm.EffectPromise<{ readonly over: number | null }[], Orm.ReadError>>();
     expectTypeOf(Charge.pluck((c) => twice(c.amount, { by: 2 }))).toEqualTypeOf<
-      Promise<(number | null)[]>
+      Orm.EffectPromise<(number | null)[], Orm.ReadError>
     >();
   });
 });

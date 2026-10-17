@@ -26,7 +26,9 @@ import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
 import type { ColumnsMatch } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
+import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
+import { classifySqlError } from "./kysely-errors.js";
 import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
@@ -402,7 +404,7 @@ const coreJson = (
               (eb, sqlTag) => {
                 const type = postgresTypes[kind];
                 if (type === undefined)
-                  throw new Error(
+                  throw new Adapter.Refusal(
                     `KyselyAdapter: orm.json.at cannot read a ${kind} value; name a scalar field.`,
                   );
                 return sqlTag`(${of(eb, sqlTag)} #>> array[${sqlTag.join(
@@ -417,7 +419,11 @@ export class KyselyAdapter<
   DB = any,
   D extends Dialect = Dialect,
   Declared extends KyselyAdapter.Declarations = {},
-> extends Adapter.Base<NativePredicate<any, any>, NativeExpression<any, any>> {
+> extends Adapter.Base<NativePredicate<any, any>, NativeExpression<any, any>, SqlError.SqlError> {
+  // The declared failure type (effect.md §4) is the base's third parameter:
+  // effect/sql's SqlError, with Postgres and MySQL classifiers beside
+  // Effect's shipped sqlite one (kysely-errors.ts).
+
   /** The custom-condition authoring surface (`KyselyAdapter.Condition.custom`)
    * — the inherited machinery typed to THIS adapter's predicate form: a
    * binding's compile is `(args) => (eb, sql) => Expression<SqlBool>`, i.e.
@@ -603,7 +609,7 @@ export class KyselyAdapter<
       // at a forwarding edge, resolved by the receiving edge's lower-scopes
       // plugin. Reaching an executor means a misconfigured backend — the
       // execute-or-throw the Adapter contract demands.
-      throw new Error(
+      throw new Adapter.Refusal(
         `KyselyAdapter: a by-name scope arm ("${condition.scope.name}" on ` +
           `${condition.model}) reached the executor unresolved. Arms are ` +
           `wire-only — mount the lower-scopes plugin ` +
@@ -663,7 +669,7 @@ export class KyselyAdapter<
         return eb(left, "is", null) as Expression<SqlBool>;
       if (condition.op === "in") {
         if (rhs !== undefined)
-          throw new Error(
+          throw new Adapter.Refusal(
             `KyselyAdapter: operator "in" is not supported with a column ` +
               `reference.`
           );
@@ -674,7 +680,7 @@ export class KyselyAdapter<
       }
       const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
       if (!operator)
-        throw new Error(
+        throw new Adapter.Refusal(
           rhs !== undefined
             ? `KyselyAdapter: operator "${String(condition.op)}" is not ` +
                 `supported with a column reference.`
@@ -686,7 +692,7 @@ export class KyselyAdapter<
         rhs ?? bindValue("value" in condition ? condition.value : null)
       ) as Expression<SqlBool>;
     }
-    throw new Error(
+    throw new Adapter.Refusal(
       `KyselyAdapter: no compilation for a condition shaped ` +
         `${JSON.stringify(Object.keys(condition))}.`
     );
@@ -809,7 +815,10 @@ export class KyselyAdapter<
     );
   }
 
-  async select(query: Query.Select): Promise<readonly Adapter.Row[]> {
+  // The five statement methods take core's per-call options and ignore the
+  // signal: kysely has no per-query cancellation (the fiber detaches and the
+  // query completes in the void, effect.md §8).
+  async select(query: Query.Select, _options?: Adapter.Options): Promise<readonly Adapter.Row[]> {
     const projection = query.projection;
     // Projection compiles natively: one aliased expression per entry, under
     // the POSITIONAL alias (`$p:<index>` — never the caller's key, which is
@@ -987,7 +996,7 @@ export class KyselyAdapter<
    * engines that don't allow alias references there). Raw driver values
    * (pg returns count/sum as strings) decode client-side through the entry
    * codecs — this method returns rows verbatim. */
-  async group(query: Query.Group): Promise<readonly Adapter.Row[]> {
+  async group(query: Query.Group, _options?: Adapter.Options): Promise<readonly Adapter.Row[]> {
     const aggExpr = (eb: ExpressionBuilder<any, any>, agg: Query.GroupAggregate) =>
       this.aggregateExpression(eb, agg);
     // Keys come back under their positional alias (`$g:<index>`), the
@@ -1017,7 +1026,7 @@ export class KyselyAdapter<
             : eb(expr, "in", (having.value as readonly unknown[]).map(bindValue));
         const operator = OPERATORS[having.op as keyof typeof OPERATORS];
         if (!operator)
-          throw new Error(
+          throw new Adapter.Refusal(
             `KyselyAdapter: unsupported having operator "${String(having.op)}".`,
           );
         return eb(expr, operator, bindValue(having.value));
@@ -1025,7 +1034,7 @@ export class KyselyAdapter<
     return qb.execute();
   }
 
-  async count(query: Query.Select): Promise<number> {
+  async count(query: Query.Select, _options?: Adapter.Options): Promise<number> {
     // limit/offset in the IR bound the counted set (count the page, not the
     // table) — that needs a subquery.
     if (query.limit !== undefined || query.offset !== undefined) {
@@ -1048,7 +1057,7 @@ export class KyselyAdapter<
     return Number((row as { count: unknown } | undefined)?.count ?? 0);
   }
 
-  async update(query: Query.Update): Promise<number> {
+  async update(query: Query.Update, _options?: Adapter.Options): Promise<number> {
     // Change values arrive in wire form (encoded at the door, like
     // condition values): json changes are canonical text already.
     let qb = this.raw.updateTable(query.table).set({ ...query.changes });
@@ -1057,22 +1066,32 @@ export class KyselyAdapter<
     return Number(result?.numUpdatedRows ?? 0n);
   }
 
-  async delete(query: Query.Delete): Promise<number> {
+  async delete(query: Query.Delete, _options?: Adapter.Options): Promise<number> {
     let qb = this.raw.deleteFrom(query.table);
     qb = this.withConditions(qb, query.conditions);
     const result = await qb.executeTakeFirst();
     return Number(result?.numDeletedRows ?? 0n);
   }
 
-  async transaction<T>(fn: (tx: Adapter) => Promise<T>): Promise<T> {
-    if (this.db.isTransaction) return fn(this);
+  classifyError(error: unknown): SqlError.SqlError {
+    return classifySqlError(this.dialect, error);
+  }
+
+  /** The transaction primitive (effect.md §7), over kysely's controlled
+   * transaction; `transaction(fn)` is derived from it by `Adapter.Base`. */
+  override async begin(): Promise<Adapter.Transaction> {
+    // A transaction-scoped adapter joins (the Rails default): same adapter,
+    // nothing to commit or roll back of its own.
+    if (this.db.isTransaction)
+      return { adapter: this, commit: async () => {}, rollback: async () => {} };
+    const trx = await (this.db as Kysely<any>).startTransaction().execute();
     // Mounted options ride into the transaction's adapter — a custom
     // condition must compile inside `tx` exactly as outside it.
-    return this.db
-      .transaction()
-      .execute((trx) =>
-        fn(new KyselyAdapter(trx, this.options)),
-      );
+    return {
+      adapter: new KyselyAdapter(trx, this.options),
+      commit: () => trx.commit().execute(),
+      rollback: () => trx.rollback().execute(),
+    };
   }
 }
 

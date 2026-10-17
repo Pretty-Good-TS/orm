@@ -14,7 +14,10 @@
   and the flatten/forward/lower-scopes plugin trio), derived-values (the
   operand tree: `at`, `among`, derived scalars and projection), json
   (`Column.Json` with a plain schema as its authority, the `at`/`contains`/
-  `has` predicates, `toJSON` and `Model.Serialized`).
+  `has` predicates, `toJSON` and `Model.Serialized`), effect (the
+  Effect-first execution seam: every terminal an `Orm.EffectPromise`,
+  adapter-typed failures, the adapter as a service, transactions over
+  `begin`).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -23,9 +26,9 @@
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
     grain 2 (annotations) is [annotations](implemented/annotations.md)'s,
     built 2026-10-14.
-- **[designing/](designing/)** — designs awaiting build (the
-  Effect-first rework, concerns, typed capabilities, the eslint plugin,
-  custom columns, the plugin matcher, driver dates, narrowed where-refs,
+- **[designing/](designing/)** — designs awaiting build (concerns,
+  typed capabilities, the eslint plugin,
+  the plugin matcher, driver dates, narrowed where-refs,
   include execution, and adapter authoring). Implementation-ready or
   close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to

@@ -168,7 +168,7 @@ the known doors:
   `queryTypes`; this design doesn't deepen it.
 - **Effect-first survives.** The planned rework moves the adapter VALUE
   into `R` but the Registry keeps carrying the TYPE
-  ([effect.md](effect.md)) — the readers here are unaffected.
+  ([effect.md](../implemented/effect.md)) — the readers here are unaffected.
 - **Negative space needs a fourth isolated program**:
   `tests/registry/capabilities` (limited-adapter registration + policy
   mask, error-type assertions), excluded from the root tsconfig like

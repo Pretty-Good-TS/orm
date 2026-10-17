@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import Lower from "../../src/query/Lower.js";
+import Statements from "../helpers/statements.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { seed } from "../helpers/models.js";
@@ -37,7 +37,7 @@ describe("gates", () => {
   test("a scalar annotation entry gates on scalarSubqueries before any round trip", async () => {
     const adapter = new FakeAdapter(seed(), { capabilities: { scalarSubqueries: false } });
     await expect(
-      Lower.select(adapter, { ...base(), annotations: { entries: [chargesCount] } }),
+      Statements.select(adapter, { ...base(), annotations: { entries: [chargesCount] } }),
     ).rejects.toThrow(/scalarSubqueries/);
     expect(adapter.calls).toEqual([]);
   });
@@ -62,14 +62,14 @@ describe("gates", () => {
         },
       ],
     };
-    await expect(Lower.select(adapter, query)).rejects.toThrow(/scalarSubqueries/);
+    await expect(Statements.select(adapter, query)).rejects.toThrow(/scalarSubqueries/);
     expect(adapter.calls).toEqual([]);
   });
 
   test("a column-rooted annotation entry gates nothing", async () => {
     const adapter = new FakeAdapter(seed(), { capabilities: { scalarSubqueries: false } });
     await expect(
-      Lower.select(adapter, {
+      Statements.select(adapter, {
         ...base(),
         annotations: { entries: [{ column: "charges_count" }] },
       }),

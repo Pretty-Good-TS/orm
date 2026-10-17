@@ -4,7 +4,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Condition from "../../src/model/Condition.js";
 import Adapter from "../../src/query/Adapter.js";
-import Lower from "../../src/query/Lower.js";
+import Statements from "../helpers/statements.js";
 import Query from "../../src/query/Query.js";
 import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
@@ -128,11 +128,12 @@ const makeEdges = (options?: {
   });
   const hop = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   const client: Adapter = {
-    select: (q) => Lower.select(backend, hop(q)),
-    count: (q) => Lower.count(backend, hop(q)),
-    group: (q) => Lower.group(backend, hop(q)),
-    update: (q) => Lower.update(backend, hop(q)),
-    delete: (q) => Lower.delete_(backend, hop(q)),
+    select: (q) => Statements.select(backend, hop(q)),
+    count: (q) => Statements.count(backend, hop(q)),
+    group: (q) => Statements.group(backend, hop(q)),
+    update: (q) => Statements.update(backend, hop(q)),
+    delete: (q) => Statements.delete_(backend, hop(q)),
+    classifyError: (error) => backend.classifyError(error),
     // A forwarding adapter declares what its BACKEND executes; natives come
     // from the forward-scopes contribution instead (the cure).
     capabilities: {

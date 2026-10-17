@@ -1,4 +1,8 @@
-import type Adapter from "./query/Adapter.js";
+import { Context, Effect, Exit, Layer } from "effect";
+import type AdapterContract from "./query/Adapter.js";
+import EffectPromise_ from "./query/EffectPromise.js";
+import Execute from "./query/Execute.js";
+import Failure from "./query/Failure.js";
 import type Matcher from "./query/Matcher.js";
 
 /**
@@ -17,28 +21,58 @@ import type Matcher from "./query/Matcher.js";
  */
 export interface Registry {}
 
-// Library-level configuration and execution scoping. All scoping is explicit
-// argument passing — never AsyncLocalStorage (not isomorphic). Resolution
-// order for a query's adapter: explicit `.on(adapter)` > per-model override
-// (`User.adapter = ...`) > the default configured here.
+// Library-level configuration and execution scoping. In the promise world
+// all scoping is explicit argument passing; in the Effect world the adapter
+// rides the fiber's context (isomorphic, unlike AsyncLocalStorage).
+// Resolution order for a query's adapter: explicit `.on(adapter)` > per-model
+// override (`User.adapter = ...`) > the `Orm.Adapter` service, which the
+// promise edge provides from the default configured here.
 namespace Orm {
   /** The registered default-adapter type ([[Registry]]), or `Adapter` when
    * the app registered none. Registering a non-Adapter is a loud error type
    * rather than a silent fallback. */
   export type DefaultAdapter = Registry extends { adapter: infer A }
-    ? A extends Adapter
+    ? A extends AdapterContract
       ? A
       : {
           "the registered adapter type does not implement Adapter": A;
         }
-    : Adapter;
+    : AdapterContract;
+
+  /** The adapter as an Effect requirement (effect.md §5). The key's shape is
+   * the Registry-resolved type, so a yield site sees the app's concrete
+   * adapter; the provide at the edge is checked against the registration. */
+  export class Adapter extends Context.Service<Adapter, DefaultAdapter>()("orm/Adapter") {}
+
+  /** Sugar over `Layer.succeed(Orm.Adapter, adapter)`: what an Effect
+   * program provides instead of calling `Orm.configure`. */
+  export const layer = (adapter: DefaultAdapter): Layer.Layer<Adapter> =>
+    Layer.succeed(Adapter, adapter);
+
+  /** Every terminal's return type (effect.md §2). Build nothing with it;
+   * `await` it or `yield*` it. */
+  export type EffectPromise<A, E, R = Adapter> = EffectPromise_<A, E, R>;
+
+  /** Core's two errors (effect.md §4): the failure type when no adapter
+   * declares one, and a row failing its column Schema. */
+  export const QueryFailed = Failure.QueryFailed;
+  export type QueryFailed = Failure.QueryFailed;
+  export const DecodeFailed = Failure.DecodeFailed;
+  export type DecodeFailed = Failure.DecodeFailed;
+
+  /** The registered adapter's failure type (effect.md §4): what every
+   * terminal fails with, plus `DecodeFailed` on the decoding reads. */
+  export type Failure = AdapterContract.FailureOf<DefaultAdapter>;
+  export type ReadError = Failure | DecodeFailed;
+  export type WriteError = Failure;
 
   /** A type-level refusal, in the ecosystem's shape (Drizzle's
    * `DrizzleTypeError`): a branded object carrying the message, RETURNED
    * by the surface that cannot be offered so the error reads at the point
    * of use, and hover shows the sentence. Under the Effect-first rework
-   * the same refusal is the E channel of a `Pending<never, TypeError<...>>`
-   * (effect.md "Type-level refusals"). */
+   * the same refusal is the E channel of an
+   * `EffectPromise<never, TypeError<...>>` (effect.md "Type-level
+   * refusals"). */
   export type TypeError<Message extends string> = {
     readonly "~orm.typeError": Message;
   };
@@ -130,12 +164,28 @@ namespace Orm {
     annotations?: {
       readonly enumerable?: boolean;
     };
+    /** Services the promise edge provides beside the adapter (a tracer, a
+     * logger). Optional, and the one place a promise user touches an Effect
+     * type; Effect programs provide their own context instead. */
+    context?: Context.Context<any>;
   };
 
   export const config: Configuration = {};
 
   export const configure = (options: Configuration): void => {
     Object.assign(config, options);
+  };
+
+  /** The promise edge's services: the configured `context`, plus the
+   * configured adapter under `Orm.Adapter` when there is one. Nothing is
+   * provided when nothing is configured, so an `.on(adapter)` chain runs
+   * unconfigured and an unbound terminal dies at consumption with the
+   * configure hint (the `executor` helper in Relation.ts). */
+  export const edgeContext = (): Context.Context<any> => {
+    const base = config.context ?? (Context.empty() as Context.Context<any>);
+    return config.adapter === undefined
+      ? base
+      : Context.add(base, Adapter, config.adapter);
   };
 
   export const adapter = (): DefaultAdapter => {
@@ -148,36 +198,128 @@ namespace Orm {
     return config.adapter;
   };
 
-  /**
-   * Sugar over the default adapter's `transaction` capability. Route chains
-   * through the scoped adapter explicitly: `User.on(tx).where(...)`. Records
-   * loaded inside capture `tx` as their executor, so lazy loads read
-   * consistently within the transaction — and refuse to run after it
-   * completes rather than silently escaping it.
-   */
-  export const transaction = async <T>(
-    fn: (tx: DefaultAdapter) => Promise<T>,
-  ): Promise<T> => {
-    const base = adapter();
-    if (!base.transaction)
-      throw new Error(
-        "The configured adapter does not support transactions (no " +
-          "`transaction` capability). HTTP-style adapters typically don't; " +
-          "run this against a database-backed adapter.",
-      );
-    let finish = () => {};
-    try {
-      return await base.transaction((inner) => {
-        const [tx, done] = guard(inner);
-        finish = done;
-        return fn(tx);
-      });
-    } finally {
-      finish();
-    }
-  };
+  /** The `Orm.Adapter` service read as an Option, so an unconfigured
+   * promise-edge run dies with the configure hint instead of Effect's
+   * generic missing-service defect (effect.md §5). The requirement still
+   * rides R: an Effect program must provide the adapter to run this. */
+  export const requireAdapter: Effect.Effect<DefaultAdapter, never, Adapter> = Effect.flatMap(
+    Effect.serviceOption(Adapter),
+    (option) =>
+      option._tag === "Some"
+        ? Effect.succeed(option.value)
+        : Effect.die(
+            new Error(
+              "No adapter configured. Call Orm.configure({ adapter }) once at " +
+                "startup, provide Orm.layer(adapter) to the effect, set a " +
+                "per-model override (User.adapter = ...), or bind one " +
+                "explicitly with User.on(adapter).",
+            ),
+          ),
+  );
 
-  const guard = (inner: Adapter): [DefaultAdapter, () => void] => {
+  /** Guarded transaction adapters, so a nested `begin` joins instead of
+   * opening a second transaction on the same connection. */
+  const guardedAdapters = new WeakSet<object>();
+
+  /** A tagged error: what an adapter classifies into, and what a promise
+   * callback rethrows after awaiting a failed statement. Anything else a
+   * callback throws is a defect. */
+  const isTagged = (error: unknown): error is Failure.Base =>
+    typeof error === "object" &&
+    error !== null &&
+    typeof (error as { _tag?: unknown })._tag === "string";
+
+  const noTransactions = (): Error =>
+    new Error(
+      "The configured adapter does not support transactions (no " +
+        "`begin` capability). HTTP-style adapters typically don't; " +
+        "run this against a database-backed adapter.",
+    );
+
+  /** The Effect form (effect.md §7): `acquireUseRelease` over the adapter's
+   * `begin`, the body run with the guarded transaction adapter provided as
+   * `Orm.Adapter`, commit on success, rollback on failure or interruption,
+   * commit errors classified into E like any statement. Nested calls join
+   * the current transaction (the body runs against the same guarded
+   * adapter and completes when the outer one does). */
+  const transactionEffect = <A, E, R>(
+    body: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>> =>
+    Effect.gen(function* () {
+      const base = yield* requireAdapter;
+      if (!base.begin) return yield* Effect.die(noTransactions());
+      const classify = (error: unknown) => base.classifyError(error) as WriteError;
+      /** One transaction step: a synchronous throw (a closed guard, a
+       * driver's state assertion) is a defect, a rejection is classified. */
+      const step = <T>(thunk: () => AdapterContract.Outcome<T>): Effect.Effect<T, WriteError> =>
+        Execute.attempt(thunk, classify);
+      return yield* Effect.acquireUseRelease(
+        step(() => base.begin!()).pipe(
+          Effect.map((tx) => {
+            const [scoped, done] = guardedAdapters.has(tx.adapter)
+              ? [tx.adapter as DefaultAdapter, () => {}]
+              : guard(tx.adapter);
+            return { tx, scoped, done };
+          }),
+        ),
+        ({ scoped }) => Effect.provideService(body, Adapter, scoped),
+        ({ tx, done }, exit) =>
+          (Exit.isSuccess(exit)
+            ? // A failed commit still rolls back (the server already did; the
+              // driver releases its connection on the call), then fails with
+              // the commit's own classified error.
+              step(() => tx.commit()).pipe(
+                Effect.catch((error) =>
+                  step(() => tx.rollback()).pipe(
+                    Effect.ignore,
+                    Effect.andThen(Effect.fail(error)),
+                  ),
+                ),
+              )
+            : // A rollback failure never masks the error that caused it.
+              step(() => tx.rollback()).pipe(Effect.ignore)
+          ).pipe(Effect.ensuring(Effect.sync(done))),
+      );
+    }) as Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>>;
+
+  /**
+   * A transaction over the adapter's `begin` capability. The Effect form
+   * provides the guarded transaction adapter as the `Orm.Adapter` service
+   * for the body (ambient, fiber-local); the promise form hands it to the
+   * callback for explicit `.on(tx)` routing. Records loaded inside capture
+   * `tx` as their executor, so lazy loads read consistently within the
+   * transaction — and refuse to run after it completes rather than silently
+   * escaping it.
+   *
+   * Both forms are lazy (effect.md §2): nothing begins until the value is
+   * awaited or yielded. In the promise form a tagged error the callback
+   * rethrows (a failed statement it awaited) stays a typed failure; any
+   * other throw is a defect, rejecting unchanged after the rollback.
+   */
+  export function transaction<A, E, R>(
+    body: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>>;
+  export function transaction<T>(
+    fn: (tx: DefaultAdapter) => Promise<T>,
+  ): EffectPromise<T, ReadError, Adapter>;
+  export function transaction(arg: unknown): unknown {
+    if (Effect.isEffect(arg))
+      return transactionEffect(arg as Effect.Effect<unknown, unknown, unknown>);
+    const fn = arg as (tx: DefaultAdapter) => Promise<unknown>;
+    return EffectPromise_.make(() =>
+      transactionEffect(
+        Effect.flatMap(Adapter, (tx) =>
+          Effect.tryPromise({ try: () => fn(tx), catch: (error) => error }).pipe(
+            Effect.catch((error) =>
+              isTagged(error) ? Effect.fail(error as ReadError) : Effect.die(error),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const guard = (inner: AdapterContract): [DefaultAdapter, () => void] => {
     let done = false;
     const check = () => {
       if (done)
@@ -194,42 +336,59 @@ namespace Orm {
     // kysely adapter's `filter`) rides through untouched — which is what lets
     // `tx` honestly carry the registered adapter type. Direct escape hatches
     // (`tx.db.updateTable(...)`) bypass the completion check by construction.
-    const overrides: Adapter = {
+    const overrides: AdapterContract = {
       capabilities: inner.capabilities,
-      select: (query) => {
+      select: (query, options) => {
         check();
-        return inner.select(query);
+        return inner.select(query, options);
       },
-      count: (query) => {
+      count: (query, options) => {
         check();
-        return inner.count(query);
+        return inner.count(query, options);
       },
-      update: (query) => {
+      update: (query, options) => {
         check();
-        return inner.update(query);
+        return inner.update(query, options);
       },
-      delete: (query) => {
+      delete: (query, options) => {
         check();
-        return inner.delete(query);
+        return inner.delete(query, options);
       },
+      ...(inner.group
+        ? {
+            group: (query: Parameters<NonNullable<AdapterContract["group"]>>[0], options?: AdapterContract.Options) => {
+              check();
+              return inner.group!(query, options);
+            },
+          }
+        : {}),
       ...(inner.subscribe
         ? {
-            subscribe: (query: Parameters<NonNullable<Adapter["subscribe"]>>[0], onRows: Parameters<NonNullable<Adapter["subscribe"]>>[1]) => {
+            subscribe: (query: Parameters<NonNullable<AdapterContract["subscribe"]>>[0], onRows: Parameters<NonNullable<AdapterContract["subscribe"]>>[1]) => {
               check();
               return inner.subscribe!(query, onRows);
             },
           }
         : {}),
-      // A nested transaction JOINS the current one (the Rails default): the
-      // callback runs against the same guarded adapter, needing no adapter
-      // capability, never leaking the raw inner adapter, and completing only
-      // when the OUTER transaction does.
-      transaction: async <T>(fn: (nested: Adapter) => Promise<T>) => {
+      // A nested transaction JOINS the current one (the Rails default), by
+      // either door: `begin` hands back the guarded adapter with no-op
+      // commit and rollback; the callback form runs against it, needing no
+      // adapter capability, never leaking the raw inner adapter, and
+      // completing only when the OUTER transaction does.
+      // Both check synchronously: a completed transaction is a program bug,
+      // a defect, never a rejection for `classifyError` to type.
+      begin: (): Promise<AdapterContract.Transaction> => {
+        check();
+        return Promise.resolve({ adapter: tx, commit: async () => {}, rollback: async () => {} });
+      },
+      transaction: <T>(fn: (nested: AdapterContract) => Promise<T>) => {
         check();
         return fn(tx);
       },
+      classifyError: (error: unknown) => inner.classifyError(error),
     };
-    const tx: Adapter = Object.assign(Object.create(inner), overrides);
+    const tx: AdapterContract = Object.assign(Object.create(inner), overrides);
+    guardedAdapters.add(tx);
     return [tx as DefaultAdapter, () => (done = true)];
   };
 }

@@ -4,7 +4,7 @@ import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import Derived from "../../src/query/Derived.js";
 import type Adapter from "../../src/query/Adapter.js";
-import Lower from "../../src/query/Lower.js";
+import Statements from "../helpers/statements.js";
 import Query from "../../src/query/Query.js";
 import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
@@ -84,7 +84,7 @@ describe("flatten-scopes", () => {
       and: [{ operand: { column: "amount" }, op: "gt", value: 30 }],
     } as Query.Condition;
     const adapter = new FakeAdapter(seed(), { plugins: [flattenScopes()] });
-    await Lower.select(adapter, base({ entries: [scopedCount([group])] }));
+    await Statements.select(adapter, base({ entries: [scopedCount([group])] }));
     const leaf = leafScalar(adapter.lastSelect().annotations!.entries[0]!);
     expect(json(leaf.conditions)).toEqual([
       {
@@ -95,7 +95,7 @@ describe("flatten-scopes", () => {
       },
       { operand: { column: "amount" }, op: "gt", value: 30 },
     ]);
-    await Lower.select(adapter, nested({ entries: [scopedCount([group])] }));
+    await Statements.select(adapter, nested({ entries: [scopedCount([group])] }));
     const node = adapter.lastSelect().includes[0] as { annotations: Query.Annotations };
     expect(leafScalar(node.annotations.entries[0]!).conditions).toHaveLength(2);
     expect("and" in leafScalar(node.annotations.entries[0]!).conditions[1]!).toBe(false);
@@ -115,7 +115,7 @@ describe("lower-uncorrelated-subqueries", () => {
       },
     };
     const adapter = new FakeAdapter(seed(), { plugins: [lowerUncorrelatedSubqueries()] });
-    const rows = await Lower.select(adapter, base({ entries: [scopedCount([inSub])] }));
+    const rows = await Statements.select(adapter, base({ entries: [scopedCount([inSub])] }));
     expect(rows.map((row) => [row["id"], row["$a:0"]])).toEqual([
       [1, 2],
       [2, 0],
@@ -124,7 +124,7 @@ describe("lower-uncorrelated-subqueries", () => {
     ]);
     const leaf = leafScalar(adapter.lastSelect().annotations!.entries[0]!);
     expect(leaf.conditions[1]).toMatchObject({ op: "in", value: [1, 2] });
-    await Lower.select(adapter, nested({ entries: [scopedCount([inSub])] }));
+    await Statements.select(adapter, nested({ entries: [scopedCount([inSub])] }));
     const node = adapter.lastSelect().includes[0] as { annotations: Query.Annotations };
     expect(leafScalar(node.annotations.entries[0]!).conditions[1]).toMatchObject({
       op: "in",
@@ -144,7 +144,7 @@ describe("lower-composite-comparisons", () => {
       capabilities: { compositeComparisons: false },
       plugins: [lowerCompositeComparisons()],
     });
-    const rows = await Lower.select(adapter, base({ entries: [scopedCount([composite])] }));
+    const rows = await Statements.select(adapter, base({ entries: [scopedCount([composite])] }));
     expect(rows.map((row) => [row["id"], row["$a:0"]])).toEqual([
       [1, 2],
       [2, 0],
@@ -153,7 +153,7 @@ describe("lower-composite-comparisons", () => {
     ]);
     const leaf = leafScalar(adapter.lastSelect().annotations!.entries[0]!);
     expect(leaf.conditions.some((c) => "composite" in c)).toBe(false);
-    await Lower.select(adapter, nested({ entries: [scopedCount([composite])] }));
+    await Statements.select(adapter, nested({ entries: [scopedCount([composite])] }));
     const node = adapter.lastSelect().includes[0] as { annotations: Query.Annotations };
     expect(
       leafScalar(node.annotations.entries[0]!).conditions.some((c) => "composite" in c),
@@ -190,7 +190,7 @@ const busyArm = { scope: { name: "busy", args: [] }, model: "PaymentMethod" } as
 describe("lower-scopes", () => {
   test("resolves a by-name scope arm inside a root annotation scalar", async () => {
     const adapter = new FakeAdapter(seed(), { plugins: [lowerScopes({ models: [PaymentMethod] })] });
-    const rows = await Lower.select(adapter, users({ entries: [busyCount(busyArm)] }));
+    const rows = await Statements.select(adapter, users({ entries: [busyCount(busyArm)] }));
     expect(rows.map((row) => [row["id"], row["$a:0"]])).toEqual([
       [1, 1],
       [2, 1],
@@ -242,7 +242,7 @@ describe("lower-scopes", () => {
         },
       ],
     };
-    const rows = await Lower.select(adapter, query);
+    const rows = await Statements.select(adapter, query);
     const memberships = rows[0]!["memberships"] as { [key: string]: unknown }[];
     expect(memberships.map((m) => [m["id"], m["$a:0"]])).toEqual([
       [1, 1],
@@ -267,12 +267,13 @@ describe("forward-scopes", () => {
     const client: Adapter = {
       select: (q) => {
         seen.push(q);
-        return Lower.select(backend, hop(q));
+        return Statements.select(backend, hop(q));
       },
-      count: (q) => Lower.count(backend, hop(q)),
-      group: (q) => Lower.group(backend, hop(q)),
-      update: (q) => Lower.update(backend, hop(q)),
-      delete: (q) => Lower.delete_(backend, hop(q)),
+      count: (q) => Statements.count(backend, hop(q)),
+      group: (q) => Statements.group(backend, hop(q)),
+      update: (q) => Statements.update(backend, hop(q)),
+      delete: (q) => Statements.delete_(backend, hop(q)),
+      classifyError: (error) => backend.classifyError(error),
       capabilities: {
         correlatedSubqueries: true,
         scalarSubqueries: true,
@@ -281,7 +282,7 @@ describe("forward-scopes", () => {
       },
       plugins: [forwardScopes()],
     };
-    const rows = await Lower.select(client, users({ entries: [busyCount(annexed)] }));
+    const rows = await Statements.select(client, users({ entries: [busyCount(annexed)] }));
     expect(rows.map((row) => [row["id"], row["$a:0"]])).toEqual([
       [1, 1],
       [2, 1],
@@ -294,7 +295,7 @@ describe("forward-scopes", () => {
 describe("lower-projection (column-rooted annotation entries)", () => {
   test("strips the arm, runs the plain select, and maps column entries client-side at every level", async () => {
     const adapter = new FakeAdapter(seed(), { plugins: [lowerProjection()] });
-    const rows = await Lower.select(adapter, {
+    const rows = await Statements.select(adapter, {
       ...nested({ entries: [{ column: "charges_count" }] }),
       annotations: { entries: [{ column: "email" }] },
     });
@@ -307,10 +308,10 @@ describe("lower-projection (column-rooted annotation entries)", () => {
 
   test("refuses a scalar entry by name before the round trip", async () => {
     const adapter = new FakeAdapter(seed(), { plugins: [lowerProjection()] });
-    await expect(Lower.select(adapter, base({ entries: [scopedCount([])] }))).rejects.toThrow(
+    await expect(Statements.select(adapter, base({ entries: [scopedCount([])] }))).rejects.toThrow(
       /lower-projection: this annotation carries an association scalar/,
     );
-    await expect(Lower.select(adapter, nested({ entries: [scopedCount([])] }))).rejects.toThrow(
+    await expect(Statements.select(adapter, nested({ entries: [scopedCount([])] }))).rejects.toThrow(
       /lower-projection: this annotation carries an association scalar/,
     );
     expect(adapter.calls).toEqual([]);
@@ -323,7 +324,7 @@ describe("lower-scalar-aggregates (root annotation scalars)", () => {
       capabilities: { scalarSubqueries: false },
       plugins: [lowerScalarAggregates()],
     });
-    const rows = await Lower.select(
+    const rows = await Statements.select(
       adapter,
       base({ entries: [{ column: "kind" }, scopedCount([])] }),
     );
@@ -342,7 +343,7 @@ describe("lower-scalar-aggregates (root annotation scalars)", () => {
       capabilities: { scalarSubqueries: false },
       plugins: [lowerScalarAggregates()],
     });
-    const rows = await Lower.select(
+    const rows = await Statements.select(
       adapter,
       base({ entries: [scopedCount([]), { column: "kind" }] }),
     );
@@ -360,7 +361,7 @@ describe("lower-scalar-aggregates (root annotation scalars)", () => {
       capabilities: { scalarSubqueries: false },
       plugins: [lowerScalarAggregates()],
     });
-    const rows = await Lower.select(adapter, base({ entries: [scopedCount([])] }));
+    const rows = await Statements.select(adapter, base({ entries: [scopedCount([])] }));
     expect(rows.map((row) => row["$a:0"])).toEqual([2, 0, 1, 0]);
     expect("annotations" in adapter.lastSelect()).toBe(false);
   });
@@ -370,7 +371,7 @@ describe("lower-scalar-aggregates (root annotation scalars)", () => {
       capabilities: { scalarSubqueries: false },
       plugins: [lowerScalarAggregates()],
     });
-    await expect(Lower.select(adapter, nested({ entries: [scopedCount([])] }))).rejects.toThrow(
+    await expect(Statements.select(adapter, nested({ entries: [scopedCount([])] }))).rejects.toThrow(
       /include node carries an association scalar/,
     );
     expect(adapter.calls).toEqual([]);
@@ -397,7 +398,7 @@ describe("translate-driver-dates", () => {
       },
       { plugins: [translateDriverDates({ models: [Event], ...pglitePreset })] },
     );
-    const rows = await Lower.select(adapter, {
+    const rows = await Statements.select(adapter, {
       type: "select",
       model: "Event",
       table: "events",
@@ -433,7 +434,7 @@ describe("translate-driver-dates", () => {
       },
       { plugins: [translateDriverDates({ models: [Event, Owner], ...pglitePreset })] },
     );
-    const rows = await Lower.select(adapter, {
+    const rows = await Statements.select(adapter, {
       type: "select",
       model: "Owner",
       table: "owners",

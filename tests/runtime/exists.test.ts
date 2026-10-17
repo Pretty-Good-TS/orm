@@ -15,7 +15,7 @@ import {
 
 // Association existence filters: `refs.<association>.some/none` compile to
 // uncorrelated semi-join subqueries (Query.Subquery). Capable adapters run
-// them inline; for the rest, Lower splits each subquery into its own round
+// them inline; for the rest, the lowering plugin splits each subquery into its own round
 // trip and splices a literal in-list — same rows, different plan.
 
 describe("existence filters", () => {

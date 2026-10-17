@@ -34,7 +34,7 @@ namespace Bookable {
         endAt: bookable.endAt,
         capacity: bookable.capacity,
         availablility:
-          bookable.capacity - bookable.bookings.active().count().value,
+          bookable.capacity - bookable.bookings.active().count(),
         organizationId: bookable.organization.publicId,
         staffProfileId: bookable.staffProfile.publicId,
       })
