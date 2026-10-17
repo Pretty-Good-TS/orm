@@ -21,6 +21,23 @@ const isTemporal = (value: unknown): value is { toString(): string } =>
 
 type Row = { [column: string]: unknown };
 
+/** One select's shared belongsTo children: per include node, the attached
+ * object built for each matched table row (see `attach`). */
+type Shared = Map<Query.IncludeNode, Map<Row, Row>>;
+
+const sharedChild = (shared: Shared, node: Query.IncludeNode, match: Row, build: () => Row): Row => {
+  let byRow = shared.get(node);
+  if (byRow === undefined) {
+    byRow = new Map();
+    shared.set(node, byRow);
+  }
+  const existing = byRow.get(match);
+  if (existing !== undefined) return existing;
+  const built = build();
+  byRow.set(match, built);
+  return built;
+};
+
 /**
  * A recording in-memory adapter: every call is logged (IR assertions), and
  * queries run against plain seeded tables — conditions through the default
@@ -214,7 +231,17 @@ export class FakeAdapter implements Adapter {
     });
   }
 
-  private attach(rows: Row[], nodes: readonly Query.IncludeNode[]): Row[] {
+  /** Includes as batched lookups returning nested rows. A belongsTo or
+   * polymorphic match is ONE attached object per (include node, matched
+   * table row) across the whole select, pointed at by every parent that
+   * references it, the way the reference plan shares rows
+   * (immutable-records.md "FakeAdapter shares belongsTo children"); the
+   * memo is keyed by node and table row, never by row alone, because two
+   * nodes on one table carry different subtrees and must stay two objects.
+   * Every belongsTo node shares, the inner nodes of a through path
+   * included (so a through target reached from two owners is one object).
+   * hasMany and hasOne children have one parent each and are not shared. */
+  private attach(rows: Row[], nodes: readonly Query.IncludeNode[], shared: Shared): Row[] {
     if (nodes.length === 0) return rows;
     const matcher = this.evaluator();
     return rows.map((row) => {
@@ -244,7 +271,7 @@ export class FakeAdapter implements Adapter {
                 (child) => String(child["id"]) === String(id),
               )
             : undefined;
-          out[node.key] = match ? { ...match } : null;
+          out[node.key] = match ? sharedChild(shared, node, match, () => ({ ...match })) : null;
           continue;
         }
         const candidates = (this.tables[node.table] ?? []).filter((child) =>
@@ -258,7 +285,14 @@ export class FakeAdapter implements Adapter {
           const match =
             candidates.find((child) => child["id"] === row[node.foreignKey]) ??
             null;
-          out[node.key] = match ? this.attach(annotated([match]), node.children)[0]! : null;
+          out[node.key] = match
+            ? sharedChild(
+                shared,
+                node,
+                match,
+                () => this.attach(annotated([match]), node.children, shared)[0]!,
+              )
+            : null;
         } else {
           // `via`: join values are whole refs computed from owner type + id
           // (single-column polymorphic layouts); plain ids otherwise.
@@ -275,9 +309,9 @@ export class FakeAdapter implements Adapter {
           );
           out[node.key] =
             node.kind === "hasMany"
-              ? this.attach(annotated(matches), node.children)
+              ? this.attach(annotated(matches), node.children, shared)
               : matches[0]
-                ? this.attach(annotated([matches[0]]), node.children)[0]!
+                ? this.attach(annotated([matches[0]]), node.children, shared)[0]!
                 : null;
         }
       }
@@ -292,6 +326,7 @@ export class FakeAdapter implements Adapter {
       return this.attach(
         this.annotate(this.rowsFor(query), query.annotations, query.table),
         query.includes,
+        new Map(),
       );
     // Projects directly — full parity by construction: entries map per row
     // (`matcher.scalar` for scalar entries, the same fold that evaluates

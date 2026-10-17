@@ -27,6 +27,23 @@ describe("Column.PolymorphicRef types", () => {
     expectTypeOf<Column.TagOf<typeof note.ownerRef>>().toEqualTypeOf<never>();
     expectTypeOf<Column.Untagged<typeof note.targetType>>().toEqualTypeOf<"User" | "Team">();
     expectTypeOf<Column.KindOf<typeof note.targetType>>().toEqualTypeOf<"text">();
+    // the discriminator phantom (immutable-records.md): a second orm/ brand
+    // the kind, tag, and serializer readers all ignore
+    expectTypeOf(note.targetType).toEqualTypeOf<
+      ("User" | "Team") & Brand.Brand<"orm/text"> & Brand.Brand<"orm/discriminator">
+    >();
+    expectTypeOf<Column.IsDiscriminator<typeof note.targetType>>().toEqualTypeOf<true>();
+    expectTypeOf<Column.IsDiscriminator<typeof note.parentType>>().toEqualTypeOf<true>();
+    expectTypeOf<Column.IsDiscriminator<typeof note.targetId>>().toEqualTypeOf<false>();
+    expectTypeOf<Column.TagOf<typeof note.targetType>>().toEqualTypeOf<never>();
+    expectTypeOf<keyof Model.Serialized<Note>>().toEqualTypeOf<
+      "id" | "subjectRef" | "ownerRef" | "targetType" | "targetId" | "parentType" | "parentId"
+    >();
+    class Plain extends Model.define("Plain", "plains", {
+      id: Column.Int32,
+      kind: Column.Literal("User", "Team"),
+    }).base() {}
+    expectTypeOf<Column.IsDiscriminator<Model.RecordType<Plain>["kind"]>>().toEqualTypeOf<false>();
     expectTypeOf<Column.Untagged<typeof note.targetId>>().toEqualTypeOf<number>();
     expectTypeOf<Column.KindOf<typeof note.targetId>>().toEqualTypeOf<"int32">();
     expectTypeOf<Column.Untagged<typeof note.parentType>>().toEqualTypeOf<"Note" | "User" | null>();

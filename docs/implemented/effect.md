@@ -75,7 +75,9 @@ all in `src/query/EffectPromise.ts`:
 terminals (`all`, `first`, `last`, `find`, `findBy`, `count`, `sum`,
 `avg`, `min`, `max`, `pluck`, `ids`, `exists`, `updateAll`,
 `deleteAll`, the grouped and projected `all()`), their `Model` static
-mirrors in `Define.ts`, `record.include(...)`, the lazy aggregate verbs
+mirrors in `Define.ts`, `record.include(...)` (and its
+`include.keepColumns` variant; both return a new record and leave the
+receiver untouched, immutable-records.md), the lazy aggregate verbs
 on handles, and `Orm.transaction` (§7). `await` still typechecks
 everywhere because `await` accepts any `PromiseLike`, and `.catch` and
 `.finally` are implemented explicitly so promise users keep the full
@@ -185,7 +187,8 @@ Consequences, each carried through:
   and the transaction guarantee (records loaded inside a transaction keep
   reading through the guarded `tx`) survives verbatim.
 - **The serves phantom is re-probed before commit.** Loadedness types lean
-  on homomorphic mapped types and the `Overlay` intersection. A union in
+  on homomorphic mapped types and the narrowing overlay (since
+  immutable-records.md, `RecordType`'s own third parameter). A union in
   the property position should distribute cleanly; that is a probe, not
   an assumption.
 
@@ -649,7 +652,7 @@ clean.
 - **Awaiting a maybe-loaded member.** The awaited type of a bare member is
   `(loaded & phantoms) | plain`, which matches the plain value but is not
   identical to it; two type pins moved from identity to match. The serves
-  phantom distributed cleanly over the union property type (no `Overlay`
+  phantom distributed cleanly over the union property type (no overlay
   wrap was needed), and chained sub-handles (`ManySubHandle`,
   `OneSubHandle`) carry the same union.
 - **Record-level memoization.** Record loads are cached per record and
@@ -685,7 +688,9 @@ clean.
   their pick at the call (like `pluck`, `updateAll`, `groupBy`); only the
   round trip is deferred.
 - **Kept as a defect, by ruling.** `record.include(...)` on a row that
-  vanished throws inside the effect (core owns two errors only). An
+  vanished throws inside the effect (core owns two errors only); the row
+  check runs before the new record is built, so a vanished row leaves the
+  receiver as it was. An
   adapter's Effect-returning `begin`/`commit`/`rollback` runs under no
   services through the derived promise door (`Adapter.settle`); through
   `Orm.transaction` it runs on the caller's fiber.

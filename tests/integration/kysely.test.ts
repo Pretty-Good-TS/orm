@@ -221,6 +221,15 @@ describe("kysely + PGlite integration", () => {
     expect(owner.email).toBe("a@x.com");
   });
 
+  test("a belongsTo child shared by two parents is one record on real SQL", async () => {
+    const charges = await Charge.on(adapter)
+      .includes({ paymentMethod: {} })
+      .order((c) => c.id)
+      .all();
+    expect(charges[0]!.paymentMethod).toBe(charges[1]!.paymentMethod);
+    expect(charges[2]!.paymentMethod).not.toBe(charges[0]!.paymentMethod);
+  });
+
   test("through associations round-trip lazily and preloaded on real SQL", async () => {
     // lazy: join rows, then `id IN (source fks)` — distinct despite the
     // duplicate membership (user 1 → organization 1 twice in seed)

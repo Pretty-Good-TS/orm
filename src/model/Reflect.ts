@@ -430,6 +430,59 @@ namespace Reflect_ {
     return promise;
   };
 
+  const routingColumnSets = new WeakMap<object, ReadonlySet<string>>();
+
+  /** The owner's association-routing columns, by database name
+   * (immutable-records.md "The association exception"): every plain
+   * belongsTo foreign key and every column a polymorphic reference reads
+   * (the type and id pair, or the single preset column). Has-side and
+   * through members route on other tables and contribute nothing. What
+   * `include.keepColumns` always takes from the fetched row. */
+  export const routingColumns = (cls: any): ReadonlySet<string> => {
+    const cached = routingColumnSets.get(cls);
+    if (cached !== undefined) return cached;
+    const columns = new Set<string>();
+    for (const [key, association] of of(cls).associations) {
+      if (association.kind === "belongsTo")
+        columns.add(belongsToForeignKey(cls, key, association));
+      else if (association.kind === "polymorphicBelongsTo") {
+        const ref = polymorphicRef(cls, key, association);
+        if (ref.layout === "columns") columns.add(ref.typeColumn).add(ref.idColumn);
+        else columns.add(ref.column);
+      }
+    }
+    routingColumnSets.set(cls, columns);
+    return columns;
+  };
+
+  /** The columns-layout polymorphic members whose discriminator is a
+   * hand-written column (a `Column.Literal`, carrying no
+   * `Column.PolymorphicRef.discriminator` target thunk), as the member key
+   * and the type column's property name. The type level cannot tell such
+   * a column from any other narrowed one, so `include.keepColumns` refuses
+   * the model by name (immutable-records.md "The discriminator phantom"). */
+  const handWrittenDiscriminatorLists = new WeakMap<
+    object,
+    readonly { readonly key: string; readonly prop: string }[]
+  >();
+  export const handWrittenDiscriminators = (
+    cls: any,
+  ): readonly { readonly key: string; readonly prop: string }[] => {
+    const cached = handWrittenDiscriminatorLists.get(cls);
+    if (cached !== undefined) return cached;
+    const meta = of(cls);
+    const found: { readonly key: string; readonly prop: string }[] = [];
+    for (const [key, association] of meta.associations) {
+      if (association.kind !== "polymorphicBelongsTo") continue;
+      const ref = polymorphicRef(cls, key, association);
+      if (ref.layout !== "columns") continue;
+      const prop = [...meta.columnNames].find(([, name]) => name === ref.typeColumn)![0];
+      if (Column.info(meta.columns[prop]!).polymorphicTargets === undefined) found.push({ key, prop });
+    }
+    handWrittenDiscriminatorLists.set(cls, found);
+    return found;
+  };
+
   /** The target's id column type — what a delimited ref's text id must be
    * restored to. Probed through the id column's schema. */
   const idKinds = new WeakMap<object, "number" | "bigint" | "string">();

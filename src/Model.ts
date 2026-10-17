@@ -157,7 +157,7 @@ namespace Model {
     Table extends string = string
   > = Relation_.Relation<Inst, Scopes, I, N, Table>;
 
-  export type RecordType<Inst, I = {}> = Record_.RecordType<Inst, I>;
+  export type RecordType<Inst, I = {}, N = {}> = Record_.RecordType<Inst, I, N>;
 
   /** What `record.toJSON()` returns for a record loaded with `I`: columns
    * with Temporal and bigint values as strings, loaded branches recursed,

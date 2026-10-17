@@ -617,10 +617,14 @@ namespace Column {
           ? "orm/self"
           : never
       : never;
-    /** The discriminator column: text-kinded, typed as the names union. */
+    /** The discriminator column: text-kinded, typed as the names union,
+     * carrying the `orm/discriminator` phantom beside the kind brand so the
+     * record types can tell it from any other literal-union column
+     * (`KeptNarrowing` in Record.ts, immutable-records.md). An `orm/` brand
+     * like the kind's: `TagOf` excludes it, `KindOf` reads past it. */
     export type Discriminator<Names extends string> = Schema.brand<
-      Schema.Literals<readonly Names[]>,
-      "orm/text"
+      Schema.brand<Schema.Literals<readonly Names[]>, "orm/text">,
+      "orm/discriminator"
     >;
     type Target = { readonly modelName: string } | Self;
     /** `Column.PolymorphicRef.discriminator(() => [User, Team])`: the type
@@ -628,9 +632,9 @@ namespace Column {
     export const discriminator = <const Targets extends readonly Target[]>(
       targets: () => Targets,
     ): Discriminator<TargetNames<Targets>> =>
-      String.annotate({ "orm/polymorphicTargets": targets }) as unknown as Discriminator<
-        TargetNames<Targets>
-      >;
+      String.annotate({ "orm/polymorphicTargets": targets }).pipe(
+        Schema.brand("orm/discriminator"),
+      ) as unknown as Discriminator<TargetNames<Targets>>;
 
     type Wrap<S extends Any, Nullable extends boolean> = Nullable extends true
       ? Schema.NullOr<S>
@@ -1347,6 +1351,18 @@ namespace Column {
    * untagged. Distributes over unions, so a nullable column reports its
    * value member's tags. */
   export type TagOf<V> = V extends Brand.Brand<infer K> ? Exclude<K, `orm/${string}`> : never;
+
+  /** Whether a value type is a polymorphic discriminator (the columns
+   * layout's type column, `Column.PolymorphicRef.discriminator` or the
+   * spread): it carries the `orm/discriminator` brand. Not a kind, so
+   * `KindOf` reads past it; `orm/`-prefixed, so `TagOf` excludes it. */
+  export type IsDiscriminator<V> = [NonNullable<V>] extends [Brand.Brand<infer K>]
+    ? string extends K
+      ? false // a wide brand key names no discriminator
+      : "orm/discriminator" extends K
+        ? true
+        : false
+    : false;
 
   /** Strips the json schema phantom off a value type. The intersection
    * splitting trick `Brand.Unbranded` uses does not factor an optional

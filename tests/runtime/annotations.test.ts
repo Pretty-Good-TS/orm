@@ -129,13 +129,15 @@ describe("Preload.annotate at the root", () => {
     const withN = await pm.include(
       Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })),
     );
-    expect(withN).toBe(pm);
+    expect(withN).not.toBe(pm);
+    expect("n" in pm).toBe(false);
     expect(withN.n).toBe(2);
     adapter.tables["charges"]!.push({ id: 9, payment_method_id: 1, amount: 1 });
-    await pm.include(Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })));
-    expect(withN.n).toBe(3);
+    const again = await pm.include(Preload.annotate(PaymentMethod, (pm) => ({ n: pm.charges.count() })));
+    expect(again.n).toBe(3);
+    expect(withN.n).toBe(2);
     // A later include with a different spec keeps the earlier member
-    // (loadedness only grows) and refreshes it through the same fold.
+    // (the merged demand refetches annotations) and refreshes it.
     const withK = await withN.include(Preload.annotate(PaymentMethod, (pm) => ({ k: pm.kind })));
     expect(withK.n).toBe(3);
     expect(withK.k).toBe("card");

@@ -99,9 +99,9 @@ describe("polymorphic associations", () => {
 
     test("record.include({subject: {}}) loads after the fact", async () => {
       const note = await Note.on(adapter).find(1);
-      await note!.include({ subject: {} });
+      const loaded = await note!.include({ subject: {} });
       adapter.calls = [];
-      expect(note!.subject).toBeInstanceOf(User);
+      expect(loaded.subject).toBeInstanceOf(User);
       expect(adapter.calls).toHaveLength(0);
     });
 

@@ -6,7 +6,7 @@ import Orm from "../Orm.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
 import type * as Naming from "./Naming.js";
-import type { Includes, Overlay, RecordType } from "./Record.js";
+import type { Includes, RecordType } from "./Record.js";
 import * as Relation_ from "./Relation.js";
 import type {
   ColumnRef,
@@ -183,11 +183,7 @@ export type ModelStatics<
     this: This,
     criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
   ): Orm.EffectPromise<
-    | Overlay<
-        RecordType<InstanceType<This>>,
-        CriteriaNarrow<InstanceType<This>, C>
-      >
-    | undefined,
+    RecordType<InstanceType<This>, {}, CriteriaNarrow<InstanceType<This>, C>> | undefined,
     Orm.ReadError
   >;
   first<This extends Class>(

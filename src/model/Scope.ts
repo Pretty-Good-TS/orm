@@ -102,7 +102,8 @@ namespace Scope {
   declare const opaqueMark: unique symbol;
   /** The relation-level opacity mark. Purely phantom (nothing at runtime),
    * with a REQUIRED key so its presence is testable — record types never
-   * see it (`Overlay` maps the record's own keys only). */
+   * see it (`RecordType` maps the model's own keys only, and
+   * `KeptNarrowing` keeps only keys that name a column). */
   export type OpaqueN = { readonly [opaqueMark]: true };
 
   /** Whether a scope def's body carries the opacity mark (read from the

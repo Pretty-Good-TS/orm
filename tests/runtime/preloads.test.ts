@@ -157,8 +157,11 @@ describe("preloads", () => {
     expect(loaded.paymentMethods[0]!.charges.map((c) => c.amount)).toEqual([
       100, 50,
     ]);
-    // same record identity, store enriched
-    expect(loaded).toBe(user);
+    // a new record; the receiver keeps exactly what its type says
+    expect(loaded).not.toBe(user);
+    adapter.calls = [];
+    await user!.paymentMethods;
+    expect(adapter.selects()).toHaveLength(1);
   });
 
   test("promise-thunk association targets (the babel transform's output) behave identically", async () => {

@@ -200,7 +200,9 @@ subjectRef: Column.Nullable(Column.PolymorphicRef.json())                 // jso
   mapped type over `` `${Name}Type` `` and `` `${Name}Id` `` with the
   nullable and id parameters. The emitted type column is a text-kinded
   discriminator preset whose value type is the literal union of the
-  targets' names (with `Model.self` rewritten by `define`); the emitted id
+  targets' names (with `Model.self` rewritten by `define`), carrying the
+  `orm/discriminator` phantom brand that `include.keepColumns` reads to
+  drop the column's narrowing (immutable-records.md); the emitted id
   column is the picked constructor; `nullable` wraps both.
 - Hand-written columns keep working for the columns layout (a
   `Column.Literal` discriminator plus an id column, bound by convention or

@@ -79,12 +79,6 @@ export type Lazy<A> = Orm.EffectPromise<A, Orm.ReadError, never>;
  * less-preloaded one. `await` is uniform; `Association.load` lifts it. */
 export type MaybeLazy<A> = A | Lazy<A>;
 
-/** Homomorphic narrowing overlay (query narrowing rides on records this way;
- * a bare intersection would wreck hovers and rename). */
-export type Overlay<R, N> = [keyof N] extends [never]
-  ? R
-  : { [K in keyof R]: K extends keyof N ? R[K] & N[K] : R[K] };
-
 /** Children of a scoped include entry (drops the scope-expression key and
  * the type-only target phantom). */
 type ChildrenOf<IV> = {
@@ -428,10 +422,10 @@ type ManySubHandle<
   HandleQuery<T> &
   AggApi<T, B, Chain, G> &
   (ChainServed<B, Chain> extends true
-    ? LoadedMany<Overlay<RecordType<InstanceType<T>, Children>, NAcc>>
+    ? LoadedMany<RecordType<InstanceType<T>, Children, NAcc>>
     :
-        | Overlay<RecordType<InstanceType<T>>, NAcc>[]
-        | Lazy<Overlay<RecordType<InstanceType<T>>, NAcc>[]>);
+        | RecordType<InstanceType<T>, {}, NAcc>[]
+        | Lazy<RecordType<InstanceType<T>, {}, NAcc>[]>);
 
 type OneScopeCalls<
   T extends Class,
@@ -464,14 +458,14 @@ type OneSubHandle<
   NAcc,
 > = ChainServed<B, Chain> extends true
   ?
-      | (Overlay<RecordType<InstanceType<T>, Children>, NAcc> &
+      | (RecordType<InstanceType<T>, Children, NAcc> &
           OneScopeCalls<T, B, Chain, Children, NAcc> &
           HandleQuery<T>)
       | undefined
   :
       | ((
-          | Overlay<RecordType<InstanceType<T>>, NAcc>
-          | Lazy<Overlay<RecordType<InstanceType<T>>, NAcc> | undefined>
+          | RecordType<InstanceType<T>, {}, NAcc>
+          | Lazy<RecordType<InstanceType<T>, {}, NAcc> | undefined>
         ) &
           OneScopeCalls<T, B, Chain, Children, NAcc> &
           HandleQuery<T>)
@@ -789,11 +783,73 @@ export type PolymorphicHandle<T extends Class, IV> = [IV] extends [never]
   ? (PolyRecord<T> | Lazy<PolyRecord<T>>) & ServesPhantom<never>
   : PolyLoaded<T>;
 
+/** The narrowing `include.keepColumns` keeps (immutable-records.md): every
+ * key of N that names a column and is neither a polymorphic discriminator
+ * nor an identity-tagged column (a key naming no column, the relation-level
+ * opacity mark, is dropped). The association-routing columns are refetched
+ * under keepColumns, so their narrowing must go: the discriminator is the
+ * one criteria can narrow, told apart by its phantom brand; a foreign key
+ * is never a literal union, but the explicit `narrow<>` hatch can still
+ * name one, so every tagged column (a declared reference to a model's id)
+ * is dropped too. The residual is an untagged foreign key or polymorphic
+ * id column under `narrow<>`, which no declaration marks. A derived type
+ * over N, never an authored position. */
+export type KeptNarrowing<Inst, N> = {
+  [K in keyof N as K extends keyof Inst
+    ? Column.IsDiscriminator<Inst[K]> extends true
+      ? never
+      : [Column.TagOf<Inst[K]>] extends [never]
+        ? K
+        : never
+    : never]: N[K];
+};
+
+/** One include surface: the same two doors as every include site (a tree,
+ * or a tuple of trees), returning the merged tree `I & I2` with the
+ * narrowing `N2` the surface keeps. `I2 & Includes<Inst>` (not bare `I2`)
+ * carries the concrete contextual type into the object literal so
+ * association keys rename; `const` keeps array values as tuples (a widened
+ * element-union array would normalize to nothing). The result type is the
+ * computed merge: scoped branches OR together, so the new record serves
+ * both what the receiver served and what was asked. */
+type IncludeSurface<Inst, I, N2> = {
+  <const I2 extends Includes<Inst>>(
+    includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
+  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, I2>, N2>, Orm.ReadError, never>;
+  <const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
+    trees: IncludeTrees<Inst, Trees>,
+  ): Orm.EffectPromise<
+    RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>, N2>,
+    Orm.ReadError,
+    never
+  >;
+};
+
+/** `record.include(spec)` and `record.include.keepColumns(spec)`
+ * (immutable-records.md). Both return a new record of the same class and
+ * leave the receiver exactly as its type says; both merge the new spec with
+ * every branch the receiver has and refetch the merged demand whole, in
+ * one round trip, by the receiver's id. The plain surface refetches the
+ * receiver's own columns too, so a value the database no longer has never
+ * rides on the new record, and the query narrowing the receiver carried is
+ * gone by construction (`N = {}`). `keepColumns` keeps the receiver's
+ * current column values, runtime writes included, and with them their
+ * narrowing (`KeptNarrowing`), except the association-routing columns (a
+ * belongsTo foreign key, a polymorphic reference's columns), which are
+ * always the fetched row's so the visible key, the served branch, and a
+ * lazy load from the new record agree on the target. Annotations and
+ * aggregates are computed values and come from the statement on both. */
+type IncludeDoor<Inst, I, N> = IncludeSurface<Inst, I, {}> & {
+  readonly keepColumns: IncludeSurface<Inst, I, KeptNarrowing<Inst, N>>;
+};
+
 // The record shape a query resolves to: columns and methods pass through,
 // association members become lazy handles; only what `I` includes is typed as
-// loaded. Homomorphic over Inst (rename invariant); the conditional stays
-// per-member and lazy — never pre-compute a resolved map.
-export type RecordType<Inst, I = {}> = {
+// loaded, and a column named by `N` (query narrowing: a scope declared with
+// `narrows`, or criteria on a literal-union column) is intersected with its
+// narrowed type. Homomorphic over Inst (rename invariant); the conditional
+// stays per-member and lazy, never a pre-computed resolved map.
+export type RecordType<Inst, I = {}, N = {}> = {
   [K in keyof Inst]: Inst[K] extends {
     readonly [Association.brand]: true;
     readonly kind: "hasMany";
@@ -841,19 +897,11 @@ export type RecordType<Inst, I = {}> = {
                   readonly targets: readonly (() => infer T extends Class)[];
                 }
               ? PolymorphicHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
-              : Inst[K];
+              : K extends keyof N
+                ? Inst[K] & N[K]
+                : Inst[K];
 } & {
-  // `I2 & Includes<Inst>` (not bare `I2`) carries the concrete contextual
-  // type into the object literal so association keys rename; `const` keeps
-  // ARRAY values as tuples (a widened element-union array would normalize
-  // to nothing). The result type is the computed MERGE — monotone: scoped
-  // branches OR together, so loadedness only ever grows.
-  include<const I2 extends Includes<Inst>>(
-    includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
-  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, I2>>, Orm.ReadError, never>;
-  include<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
-    trees: IncludeTrees<Inst, Trees>,
-  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>>, Orm.ReadError, never>;
+  readonly include: IncludeDoor<Inst, I, N>;
   /** The JSON protocol method, typed by the include tree: columns, and
    * every branch whose bare access is served, recursively (json.md
    * grain 3). `JSON.stringify(record)` calls it. */
@@ -1174,13 +1222,29 @@ export type RecordState = {
   /** Memoized lazy aggregate statements, per association then per serve
    * identity (verb, column, scope set), the same two-level shape. */
   readonly lazyAggregates: Map<string, Map<string, Effect.Effect<unknown, Orm.ReadError>>>;
+  /** The served singular views over THIS record, per association key then
+   * per chain key: the proxy a parent hands out when this record is its
+   * served belongsTo or polymorphic belongsTo child. Memoized here, on the
+   * child, so every parent that shares the record (one row object under
+   * several parents, immutable-records.md) hands out the same view and
+   * `charges[0].paymentMethod === charges[1].paymentMethod` holds. The view
+   * captures the FIRST parent that served it. That is safe for exactly
+   * those two kinds, and oneHandle memoizes here for no other: a belongsTo
+   * anchor and its lazy chains depend on the parent only through the
+   * foreign-key value and the adapter, and every sharing parent's foreign
+   * key is this record's id, loaded by the same statement on the same
+   * adapter, so the first parent's conditions are every parent's. A
+   * hasOne or hasOneThrough target can be shared too (a through path's
+   * last hop is a belongsTo node), but its anchor routes by the PARENT's
+   * id, so those views stay per parent (the parent's `chains` memo). */
+  readonly views: Map<string, Map<string, unknown>>;
   /** Decoded annotation values by member name (annotations.md), with the
    * resolved entry beside each (the serializer encodes through its
    * schema). */
   readonly annotations: Map<string, { readonly value: unknown; readonly entry: ResolvedAnnotation }>;
   /** The specs the stored values resolved from; record.include re-runs
    * them merged with the new demand. */
-  rawAnnotations: readonly AnnotationSpec[];
+  readonly rawAnnotations: readonly AnnotationSpec[];
 };
 
 /** The per-chain memo map for one association, created on first use. */
@@ -1222,12 +1286,26 @@ const chainColumns = (target: any): Matcher.Extension["columns"] => {
   };
 };
 
+/** One load's record memo (immutable-records.md "Record sharing per row
+ * object"): the adapter's row object to the record built over it, so a
+ * row the adapter attached under several parents materializes as one
+ * record instance reachable from every parent. Created once per statement
+ * (a relation read, a lazy load, an include call) and threaded through
+ * every nested materialization; never module state. The key is the row
+ * object and never the id: a row object comes from exactly one statement
+ * under exactly one include node, so class, children tree, and annotations
+ * are the same at every hit and the memo never merges two loadednesses. */
+export type MaterializeMemo = WeakMap<Adapter.Row, unknown>;
+
 export const materialize = (
   cls: any,
   row: Adapter.Row,
   adapter: Adapter,
   tree: ResolvedTree,
+  memo: MaterializeMemo,
 ): any => {
+  const shared = memo.get(row);
+  if (shared !== undefined) return shared;
   const meta = Reflect_.of(cls);
   const record: any = new cls();
   const state: RecordState = {
@@ -1240,18 +1318,20 @@ export const materialize = (
     chains: new Map(),
     lazy: new Map(),
     lazyAggregates: new Map(),
+    views: new Map(),
     annotations: new Map(),
-    rawAnnotations: [],
+    rawAnnotations: tree[specsKey] ?? [],
   };
   Object.defineProperty(record, $state, { value: state });
+  memo.set(row, record);
   // Everything this row decodes (its columns, its nested preloads, its
   // aggregate and annotation values) names this model on failure: nested
   // include rows decode through here too, and stamp their own.
   try {
     const decoded = meta.decode(row);
     for (const prop of meta.columnNames.keys()) record[prop] = decoded[prop];
-    for (const [key, entry] of Object.entries(tree)) storePreload(record, key, entry, row);
-    storeAnnotations(record, tree[specsKey] ?? [], tree[annotationsKey] ?? [], row);
+    for (const [key, entry] of Object.entries(tree)) storePreload(record, key, entry, row, memo);
+    storeAnnotations(record, tree[annotationsKey] ?? [], row);
   } catch (error) {
     throw Failure.fromModel(error, meta.name);
   }
@@ -1265,29 +1345,40 @@ export const materialize = (
       get: () => handleFor(record, key, []),
     });
 
+  // The door is built on first access and then replaces this getter, so a
+  // record that never calls include pays one closure, as before.
   Object.defineProperty(record, "include", {
     configurable: true,
-    value: (includes: unknown) => EffectPromise.make(() => includeInto(record, includes)),
+    get: () => {
+      const door = Object.assign(
+        (includes: unknown) => EffectPromise.make(() => includeInto(record, includes, false)),
+        {
+          keepColumns: (includes: unknown) =>
+            EffectPromise.make(() => includeInto(record, includes, true)),
+        },
+      );
+      Object.defineProperty(record, "include", { configurable: true, value: door });
+      return door;
+    },
   });
 
   return record;
 };
 
-/** Decodes each entry from its positional alias into state and defines the
- * member: an own read-only data property when enumerable (spreads, keys,
- * snapshots see it; assignment throws in strict mode), else a hidden getter
- * reading state, the association-handle shape. A missing alias is refused
- * by name (annotationValue): an adapter may never return rows without the
- * arm. */
+/** Construction only (a record's loadedness never changes after
+ * materialize): decodes each entry from its positional alias into state
+ * and defines the member: an own read-only data property when enumerable
+ * (spreads, keys, snapshots see it; assignment throws in strict mode), else
+ * a hidden getter reading state, the association-handle shape. A missing
+ * alias is refused by name (annotationValue): an adapter may never return
+ * rows without the arm. */
 const storeAnnotations = (
   record: any,
-  specs: readonly AnnotationSpec[],
   entries: readonly ResolvedAnnotation[],
   row: Adapter.Row,
 ): void => {
   const state = stateOf(record);
   const what = `includes on model ${Reflect_.of(state.cls).name}`;
-  state.rawAnnotations = specs;
   entries.forEach((entry, index) => {
     const value = entry.decode(annotationValue(row, index, what));
     state.annotations.set(entry.key, { value, entry });
@@ -1364,11 +1455,14 @@ const extractThrough = (
   return picked;
 };
 
+/** Construction only, like storeAnnotations: one branch of the resolved
+ * tree into state, its children materialized. */
 const storePreload = (
   record: any,
   key: string,
   entry: ResolvedInclude,
   row: Adapter.Row,
+  memo: MaterializeMemo,
 ) => {
   const state = stateOf(record);
   state.rawIncludes.set(key, entry.raw);
@@ -1378,29 +1472,23 @@ const storePreload = (
       values.set(aggregate.serveKey, aggregate.decode(row[aggregate.alias]));
     state.aggregates.set(key, values);
   }
-  if (entry.node === undefined) {
-    // Aggregate-only branch: no record rows to store. Handles derived from a
-    // previous branch of this association still refresh.
-    state.chains.delete(key);
-    state.lazy.delete(key);
-    state.lazyAggregates.delete(key);
-    return;
-  }
+  // Aggregate-only branch: no record rows to store.
+  if (entry.node === undefined) return;
   const raw = row[key];
   const value = entry.through
     ? (() => {
         const rows = extractThrough(raw, entry.through.path);
         return entry.association.kind === "hasManyThrough"
           ? rows.map((r) =>
-              materialize(entry.target, r, state.adapter, entry.children),
+              materialize(entry.target, r, state.adapter, entry.children, memo),
             )
           : rows[0]
-            ? materialize(entry.target, rows[0], state.adapter, entry.children)
+            ? materialize(entry.target, rows[0], state.adapter, entry.children, memo)
             : null;
       })()
     : entry.association.kind === "hasMany"
       ? (Array.isArray(raw) ? raw : []).map((r) =>
-          materialize(entry.target, r as Adapter.Row, state.adapter, entry.children),
+          materialize(entry.target, r as Adapter.Row, state.adapter, entry.children, memo),
         )
       : raw !== null && raw !== undefined
         ? materialize(
@@ -1410,6 +1498,7 @@ const storePreload = (
             raw as Adapter.Row,
             state.adapter,
             entry.children,
+            memo,
           )
         : null;
   state.preloads.set(key, {
@@ -1418,10 +1507,6 @@ const storePreload = (
     children: entry.children,
     value,
   });
-  // Refresh anything derived from the previous branch of this association.
-  state.chains.delete(key);
-  state.lazy.delete(key);
-  state.lazyAggregates.delete(key);
 };
 
 const handleFor = (
@@ -1918,9 +2003,19 @@ const oneHandle = (
   if (served.served) {
     const target = served.value;
     if (target === null || target === undefined) return undefined;
+    // One view per (association key, chain) per target record, memoized on
+    // the target (RecordState.views) for the kinds whose anchor depends on
+    // the parent only through the foreign key, so a shared child is the
+    // same handle under every parent. A has-side view routes by the
+    // parent's id and stays per parent.
+    const shared =
+      association.kind === "belongsTo" || association.kind === "polymorphicBelongsTo";
+    const views = shared ? memoFor(stateOf(target).views, key) : undefined;
+    const chainKey = Scope.chainKey(chain);
+    if (views?.has(chainKey)) return views.get(chainKey);
     // A proxy over the target record: property access is direct, and the
     // value is the record itself (no thenable protocol, effect.md §3).
-    return new Proxy(target as object, {
+    const view = new Proxy(target as object, {
       get(t, prop, receiver) {
         // The native anchor — before the record's own properties, so the
         // surface doesn't flip with preload state (a target column literally
@@ -1937,6 +2032,8 @@ const oneHandle = (
         return undefined;
       },
     });
+    views?.set(chainKey, view);
+    return view;
   }
   return lazyHandle(
     EffectPromise.make(() => lazyLoad(record, key, association, chain)),
@@ -2048,20 +2145,39 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });
+    const memo: MaterializeMemo = new WeakMap();
     const records = yield* Failure.decoding(targetMeta.name, () =>
-      rows.map((row) => materialize(target, row, state.adapter, {})),
+      rows.map((row) => materialize(target, row, state.adapter, {}, memo)),
     );
     return plural ? records : records[0];
 });
 
-/** `record.include({...})` — after-the-fact preloading in one adapter round
- * trip. The new spec is MERGED with every branch already in the preload
- * store and the merged branches are refetched, so loadedness only ever grows
- * (the type contract is `I & I2` — a plain replace could downgrade a branch
- * out from under a binding whose type still says it is loaded). The merge is
- * Relation.mergeIncludes — the SAME one relation.includes chaining and
- * Preload.spec use: additive, same-key scoped branches OR together. */
-const includeInto = Effect.fn("orm.Record.include")(function* (record: any, includes: unknown) {
+/** The one builder behind `record.include(spec)` and
+ * `record.include.keepColumns(spec)` (immutable-records.md): after-the-fact
+ * preloading in one adapter round trip that returns a new record and never
+ * touches the receiver (its state, properties, caches, and handles stay as
+ * they are). The new spec is merged with every branch and annotation spec
+ * the receiver resolved from and the merged demand is refetched whole, by
+ * the receiver's id (the type contract is `I & I2`, so the new record must
+ * serve both); the merge is Relation.mergeIncludes, the same one
+ * relation.includes chaining and Preload.spec use: additive, same-key
+ * scoped branches OR together. The new record is materialized from the
+ * fetched row, so its branches, polymorphic classes, annotations,
+ * aggregates, and the stored row lazy loads read keys from all agree. Then
+ * the plain surface leaves it as decoded (a value the database no longer
+ * has never rides on it, and the receiver's query narrowing is gone by
+ * construction); `keepColumns` overwrites its column properties with the
+ * receiver's current values, runtime writes included, except the
+ * association-routing columns (`Reflect_.routingColumns`), which stay the
+ * fetched row's so the visible key, the served branch, and a lazy load
+ * agree on the target. A model whose columns-layout discriminator is a
+ * hand-written literal column is refused under `keepColumns` before the
+ * round trip: the type level cannot drop that column's narrowing. */
+const includeInto = Effect.fn("orm.Record.include")(function* (
+  record: any,
+  includes: unknown,
+  keepColumns: boolean,
+) {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);
   const id = record.id;
@@ -2069,6 +2185,20 @@ const includeInto = Effect.fn("orm.Record.include")(function* (record: any, incl
     throw new Error(
       `Cannot include(...) on a ${meta.name} record with no "id" column value.`,
     );
+  // Both reflection reads happen before the round trip: a refusal (or a
+  // routing column that cannot be resolved) never follows a statement.
+  let routing: ReadonlySet<string> | undefined;
+  if (keepColumns) {
+    const handWritten = Reflect_.handWrittenDiscriminators(state.cls)[0];
+    if (handWritten !== undefined)
+      throw new Error(
+        `Cannot include.keepColumns(...) on ${meta.name}: the discriminator column ` +
+          `"${handWritten.prop}" of "${handWritten.key}" is a hand-written column, which ` +
+          `the type level cannot tell from any other narrowed column; declare it with ` +
+          `Column.PolymorphicRef.discriminator (or the columns spread), or use include(...).`,
+      );
+    routing = Reflect_.routingColumns(state.cls);
+  }
   const loaded: { [key: string]: unknown; [annotationsKey]?: readonly AnnotationSpec[] } = {};
   for (const [key, raw] of state.rawIncludes) loaded[key] = raw;
   // Annotation specs already loaded ride along, so the merged demand is
@@ -2094,9 +2224,12 @@ const includeInto = Effect.fn("orm.Record.include")(function* (record: any, incl
     throw new Error(
       `include(...) failed: the underlying ${meta.name} row (id ${String(id)}) no longer exists.`,
     );
-  yield* Failure.decoding(meta.name, () => {
-    for (const [key, entry] of Object.entries(tree)) storePreload(record, key, entry, row);
-    storeAnnotations(record, tree[specsKey] ?? [], annotations, row);
-  });
-  return record;
+  const memo: MaterializeMemo = new WeakMap();
+  const next = yield* Failure.decoding(meta.name, () =>
+    materialize(state.cls, row, state.adapter, tree, memo),
+  );
+  if (routing !== undefined)
+    for (const [prop, column] of meta.columnNames)
+      if (!routing.has(column)) next[prop] = record[prop];
+  return next;
 });

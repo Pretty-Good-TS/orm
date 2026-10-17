@@ -29,8 +29,8 @@ import {
   type ResolvedAnnotation,
   type SingleIncludeValue,
   type Includes,
+  type MaterializeMemo,
   type MergeIncludes,
-  type Overlay,
   type RecordState,
   type RecordType,
   type ResolvedAggregate,
@@ -1000,7 +1000,7 @@ type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
 
 // =========================== the Relation ================================
 
-type Result<Inst, I, N> = Overlay<RecordType<Inst, I>, N>;
+type Result<Inst, I, N> = RecordType<Inst, I, N>;
 
 // ============================ aggregation ================================
 // aggregation.md: three grains. Whole-relation verbs (sum/avg/min/max) are
@@ -4262,8 +4262,11 @@ const runAll = Effect.fn("orm.Relation.runAll")(function* (
   const adapter = yield* executor(state);
   const tree = yield* resolveIncludes(state.model, state.includes);
   const rows = yield* Execute.select(adapter, buildSelect(state, tree, overrides));
+  // One memo for the whole result: a child row the adapter attached under
+  // several root rows becomes one record under all of them.
+  const memo: MaterializeMemo = new WeakMap();
   return yield* Failure.decoding(Reflect_.of(state.model).name, () =>
-    rows.map((row) => materialize(state.model, row, adapter, tree)),
+    rows.map((row) => materialize(state.model, row, adapter, tree, memo)),
   );
 });
 

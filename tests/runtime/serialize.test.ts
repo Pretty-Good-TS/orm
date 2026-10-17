@@ -309,13 +309,9 @@ describe("toJSON: served branches", () => {
     const widened = await user.include({ profile: {} });
     const before = a.calls.length;
     expect(widened.toJSON().profile).toEqual({ id: 1, userId: 1, bio: "hi" });
-    // the same record object: the runtime reads live state, while the type
-    // of `user` still reflects the demand it was loaded with
-    expect((user.toJSON() as { [key: string]: unknown }).profile).toEqual({
-      id: 1,
-      userId: 1,
-      bio: "hi",
-    });
+    // a new record: the receiver still serializes exactly the demand it was
+    // loaded with (immutable-records.md)
+    expect("profile" in user.toJSON()).toBe(false);
     expect(a.calls.length).toBe(before);
   });
 
