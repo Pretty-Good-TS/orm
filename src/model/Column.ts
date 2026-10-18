@@ -193,7 +193,7 @@ namespace Column {
       return Effect.succeed(value);
     },
   );
-  const int64Number = kinded(int64NumberBase, "int64");
+  const int64Number = kinded(int64NumberBase.annotate({ "orm/int64Mode": "number" }), "int64");
 
   const int64BigintBase = Schema.declareConstructor<bigint>()(
     [],
@@ -210,7 +210,7 @@ namespace Column {
       return Effect.succeed(typeof raw === "bigint" ? raw : BigInt(raw));
     },
   );
-  const int64Bigint = kinded(int64BigintBase, "int64");
+  const int64Bigint = kinded(int64BigintBase.annotate({ "orm/int64Mode": "bigint" }), "int64");
 
   /** 64-bit integer, decode domain chosen explicitly.
    *
@@ -1450,6 +1450,9 @@ namespace Column {
     readonly generated?: true;
     readonly default?: unknown;
     readonly kind?: Kind;
+    /** An `int64` column's decode domain (`Int64.number` or `Int64.bigint`),
+     * the declaration a polymorphic target's id kind is read from. */
+    readonly int64Mode?: "number" | "bigint";
     readonly numeric?: { readonly precision?: number; readonly scale?: number };
     readonly dbType?: string;
     readonly literals?: readonly (string | number | boolean)[];
@@ -1588,6 +1591,7 @@ namespace Column {
       generated?: true;
       default?: unknown;
       kind?: Kind;
+      int64Mode?: "number" | "bigint";
       numeric?: { precision?: number; scale?: number };
       dbType?: string;
       literals?: readonly (string | number | boolean)[];
@@ -1613,6 +1617,8 @@ namespace Column {
     if ("orm/default" in merged) out.default = merged["orm/default"];
     if (typeof merged["orm/kind"] === "string")
       out.kind = merged["orm/kind"] as Kind;
+    if (merged["orm/int64Mode"] === "number" || merged["orm/int64Mode"] === "bigint")
+      out.int64Mode = merged["orm/int64Mode"];
     if (typeof merged["orm/numeric"] === "object" && merged["orm/numeric"] !== null)
       out.numeric = merged["orm/numeric"] as { precision?: number; scale?: number };
     if (typeof merged["orm/dbType"] === "string")

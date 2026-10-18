@@ -102,14 +102,12 @@ const annotateRows = (
   }
 };
 
-type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
-
 /** The pass-through decision is synchronous, so an untouched statement
  * hands the dual value straight back (the hop stays on the calling
  * fiber); only the two lowering paths await. */
 const execute = (
   request: Adapter.Request,
-  next: Next,
+  next: Adapter.Next,
   context: { readonly adapter: Adapter },
 ): Adapter.Outcome<unknown> => {
   if (
@@ -125,7 +123,7 @@ const execute = (
 
 const annotate = async (
   query: Query.Select,
-  next: Next,
+  next: Adapter.Next,
   context: { readonly adapter: Adapter },
 ): Promise<unknown> => {
   if (query.annotations !== undefined)
@@ -142,7 +140,7 @@ const annotate = async (
 
 const project = async (
   full: Query.Select,
-  next: Next,
+  next: Adapter.Next,
   context: { readonly adapter: Adapter },
 ): Promise<unknown> => {
   const { projection, ...query } = full;
@@ -181,12 +179,5 @@ const project = async (
  * `plugins: [lowerProjection()]`. */
 export const lowerProjection = (): Adapter.Plugin => ({
   name: NAME,
-  // Written over the Request union; the cast records that it preserves each
-  // request's kind (transform-in-place), which the generic signature
-  // promises — the lower-uncorrelated-subqueries precedent.
-  execute: ((
-    request: Adapter.Request,
-    next: Next,
-    context: { readonly adapter: Adapter },
-  ) => execute(request, next, context)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next, context) => execute(request, next, context)),
 });

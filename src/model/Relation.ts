@@ -3565,16 +3565,20 @@ const resolveEntry = (
       const targetsByType = new Map(
         targets.map((cls) => [Reflect_.of(cls).name, cls]),
       );
+      const ref = Reflect_.polymorphicRef(model, key, association);
       const node: Query.IncludeNode = {
         key,
         kind: "polymorphicBelongsTo",
-        ref: Reflect_.polymorphicRef(model, key, association),
-        targets: targets.map((cls) => ({
-          type: Reflect_.of(cls).name,
-          model: Reflect_.of(cls).name,
-          table: Reflect_.of(cls).table,
-          idKind: Reflect_.idKind(cls),
-        })),
+        ref,
+        targets: targets.map((cls) => {
+          const idKind = Reflect_.referenceIdKind(cls, ref);
+          return {
+            type: Reflect_.of(cls).name,
+            model: Reflect_.of(cls).name,
+            table: Reflect_.of(cls).table,
+            ...(idKind === undefined ? {} : { idKind }),
+          };
+        }),
       };
       return [
         key,

@@ -5,8 +5,10 @@ another exploration pass is wanted before any lever is built** — the
 audit and levers below are a first mapping of the space, not a settled
 plan; treat the sequencing section as candidate order, not commitment.
 Companion to
-[include-execution.md](include-execution.md) "Shared primitives" — that
-doc owns the include executor (the single biggest lever); this one owns
+[include-execution.md](../implemented/include-execution.md) "The
+reference plan as a plugin": that doc owns the include plan, built
+2026-10-17 as the `lower-includes` plugin (the single biggest lever, now
+taken); this one owns
 everything else that makes a third-party adapter small and safe to
 write. Grew out of a line audit of the reference adapter
 (src/adapters/kysely.ts, 758 lines at audit time): only about a third
@@ -18,7 +20,7 @@ shouldn't own it.
 
 | chunk | ~lines | verdict |
 |---|---|---|
-| `attachIncludes` + `select` (the include walk: id dedup, distinct-fk batching, polymorphic ref parsing, `via` join values, grouping) | 160 | SHARED — the include executor |
+| `attachIncludes` + `select` (the include walk: id dedup, distinct-fk batching, polymorphic ref parsing, `via` join values, grouping) | 160 | SHARED, DONE: the `lower-includes` plugin (kysely's copy deleted 2026-10-17) |
 | native-anchor machinery (`queryTypes` phantom, `query`, `filter`/`filterAs`, their types) | 180 | OPT-IN — only adapters exposing a native surface pay it |
 | `compile` + `withConditions` + `compileScalar` | 130 | dialect's own; the walk skeleton is shareable |
 | `group`/`count`/`update`/`delete`/`transaction` | 140 | dialect's own, plus IR fine print (see the kit) |
@@ -45,16 +47,13 @@ shouldn't own it.
 
 ## The levers
 
-1. **The include executor** — designed in
-   [include-execution.md](include-execution.md); recorded here only as
-   the largest single transfer (~160 lines), with one addition: the
-   executor must cover the `polymorphicBelongsTo` and `via` node kinds
-   explicitly. Their side queries are already plain flat selects, but
-   the attachment logic around them — `Polymorphic.read`/`key`
-   semantic-collision grouping, delimited-ref id restoration, per-target
-   id lookups — is exactly the parity logic a third-party author gets
-   subtly wrong. Writing it once is a correctness move, not just a
-   convenience.
+1. **The include plan** — BUILT 2026-10-17 as `@repo/orm/plugins/lower-includes`
+   ([include-execution.md](../implemented/include-execution.md) "The
+   reference plan as a plugin"). An adapter mounts it in its default set
+   and never writes the walk: polymorphic ref parsing and grouping, `via`
+   join values, delimited-id restoration, and the per-level aggregate
+   statement all live in the plugin. The ~160 lines left the reference
+   adapter.
 2. **Promote `qualify` and `aliasOuterRefs` to core.** Pure
    IR-to-IR transforms (67 lines, no kysely import) that any adapter
    with a composition surface needs verbatim. Core exports them beside
@@ -74,7 +73,7 @@ shouldn't own it.
    composes), high for raw-SQL strings or a vendor query DSL.
 5. **The minimal adapter, named and scaffolded.** Flat
    `select`/`count`/`update`/`delete` emission, a `capabilities`
-   literal, an include-executor call — and NOTHING else: no native
+   literal, `lower-includes` in the default plugin set — and NOTHING else: no native
    anchor (sheds ~180 lines and the `nativeConditions` flag), cures
    mounted as plugins rather than implemented
    (`lower-uncorrelated-subqueries` today; the planned
@@ -133,10 +132,9 @@ reshape or drop levers.
   existing tests, worth taking whenever the files are open.
 - Lever 6's FakeAdapter promotion is its own small move with
   independent value; the harness export rides it.
-- Levers 1, 4, 5 ride the include executor's trigger
-  (include-execution.md): the floor should drop before adapter #3
-  exists — the reference plan should be written once before it is
-  written twice.
+- Lever 1 landed 2026-10-17; levers 4 and 5 no longer wait on it. The
+  floor dropped before adapter #3 exists, so the reference plan was
+  written once before it could be written twice.
 - Lever 7 rides a real HTTP consumer materializing.
 
 Open questions: where the promoted walkers and `encodeValue` live

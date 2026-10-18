@@ -449,7 +449,7 @@ SomeModel.on(limitedAdapter).pluck((m) => m.things.count());
    for): once projection entries land, every side query in the batched
    include plan is portable IR — the record-node query already is, and
    the aggregate side query IS a projection statement — so the shared
-   include executor ([include-execution.md](../designing/include-execution.md)
+   include executor ([include-execution.md](include-execution.md)
    "Shared primitives") becomes buildable on top and is a CONSUMER of
    this sequencing.
 

@@ -258,10 +258,7 @@ export const translateDriverDates = (
     name: "translate-driver-dates",
     // Maps over the dual value in place of awaiting it, so the hop stays on
     // the calling fiber.
-    execute: ((
-      request: Adapter.Request,
-      next: (request: Adapter.Request) => Effect.Effect<unknown, Adapter.Failure>,
-    ) =>
+    execute: Adapter.middleware((request, next) =>
       Effect.map(next(request), (result) => {
         if (request.kind === "select")
           walk(
@@ -273,6 +270,6 @@ export const translateDriverDates = (
         else if (request.kind === "group")
           walkGroup(result as Adapter.Row[], request.query.model, request.query.keys);
         return result;
-      })) as Adapter.Plugin["execute"],
+      })),
   };
 };

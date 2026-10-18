@@ -52,9 +52,16 @@ describe("polymorphic associations", () => {
         untyped_notes: [{ id: 1, thing_type: "Ghost", thing_id: 9 }],
       });
       const record = await Untyped.on(local).find(1);
+      // A stored type the program no longer declares is database drift
+      // under a correct program: the typed decode failure, not a defect.
       await expect(record!.thing).rejects.toThrow(
         /Unknown polymorphic type "Ghost" for "thing" on Untyped/
       );
+      await expect(record!.thing).rejects.toMatchObject({
+        _tag: "DecodeFailed",
+        model: "Untyped",
+        cause: { _tag: "UnknownPolymorphicType", key: "thing", type: "Ghost", declared: ["User", "PaymentMethod"] },
+      });
     });
   });
 
@@ -81,14 +88,11 @@ describe("polymorphic associations", () => {
         typeColumn: "subject_type",
         idColumn: "subject_id",
       });
+      // no idKind: the columns layout keeps the native id column, nothing
+      // is restored (single-column layouts carry it)
       expect(node.targets).toEqual([
-        { type: "User", model: "User", table: "users", idKind: "number" },
-        {
-          type: "PaymentMethod",
-          model: "PaymentMethod",
-          table: "payment_methods",
-          idKind: "number",
-        },
+        { type: "User", model: "User", table: "users" },
+        { type: "PaymentMethod", model: "PaymentMethod", table: "payment_methods" },
       ]);
     });
 

@@ -343,6 +343,47 @@ refusal (v1); translate-driver-dates converts the aliases by the entry's
 kind at every level. An adapter that returns rows without the aliases is
 also caught on the decode side (`Relation.annotationValue`).)*
 
+*(Update 2026-10-17: `@repo/orm/plugins/lower-includes` shipped, the
+reference include plan as statement middleware
+([include-execution.md](include-execution.md) "The reference plan as a
+plugin"). It passes the admission test on all three clauses: a cure (an
+include node is IR an adapter may not be able to execute; the plan
+lowers it into flat selects), loud in absence (an adapter that neither
+nests nor mounts it throws `Adapter.Refusal`; `includes` is NOT a
+capability flag, since the IR has a client-side plan), and plausibly
+implemented twice (a forwarding adapter ships the tree; an adapter with
+a better dialect plan nests itself). Child statements re-enter through
+`context.run`, so they are first-class requests: traced, interruptible
+with the root, observed by outer plugins, and cured by the other
+lowering plugins. Mounted outside `lower-scalar-aggregates` it turns
+that plugin's include-node refusal into a cure with no new code; inside
+an outer `lower-projection` the level's aggregate statement is refused
+by name (partial-cure rule). The kysely adapter carries it in its
+default set and deleted its private walk; FakeAdapter keeps its own
+in-memory walk and never mounts it, so the parity suite checks the plan
+against an independent reference.)*
+
+*(Update 2026-10-18, three contract clauses stated after the
+lower-includes build. **Authoring:** `Adapter.middleware(fn)` builds a
+plugin's `execute` from the one function over the `Request` union
+(`(request, next, context) => Outcome`), with `next` the generic
+`Adapter.Next` so `next(request)` is typed by the kind the body narrowed
+to; the generic signature's kind-preservation promise is cast once in
+core, never in a plugin, and the nine shipped plugins use it. **Lanes:**
+a promise rejection from a plugin is raw and goes to the adapter's
+`classifyError` (a Refusal dies; a rejection that is a failure the stack
+itself emitted, an inner statement's rethrown by a promise-style plugin,
+passes through as itself, recognized by identity); an Effect is adopted
+as authored meaning. A plugin
+with a failure it can name raises it on the Effect lane, the
+lower-includes precedent (`DecodeFailed` for a stored polymorphic ref it
+cannot read). **Row ownership:** rows handed back through the
+stack belong to the plugin that holds them; lower-projection annotates
+in place, lower-includes attaches in place, and an adapter hands out
+fresh objects (driver rows are; an in-memory adapter that returns
+references into its own store, as FakeAdapter's flat path once did, gets
+its store mutated).)*
+
 - **lower-scalar-aggregates** — the DECORRELATION plan for
   `Query.Scalar`, and the reason the scalar cure is a separate plugin
   from the correlated fallback: unlike general `exists`, a scalar's

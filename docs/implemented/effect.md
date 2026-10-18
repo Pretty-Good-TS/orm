@@ -248,12 +248,28 @@ DecodeFailed(...)` fails the effect directly):
 - `Orm.QueryFailed { cause }`: the failure type when no adapter is
   registered, and what an adapter with no finer classification
   (`FakeAdapter`, a thin wrapper) classifies into.
-- `Orm.DecodeFailed { model, cause: SchemaError }`: a row failed its
-  column Schema on the way in. `materialize` stays synchronous; the
-  Effect wrapper catches `Schema.SchemaError` only and rethrows anything
-  else as a defect. Held in E because the database can drift under a
-  correct program and an HTTP adapter's far side makes it genuinely
-  runtime.
+- `Orm.DecodeFailed { model, cause }`: a row failed its column Schema
+  on the way in, or holds a polymorphic reference the program cannot
+  resolve. The cause is a union: `Schema.Defect` for a schema failure,
+  or one of three structured causes for polymorphic drift (2026-10-18,
+  the lazy and the preload path alike, the oracle's walk and the
+  lower-includes plugin included), namespaced under the failure they
+  belong to: `Orm.DecodeFailed.UnknownPolymorphicType { model, key, type,
+  declared }`, `Orm.DecodeFailed.MalformedPolymorphicRef { column,
+  layout, value }` (a delimited value without its delimiter; the json
+  layout's column codec rejects malformed text at row decode first), and
+  `Orm.DecodeFailed.UnreadablePolymorphicId { idKind, layout, id }` (an
+  id that is not what the target's id column holds under that layout,
+  `Polymorphic.targetId`: the columns layout takes the native column, the
+  delimited layout parses integer text in the Int64 codec's grammar, the
+  json layout requires the native type the writer emitted). All four are
+  Schema classes, so the failure crosses the HTTP wire with its cause
+  intact and a handler narrows on `cause._tag`. `materialize`
+  stays synchronous; `Failure.decoding` catches `Schema.SchemaError` and
+  the drift causes into `DecodeFailed`, passes a `DecodeFailed` the
+  decode threw itself through, and rethrows anything else as a defect.
+  Held in E because the database can drift under a correct program and
+  an HTTP adapter's far side makes it genuinely runtime.
 
 **The kysely adapter declares `effect/sql/SqlError` verbatim.** The
 eleven-reason union (`ConnectionError`, `AuthenticationError`,
@@ -421,7 +437,26 @@ attributes following the OpenTelemetry database semantic conventions
 handed to a plugin is an `EffectPromise<Result, F>`: a promise-style
 plugin writes `await next(request)`, an Effect-style plugin writes
 `yield* next(request)`, and the plugin's own return is an `Outcome` core
-normalizes. One detail makes this correct rather than merely working:
+normalizes. The two lanes mean two things to `Execute.lift`, and that is
+the rule (2026-10-18): a promise rejection is raw, so a Refusal dies and
+anything else goes to the adapter's `classifyError`; an Effect is adopted
+as authored meaning. So a plugin that has a failure it can name, such as
+lower-includes meeting a stored polymorphic ref it cannot read, raises it
+through the Effect lane (`yield* Effect.fail(new DecodeFailed(...))`)
+rather than rejecting for a SQL classifier to misread. The rule has one
+clause for the stack's own failures, recognized by identity, never by
+shape: `lift` marks every failure it emits (on either lane), and a
+rejection that is one of them, or one of core's own failure classes
+wherever it was built, passes through as itself (`Execute.isFailure`,
+the predicate `Orm.transaction` uses for a callback's rethrow too). So a
+promise-style plugin that awaits `next` and rethrows an inner statement's
+failure never has it classified twice (FakeAdapter wrapped it again, a
+SQL classifier turned a `DecodeFailed` into an `SqlError`), while a
+tagged error nothing in the stack produced (a plugin's own TaggedError,
+effect's `SchemaError`) stays raw and classifies.
+`Adapter.middleware(fn)` builds `execute` from the one function over
+the `Request` union every plugin writes (the generic signature's
+kind-preservation promise is cast once there, never in a plugin). One detail makes this correct rather than merely working:
 `next` is bound to the calling fiber's context (the optional `context`
 on `EffectPromise`), not the configured edge context, so a promise-style
 plugin that re-enters the stack keeps the tracer, the signal and the

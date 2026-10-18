@@ -27,7 +27,10 @@ interface Adapter {
    * Runs a select and returns raw rows keyed by database column name.
    * Include trees come back nested: each row carries its loaded associations
    * under the IncludeNode's `key` (an array for hasMany, a row or null for
-   * hasOne/belongsTo).
+   * hasOne/belongsTo). An adapter that cannot nest an include tree mounts
+   * `@repo/orm/plugins/lower-includes` in its default set (the kysely
+   * adapter does); one with neither must throw `Adapter.Refusal` on a
+   * non-empty tree, never return rows without the associations.
    *
    * With `projection` present (projection.md) the contract changes shape:
    * rows come back keyed by the positional aliases (`$p:<index>`, one per
@@ -334,6 +337,26 @@ namespace Adapter {
       context: Context,
     ) => Outcome<Result<R["kind"]>>;
   };
+
+  /** A plugin's `execute` as a plugin author writes it: one function over
+   * the `Request` union with the generic `next` (so `next(request)` is
+   * typed by the kind the body narrowed to) and the context, returning the
+   * dual value or a promise. */
+  export type Middleware = (
+    request: Request,
+    next: Next,
+    context: Context,
+  ) => Outcome<unknown>;
+
+  /** Builds a plugin's `execute` from its middleware form. The generic
+   * signature on `Plugin` promises that the result matches the request's
+   * kind, which no body can prove to the checker (narrowing `request.kind`
+   * narrows the request, never the type parameter), so every plugin would
+   * otherwise carry the same cast; it lives here once, recording that a
+   * middleware preserves each request's kind (transform in place, observe,
+   * or short-circuit with that kind's result). */
+  export const middleware = (fn: Middleware): NonNullable<Plugin["execute"]> =>
+    fn as NonNullable<Plugin["execute"]>;
 
   /** One entry of a plugins MOUNTING list (the Vite composition shape): a
    * plugin, a nested list — a PRESET: one factory returning a whole stack

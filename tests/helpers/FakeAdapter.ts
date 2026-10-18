@@ -1,4 +1,5 @@
 import Adapter from "../../src/query/Adapter.js";
+import Failure from "../../src/query/Failure.js";
 import Orm from "../../src/Orm.js";
 import Distinct from "../../src/query/Distinct.js";
 import Matcher from "../../src/query/Matcher.js";
@@ -24,6 +25,12 @@ type Row = { [column: string]: unknown };
 /** One select's shared belongsTo children: per include node, the attached
  * object built for each matched table row (see `attach`). */
 type Shared = Map<Query.IncludeNode, Map<Row, Row>>;
+
+/** A stored polymorphic ref the walk cannot read is the typed decode
+ * failure on the model whose row holds it, as in core and in the
+ * lower-includes plugin (`Failure.decodingSync`); `Execute.lift` passes
+ * it through unclassified. */
+const reading = Failure.decodingSync;
 
 const sharedChild = (shared: Shared, node: Query.IncludeNode, match: Row, build: () => Row): Row => {
   let byRow = shared.get(node);
@@ -241,7 +248,12 @@ export class FakeAdapter implements Adapter {
    * Every belongsTo node shares, the inner nodes of a through path
    * included (so a through target reached from two owners is one object).
    * hasMany and hasOne children have one parent each and are not shared. */
-  private attach(rows: Row[], nodes: readonly Query.IncludeNode[], shared: Shared): Row[] {
+  private attach(
+    rows: Row[],
+    nodes: readonly Query.IncludeNode[],
+    shared: Shared,
+    model: string,
+  ): Row[] {
     if (nodes.length === 0) return rows;
     const matcher = this.evaluator();
     return rows.map((row) => {
@@ -255,16 +267,12 @@ export class FakeAdapter implements Adapter {
           continue;
         }
         if (node.kind === "polymorphicBelongsTo") {
-          const parsed = Polymorphic.read(node.ref, row);
+          const parsed = reading(model, () => Polymorphic.read(node.ref, row));
           const branch =
             parsed && node.targets.find((target) => target.type === parsed.type);
-          // Single-column refs carry the id as text (delimited) or as JSON (a
-          // bigint as its string); restore the native type. The columns
-          // layout's id column is already native.
+          // The id as the target's id column holds it, by layout and kind.
           const id = branch
-            ? node.ref.layout === "columns"
-              ? parsed!.id
-              : Polymorphic.convertId(branch.idKind, parsed!.id)
+            ? reading(model, () => Polymorphic.targetId(node.ref, parsed!, branch.idKind))
             : undefined;
           const match = branch
             ? (this.tables[branch.table] ?? []).find(
@@ -290,7 +298,7 @@ export class FakeAdapter implements Adapter {
                 shared,
                 node,
                 match,
-                () => this.attach(annotated([match]), node.children, shared)[0]!,
+                () => this.attach(annotated([match]), node.children, shared, node.model)[0]!,
               )
             : null;
         } else {
@@ -301,17 +309,20 @@ export class FakeAdapter implements Adapter {
             via && row["id"] != null
               ? Polymorphic.key(via.ref, Polymorphic.refValue(via.ref, via.type, row["id"]))
               : undefined;
+          // A child whose stored ref cannot be read never matches: the
+          // batched predicate `ref IN (owner refs)` is false for it in SQL,
+          // so the has side never surfaces it (the fan-out and the lazy
+          // read do, on the row that holds it).
           const matches = candidates.filter((child) =>
             via
-              ? wanted !== undefined &&
-                Polymorphic.key(via.ref, child[node.foreignKey]) === wanted
+              ? wanted !== undefined && Polymorphic.tryKey(via.ref, child[node.foreignKey]) === wanted
               : child[node.foreignKey] === row["id"],
           );
           out[node.key] =
             node.kind === "hasMany"
-              ? this.attach(annotated(matches), node.children, shared)
+              ? this.attach(annotated(matches), node.children, shared, node.model)
               : matches[0]
-                ? this.attach(annotated([matches[0]]), node.children, shared)[0]!
+                ? this.attach(annotated([matches[0]]), node.children, shared, node.model)[0]!
                 : null;
         }
       }
@@ -322,12 +333,24 @@ export class FakeAdapter implements Adapter {
   async select(query: Query.Select) {
     this.calls.push({ method: "select", query });
     const projection = query.projection;
-    if (projection === undefined)
+    // Rows leave as copies, the way driver rows are fresh objects: whoever
+    // receives them through the stack owns them (lower-projection annotates
+    // in place, lower-includes attaches in place), and the store is never
+    // touched. `annotate` and `attach` copy as they work, so the flat path
+    // copies only when neither runs.
+    if (projection === undefined) {
+      const rows = this.rowsFor(query);
+      const copied =
+        query.includes.length > 0 || (query.annotations?.entries.length ?? 0) > 0
+          ? rows
+          : rows.map((row) => ({ ...row }));
       return this.attach(
-        this.annotate(this.rowsFor(query), query.annotations, query.table),
+        this.annotate(copied, query.annotations, query.table),
         query.includes,
         new Map(),
+        query.model,
       );
+    }
     // Projects directly — full parity by construction: entries map per row
     // (`matcher.scalar` for scalar entries, the same fold that evaluates
     // scalar conditions and order entries) under the positional aliases;
@@ -513,7 +536,9 @@ export class FakeAdapter implements Adapter {
   }
 
   /** The fake declares no failure type: everything classifies into core's
-   * QueryFailed. */
+   * QueryFailed. A failure the stack already produced (a `DecodeFailed` the
+   * walk raised, an inner statement's failure rethrown by a promise-style
+   * plugin) never reaches this: `Execute.lift` passes it through. */
   classifyError(error: unknown): Orm.QueryFailed {
     return new Orm.QueryFailed({ cause: error });
   }

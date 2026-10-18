@@ -358,9 +358,11 @@ namespace Query {
           readonly type: string;
           readonly model: string;
           readonly table: string;
-          /** The target's id column type — delimited refs carry ids as text,
-           * and adapters must restore the native type before comparing. */
-          readonly idKind: "number" | "bigint" | "string";
+          /** The target's id kind under a single-column layout, where the
+           * reference's id must be restored to what the id column holds
+           * (`Polymorphic.targetId`); absent under the columns layout,
+           * whose id column is native. */
+          readonly idKind?: "number" | "bigint" | "string";
         }[];
       };
 

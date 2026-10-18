@@ -153,7 +153,7 @@ still standing.
   (contender 3 is the arm with the record kept), so building it
   prejudges nothing about the face. Root annotations ride in the main
   select, one statement, which closes the two-query snapshot skew at the
-  root outright; [include-execution.md](../designing/include-execution.md)'s rung 2
+  root outright; [include-collapse-ladder.md](../exploration/include-collapse-ladder.md)'s rung 2
   now matters only for aggregate preloads.
 - **Adapters and plugins** (2026-10-14). Kysely adds the expressions to
   the select list; FakeAdapter evaluates them through the matcher, which

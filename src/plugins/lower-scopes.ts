@@ -250,13 +250,9 @@ export const lowerScopes = (options: {
     // annexed group executes identically everywhere; arms are wire-only).
     // Synchronous either way: the pass-through and the re-entry both hand
     // back the dual value, so the hop stays on the calling fiber.
-    execute: ((
-      request: Adapter.Request,
-      next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
-      context: Adapter.Context,
-    ) => {
+    execute: Adapter.middleware((request, next, context) => {
       if (!requestHasArm(request)) return next(request);
       return context.run(resolveRequest(models, request)); // re-entry
-    }) as Adapter.Plugin["execute"],
+    }),
   };
 };

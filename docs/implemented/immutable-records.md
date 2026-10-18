@@ -3,7 +3,7 @@
 Status: IMPLEMENTED, built 2026-10-17 from the plan at
 docs/superpowers/plans/2026-10-17-immutable-records.md; the "As built"
 section at the end is the record. Dated 2026-10-16, decisions closed
-2026-10-17. Companion to [include-execution.md](../designing/include-execution.md):
+2026-10-17. Companion to [include-execution.md](include-execution.md):
 that plan shares one child row object across the parents that reference
 it; this one lets that sharing reach the records a caller holds, which is
 only safe once a record's loadedness can no longer change under a

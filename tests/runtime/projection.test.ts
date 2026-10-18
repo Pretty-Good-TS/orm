@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
-import type Adapter from "../../src/query/Adapter.js";
+import Adapter from "../../src/query/Adapter.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { PaymentMethod, User, seed } from "../helpers/models.js";
 
@@ -160,8 +160,7 @@ describe("alias discipline", () => {
     // here — the ordered entries ARRAY is what makes this safe.
     const wire: Adapter.Plugin = {
       name: "wire",
-      execute: ((request: Adapter.Request, next: (r: Adapter.Request) => any) =>
-        next(JSON.parse(JSON.stringify(request)))) as Adapter.Plugin["execute"],
+      execute: Adapter.middleware((request, next) => next(JSON.parse(JSON.stringify(request)))),
     };
     const adapter = new FakeAdapter(seed(), { plugins: [wire] });
     const rows = await PaymentMethod.on(adapter)

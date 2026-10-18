@@ -17,7 +17,7 @@ import {
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
-import type Adapter from "../../src/query/Adapter.js";
+import Adapter from "../../src/query/Adapter.js";
 import Statements from "../helpers/statements.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
@@ -2981,7 +2981,9 @@ describe("the annotation arm on kysely", () => {
   });
 
   test("nested entries ride the include node's own fetch", async () => {
-    const rows = await adapter.select({
+    // Through the execution seam: the include tree is lowered by the plugin
+    // in the default set, never by the adapter method itself.
+    const rows = await Statements.select(adapter, {
       type: "select",
       model: "User",
       table: "users",
@@ -3086,5 +3088,86 @@ describe("lower-projection over kysely's shared belongsTo children", () => {
     // charges 1 and 2 share payment method 1; the kysely adapter attaches
     // one object to both, so two distinct children evaluate twice, not three
     expect(evaluations).toBe(2);
+  });
+});
+
+describe("lower-includes on kysely", () => {
+  test("dropping the default set refuses an include tree by name", async () => {
+    const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
+    await expect(User.on(bare).includes({ profile: {} }).all()).rejects.toThrow(
+      /@repo\/orm\/plugins\/lower-includes/,
+    );
+  });
+
+  test("the aggregate nodes of one level share one statement", async () => {
+    // Adapter-local: the count is this adapter's plan, not the contract.
+    capturedSql.length = 0;
+    const users = await User.on(capturing)
+      .includes({
+        paymentMethods: Preload.aggregate(PaymentMethod, (p) => [p.count(), p.cards().count()]),
+      })
+      .order((u) => u.id)
+      .all();
+    expect(users.map((u) => [u.paymentMethods.count(), u.paymentMethods.cards().count()])).toEqual([
+      [3, 2],
+      [1, 0],
+    ]);
+    expect(capturedSql).toHaveLength(2);
+    expect(capturedSql[1]).toMatch(/as "\$p:1"/);
+    expect(capturedSql[1]).toMatch(/as "\$p:2"/);
+  });
+
+  test("an inner decode failure survives a promise-style outer plugin on kysely", async () => {
+    // lower-includes raises DecodeFailed inside the stack for a delimited
+    // ref it cannot read; a consumer plugin that awaits `next` rethrows it
+    // as a rejection. Without `Execute.lift` passing the stack's own
+    // failures through, classifySqlError would wrap it into an SqlError.
+    class DriftOwner extends Model.define("DriftOwner", "drift_owners", {
+      id: Column.Int32,
+      name: Column.String,
+    }).base() {}
+    class DriftSticker extends Model.define("DriftSticker", "drift_stickers", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+      label: Column.String,
+    }).base() {
+      subject = Association.belongsTo.polymorphic([DriftOwner]);
+    }
+    await sql`create table drift_owners (id integer primary key, name text not null)`.execute(db);
+    await sql`create table drift_stickers (id integer primary key, subject_ref text, label text not null)`.execute(db);
+    try {
+      await db.insertInto("drift_stickers").values({ id: 9, subject_ref: "garbage", label: "x" }).execute();
+      const awaiting: Adapter.Plugin = {
+        name: "test.awaiting",
+        execute: Adapter.middleware(async (request, next) => await next(request)),
+      };
+      const observed = new KyselyAdapter(db, { dialect: "postgres", plugins: [awaiting] });
+      await expect(DriftSticker.on(observed).includes({ subject: {} }).find(9)).rejects.toMatchObject({
+        _tag: "DecodeFailed",
+        model: "DriftSticker",
+        cause: { _tag: "MalformedPolymorphicRef", layout: "delimited", value: "garbage" },
+      });
+    } finally {
+      await sql`drop table drift_stickers`.execute(db);
+      await sql`drop table drift_owners`.execute(db);
+    }
+  });
+
+  test("child statements are first-class: an outer plugin observes every round trip", async () => {
+    const tables: string[] = [];
+    const observed = new KyselyAdapter(db, {
+      dialect: "postgres",
+      plugins: [
+        {
+          name: "test.observer",
+          execute: Adapter.middleware((request, next) => {
+            if (request.kind === "select") tables.push(request.query.table);
+            return next(request);
+          }),
+        },
+      ],
+    });
+    await User.on(observed).includes({ paymentMethods: { charges: {} } }).all();
+    expect(tables).toEqual(["users", "payment_methods", "charges"]);
   });
 });

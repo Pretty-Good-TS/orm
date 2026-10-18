@@ -5,83 +5,25 @@ import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
+import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-
-class Owner extends Model.define("Owner", "owners", {
-  id: Column.Int32,
-  name: Column.String,
-}).base() {
-  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
-  badges = Association.hasMany(Badge, { as: (b) => b.subject });
-}
-
-class Widget extends Model.define("Widget", "widgets", {
-  id: Column.String, // string ids: the delimited layout must NOT numify these
-  label: Column.String,
-}).base() {
-  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
-  badges = Association.hasMany(Badge, { as: (b) => b.subject });
-}
-
-class Sticker extends Model.define("Sticker", "stickers", {
-  id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
-  label: Column.String,
-})
-  .scope({ starred: (q) => q.where((s) => s.label.like("%*%")) })
-  .base() {
-  subject = Association.belongsTo.polymorphic([Owner, Widget]);
-}
-
-class Badge extends Model.define("Badge", "badges", {
-  id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
-  label: Column.String,
-}).base() {
-  subject = Association.belongsTo.polymorphic([Owner, Widget]);
-}
-
-class Ledger extends Model.define("Ledger", "ledgers", {
-  id: Column.Int64.bigint,
-  name: Column.String,
-}).base() {
-  badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
-}
-
-class BigBadge extends Model.define("BigBadge", "big_badges", {
-  id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
-  label: Column.String,
-}).base() {
-  subject = Association.belongsTo.polymorphic([Ledger, Owner]);
-}
-
-const seed = () => ({
-  owners: [
-    { id: 1, name: "a" },
-    { id: 2, name: "b" },
-  ],
-  widgets: [{ id: "w-1", label: "widget one" }],
-  stickers: [
-    { id: 1, subject_ref: "Owner:1", label: "plain" },
-    { id: 2, subject_ref: "Owner:1", label: "starred *" },
-    { id: 3, subject_ref: "Widget:w-1", label: "on widget" },
-    { id: 4, subject_ref: null, label: "orphan" },
-  ],
-  badges: [
-    { id: 1, subject_ref: '{"id":1,"type":"Owner"}', label: "gold" },
-    // stored with another key order: json compares by value, like jsonb
-    { id: 2, subject_ref: '{"type": "Widget", "id": "w-1"}', label: "silver" },
-    { id: 3, subject_ref: null, label: "unassigned" },
-  ],
-});
+import {
+  Badge,
+  BigBadge,
+  Ledger,
+  Owner,
+  Sticker,
+  Widget,
+  polymorphicModels,
+  polymorphicSeed as seed,
+} from "../helpers/polymorphic.js";
 
 describe("polymorphic storage layouts", () => {
   let adapter: FakeAdapter;
   beforeEach(() => {
     // `models` gives the matcher the column kinds: the json-layout ref
     // column is a json column, so whole-ref equality parses both sides.
-    adapter = new FakeAdapter(seed(), { models: [Owner, Widget, Sticker, Badge] });
+    adapter = new FakeAdapter(seed(), { models: polymorphicModels });
   });
   afterEach(() => {
     Orm.configure({ polymorphic: undefined });
@@ -156,6 +98,13 @@ describe("polymorphic storage layouts", () => {
       await expect(sticker.subject).rejects.toThrow(
         /Malformed polymorphic reference "garbage"/
       );
+      // database drift under a correct program: the typed decode failure on
+      // the row's model, with the parse facts as a structured cause
+      await expect(sticker.subject).rejects.toMatchObject({
+        _tag: "DecodeFailed",
+        model: "Sticker",
+        cause: { _tag: "MalformedPolymorphicRef", column: "subject_ref", layout: "delimited", value: "garbage" },
+      });
     });
   });
 
@@ -205,14 +154,24 @@ describe("polymorphic storage layouts", () => {
       expect(Column.info(Reflect_.of(Badge).columnsByName["subject_ref"]!).kind).toBe("json");
     });
 
-    test("a malformed stored ref is refused by name on the has side too", async () => {
+    test("a malformed child ref never matches on the has side", async () => {
+      // The has side batches by `ref IN (owner refs)`, which is false for a
+      // value that is not a ref, so SQL never selects the row and neither
+      // does the walk; the row that holds the ref surfaces it on its own
+      // reads (the fan-out and the lazy read, decode failures by name).
       const local = new FakeAdapter(
         { ...seed(), badges: [{ id: 9, subject_ref: "not json", label: "x" }] },
-        { models: [Owner, Widget, Sticker, Badge] },
+        { models: polymorphicModels },
       );
-      await expect(Owner.on(local).includes({ badges: {} }).find(1)).rejects.toThrow(
-        /Malformed polymorphic reference "not json" in column "subject_ref"/,
-      );
+      const owner = (await Owner.on(local).includes({ badges: {} }).find(1))!;
+      expect(owner.badges).toEqual([]);
+      // The json ref column validates its text at row decode, so the row's
+      // own read fails as a column schema failure before any ref is read
+      // (the delimited layout, a plain text column, reaches
+      // Polymorphic.read and fails as MalformedPolymorphicRef instead).
+      const read = Badge.on(local).find(9);
+      await expect(read).rejects.toMatchObject({ _tag: "DecodeFailed", model: "Badge" });
+      await expect(read).rejects.toThrow(/malformed JSON text/);
     });
 
     test("the has side matches a ref stored in another key order", async () => {
@@ -408,19 +367,8 @@ describe("polymorphic storage layouts", () => {
 });
 
 describe("bigint ids under the json layout", () => {
-  const big = "9007199254740993"; // 2^53 + 1: a JSON number would round it
-  const adapter = () =>
-    new FakeAdapter(
-      {
-        ledgers: [{ id: BigInt(big), name: "L" }],
-        owners: [{ id: 1, name: "a" }],
-        big_badges: [
-          { id: 1, subject_ref: `{"id":"${big}","type":"Ledger"}`, label: "gold" },
-          { id: 2, subject_ref: '{"id":1,"type":"Owner"}', label: "silver" },
-        ],
-      },
-      { models: [Ledger, Owner, BigBadge] },
-    );
+  const big = "9007199254740993"; // the helper's ledger id: 2^53 + 1
+  const adapter = () => new FakeAdapter(seed(), { models: polymorphicModels });
 
   test("the ref stores the id as a JSON string and restores it as a bigint", async () => {
     const a = adapter();
@@ -442,14 +390,105 @@ describe("bigint ids under the json layout", () => {
     });
   });
 
-  test("convertId reads a bigint id from its string or a safe integer and refuses the rest by name", () => {
-    expect(Polymorphic.convertId("bigint", "12")).toBe(12n);
-    expect(Polymorphic.convertId("bigint", 12)).toBe(12n);
-    expect(Polymorphic.convertId("bigint", 12n)).toBe(12n);
-    // a JSON number beyond 2^53 has already lost precision in JSON.parse
-    expect(() => Polymorphic.convertId("bigint", 9007199254740993)).toThrow(/cannot be read as a bigint/);
-    expect(() => Polymorphic.convertId("bigint", "abc")).toThrow(/cannot be read as a bigint/);
-    expect(() => Polymorphic.convertId("bigint", 1.5)).toThrow(/cannot be read as a bigint/);
+  test("targetId restores a ref's id by layout and id kind, refusing what the ORM never wrote", () => {
+    const columns: Query.PolymorphicRef = { layout: "columns", typeColumn: "t", idColumn: "i" };
+    const delimited: Query.PolymorphicRef = { layout: "delimited", column: "ref", delimiter: ":" };
+    const json: Query.PolymorphicRef = { layout: "json", column: "ref" };
+    const id = (ref: Query.PolymorphicRef, kind: "number" | "bigint" | "string", value: unknown) =>
+      Polymorphic.targetId(ref, { type: "T", id: value }, kind);
+    const refuses = (ref: Query.PolymorphicRef, kind: "number" | "bigint" | "string", value: unknown) =>
+      expect(() => id(ref, kind, value)).toThrow(
+        expect.objectContaining({ _tag: "UnreadablePolymorphicId", idKind: kind, layout: ref.layout, id: value }),
+      );
+    // columns: the id column is native, whatever it holds
+    expect(id(columns, "number", 7)).toBe(7);
+    expect(id(columns, "string", "w-1")).toBe("w-1");
+    // delimited: the one text parse; integer text in the Int64 codec's grammar
+    expect(id(delimited, "number", "12")).toBe(12);
+    expect(id(delimited, "number", "-3")).toBe(-3);
+    expect(id(delimited, "bigint", "9007199254740993")).toBe(9007199254740993n);
+    expect(id(delimited, "string", "w-1")).toBe("w-1");
+    for (const bad of ["", " 12 ", "12.5", "1e2", "0x10", "abc"]) refuses(delimited, "number", bad);
+    for (const bad of ["", "12.5", "abc"]) refuses(delimited, "bigint", bad);
+    // json: the writer emits the native type, so the native type is required
+    expect(id(json, "number", 12)).toBe(12);
+    refuses(json, "number", "12");
+    refuses(json, "number", 12.5);
+    expect(id(json, "string", "w-1")).toBe("w-1");
+    refuses(json, "string", 5);
+    expect(id(json, "bigint", "9007199254740993")).toBe(9007199254740993n);
+    expect(id(json, "bigint", 12)).toBe(12n); // a hand-seeded safe integer loses nothing
+    refuses(json, "bigint", 9007199254740993); // already rounded by JSON.parse
+    refuses(json, "bigint", "12x");
+    refuses(json, "bigint", 1.5);
+  });
+
+  test("a target's id kind is read from the id column's declaration, never probed", () => {
+    expect(Reflect_.idKind(Owner)).toBe("number");
+    expect(Reflect_.idKind(Widget)).toBe("string");
+    expect(Reflect_.idKind(Ledger)).toBe("bigint");
+    class Narrow extends Model.define("Narrow", "narrows", { id: Column.Int64.number, n: Column.Int32 }).base() {}
+    expect(Reflect_.idKind(Narrow)).toBe("number");
+    class Coded extends Model.define("Coded", "codeds", { id: Column.Literal("a", "b") }).base() {}
+    expect(Reflect_.idKind(Coded)).toBe("string");
+    class Stamped extends Model.define("Stamped", "stampeds", { id: Column.Instant }).base() {}
+    expect(Reflect_.idKind(Stamped)).toBeUndefined();
+  });
+
+  test("an id kind a reference cannot carry is refused only where a single-column layout needs it", async () => {
+    // The columns layout keeps the native id column, so any id kind loads
+    // through it; a delimited or json ref has to restore the id, so there
+    // the unsupported kind is refused by name, at include build and on the
+    // lazy read.
+    class Priced extends Model.define("Priced", "priceds", { id: Column.Numeric(10, 2), name: Column.String }).base() {}
+    class Tag extends Model.define("PricedTag", "priced_tags", {
+      id: Column.Int32,
+      ...Column.PolymorphicRef.columns.nullable.id(Column.Numeric(10, 2))("subject", () => [Priced]),
+    }).base() {
+      subject = Association.belongsTo.polymorphic([Priced]);
+    }
+    class Label extends Model.define("PricedLabel", "priced_labels", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+    }).base() {
+      subject = Association.belongsTo.polymorphic([Priced]);
+    }
+    const local = new FakeAdapter(
+      {
+        priceds: [{ id: "12.50", name: "p" }],
+        priced_tags: [{ id: 1, subject_type: "Priced", subject_id: "12.50" }],
+        priced_labels: [{ id: 1, subject_ref: "Priced:12.50" }],
+      },
+      { models: [Priced, Tag, Label] },
+    );
+    const tag = (await Tag.on(local).includes({ subject: {} }).find(1))!;
+    expect(tag.subject!.name).toBe("p");
+    expect((await (await Tag.on(local).find(1))!.subject)!.name).toBe("p");
+    const refused = /Priced.*numeric.*single-column polymorphic reference/s;
+    await expect(Label.on(local).includes({ subject: {} }).find(1)).rejects.toThrow(refused);
+    const label = (await Label.on(local).find(1))!;
+    await expect(label.subject).rejects.toThrow(refused);
+  });
+
+  test("a ref whose id cannot be read as the target's id kind is a decode failure", async () => {
+    const a = new FakeAdapter(
+      {
+        ...seed(),
+        big_badges: [{ id: 3, subject_ref: '{"id":"12x","type":"Ledger"}', label: "bad" }],
+      },
+      { models: polymorphicModels },
+    );
+    const badge = (await BigBadge.on(a).find(3))!;
+    await expect(badge.subject).rejects.toMatchObject({
+      _tag: "DecodeFailed",
+      model: "BigBadge",
+      cause: { _tag: "UnreadablePolymorphicId", idKind: "bigint", id: "12x" },
+    });
+    await expect(BigBadge.on(a).includes({ subject: {} }).find(3)).rejects.toMatchObject({
+      _tag: "DecodeFailed",
+      model: "BigBadge",
+      cause: { _tag: "UnreadablePolymorphicId", idKind: "bigint", id: "12x" },
+    });
   });
 
   test("preloading resolves the bigint target on the has side and the belongs side", async () => {

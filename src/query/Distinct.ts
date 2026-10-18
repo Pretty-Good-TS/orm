@@ -16,6 +16,13 @@ import "./Temporal.js";
 // deep; a JS Date is refused loudly by deep itself: it is a client parser
 // default, never wire data (configure the parser to pass text through).
 namespace Distinct {
+  /** Distinct non-null values in first-seen order: the id list a batched
+   * side statement selects by (`fk IN (...)`), shared by the lowering
+   * plugins. SameValueZero identity, like SQL's IN over scalars. */
+  export const values = (list: readonly unknown[]): unknown[] => [
+    ...new Set(list.filter((value) => value !== null && value !== undefined)),
+  ];
+
   /** Dedupes projected rows (keyed `$p:<index>`, `count` entries per row)
    * by their full value tuple, keeping the first occurrence. */
   export const rows = (

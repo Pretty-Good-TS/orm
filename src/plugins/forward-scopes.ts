@@ -231,8 +231,5 @@ export const forwardScopes = (): Adapter.Plugin => ({
   // wire (the swap discards them with the group), so the gate must not
   // refuse them up front; what the swap cannot cure throws above.
   capabilities: { nativeConditions: true },
-  execute: ((
-    request: Adapter.Request,
-    next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
-  ) => execute(request, next)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next) => execute(request, next)),
 });

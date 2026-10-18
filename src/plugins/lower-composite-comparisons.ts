@@ -1,4 +1,4 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Query from "../query/Query.js";
 
 // The portable cure for the `compositeComparisons` capability
@@ -156,10 +156,5 @@ const execute = (
 export const lowerCompositeComparisons = (): Adapter.Plugin => ({
   name: "lower-composite-comparisons",
   capabilities: { compositeComparisons: true },
-  // Written over the Request union; the cast records that it preserves each
-  // request's kind (transform-in-place, never a kind change).
-  execute: ((
-    request: Adapter.Request,
-    next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
-  ) => execute(request, next)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next) => execute(request, next)),
 });

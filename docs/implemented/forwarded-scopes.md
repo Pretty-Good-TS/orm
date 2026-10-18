@@ -431,10 +431,10 @@ export const lowerScopes = (options: {
   return {
     name: "lower-scopes",
     // no `capabilities` contribution: arms have no gate flag by design
-    execute: (async (request, next, context) => {
+    execute: Adapter.middleware((request, next, context) => {
       if (!requestHasArm(request)) return next(request);
       return context.run(resolveRequest(models, request)); // re-entry
-    }) as Adapter.Plugin["execute"],
+    }),
   };
 };
 

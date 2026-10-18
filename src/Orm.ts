@@ -57,8 +57,10 @@ namespace Orm {
    * declares one, and a row failing its column Schema. */
   export const QueryFailed = Failure.QueryFailed;
   export type QueryFailed = Failure.QueryFailed;
-  export const DecodeFailed = Failure.DecodeFailed;
-  export type DecodeFailed = Failure.DecodeFailed;
+  /** The class, its type, and the namespace of structured causes it
+   * carries for polymorphic drift (`Orm.DecodeFailed.UnknownPolymorphicType`
+   * and siblings, effect.md §4). */
+  export import DecodeFailed = Failure.DecodeFailed;
 
   /** The registered adapter's failure type (effect.md §4): what every
    * terminal fails with, plus `DecodeFailed` on the decoding reads. */
@@ -221,14 +223,6 @@ namespace Orm {
    * opening a second transaction on the same connection. */
   const guardedAdapters = new WeakSet<object>();
 
-  /** A tagged error: what an adapter classifies into, and what a promise
-   * callback rethrows after awaiting a failed statement. Anything else a
-   * callback throws is a defect. */
-  const isTagged = (error: unknown): error is Failure.Base =>
-    typeof error === "object" &&
-    error !== null &&
-    typeof (error as { _tag?: unknown })._tag === "string";
-
   const noTransactions = (): Error =>
     new Error(
       "The configured adapter does not support transactions (no " +
@@ -311,7 +305,7 @@ namespace Orm {
         Effect.flatMap(Adapter, (tx) =>
           Effect.tryPromise({ try: () => fn(tx), catch: (error) => error }).pipe(
             Effect.catch((error) =>
-              isTagged(error) ? Effect.fail(error as ReadError) : Effect.die(error),
+              Execute.isFailure(error) ? Effect.fail(error as ReadError) : Effect.die(error),
             ),
           ),
         ),

@@ -176,8 +176,9 @@ and the lower-uncorrelated-subqueries plugin descend its scalar's conditions
 - **KyselyAdapter**: one batched round trip per aggregate node —
   `SELECT id, (compileScalar(scalar)) AS alias FROM parentTable WHERE id IN
   (…)` — reusing `compileScalar` verbatim; values merge onto the parent
-  rows. Nested nodes batch at their own level through the existing
-  `attachIncludes` recursion.
+  rows. Nested nodes batch at their own level through the include walk
+  (kysely's own `attachIncludes` then; since 2026-10-17 the
+  `lower-includes` plugin, one projection statement per level).
 - **FakeAdapter**: `matcher.scalar(node.scalar, row, node.parentTable)` per
   row — full parity by construction.
 - **Lazy verbs**: routing conditions (`handleConditions` /

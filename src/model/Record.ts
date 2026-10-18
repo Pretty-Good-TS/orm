@@ -1397,7 +1397,35 @@ const storeAnnotations = (
   });
 };
 
-// A polymorphic row's class comes from the PARENT row's stored reference.
+/** The preloaded value of a polymorphic branch. The target is read before
+ * the null check so an undeclared type fails the row even when no child
+ * row was attached; a child attached under a row with no reference at all
+ * is the adapter's contract violation (not drift): a defect. */
+const materializePolymorphic = (
+  entry: ResolvedInclude,
+  key: string,
+  row: Adapter.Row,
+  raw: unknown,
+  state: { readonly cls: any; readonly adapter: Adapter },
+  memo: MaterializeMemo,
+): unknown => {
+  const model = Reflect_.of(state.cls).name;
+  const target = polymorphicTargetOf(entry, row, model);
+  if (raw === null || raw === undefined) return null;
+  if (target === undefined)
+    throw new Error(
+      `A child row was attached under "${key}" on ${model}, but the row holds ` +
+        `no polymorphic reference to resolve its class; the adapter's rows ` +
+        `violate the include contract.`,
+    );
+  return materialize(target, raw as Adapter.Row, state.adapter, entry.children, memo);
+};
+
+// A polymorphic row's class comes from the PARENT row's stored reference:
+// undefined when the row holds no reference. A stored type the program
+// does not declare is database drift under a correct program, so it is the
+// typed decode failure on the parent's model, whether or not a child row
+// was attached (the lazy read fails the same way).
 const polymorphicTargetOf = (
   entry: ResolvedInclude,
   parentRow: Adapter.Row,
@@ -1410,13 +1438,18 @@ const polymorphicTargetOf = (
     { kind: "polymorphicBelongsTo" }
   >;
   const parsed = Polymorphic.read(node.ref, parentRow);
-  const target = parsed && entry.targetsByType!.get(parsed.type);
+  if (parsed === null) return undefined;
+  const target = entry.targetsByType!.get(parsed.type);
   if (!target)
-    throw new Error(
-      `Unknown polymorphic type ${JSON.stringify(parsed?.type ?? null)} on ` +
-        `${parentName} for "${node.key}" — declared targets are ` +
-        `[${[...entry.targetsByType!.keys()].join(", ")}].`,
-    );
+    throw new Failure.DecodeFailed({
+      model: parentName,
+      cause: new Failure.DecodeFailed.UnknownPolymorphicType({
+        model: parentName,
+        key: node.key,
+        type: parsed.type,
+        declared: [...entry.targetsByType!.keys()],
+      }),
+    });
   return target;
 };
 
@@ -1490,17 +1523,11 @@ const storePreload = (
       ? (Array.isArray(raw) ? raw : []).map((r) =>
           materialize(entry.target, r as Adapter.Row, state.adapter, entry.children, memo),
         )
-      : raw !== null && raw !== undefined
-        ? materialize(
-            entry.association.kind === "polymorphicBelongsTo"
-              ? polymorphicTargetOf(entry, row, Reflect_.of(state.cls).name)
-              : entry.target,
-            raw as Adapter.Row,
-            state.adapter,
-            entry.children,
-            memo,
-          )
-        : null;
+      : entry.association.kind === "polymorphicBelongsTo"
+        ? materializePolymorphic(entry, key, row, raw, state, memo)
+        : raw !== null && raw !== undefined
+          ? materialize(entry.target, raw as Adapter.Row, state.adapter, entry.children, memo)
+          : null;
   state.preloads.set(key, {
     dnf: entry.dnf ?? "all",
     target: entry.target,
@@ -2074,26 +2101,34 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
     const conditions: Query.Condition[] = [];
     if (association.kind === "polymorphicBelongsTo") {
       const ref = Reflect_.polymorphicRef(state.cls, key, association);
-      const parsed = Polymorphic.read(ref, state.row);
+      const model = Reflect_.of(state.cls).name;
+      // Both drift cases are the typed decode failure on this row's model,
+      // as on the preload path: a malformed ref (through `decoding`) and a
+      // stored type the program does not declare.
+      const parsed = yield* Failure.decoding(model, () => Polymorphic.read(ref, state.row));
       if (parsed === null) return undefined;
       const targets = yield* Effect.promise(() =>
         Reflect_.polymorphicTargets(state.cls, key, association),
       );
       target = targets.find((cls) => Reflect_.of(cls).name === parsed.type);
       if (!target)
-        throw new Error(
-          `Unknown polymorphic type ${JSON.stringify(parsed.type)} for ` +
-            `"${key}" on ${Reflect_.of(state.cls).name} — declared targets ` +
-            `are [${targets.map((cls) => Reflect_.of(cls).name).join(", ")}].`,
+        return yield* Effect.fail(
+          new Failure.DecodeFailed({
+            model,
+            cause: new Failure.DecodeFailed.UnknownPolymorphicType({
+              model,
+              key,
+              type: parsed.type,
+              declared: targets.map((cls) => Reflect_.of(cls).name),
+            }),
+          }),
         );
-      // Single-column refs carry the id as text (delimited) or as JSON (a
-      // bigint as its string); restore the native type so the condition
-      // compares identically in SQL and the in-memory matcher. The columns
-      // layout's id column is already native.
-      const id =
-        ref.layout === "columns"
-          ? parsed.id
-          : Polymorphic.convertId(Reflect_.idKind(target), parsed.id);
+      // The id as the target's id column holds it (by layout and id kind),
+      // so the condition compares identically in SQL and the in-memory
+      // matcher.
+      const id = yield* Failure.decoding(model, () =>
+        Polymorphic.targetId(ref, parsed, Reflect_.referenceIdKind(target, ref)),
+      );
       conditions.push({ operand: { column: "id" }, op: "eq", value: id });
     } else if (
       association.kind === "hasManyThrough" ||

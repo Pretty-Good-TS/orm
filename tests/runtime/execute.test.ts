@@ -1,6 +1,7 @@
-import { Context, Effect, Option } from "effect";
+import { Context, Data, Effect, Option, Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import Adapter from "../../src/query/Adapter.js";
+import Orm from "../../src/Orm.js";
 import Execute from "../../src/query/Execute.js";
 import type Query from "../../src/query/Query.js";
 import Column from "../../src/model/Column.js";
@@ -41,6 +42,43 @@ describe("Execute.lift", () => {
     );
     expect(exit._tag).toBe("Failure");
     if (exit._tag === "Failure") expect(String(exit.cause)).toContain("boom");
+  });
+
+  test("a tagged rejection is the failure the stack already classified, never classified again", async () => {
+    // A promise-style plugin that awaits `next` rethrows the inner
+    // statement's failure as a rejection; `lift` recognizes it by the shape
+    // every failure has (the Orm.transaction rule) and passes it through.
+    let classified = 0;
+    const classify = (e: unknown) => {
+      classified += 1;
+      return new Mine((e as Error).message);
+    };
+    const inner = new Mine("inner");
+    // `inner` as a statement would have emitted it: run it through the
+    // Effect lane first, the way an inner statement's failure arrives
+    const emittedInner = await Effect.runPromise(Effect.flip(Execute.lift(Effect.fail(inner), classify)));
+    expect(await Effect.runPromise(Effect.flip(Execute.lift(Promise.reject(emittedInner), classify)))).toBe(inner);
+    // core's own failures are the stack's by class, wherever they were built
+    const decode = new Orm.DecodeFailed({ model: "User", cause: new Error("bad") });
+    expect(await Effect.runPromise(Effect.flip(Execute.lift(Promise.reject(decode), classify)))).toBe(decode);
+    expect(classified).toBe(0);
+    // Recognition is by identity, not shape: a tagged error nothing in the
+    // stack produced (a plugin's own TaggedError, effect's SchemaError) is
+    // raw and classifies like any other throw
+    class Timeout extends Data.TaggedError("Timeout")<{}> {}
+    const own = await Effect.runPromise(Effect.flip(Execute.lift(Promise.reject(new Timeout()), classify)));
+    expect(own).toBeInstanceOf(Mine);
+    const schemaError = await Effect.runPromise(Effect.flip(Schema.decodeUnknownEffect(Schema.Number)("no")));
+    const third = await Effect.runPromise(Effect.flip(Execute.lift(Promise.reject(schemaError), classify)));
+    expect(third).toBeInstanceOf(Mine);
+    expect(classified).toBe(2);
+    // what the stack itself emitted passes through, whichever lane it came by
+    const emitted = await Effect.runPromise(
+      Effect.flip(Execute.lift(Effect.fail(new Mine("adopted")), classify)),
+    );
+    const again = await Effect.runPromise(Effect.flip(Execute.lift(Promise.reject(emitted), classify)));
+    expect(again).toBe(emitted);
+    expect(classified).toBe(2);
   });
 });
 

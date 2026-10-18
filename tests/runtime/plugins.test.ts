@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import Adapter from "../../src/query/Adapter.js";
+import Orm from "../../src/Orm.js";
 import Condition from "../../src/model/Condition.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";

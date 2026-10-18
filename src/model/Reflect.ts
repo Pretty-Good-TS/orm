@@ -483,22 +483,50 @@ namespace Reflect_ {
     return found;
   };
 
-  /** The target's id column type — what a delimited ref's text id must be
-   * restored to. Probed through the id column's schema. */
-  const idKinds = new WeakMap<object, "number" | "bigint" | "string">();
-  export const idKind = (cls: any): "number" | "bigint" | "string" => {
-    const cached = idKinds.get(cls);
-    if (cached) return cached;
+  /** The kind of a model's id as a single-column polymorphic reference
+   * would store it, read from the id column's declaration (`Column.info`):
+   * the integer and float kinds are numbers, `int64` reads its declared
+   * mode, `text` is a string; undefined for a kind a reference cannot carry
+   * (temporal, json, numeric, a mixed literal list). Never probed through
+   * a decode. */
+  const idKinds = new WeakMap<object, Polymorphic.IdKind | undefined>();
+  export const idKind = (cls: any): Polymorphic.IdKind | undefined => {
+    if (idKinds.has(cls)) return idKinds.get(cls);
     const schema = of(cls).columns["id"];
-    let kind: "number" | "bigint" | "string" = "number";
-    if (schema)
-      try {
-        const decoded: unknown = Schema.decodeUnknownSync(schema as any)(0);
-        if (typeof decoded === "bigint") kind = "bigint";
-      } catch {
-        kind = "string";
-      }
+    const info = schema === undefined ? undefined : Column.info(schema);
+    const kind =
+      info?.kind === "int16" || info?.kind === "int32" || info?.kind === "float32" || info?.kind === "float64"
+        ? "number"
+        : info?.kind === "int64"
+          ? info.int64Mode
+          : info?.kind === "text"
+            ? "string"
+            : undefined;
     idKinds.set(cls, kind);
+    return kind;
+  };
+
+  /** A polymorphic target's id kind for the reference layout that reads it:
+   * undefined under the columns layout (the id column is native, nothing
+   * is restored), the declared kind under a single-column layout, refused
+   * by name there when the kind cannot travel in a reference. */
+  export const referenceIdKind = (
+    cls: any,
+    ref: Query.PolymorphicRef,
+  ): Polymorphic.IdKind | undefined => {
+    if (ref.layout === "columns") return undefined;
+    const kind = idKind(cls);
+    if (kind === undefined) {
+      const meta = of(cls);
+      const schema = meta.columns["id"];
+      const declared = schema === undefined ? undefined : Column.info(schema).kind;
+      throw new Error(
+        `${meta.name}: its id column is ${declared === undefined ? "of no declared kind" : `of kind \`${declared}\``}, ` +
+          `which a single-column polymorphic reference (the ${ref.layout} layout) cannot carry; ` +
+          `a target reached through one needs a number, bigint (Column.Int64.bigint) or text id, ` +
+          `or the columns layout.`,
+      );
+    }
     return kind;
   };
 

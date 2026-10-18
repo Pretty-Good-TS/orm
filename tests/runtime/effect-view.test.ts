@@ -42,6 +42,34 @@ describe("Orm.Adapter service", () => {
 });
 
 describe("core failures", () => {
+  test("a DecodeFailed with a structured cause crosses the wire intact", () => {
+    const failure = new Orm.DecodeFailed({
+      model: "Note",
+      cause: new Orm.DecodeFailed.UnknownPolymorphicType({
+        model: "Note",
+        key: "subject",
+        type: "Ghost",
+        declared: ["User", "PaymentMethod"],
+      }),
+    });
+    expect(failure.message).toBe(
+      'A Note row failed to decode: Unknown polymorphic type "Ghost" for "subject" on Note; ' +
+        "declared targets are [User, PaymentMethod].",
+    );
+    const encoded = Schema.encodeUnknownSync(Orm.DecodeFailed)(failure);
+    const decoded = Schema.decodeUnknownSync(Orm.DecodeFailed)(JSON.parse(JSON.stringify(encoded)));
+    expect(decoded).toBeInstanceOf(Orm.DecodeFailed);
+    expect(decoded.cause).toBeInstanceOf(Orm.DecodeFailed.UnknownPolymorphicType);
+    expect(decoded.cause).toMatchObject({ type: "Ghost", declared: ["User", "PaymentMethod"] });
+    const malformed = new Orm.DecodeFailed.MalformedPolymorphicRef({ column: "subject_ref", layout: "json", value: "not json" });
+    expect(malformed.message).toBe('Malformed polymorphic reference "not json" in column "subject_ref" (json layout).');
+    const unreadable = new Orm.DecodeFailed.UnreadablePolymorphicId({ idKind: "bigint", layout: "json", id: "12x" });
+    expect(unreadable.message).toBe(
+      'Polymorphic reference id "12x" cannot be read as a bigint under the json layout; ' +
+        "a bigint id is written as its decimal string.",
+    );
+  });
+
   test("QueryFailed and DecodeFailed are tagged, yieldable errors", async () => {
     const q = new Orm.QueryFailed({ cause: new Error("x") });
     expect(q._tag).toBe("QueryFailed");

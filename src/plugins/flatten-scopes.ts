@@ -1,4 +1,4 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
 import Query from "../query/Query.js";
 
 // The convenience opt-out from scope grouping (forwarded-scopes.md): a
@@ -144,11 +144,5 @@ const execute = (
  * `plugins: [flattenScopes()]`. */
 export const flattenScopes = (): Adapter.Plugin => ({
   name: "flatten-scopes",
-  // Written over the Request union; the cast records that it preserves each
-  // request's kind (transform-in-place, never a kind change) — the same
-  // shape discipline as the other lowering plugins.
-  execute: ((
-    request: Adapter.Request,
-    next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
-  ) => execute(request, next)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next) => execute(request, next)),
 });

@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** approved 2026-10-17 for inline execution in a fresh session. Rulings settled with the user, folded into the tasks below: the design doc moves to `docs/implemented/` and the ladder splits into `docs/exploration/include-collapse-ladder.md` (Task 6); the single-column polymorphic fixtures move to a shared helper (Task 2); an aggregate node under an outer `lower-projection` refuses by name and that is accepted (Task 4); within a level, record and polymorphic nodes run first and the aggregate statement after them. Baseline 1215 tests (immutable records built 2026-10-17, uncommitted). Never commit; the user commits after each task.
+
 **Execution note (this repo's standing preference, CLAUDE.md):** execute inline, one accumulating context, with an authorship-blind `/code-review` over the diff after Task 4 (the plugin is complete) and after Task 5 (kysely switches to it), plus a final full-diff review after Task 6. Subagent-driven execution is reserved for work that would rot one context; six coupled tasks over one module do not.
 
 **Goal:** Ship the reference include plan as the statement middleware plugin `@repo/orm/plugins/lower-includes`, mount it in the kysely adapter's default set, and delete kysely's private include walk, so every SQL adapter gets the batched per-node plan (polymorphic parsing, `via` refs, id restoration, rung 1 aggregate merging) by mounting one plugin.
@@ -10,19 +12,20 @@
 
 **Tech Stack:** TypeScript 6, effect v4 (`Orm.EffectPromise` dual values through `context.run`), vitest, PGlite for the kysely integration suite, tsdown subpath entries.
 
-**Spec:** `docs/designing/include-execution.md`, sections "The reference plan as a plugin" and "Implementation (for a build session)". The ladder (rungs 2 and 3) stays unscheduled and is not part of this plan.
+**Spec:** `docs/designing/include-execution.md`, sections "The reference plan as a plugin" and "Implementation (for a build session)". Task 6 moves the doc to `docs/implemented/include-execution.md` and splits the ladder (rungs 2 and 3, unscheduled, low priority) into `docs/exploration/include-collapse-ladder.md`.
 
 ## Global Constraints
 
-- Never commit. The user commits; every task ends with a "stop for the user to commit" step.
+- Never commit. The user commits; every task ends with a "stop for the user to commit" step. The one staging action in this plan is the `git mv` of the design doc in Task 6.
 - Writing style (memory `writing-style.md`): no em dashes, no all-caps emphasis, plain voice, in code comments, docs, and test names alike.
 - Only properly formed tests live in the repo (memory `scratch-tests-not-in-codebase.md`).
 - Plugins are isomorphic like core: nothing Node-only in `src/plugins/lower-includes.ts`; imports are `Adapter`, `Polymorphic`, `Query` from `src/query/` only.
 - The plugin never mutates an adapter's rows: every row it attaches to is a copy of what `next` or `context.run` returned.
 - `includes` is not a capability flag. An adapter that neither nests nor mounts the plugin throws `Adapter.Refusal` on a non-empty tree.
 - Round-trip counts are never part of the contract; the tests that pin them are adapter-local (`adapter.calls`, `capturedSql`) and say so.
-- Baseline: 1187 tests pass, `pnpm typecheck` clean (effect-first rework uncommitted on master's working tree). `pnpm lint` cannot run (no eslint config, pre-existing).
-- Line numbers below are from the working tree on 2026-10-16. Re-read a region before editing it; the user edits between tasks.
+- Baseline: 1215 tests pass, `pnpm typecheck` clean (effect-first rework and immutable records uncommitted on master's working tree). `pnpm lint` cannot run (no eslint config, pre-existing).
+- Immutable records (`docs/implemented/immutable-records.md`, built 2026-10-17) share one record per adapter row object within a load, and FakeAdapter now shares one attached object per (include node, matched table row) across a select. The oracle therefore already pins row sharing, and a shared belongsTo child is one record at the surface on both sides.
+- Line numbers below were checked against the working tree on 2026-10-17. Re-read a region before editing it; the user edits between tasks.
 - `noUncheckedIndexedAccess` is on: index reads need `!` or a guard.
 
 ## Review Focus
@@ -193,6 +196,13 @@ describe("lower-includes: record nodes", () => {
     });
     expect(rows[0]!["paymentMethod"]).toBe(rows[1]!["paymentMethod"]);
     expect((rows[2]!["paymentMethod"] as { id: number }).id).toBe(3);
+    // and one record at the surface (immutable-records.md: records are
+    // shared per adapter row object within a load)
+    const charges = await Charge.on(lowered())
+      .includes({ paymentMethod: {} })
+      .order((c) => c.id)
+      .all();
+    expect(charges[0]!.paymentMethod).toBe(charges[1]!.paymentMethod);
   });
 
   test("a scoped node serves the scope the oracle serves", async () => {
@@ -501,20 +511,28 @@ Expected: no errors.
 
 **Files:**
 - Modify: `src/plugins/lower-includes.ts` (replace the two-kind refusal's polymorphic arm)
+- Create: `tests/helpers/polymorphic.ts` (the single-column layout fixtures, moved out of `tests/runtime/polymorphic-layouts.test.ts:10-77`)
+- Modify: `tests/runtime/polymorphic-layouts.test.ts:1-77` (import the fixtures instead of defining them)
 - Test: `tests/runtime/include-plugins.test.ts` (append)
 
 **Interfaces:**
 - Consumes: `Polymorphic.read(ref, row): Parsed | null`, `Polymorphic.convertId(idKind, id)`, `Polymorphic.Parsed` (`src/query/Polymorphic.ts:8-100`); `attachLevel`, `select`, `Row` from Task 1.
-- Produces: `attachPolymorphic(run, rows, node)` for `Extract<Query.IncludeNode, { kind: "polymorphicBelongsTo" }>`.
+- Produces: `attachPolymorphic(run, rows, node)` for `Extract<Query.IncludeNode, { kind: "polymorphicBelongsTo" }>`; `tests/helpers/polymorphic.ts` exporting `Owner`, `Widget`, `Sticker`, `Badge`, `Ledger`, `BigBadge`, `polymorphicModels`, and `polymorphicSeed()` (owners, widgets, stickers, badges; no ledgers, the bigint describe in polymorphic-layouts.test.ts seeds its own).
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Extract the layout fixtures into a helper**
 
-Append to `tests/runtime/include-plugins.test.ts`, below the record-node block. The single-column layout fixtures are the ones `tests/runtime/polymorphic-layouts.test.ts` defines (module-local there, redefined here).
+Create `tests/helpers/polymorphic.ts` with the six classes and the seed currently at `tests/runtime/polymorphic-layouts.test.ts:10-77`, verbatim apart from the exports and the two renamed values:
 
 ```ts
-// The three storage layouts (polymorphic-layouts.test.ts): columns on Note
-// (tests/helpers/models.ts), delimited and json here.
-class Owner extends Model.define("Owner", "owners", {
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+
+// The single-column polymorphic layouts (delimited and json) with their
+// has sides, shared by polymorphic-layouts.test.ts and
+// include-plugins.test.ts. The columns layout lives on Note in models.ts.
+
+export class Owner extends Model.define("Owner", "owners", {
   id: Column.Int32,
   name: Column.String,
 }).base() {
@@ -522,23 +540,25 @@ class Owner extends Model.define("Owner", "owners", {
   badges = Association.hasMany(Badge, { as: (b) => b.subject });
 }
 
-class Widget extends Model.define("Widget", "widgets", {
-  id: Column.String,
+export class Widget extends Model.define("Widget", "widgets", {
+  id: Column.String, // string ids: the delimited layout must not numify these
   label: Column.String,
 }).base() {
   stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
   badges = Association.hasMany(Badge, { as: (b) => b.subject });
 }
 
-class Sticker extends Model.define("Sticker", "stickers", {
+export class Sticker extends Model.define("Sticker", "stickers", {
   id: Column.Int32,
   subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
   label: Column.String,
-}).base() {
+})
+  .scope({ starred: (q) => q.where((s) => s.label.like("%*%")) })
+  .base() {
   subject = Association.belongsTo.polymorphic([Owner, Widget]);
 }
 
-class Badge extends Model.define("Badge", "badges", {
+export class Badge extends Model.define("Badge", "badges", {
   id: Column.Int32,
   subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
   label: Column.String,
@@ -546,14 +566,14 @@ class Badge extends Model.define("Badge", "badges", {
   subject = Association.belongsTo.polymorphic([Owner, Widget]);
 }
 
-class Ledger extends Model.define("Ledger", "ledgers", {
+export class Ledger extends Model.define("Ledger", "ledgers", {
   id: Column.Int64.bigint,
   name: Column.String,
 }).base() {
   badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
 }
 
-class BigBadge extends Model.define("BigBadge", "big_badges", {
+export class BigBadge extends Model.define("BigBadge", "big_badges", {
   id: Column.Int32,
   subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
   label: Column.String,
@@ -561,9 +581,9 @@ class BigBadge extends Model.define("BigBadge", "big_badges", {
   subject = Association.belongsTo.polymorphic([Ledger, Owner]);
 }
 
-const polyModels = [Owner, Widget, Sticker, Badge, Ledger, BigBadge];
+export const polymorphicModels = [Owner, Widget, Sticker, Badge, Ledger, BigBadge];
 
-const polySeed = () => ({
+export const polymorphicSeed = () => ({
   owners: [
     { id: 1, name: "a" },
     { id: 2, name: "b" },
@@ -581,13 +601,45 @@ const polySeed = () => ({
     { id: 2, subject_ref: '{"type": "Widget", "id": "w-1"}', label: "silver" },
     { id: 3, subject_ref: null, label: "unassigned" },
   ],
+});
+```
+
+Re-read `tests/runtime/polymorphic-layouts.test.ts:10-77` first and carry over any comment or field the current file has that this listing lacks. Then in that file delete lines 10-77 and add the import:
+
+```ts
+import {
+  Badge,
+  BigBadge,
+  Ledger,
+  Owner,
+  Sticker,
+  Widget,
+  polymorphicSeed as seed,
+} from "../helpers/polymorphic.js";
+```
+
+The `seed` alias keeps the file's `new FakeAdapter(seed(), ...)` calls as they are. `Model`, `Association`, and `Column` stay imported: the inner describes (line 239 onward) still define local classes. The bigint describe (line 410) keeps its own adapter and seed.
+
+Run: `pnpm vitest run tests/runtime/polymorphic-layouts.test.ts`
+Expected: PASS, unchanged test count.
+
+- [ ] **Step 2: Write the failing tests**
+
+Append to `tests/runtime/include-plugins.test.ts`, below the record-node block, with the import `import { Badge, BigBadge, Ledger, Owner, Sticker, Widget, polymorphicModels, polymorphicSeed } from "../helpers/polymorphic.js";` added at the top.
+
+```ts
+// The three storage layouts: columns on Note (tests/helpers/models.ts),
+// delimited and json from tests/helpers/polymorphic.ts, plus a bigint
+// ledger behind the json layout.
+const polySeed = () => ({
+  ...polymorphicSeed(),
   ledgers: [{ id: 9007199254740993n, name: "big" }],
   big_badges: [{ id: 1, subject_ref: '{"type":"Ledger","id":"9007199254740993"}', label: "huge" }],
 });
 
-const polyOracle = () => new FakeAdapter(polySeed(), { models: polyModels });
+const polyOracle = () => new FakeAdapter(polySeed(), { models: polymorphicModels });
 const polyLowered = (plugins: readonly Adapter.PluginEntry[] = [lowerIncludes()]) =>
-  new FakeAdapter(polySeed(), { models: polyModels, plugins });
+  new FakeAdapter(polySeed(), { models: polymorphicModels, plugins });
 
 describe("lower-includes: polymorphic belongsTo", () => {
   test("the columns layout fans out one statement per target", async () => {
@@ -680,12 +732,12 @@ describe("lower-includes: polymorphic belongsTo", () => {
 });
 ```
 
-- [ ] **Step 2: Run the file to verify the new tests fail**
+- [ ] **Step 3: Run the file to verify the new tests fail**
 
 Run: `pnpm vitest run tests/runtime/include-plugins.test.ts`
 Expected: the polymorphic and via tests FAIL with the Task 1 refusal `lower-includes: polymorphicBelongsTo nodes are not lowered yet` (the via test fails on it too only if the fixture's `Owner` include tree carries no polymorphic node; if the via test passes already, that is correct: `via` is a has-side node Task 1 built).
 
-- [ ] **Step 3: Implement the polymorphic arm**
+- [ ] **Step 4: Implement the polymorphic arm**
 
 In `src/plugins/lower-includes.ts`, add below `RecordNode`:
 
@@ -745,7 +797,7 @@ Replace the loop body in `attachLevel`:
   }
 ```
 
-- [ ] **Step 4: Run the tests**
+- [ ] **Step 5: Run the tests**
 
 Run: `pnpm vitest run tests/runtime/include-plugins.test.ts`
 Expected: PASS, 16 tests.
@@ -753,7 +805,7 @@ Expected: PASS, 16 tests.
 Run: `pnpm typecheck`
 Expected: no errors.
 
-- [ ] **Step 5: Stop for the user to commit**
+- [ ] **Step 6: Stop for the user to commit**
 
 ---
 
@@ -1023,7 +1075,7 @@ Expected: PASS, 23 tests, with no change to `src/`. If the annotated-once test c
 - [ ] **Step 3: Run the whole suite and the review gate**
 
 Run: `pnpm test`
-Expected: 1210 tests pass (1187 + 23), typecheck clean.
+Expected: 1238 tests pass (1215 + 23), typecheck clean.
 
 Run `/code-review` over the working-tree diff (the plugin and its test file). Fix confirmed findings before continuing.
 
@@ -1159,7 +1211,7 @@ Run: `pnpm vitest run tests/integration/kysely.test.ts`
 Expected: PASS, every existing test unchanged, the three new pins green. In particular "a child object shared by several parents is annotated once" still counts 2 and "one statement per level" still captures 2.
 
 Run: `pnpm test`
-Expected: 1213 tests pass, typecheck clean.
+Expected: 1241 tests pass, typecheck clean.
 
 Run: `grep -rn "attachIncludes" src tests docs` and expect hits only in docs (Task 6 rewrites them).
 
@@ -1171,29 +1223,98 @@ Run `/code-review` over the working-tree diff. Fix confirmed findings.
 
 ---
 
-### Task 6: Docs
+### Task 6: Docs: the record moves to implemented, the ladder to exploration
 
 **Files:**
-- Modify: `docs/designing/include-execution.md:3-19` (status), `:242-250` (the implementation section's header), `:446-456` (rulings)
+- Rename: `docs/designing/include-execution.md` to `docs/implemented/include-execution.md` (`git mv`, the plan's one staging action)
+- Create: `docs/exploration/include-collapse-ladder.md`
+- Modify: the moved doc (status, the plan section, the implementation section, deletions of the moved sections, relative links)
+- Modify: inbound links in `docs/implemented/immutable-records.md:6`, `docs/implemented/annotations.md:156`, `docs/implemented/projection.md:452`, `docs/designing/adapter-authoring.md:8,49,137`
 - Modify: `docs/implemented/plugins.md:335-345` (an update paragraph after the 2026-10-14 one)
 - Modify: `docs/designing/adapter-authoring.md:7-9`, `:21`, `:48-56`, `:77`, `:136-138`
-- Modify: `docs/README.md:9-11`, `:30-33`
+- Modify: `docs/README.md:4-33`
 
-**Interfaces:** none; prose only. Re-read each region first.
+**Interfaces:** none; prose only. Re-read each region first; the section line numbers below are from the design doc as it stands on 2026-10-17.
 
-- [ ] **Step 1: include-execution.md**
+- [ ] **Step 1: Move the doc**
 
-Replace the status paragraph's first three sentences (lines 3-7) with:
+Run: `git mv docs/designing/include-execution.md docs/implemented/include-execution.md`
+
+- [ ] **Step 2: Create the exploration doc from the ladder sections**
+
+Create `docs/exploration/include-collapse-ladder.md`. Its header:
 
 ```
-Status: DESIGN for the ladder; the reference plan is BUILT. Dated
-2026-07-11; revised 2026-10-16; the `lower-includes` plugin built the
-same day ("The reference plan as a plugin" and "Implementation" below
-are its record). The ladder of collapse strategies (rungs 1 to 3) stays
-unscheduled, except rung 1, which the plugin carries.
+# Include execution: the collapse ladder (exploration)
+
+Status: EXPLORED, NOT PLANNED. Split 2026-10-17 out of
+[include-execution.md](../implemented/include-execution.md) when the
+reference plan shipped as the `lower-includes` plugin. Rungs 2 and 3 are
+low priority: recorded so the headroom and its costs are not re-derived,
+with no trigger scheduled. Rung 1 is built (the plugin folds a level's
+aggregate nodes into one statement) and stays here only for the ladder's
+shape. What runs today, and the bounds every rung must respect, live in
+the implemented doc. annotations.md links here for rung 2, the one
+consumer; nothing else depends on this document.
+
+Examples reuse the generic cast: `SomeModel` (table `some_models`) with
+`things = hasMany(Thing)` (table `things`, fk `some_model_id`),
+`parent = belongsTo(Parent)`, and `targets = hasMany(Target)` through
+`Link`.
 ```
 
-Rename the heading on line 242 to `## Implementation (as built 2026-10-16)` and replace its first paragraph (lines 244-250) with:
+Then move these sections from the moved doc, verbatim, in this order:
+
+1. "## The ladder" through the end of "### The endpoint, for orientation" (lines 61-171). In "### Rung 1" append one sentence: "Built 2026-10-16 inside `lower-includes`." In "### Rung 2" and "### Rung 3", links to `../implemented/annotations.md`, `../implemented/json.md` keep working from `exploration/`; check each with the grep in Step 4.
+2. "## Why this never becomes `eager_load`" (lines 458-473).
+3. "## Triggers (no rung is scheduled)" with its open-questions paragraph (lines 513-540). Delete the bullet beginning "**The reference plan as `lower-includes`**: no trigger needed" (built). In the open-questions paragraph delete the final parenthetical "(Where the reference plan lives is decided: the `lower-includes` plugin.)".
+
+Delete the three ranges from the moved doc after copying.
+
+- [ ] **Step 3: Rewrite the moved doc's frame**
+
+In `docs/implemented/include-execution.md`:
+
+Title (line 1): `# Include execution: the reference plan as a plugin`.
+
+Replace the status paragraph (lines 3-19) with:
+
+```
+Status: BUILT 2026-10-16 as `@repo/orm/plugins/lower-includes`; the
+"Implementation" section below is the record. Dated 2026-07-11; the
+plugin decision 2026-10-16; moved here 2026-10-17 when the collapse
+ladder (rungs 2 and 3, unscheduled and low priority) split off into
+[include-collapse-ladder.md](../exploration/include-collapse-ladder.md).
+Originally split off the same-day [projection.md](projection.md) review:
+`annotate`'s execution options came down to "reuse the batched aggregate
+node emission" vs "inline in the main select", and the choice was only
+safe to make cheaply because the inline emission stays reachable later
+with zero design change, which "First principles" below records. It
+deliberately does NOT decide `annotate`'s shape; that is
+[annotations.md](annotations.md)'s.
+```
+
+Replace "## The baseline (what runs today)" (lines 50-59) with:
+
+```
+## The plan (what runs)
+
+Per include level: one batched statement per record node
+(`SELECT * FROM things WHERE some_model_id IN (<parent ids>)`;
+belongs-to batches by DISTINCT fk), one per polymorphic target, and one
+projection statement per level carrying every aggregate node at that
+level (`SELECT id, (s1), (s2) FROM some_models WHERE id IN (…)`, values
+merged onto the parent rows). Statement count grows with nodes and
+levels, never with row count. This is AR's `preload` strategy, the
+default and usually best one, with full parity: the batched plan is the
+reference semantics and stays legal everywhere. It runs inside the
+`lower-includes` plugin on every adapter that mounts it (kysely by
+default) and in FakeAdapter's own in-memory walk, the oracle.
+```
+
+Rename "## The reference plan as a plugin: `lower-includes` (decided 2026-10-16)" to "## The reference plan as a plugin: `lower-includes` (decided and built 2026-10-16)".
+
+Rename "## Implementation (for a build session)" to "## Implementation (as built 2026-10-16)" and replace its first paragraph (the one beginning "Everything below is as of 2026-10-16") with:
 
 ```
 Built as specified below, on the lower-uncorrelated-subqueries shape
@@ -1201,18 +1322,20 @@ Built as specified below, on the lower-uncorrelated-subqueries shape
 through `context.run`). Three details settled at build: within a level
 the record and polymorphic nodes run first, in node order, and the
 level's aggregate nodes run after them as the one projection statement;
-the plugin reads `Adapter` as a type only (it throws nothing of its
-own: every node kind has a plan); and an aggregate node under an OUTER
+the plugin reads `Adapter` as a type only (it throws nothing of its own,
+every node kind has a plan); and an aggregate node under an OUTER
 `lower-projection` is refused by that plugin by name, since the level's
 aggregate statement is a scalar projection it cannot recompute. That
 refusal is the partial-cure rule working (loud, never silently
 undefined), and the cure is the documented one: mount
 `lower-scalar-aggregates` outermost, or leave `lower-projection` off an
-adapter that projects natively. Tests: tests/runtime/include-plugins.test.ts
-(the oracle rig) and the three kysely pins in tests/integration/kysely.test.ts.
+adapter that projects natively. The single-column polymorphic fixtures
+moved to tests/helpers/polymorphic.ts, shared with the layouts suite.
+Tests: tests/runtime/include-plugins.test.ts (the oracle rig) and the
+three kysely pins in tests/integration/kysely.test.ts.
 ```
 
-Under "Rulings carried into the build" (line 446) add two bullets:
+Delete the "### Docs to touch on build" subsection (done by this task). Under "### Rulings carried into the build" add:
 
 ```
 - Aggregate nodes of a level run after the level's record and polymorphic
@@ -1221,19 +1344,35 @@ Under "Rulings carried into the build" (line 446) add two bullets:
   by name; `lower-scalar-aggregates` outermost cures them.
 ```
 
-- [ ] **Step 2: plugins.md**
+In "## Bounds and obligations", the alias bullet's "Rung 3's `$inc:<n>` aliases" becomes "The ladder's rung 3 `$inc:<n>` aliases (include-collapse-ladder.md)". In "## Explicitly not building", "Rung 3's subqueries" likewise names the ladder doc.
+
+- [ ] **Step 4: Fix every link the move broke**
+
+Run: `grep -n "](\.\./implemented/" docs/implemented/include-execution.md`
+Rewrite each hit from `../implemented/<file>` to `<file>` (the doc now lives there). `../exploration/`, `../partially-implemented/` and `../designing/` links stay.
+
+Run: `grep -rn "designing/include-execution" docs src --include=*.md --include=*.ts`
+Expected hits and their rewrites:
+- `docs/implemented/immutable-records.md:6`: `../designing/include-execution.md` becomes `include-execution.md`.
+- `docs/implemented/projection.md:452`: same rewrite.
+- `docs/implemented/annotations.md:156`: it cites rung 2, so it becomes `../exploration/include-collapse-ladder.md`.
+- `docs/designing/adapter-authoring.md:8` and `:49`: `include-execution.md` becomes `../implemented/include-execution.md` (Step 6 rewrites the surrounding prose).
+
+Run the grep again and expect no hits. Then `grep -rn "include-collapse-ladder\|include-execution" docs --include=*.md` and open each link target to confirm it resolves.
+
+- [ ] **Step 5: plugins.md**
 
 After the 2026-10-14 update paragraph (ends line 345), add:
 
 ```
 *(Update 2026-10-16: `@repo/orm/plugins/lower-includes` shipped, the
 reference include plan as statement middleware
-([include-execution.md](../designing/include-execution.md) "The reference
-plan as a plugin"). It passes the admission test on all three clauses: a
-cure (an include node is IR an adapter may not be able to execute; the
-plan lowers it into flat selects), loud in absence (an adapter that
-neither nests nor mounts it throws `Adapter.Refusal`; `includes` is NOT
-a capability flag, since the IR has a client-side plan), and plausibly
+([include-execution.md](include-execution.md) "The reference plan as a
+plugin"). It passes the admission test on all three clauses: a cure (an
+include node is IR an adapter may not be able to execute; the plan
+lowers it into flat selects), loud in absence (an adapter that neither
+nests nor mounts it throws `Adapter.Refusal`; `includes` is NOT a
+capability flag, since the IR has a client-side plan), and plausibly
 implemented twice (a forwarding adapter ships the tree; an adapter with
 a better dialect plan nests itself). Child statements re-enter through
 `context.run`, so they are first-class requests: traced, interruptible
@@ -1247,36 +1386,38 @@ in-memory walk and never mounts it, so the parity suite checks the plan
 against an independent reference.)*
 ```
 
-- [ ] **Step 3: adapter-authoring.md**
+- [ ] **Step 6: adapter-authoring.md**
 
-- Lines 7-9: "that doc owns the include executor (the single biggest lever)" becomes "that doc owns the include plan, built 2026-10-16 as the `lower-includes` plugin (the single biggest lever, now taken)".
+- Lines 7-9: "that doc owns the include executor (the single biggest lever)" becomes "that doc owns the include plan, built 2026-10-16 as the `lower-includes` plugin (the single biggest lever, now taken)", with the link rewritten per Step 4.
 - Line 21, the audit row's verdict: "SHARED — the include executor" becomes "SHARED, DONE: the `lower-includes` plugin (kysely's copy deleted 2026-10-16)".
 - Lines 48-56, lever 1: replace the body with:
 
 ```
 1. **The include plan** — BUILT 2026-10-16 as `@repo/orm/plugins/lower-includes`
-   ([include-execution.md](include-execution.md) "The reference plan as a
-   plugin"). An adapter mounts it in its default set and never writes the
-   walk: polymorphic ref parsing and grouping, `via` join values,
-   delimited-id restoration, and the per-level aggregate statement all
-   live in the plugin. The ~160 lines left the reference adapter.
+   ([include-execution.md](../implemented/include-execution.md) "The
+   reference plan as a plugin"). An adapter mounts it in its default set
+   and never writes the walk: polymorphic ref parsing and grouping, `via`
+   join values, delimited-id restoration, and the per-level aggregate
+   statement all live in the plugin. The ~160 lines left the reference
+   adapter.
 ```
 
 - Line 77: "an include-executor call" becomes "`lower-includes` in the default plugin set".
 - Lines 136-138: "Levers 1, 4, 5 ride the include executor's trigger (include-execution.md): the floor should drop before adapter #3 exists" becomes "Lever 1 landed 2026-10-16; levers 4 and 5 no longer wait on it. The floor dropped before adapter #3 exists".
 
-- [ ] **Step 4: docs/README.md**
+- [ ] **Step 7: docs/README.md**
 
-- Lines 9-11: after "lower-projection and lower-scalar-aggregates plugins)" the plugins entry already names `plugins`; extend "plugins" to "plugins (statement middleware, including `lower-includes`, the include plan every SQL adapter mounts)".
-- Lines 30-33: "include execution, and adapter authoring" becomes "include execution (its reference-plan half built 2026-10-16 as `lower-includes`; the ladder stays design), and adapter authoring".
+- The implemented bullet (lines 4-20): after the `effect` entry add "include-execution (the reference include plan as the `lower-includes` plugin every SQL adapter mounts; the collapse ladder is an exploration)".
+- The designing bullet (lines 30-33): drop "include execution" from the list.
+- The exploration bullet (lines 34-36): "(preloadable annotations)" becomes "(preloadable annotations, the include collapse ladder)".
 
-- [ ] **Step 5: Final verification and review**
+- [ ] **Step 8: Final verification and review**
 
 Run: `pnpm test`
-Expected: 1213 tests pass, typecheck clean.
+Expected: 1241 tests pass, typecheck clean.
 
-Run: `grep -rn "attachIncludes\|include executor" docs src tests` and confirm the only hits are historical (the 2026-07-11 audit sentence in adapter-authoring.md and the ladder's own text).
+Run: `grep -rn "attachIncludes\|include executor" docs src tests` and confirm the only hits are historical (the 2026-07-11 audit sentence in adapter-authoring.md and the exploration doc's own text).
 
-Run `/code-review` over the full working-tree diff since the plan started (the plugin, the test file, kysely, Adapter.ts, the four docs). Fix confirmed findings.
+Run `/code-review` over the full working-tree diff since the plan started (the plugin, the test file, the fixture helper, kysely, Adapter.ts, the docs). Fix confirmed findings.
 
-- [ ] **Step 6: Stop for the user to commit**
+- [ ] **Step 9: Stop for the user to commit**

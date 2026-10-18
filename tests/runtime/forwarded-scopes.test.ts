@@ -112,10 +112,10 @@ const makeEdges = (options?: {
   const seen: Adapter.Request[] = [];
   const recorder: Adapter.Plugin = {
     name: "recorder",
-    execute: ((request: Adapter.Request, next: (r: Adapter.Request) => any) => {
+    execute: Adapter.middleware((request, next) => {
       seen.push(request);
       return next(request);
-    }) as Adapter.Plugin["execute"],
+    }),
   };
   const backend = new FakeAdapter(seed(), {
     plugins: [

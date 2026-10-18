@@ -1,5 +1,6 @@
-import { type Context, Effect } from "effect";
+import { Effect, type Context } from "effect";
 import Adapter from "./Adapter.js";
+import Failure from "./Failure.js";
 import EffectPromise from "./EffectPromise.js";
 import type Orm from "../Orm.js";
 import Query from "./Query.js";
@@ -188,14 +189,37 @@ namespace Execute {
 
   // ---- the plugin stack ----------------------------------------------------
 
+  /** Every failure the stack has emitted (`lift`, on either lane), so a
+   * rejection can be recognized as one by identity when a promise-style
+   * plugin that awaited `next` rethrows it. Identity, not shape: a tagged
+   * error nothing in the stack produced (a plugin's own TaggedError,
+   * effect's SchemaError) is raw and classifies like any other throw. */
+  const emitted = new WeakSet<object>();
+  const mark = <E>(error: E): E => {
+    if (typeof error === "object" && error !== null) emitted.add(error);
+    return error;
+  };
+
+  /** A failure the stack already produced, or one of core's own failure
+   * classes wherever it was built: what passes through `lift` as itself
+   * and what a transaction callback may rethrow as a typed failure
+   * (`Orm.transaction`); anything else is raw (a plugin's throw classifies,
+   * a callback's throw is a defect). */
+  export const isFailure = (error: unknown): error is Adapter.Failure =>
+    (typeof error === "object" && error !== null && emitted.has(error)) ||
+    error instanceof Failure.QueryFailed ||
+    error instanceof Failure.DecodeFailed;
+
   /** Normalizes what an adapter or plugin returned: an Effect is adopted
-   * as already classified; a promise's rejection is a defect when it is an
-   * `Adapter.Refusal` and goes through `classifyError` otherwise. */
+   * as already classified (its failures marked as the stack's); a
+   * promise's rejection is a defect when it is an `Adapter.Refusal`, the
+   * failure itself when it is one the stack already produced
+   * (`isFailure`), and goes through `classifyError` otherwise. */
   export const lift = <T, F extends Adapter.Failure>(
     out: Adapter.Outcome<T, F>,
     classify: (error: unknown) => F,
   ): Effect.Effect<T, F> => {
-    if (Effect.isEffect(out)) return out;
+    if (Effect.isEffect(out)) return Effect.tapError(out, (error) => Effect.sync(() => mark(error)));
     if (typeof (out as { then?: unknown } | null)?.then !== "function")
       return Effect.die(
         new TypeError(
@@ -205,7 +229,11 @@ namespace Execute {
       );
     return Effect.tryPromise({ try: () => out as Promise<T>, catch: (error) => error }).pipe(
       Effect.catch((error) =>
-        error instanceof Adapter.Refusal ? Effect.die(error) : Effect.fail(classify(error)),
+        error instanceof Adapter.Refusal
+          ? Effect.die(error)
+          : isFailure(error)
+            ? Effect.fail(error as F)
+            : Effect.fail(mark(classify(error))),
       ),
     );
   };

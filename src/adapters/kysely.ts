@@ -29,7 +29,7 @@ import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
 import { classifySqlError } from "./kysely-errors.js";
-import Polymorphic from "../query/Polymorphic.js";
+import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
 
@@ -450,7 +450,7 @@ export class KyselyAdapter<
     readonly db: Kysely<DB>,
     options: KyselyAdapter.Options<D, Declared>,
   ) {
-    super(options, [coreDerivations(options.dialect), coreJson(options.dialect)]);
+    super(options, [coreDerivations(options.dialect), coreJson(options.dialect), lowerIncludes()]);
     this.dialect = options.dialect;
     this.capabilities = dialectCapabilities(options.dialect, options);
   }
@@ -819,13 +819,23 @@ export class KyselyAdapter<
   // signal: kysely has no per-query cancellation (the fiber detaches and the
   // query completes in the void, effect.md §8).
   async select(query: Query.Select, _options?: Adapter.Options): Promise<readonly Adapter.Row[]> {
+    if (query.includes.length > 0)
+      throw new Adapter.Refusal(
+        `KyselyAdapter: this select carries an include tree, and the plan ` +
+          `that lowers it into flat statements did not run. Mount ` +
+          `@repo/orm/plugins/lower-includes: it is in this adapter's default ` +
+          `plugin set, so either the function form of the \`plugins\` option ` +
+          `returned a stack without it, or the statement reached this method ` +
+          `without going through the plugin stack.`,
+      );
     const projection = query.projection;
     // Projection compiles natively: one aliased expression per entry, under
-    // the POSITIONAL alias (`$p:<index>` — never the caller's key, which is
+    // the POSITIONAL alias (`$p:<index>`, never the caller's key, which is
     // a TS property; SQL identifiers truncate at 63 bytes). Scalar entries
     // are the same subquery expression the condition/order positions
-    // compile. `distinct` is SQL DISTINCT; includes are empty by the
-    // field's contract, so the attach pass never runs.
+    // compile. `distinct` is SQL DISTINCT. Include trees never reach this
+    // method: the lower-includes plugin in the default set turns them into
+    // the flat child statements this method runs.
     let qb: SelectQueryBuilder<any, any, any> =
       projection === undefined
         ? this.selectRows(query.table, query.annotations)
@@ -839,154 +849,7 @@ export class KyselyAdapter<
     qb = this.applyOrder(qb, query.order);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
-    const rows = await qb.execute();
-    return projection === undefined
-      ? this.attachIncludes(rows, query.includes)
-      : rows;
-  }
-
-  private async attachIncludes(
-    rows: Record<string, unknown>[],
-    nodes: readonly Query.IncludeNode[]
-  ): Promise<Record<string, unknown>[]> {
-    if (rows.length === 0 || nodes.length === 0) return rows;
-    for (const node of nodes) {
-      if (node.kind === "aggregate") {
-        // One batched round trip per aggregate node: the scalar — the same
-        // expression a where-side aggregate compiles to — selected beside
-        // the id over exactly these parent rows. Its outer references name
-        // `parentTable`, which the enclosing FROM binds.
-        const ids = [
-          ...new Set(
-            rows
-              .map((row) => row["id"])
-              .filter((id) => id !== null && id !== undefined)
-          ),
-        ];
-        const values = new Map<unknown, unknown>();
-        if (ids.length > 0) {
-          const fetched = await this.raw
-            .selectFrom(node.parentTable)
-            .select("id")
-            // compileScalar returns the scalar's select builder (typed as an
-            // Expression for its comparison/order call sites); aliasing it
-            // into a projection is kysely's aliased-subquery form.
-            .select(() => [
-              (this.compileScalar(node.scalar) as any).as(node.alias),
-            ])
-            .where("id", "in", ids)
-            .execute();
-          for (const row of fetched) values.set(row["id"], row[node.alias]);
-        }
-        for (const row of rows) row[node.alias] = values.get(row["id"]);
-        continue;
-      }
-      if (node.kind === "polymorphicBelongsTo") {
-        // One id-lookup per declared target table, each over the parent rows
-        // whose ref names it. Rows with an absent ref (or a type no target
-        // claims — materialization rejects those) stay null.
-        const parsed = rows.map((row) => ({
-          row,
-          ref: Polymorphic.read(node.ref, row),
-        }));
-        for (const { row } of parsed) row[node.key] = null;
-        for (const target of node.targets) {
-          // Single-column refs carry the id as text (delimited) or as JSON
-          // (a bigint as its string); restore the native type. The columns
-          // layout's id column is already native.
-          const idOf = (ref: Polymorphic.Parsed) =>
-            node.ref.layout === "columns" ? ref.id : Polymorphic.convertId(target.idKind, ref.id);
-          const mine = parsed.filter(({ ref }) => ref?.type === target.type);
-          const keys = [...new Set(mine.map(({ ref }) => idOf(ref!)))];
-          if (keys.length === 0) continue;
-          const children = await this.raw
-            .selectFrom(target.table)
-            .selectAll()
-            .where("id", "in", keys)
-            .execute();
-          const byId = new Map(
-            children.map((child) => [String(child["id"]), child])
-          );
-          for (const { row, ref } of mine)
-            row[node.key] = byId.get(String(idOf(ref!))) ?? null;
-        }
-        continue;
-      }
-      if (node.kind === "belongsTo") {
-        const keys = [
-          ...new Set(
-            rows
-              .map((row) => row[node.foreignKey])
-              .filter((value) => value !== null && value !== undefined)
-          ),
-        ];
-        const children =
-          keys.length === 0
-            ? []
-            : await this.attachIncludes(
-                await this.withConditions(
-                  this.selectRows(node.table, node.annotations),
-                  node.conditions
-                )
-                  .where("id", "in", keys)
-                  .execute(),
-                node.children
-              );
-        const byId = new Map(children.map((child) => [child["id"], child]));
-        for (const row of rows)
-          row[node.key] = byId.get(row[node.foreignKey]) ?? null;
-      } else {
-        // With `via` (single-column polymorphic member on the target) the
-        // join values are whole refs computed from the owner's type + id,
-        // in wire form (canonical json text for the json layout); otherwise
-        // plain ids. Grouping keys go through Polymorphic.key so json refs
-        // collide by value, matching jsonb equality.
-        const via = node.via;
-        const parentKey = (row: Record<string, unknown>): unknown => {
-          const id = row["id"];
-          if (id === null || id === undefined) return undefined;
-          return via
-            ? Polymorphic.key(via.ref, Polymorphic.refValue(via.ref, via.type, id))
-            : id;
-        };
-        const childKey = (child: Record<string, unknown>): unknown =>
-          via
-            ? Polymorphic.key(via.ref, child[node.foreignKey])
-            : child[node.foreignKey];
-        const inValues = [
-          ...new Set(
-            rows
-              .map((row) => row["id"])
-              .filter((id) => id !== null && id !== undefined)
-              .map((id) => (via ? Polymorphic.refValue(via.ref, via.type, id) : id))
-          ),
-        ];
-        const children =
-          inValues.length === 0
-            ? []
-            : await this.attachIncludes(
-                await this.withConditions(
-                  this.selectRows(node.table, node.annotations),
-                  node.conditions
-                )
-                  .where(node.foreignKey, "in", inValues)
-                  .execute(),
-                node.children
-              );
-        const grouped = new Map<unknown, Record<string, unknown>[]>();
-        for (const child of children) {
-          const key = childKey(child);
-          const group = grouped.get(key);
-          if (group) group.push(child);
-          else grouped.set(key, [child]);
-        }
-        for (const row of rows) {
-          const mine = grouped.get(parentKey(row)) ?? [];
-          row[node.key] = node.kind === "hasMany" ? mine : mine[0] ?? null;
-        }
-      }
-    }
-    return rows;
+    return qb.execute();
   }
 
   /** The aggregation statement: WHERE from the relation, GROUP BY the key

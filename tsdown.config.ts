@@ -7,7 +7,8 @@ import { defineConfig } from "tsdown";
 // column projection; lower-scalar-aggregates: the scalar decorrelation
 // cure; forward-scopes / lower-scopes: the two edges of by-name scope
 // travel; flatten-scopes: the pre-grouping normalization;
-// lower-composite-comparisons: the row-value comparison or-tree). Separate entries
+// lower-composite-comparisons: the row-value comparison or-tree;
+// lower-includes: the batched include plan). Separate entries
 // keep kysely out of frontend bundles entirely — and each plugin out of
 // every bundle that doesn't mount it.
 export default defineConfig({
@@ -23,6 +24,7 @@ export default defineConfig({
     "./src/plugins/lower-scopes.ts",
     "./src/plugins/translate-driver-dates.ts",
     "./src/plugins/lower-composite-comparisons.ts",
+    "./src/plugins/lower-includes.ts",
   ],
   format: ["esm"],
   dts: true,

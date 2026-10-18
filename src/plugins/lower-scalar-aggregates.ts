@@ -516,8 +516,6 @@ const annotationsPlan = async (
 
 // ---- dispatch ---------------------------------------------------------------
 
-type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
-
 /** What a statement carries in scalar positions, decided synchronously so
  * an untouched statement hands the dual value straight back (the hop
  * stays on the calling fiber). */
@@ -544,7 +542,7 @@ const carriage = (request: Adapter.Request) => {
 
 const execute = (
   request: Adapter.Request,
-  next: Next,
+  next: Adapter.Next,
   context: Adapter.Context,
 ): Adapter.Outcome<unknown> => {
   const carried = carriage(request);
@@ -554,7 +552,7 @@ const execute = (
 
 const lower = async (
   request: Adapter.Request,
-  next: Next,
+  next: Adapter.Next,
   context: Adapter.Context,
   carried: ReturnType<typeof carriage>,
 ): Promise<unknown> => {
@@ -613,12 +611,5 @@ export const lowerScalarAggregates = (): Adapter.Plugin => ({
   // `scalarSubqueries` gate for every position, which is why every shape v1
   // cannot execute intercept-and-throws a named error above.
   capabilities: { scalarSubqueries: true },
-  // Written over the Request union; the cast records that it preserves each
-  // request's kind (transform-in-place), which the generic signature
-  // promises — the lower-uncorrelated-subqueries precedent.
-  execute: ((
-    request: Adapter.Request,
-    next: Next,
-    context: Adapter.Context,
-  ) => execute(request, next, context)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next, context) => execute(request, next, context)),
 });

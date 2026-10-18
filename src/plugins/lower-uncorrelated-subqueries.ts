@@ -1,4 +1,5 @@
-import type Adapter from "../query/Adapter.js";
+import Adapter from "../query/Adapter.js";
+import Distinct from "../query/Distinct.js";
 import Query from "../query/Query.js";
 
 // The client-side plan for uncorrelated subqueries, as statement middleware
@@ -68,13 +69,7 @@ const values = async (
       includes: [],
     },
   });
-  return [
-    ...new Set(
-      rows
-        .map((row) => row[subquery.select])
-        .filter((value) => value !== null && value !== undefined),
-    ),
-  ];
+  return Distinct.values(rows.map((row) => row[subquery.select]));
 };
 
 const condition = async (
@@ -197,12 +192,10 @@ const knownEmpty = (cs: readonly Query.Condition[]): boolean =>
       c.value.length === 0,
   );
 
-type Next = (request: Adapter.Request) => Adapter.Outcome<unknown>;
-
 /** The pass-through decision is synchronous, so an untouched statement
  * hands the dual value straight back (the hop stays on the calling
  * fiber); only a statement carrying a subquery awaits its round trips. */
-const execute = (request: Adapter.Request, next: Next, run: Adapter.Execute): Adapter.Outcome<unknown> => {
+const execute = (request: Adapter.Request, next: Adapter.Next, run: Adapter.Execute): Adapter.Outcome<unknown> => {
   if (request.kind === "select") {
     const query = request.query;
     if (
@@ -221,7 +214,7 @@ const execute = (request: Adapter.Request, next: Next, run: Adapter.Execute): Ad
 
 const lowerSelect = async (
   request: Extract<Adapter.Request, { kind: "select" }>,
-  next: Next,
+  next: Adapter.Next,
   run: Adapter.Execute,
 ): Promise<unknown> => {
   {
@@ -249,7 +242,7 @@ const lowerSelect = async (
 
 const lowerOther = async (
   request: Adapter.Request,
-  next: Next,
+  next: Adapter.Next,
   run: Adapter.Execute,
 ): Promise<unknown> => {
   const query = request.query;
@@ -268,12 +261,5 @@ const lowerOther = async (
  * `plugins: [lowerUncorrelatedSubqueries()]`. */
 export const lowerUncorrelatedSubqueries = (): Adapter.Plugin => ({
   name: "lower-uncorrelated-subqueries",
-  // The internal implementation is written over the Request union; the cast
-  // records that it preserves each request's kind (transform-in-place, never
-  // a kind change), which is what the generic signature promises.
-  execute: ((
-    request: Adapter.Request,
-    next: Next,
-    context: Adapter.Context,
-  ) => execute(request, next, context.run)) as Adapter.Plugin["execute"],
+  execute: Adapter.middleware((request, next, context) => execute(request, next, context.run)),
 });
