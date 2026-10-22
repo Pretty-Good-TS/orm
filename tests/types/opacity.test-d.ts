@@ -1,6 +1,7 @@
 import type { SqlBool } from "kysely";
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Preload from "../../src/model/Preload.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Condition from "../../src/model/Condition.js";
@@ -22,8 +23,8 @@ class OUser extends Model.define("OUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  methods = Association.hasMany(OMethod);
-  profile = Association.hasOne(OProfile);
+  methods = Association.hasMany(OMethod, { inverse: (o) => o.user });
+  profile = Association.hasOne(OProfile, { inverse: (o) => o.user });
 }
 
 class OMethod extends Model.define("OMethod", "payment_methods", {
@@ -91,7 +92,7 @@ class OProfile extends Model.define("OProfile", "profiles", {
     strange: (q) => q.where(opaqueCond({ min: 1 })),
   })
   .base() {
-  user = Association.belongsTo(OUser, { inverse: (u) => u.profile });
+  user = Association.belongsTo(OUser);
 }
 
 describe("condition-level opacity brands", () => {
@@ -181,7 +182,7 @@ describe("the access-path matrix (derived serving lost, identity kept)", () => {
     expectTypeOf(u.methods.cards().count()).toEqualTypeOf<
       number
     >();
-    expectTypeOf(u.methods.heavy().count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
+    expectTypeOf(u.methods.heavy().count()).toEqualTypeOf<Orm.EffectPromise<number, Orm.ReadError, never>>();
   });
 
   test("exact-identity serving of an opaque branch is untouched", async () => {
@@ -266,8 +267,7 @@ describe("record-level demands (the serves phantom's exact channel)", () => {
     _u: Model.RecordType<OUser, { methods: typeof OMethod.scopes.cards }>,
   ) => {};
   const demandsWeirdAndCards = (
-    _u: Model.RecordType<
-      OUser,
+    _u: Model.RecordType<OUser,
       {
         methods: Model.And<
           [typeof OMethod.scopes.weird, typeof OMethod.scopes.cards]
@@ -276,8 +276,7 @@ describe("record-level demands (the serves phantom's exact channel)", () => {
     >,
   ) => {};
   const demandsCardsAndBanks = (
-    _u: Model.RecordType<
-      OUser,
+    _u: Model.RecordType<OUser,
       {
         methods: Model.And<
           [typeof OMethod.scopes.cards, typeof OMethod.scopes.banks]
@@ -326,8 +325,7 @@ describe("record-level demands (the serves phantom's exact channel)", () => {
     // exact channel's alias is parameterized by the folded branch + size,
     // never the raw and-set tuple — a tuple parameter made this positional)
     const demandsCardsAndWeird = (
-      _u: Model.RecordType<
-        OUser,
+      _u: Model.RecordType<OUser,
         {
           methods: Model.And<
             [typeof OMethod.scopes.cards, typeof OMethod.scopes.weird]

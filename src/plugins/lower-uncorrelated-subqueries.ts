@@ -208,7 +208,8 @@ const execute = (request: Adapter.Request, next: Adapter.Next, run: Adapter.Exec
       return next(request);
     return lowerSelect(request, next, run);
   }
-  if (!hasSubquery(request.query.conditions)) return next(request);
+  // An insert carries no conditions: nothing to lower.
+  if (request.kind === "insert" || !hasSubquery(request.query.conditions)) return next(request);
   return lowerOther(request, next, run);
 };
 
@@ -245,6 +246,7 @@ const lowerOther = async (
   next: Adapter.Next,
   run: Adapter.Execute,
 ): Promise<unknown> => {
+  if (request.kind === "insert") return next(request);
   const query = request.query;
   const lowered = await conditions(run, query.conditions);
   // The known-empty short-circuit skips the round trip — but NEVER for

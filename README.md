@@ -34,12 +34,13 @@ on the server and in the browser.
 | Query narrowing from `where` | ✅ working |
 | Scope registry + tagging | ✅ working |
 | Association code splitting (babel transform) | ✅ working |
-| Polymorphic associations (`belongsTo([...])` + `as`) | ✅ working |
+| Polymorphic associations (`belongsTo.polymorphic([...])` + a has-side `inverse`) | ✅ working |
 | Many-to-many / `through` associations (explicit `Association.via` paths, multi-hop) | ✅ working |
 | Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
 | Correlated filters (child-vs-parent column comparisons, SQL `EXISTS`) | ✅ working |
+| Writes: `create`/`update`/`delete`, nested payloads, generation, hooks, upserts | ✅ working ([design record](docs/implemented/writes.md)) |
 | HTTP / live / wrapper adapters | 🔭 later |
-| Writes, migrations, aggregation, … | ❌ see [gap analysis](docs/gaps.md) |
+| Migrations, … | ❌ see [gap analysis](docs/gaps.md) |
 
 ## Defining models
 
@@ -58,8 +59,8 @@ export default class User extends Model.define("User", "users", {
 })
   .scope({ verified: (q) => q.where({ verified: true }) })
   .base() {
-  customerProfiles = Association.hasMany(CustomerProfile);
-  paymentMethods = Association.hasMany(PaymentMethod);
+  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user });
+  paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user });
 
   // real `this`, statics and instance methods both:
   static findByEmail(email: string) {
@@ -99,7 +100,7 @@ be self-contained — a reference to another model there would force that
 model's type mid-definition and go circular. Class fields are the mirror
 image: their *names* are known immediately, but their types and values
 resolve lazily — which is exactly what lets
-`paymentMethods = Association.hasMany(PaymentMethod)` reference another class
+`paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user })` reference another class
 (mutually, or before its declaration) with zero annotations. And associations
 only ever surface on record *instances* (`user.paymentMethods`), never as
 statics, so they lose nothing by living on the instance side.
@@ -112,24 +113,31 @@ statics, so they lose nothing by living on the instance side.
 The full design record — including everything that breaks if you move either
 one — is in [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md).
 
-Inverses are declared on the **belongsTo side**, as property selectors — not
-strings — so they rename with the association and autocomplete as you type:
+Inverses are declared on the **has side**, and they are required: a
+`hasMany` or `hasOne` names the belongsTo (or polymorphic belongsTo) on the
+child that points back, as a property selector, not a string, so it renames
+with the member and autocompletes as you type. The key has one home, the
+belongsTo: it binds to `<member>Id` by name, or to a picked column
+(`{ foreignKey: () => this.someColumn }`, tagged with `Column.foreignKey`).
 
 ```ts
 export default class CustomerProfile extends Model.define(
   "CustomerProfile",
   "customer_profiles",
-  {}
+  { userId: Column.Int32.pipe(Column.foreignKey(() => User)) }
 ).base() {
-  user = Association.belongsTo(User, { inverse: (u) => u.customerProfiles });
-  bookings = Association.hasMany(Booking);
+  user = Association.belongsTo(User);
+  bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
 }
 ```
 
-Selecting a member that isn't a has-side association is an immediate type error
-at the definition (`invalidInverse: "email"`). Mutual and chained references
-across model files just work — no annotations, no registry file, no
-`ReturnType` tricks. Why classes, and why belongsTo-only: see
+Selecting a member that isn't a belongsTo or polymorphic belongsTo is an
+immediate type error at the definition (`invalidInverse: "email"`), and a
+named member that does not point back at this model is refused by name at
+reflection. Nothing is guessed: no has-side picker, no `<owner>_id`
+convention, no "the column tagged with the owner". Mutual and chained
+references across model files just work: no annotations, no registry
+file, no `ReturnType` tricks. Why classes, and why one side only: see
 [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md).
 
 Association targets are **the class itself** — no thunk wrapper. Field
@@ -249,31 +257,38 @@ through it.
 ### Polymorphic associations
 
 A polymorphic belongsTo enumerates its targets — the type level needs the
-union, and each target stays an independent code-split point. By default the
-member's row names its target's **model class** in `<member>_type` and its id
-in `<member>_id`:
+union, and each target stays an independent code-split point. The columns
+declare the storage layout; the `Column.PolymorphicRef.columns` spread
+emits a discriminator and an id column under the property keys you name
+(`{ subjectType: "type", subjectId: "id" }`, one of each role), which the
+member binds by convention (`<member>Type` / `<member>Id`) or through
+`{ type, id }` pickers, and which rename like any column. The id column
+is tagged with every target (the list form, `Column.foreignKey(() =>
+[User, PaymentMethod])`), so `user.id` flows into it while its own value
+(a `User.id` or a `PaymentMethod.id`) is refused by `User.find`.
+Polymorphic columns are always these presets: a plain literal type
+column, or an id column missing a target's tag, is refused by name.
 
 ```ts
 export default class Note extends Model.define("Note", "notes", {
-  id: Column.Number,
-  subjectType: Column.Nullable(Column.Literal("User", "PaymentMethod")),
-  subjectId: Column.Nullable(Column.Number),
+  id: Column.Int32,
+  ...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod]),
 }).base() {
-  subject = Association.belongsTo([User, PaymentMethod]);
+  subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
 }
 ```
 
-The has side points at the polymorphic member with `as` — a property
-selector, like inverses, so it renames and autocompletes:
+The has side names the polymorphic member as its `inverse`, exactly as it
+names a belongsTo, so it renames and autocompletes:
 
 ```ts
 class User extends Model.define(...).base() {
-  notes = Association.hasMany(Note, { as: (n) => n.subject });
+  notes = Association.hasMany(Note, { inverse: (n) => n.subject });
 }
 ```
 
-An `as`-declared association is single-target, so scopes, scoped preloads,
-children, and serving all behave normally — the type filter
+A has side riding a polymorphic inverse is single-target, so scopes, scoped
+preloads, children, and serving all behave normally; the type filter
 (`subject_type = 'User'`) rides along as an ordinary condition. The
 polymorphic member itself types as the **union** of its targets' record types
 and preloads with `{ subject: {} }` — whole-branch only: scopes and children
@@ -281,22 +296,27 @@ are per-model, and the branch's row comes from whichever table the type
 column names. Narrow a loaded value with `Model.is(note.subject, User)`;
 plain `instanceof` offers the model's columns on the true branch but cannot
 shrink the else branch (record types are structural transforms, not
-class-derived).
+class-derived). The unloaded handle reads the stored reference with no
+statement: `note.subject.ref` is `{ type: "User", id } | { type:
+"PaymentMethod", id } | undefined`, the id typed as that target's id, so
+`ref.type === "User"` narrows `ref.id`.
 
 **Storage layouts.** The (type, id) reference can be stored three ways,
-chosen per member or globally
-(`Orm.configure({ polymorphic: { layout, delimiter } })`; per-member wins):
+declared by the columns (a picker names them when the convention does not
+fit; `Orm.configure({ polymorphic: { delimiter } })` sets the delimited
+default):
 
 ```ts
-Association.belongsTo([...], { layout: "columns", typeColumn?, foreignKey? })
-// subject_type = 'User', subject_id = 1        — the default
-Association.belongsTo([...], { layout: "delimited", column?, delimiter? })
+...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod])
+// subject_type = 'User', subject_id = 1        — the two-column layout
+subjectRef: Column.PolymorphicRef.delimited(() => [User, PaymentMethod])
 // subject_ref = 'User:1'                        — one opaque text column
-Association.belongsTo([...], { layout: "json", column? })
+subjectRef: Column.PolymorphicRef.json(() => [User, PaymentMethod])
 // subject_ref = '{"type": "User", "id": 1}'     — one jsonb column
+subject = Association.belongsTo.polymorphic([User, PaymentMethod], { ref: () => this.subjectRef })
 ```
 
-Single-column layouts default the column to `<member>_ref` and are atomic —
+Single-column layouts bind `<member>Ref` by convention and are atomic,
 no half-null pairs. Delimited refs split on the FIRST delimiter (ids may
 contain it) and carry ids as text; the ORM restores each id to its target's
 native type before comparing, so a numeric-id and a string-id target can
@@ -315,7 +335,7 @@ two *doors* (belongsTo members), in walking order:
 
 ```ts
 class User extends Model.define(...).base() {
-  memberships = Association.hasMany(Membership);
+  memberships = Association.hasMany(Membership, { inverse: (m) => m.user });
   organizations = Association.hasMany(Organization, {
     through: Association.via(Membership, (m) => [m.user, m.organization]),
   });
@@ -330,8 +350,8 @@ class Membership extends Model.define("Membership", "memberships", {
   organizationId: Column.Number,
   role: Column.Literal("owner", "member"),
 }).base() {
-  user = Association.belongsTo(User, { inverse: (u) => u.memberships });
-  organization = Association.belongsTo(Organization, { inverse: (o) => o.memberships });
+  user = Association.belongsTo(User);
+  organization = Association.belongsTo(Organization);
 }
 ```
 
@@ -665,8 +685,12 @@ Preloads carry **no ordering guarantee** — ordering doesn't change which rows
 a subset contains, and a loaded array can always be sorted in memory, so a
 scope's `order` clause applies to normal queries but not to preloads.
 
-The payoff is at function boundaries. `Preload.Resolved<M, Tree>` names "a
-record with these associations loaded":
+The payoff is at function boundaries. `Model.RecordType<Inst, Tree>` (and
+`Preload.Resolved<typeof M, Tree>`, the same type derived from a spec)
+names "a record with at least these associations loaded"; any record
+loaded further is accepted too. What a query returns is the stricter
+`Model.RecordType.Strict<Inst, Tree>`, exactly that tree and nothing more,
+which you only spell for a pin or a parameter that refuses extra preloads:
 
 ```ts
 function serializeUser(
@@ -888,10 +912,150 @@ serving each scope remains its own atomic identity — no subset relationship
 is assumed between `paidRecent` and `paid` (correctly: the broader set was
 never loaded).
 
+## Writes
+
+Every write is an `Orm.EffectPromise` like every read: `await` it, or
+`yield*` it inside an Effect program and get typed failures. Records are
+immutable values. `update` returns a new record built from the row the
+database handed back, and the receiver stays what it was.
+
+```ts
+const user = await User.create({ email: "a@x.com", role: "admin" });
+const renamed = await user.update({ email: "b@x.com" });   // a new record; `user` is unchanged
+await renamed.delete();
+
+await User.where({ role: "member" }).updateAll({ role: "admin" });   // a count, no hooks
+await User.insertAll(rows, { onConflict: "skip" });                   // a count, rows already present skipped
+```
+
+A relation's equalities are the defaults of a `create` through it, so
+`User.admins().create({ email })` fills `role: "admin"` and the type
+makes `role` optional there. `create` takes one payload or an array (one
+statement, the records back in order).
+
+### Payloads
+
+`Model.Values<User>` is what `create` takes and `Model.Changes<User>`
+what `update` takes, both derived from the column block. A column is
+required on create unless it is nullable, database-generated
+(`Column.generated`), app-generated (`Column.generate`, which
+`Column.createdAt` and `Column.updatedAt` are), or defaulted
+(`Column.defaultTo`). Database-generated and `Column.immutable` columns
+are absent from `Changes`. An unknown key, a wrong type and a mismatched
+id tag are compile errors; a value that fails its column schema is
+`Orm.ValidationFailed` in the error channel, with the issue's path.
+
+Payload literals narrow the returned record (`create({ role: "admin" })`
+reads `role: "admin"`), folded with what a before-hook's patch may still
+change.
+
+### Nested payloads
+
+An association member is a key in the payload. A slot takes one of three
+values, each with one meaning: a **record** of the target points the
+association at that row (writing the key on whichever side holds it); a
+**plain object** (or `Target.values({...})`, which a polymorphic member
+needs to name its class) inserts the row first; `Target.changes({...})`
+patches the row the member currently reaches, on `update` only.
+
+```ts
+const charge = await Charge.create({ amount: 7, paymentMethod: pm });            // charge.paymentMethod === pm
+const user = await User.create({
+  email: "n@x.com",
+  role: "member",
+  profile: { bio: "hello" },                                                      // inserted after the user, key injected
+  paymentMethods: [{ kind: "card", status: "ok", chargesCount: 0 }, existingPm],  // inserts and records, the full set
+});
+user.profile.bio;            // loaded: the returned record is loaded as far as the payload built
+await charge.update({ paymentMethod: PaymentMethod.changes({ status: "expired" }) });
+```
+
+Inline belongsTo members build first, then the row, then the has-side
+members with the key injected, all in one transaction. A has-side record
+is re-parented through its own update pipeline; one already pointing at
+the receiver is not written. Either way the child comes back as a new
+record carrying the parent as its loaded inverse (`user.profile.user` is
+`user`'s row, never a lazy load), as does every child a write builds.
+Plural slots exist on create only; `handle.create` appends later:
+
+```ts
+const card = await user.paymentMethods.ok().create({ kind: "card", chargesCount: 0 });  // user_id injected; `ok` declares `narrows`, so status is filled and optional
+const profile = await user.profile.create({ bio: "new" });                                // an unloaded hasOne handle creates
+await user.paymentMethods.cards().updateAll({ status: "expired" });                       // the bulk verbs route the same way (through handles too)
+```
+
+A required reference must be supplied exactly once, as the member or as
+its key column, and the type says so by name.
+
+### Generation and hooks
+
+`Column.generate(make)` fills a column the payload leaves out, on create
+and with `{ onUpdate: true }` on every update; `Column.createdAt` and
+`Column.updatedAt` are the presets (over Effect's `Clock`, so
+`TestClock` drives them). A generator that needs the rest of the row is
+a chain step, `.generate({ slug: (draft) => slugify(draft.title) })`,
+with `Model.generate(fn, options)` for the options form and a `q` that
+can query the model with the scopes of earlier blocks.
+
+Hooks are ordinary instance methods found by name, with real `this`,
+free error and requirement types, running inside the write's
+transaction:
+
+```ts
+class Ticket extends Model.define("Ticket", "tickets", { ... }).base() {
+  beforeCreate(this: Model.Draft<this>) {
+    return this.patch({ status: "pending" });          // a patch wins over the payload
+  }
+  beforeUpdate(this: Model.Draft<this>, { previous, changes }: Model.Update<this>) {
+    if (previous.status === "closed" && changes.status === "open") return Effect.fail(new Reopened());
+  }
+  validate(this: Model.Draft<this>, { changes }: Model.Hook.Validate<this>) { ... }   // create and update alike
+  afterCreate({ tx }: Model.Hook.Context<this>) { ... }                                // `this` is the created record
+}
+```
+
+Before-hooks see the draft as `this` and return a patch, nothing, or an
+Effect of either; after-hooks see the written record. A failing hook
+rolls the write back. Hooks reach the write's terminal types: an Effect
+hook's failure shows up in `create`'s error type. Promise hooks work too
+and contribute nothing to the types (a rejection is a defect); inside
+them, write `Other.on(tx).create(...)` to stay in the transaction. Bulk
+verbs never run hooks.
+
+### Presence, upserts, errors
+
+A belongsTo handle is present over a non-nullable key and `| undefined`
+over a nullable one; `Association.hasOne.required(Profile, { inverse: (p) => p.user })` declares a
+child that must exist (optional by default); the payload types follow
+(a required member or key must be supplied, an optional one accepts
+`null`). A required member that finds no row fails as decode drift.
+
+```ts
+await Account.upsert({ id: 1, email: "a@x.com", name: "A" });                             // conflict on the primary key
+await Account.upsert({ email: "a@x.com", name: "A" }, { conflict: (c) => [c.email], update: (c) => [c.name] });
+await Account.findOrCreateBy({ email: "a@x.com" }, { name: "A" });                        // select, insert-skip, select
+```
+
+Conflict targets are a dialect capability: Postgres and SQLite take one
+(and default to the primary key), MySQL refuses it at the type level and
+conflicts on any unique key. `update` picks which supplied columns the
+conflict branch writes; `upsert` runs no hooks. The record it returns
+narrows by the columns written on both branches (the target and the
+update set); a supplied column outside them may be the existing row's
+and reads as declared.
+
+Core adds two errors: `Orm.ValidationFailed` (a payload failing its
+schemas, or raised from `validate`) and `Orm.StaleRecord` (an `update` or
+`delete` that affected no row, including a `Column.lockVersion`
+mismatch, or a nested `changes` with nothing to reach). A write of more
+than one statement, or with any hook, runs in a transaction: joined when
+the adapter is one, opened otherwise, refused up front on an adapter
+without `begin`.
+
 ## Adapters
 
-Configure one adapter (per app, or per model) and the same model code runs
-anywhere:
+Configure one adapter per app (or bind one per chain with `.on(adapter)`)
+and the same model code runs anywhere:
 
 ```ts
 import { KyselyAdapter } from "@repo/orm/adapters/kysely";
@@ -1082,10 +1246,9 @@ const stats = await User.query.select
 The shape is the adapter's, typed through the [Registry](#registering-the-adapter-type)
 (unregistered, `Model.query` is an explanatory error type; an adapter without
 a native surface — an HTTP adapter, say — refuses at runtime). Each access
-mints a fresh single-use builder. Resolution follows queries: per-model
-override, then the default — which means it is **ambient**: inside
-`Orm.transaction`, anchor off the transaction instead, or the statement
-escapes it:
+mints a fresh single-use builder. Resolution is the configured default,
+which means it is **ambient**: inside `Orm.transaction`, anchor off the
+transaction instead, or the statement escapes it:
 
 ```ts
 await Orm.transaction(async (tx) => {
@@ -1250,7 +1413,7 @@ names with your package name. Design record:
 ## Development notes
 
 - The type-level plumbing obeys strict invariants (homomorphic mapped types,
-  contextual intersections, no string keys, belongsTo-only inverses). They are
+  contextual intersections, no string keys, has-side-only inverses). They are
   easy to break silently — **read
   [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md) before touching
   `src/model/`**, and run the rename regression checks, not just `tsc`.

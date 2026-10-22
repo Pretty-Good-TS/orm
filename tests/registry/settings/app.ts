@@ -32,9 +32,15 @@ declare const full: Model.RecordType<User, { paymentMethods: {} }>;
 void full.paymentMethods.length;
 // @ts-expect-error — a derived chain types as a lazy query now
 void full.paymentMethods.cards()[0];
-// the aggregate fold over a derived subset is gated the same way
-const lazyCount: number | Orm.EffectPromise<number, Orm.ReadError, never> = full.paymentMethods.cards().count();
+// the aggregate fold over a derived subset is gated the same way (on this
+// accepting form the unserved verb is the union; a query result would be
+// precisely the dual)
+const lazyCount: number | Orm.EffectPromise<number, Orm.ReadError, never> =
+  full.paymentMethods.cards().count();
 void lazyCount;
+// @ts-expect-error — not served, so never a plain number
+const servedCount: number = full.paymentMethods.cards().count();
+void servedCount;
 
 declare const exact: Model.RecordType<
   User,
@@ -103,8 +109,7 @@ demandsCards(full);
 
 // an and-set demand: the identical load serves — as a SET (order-free)...
 const demandsOkAndCards = (
-  _u: Model.RecordType<
-    User,
+  _u: Model.RecordType<User,
     {
       paymentMethods: Model.And<
         [typeof PaymentMethod.scopes.ok, typeof PaymentMethod.scopes.cards]

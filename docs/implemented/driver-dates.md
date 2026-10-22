@@ -249,7 +249,7 @@ mapped types.
   `Props` versus an intersection on the returned class type) is settled
   by probing, not assumed.
 - Foreign keys tag manually with the target's string:
-  `someModelId: Column.Int64.pipe(Column.tag("SomeModel.id"))` (surface
+  `someModelId: Column.Int64.pipe(Column.foreignKey("SomeModel.id"))` (surface
   name pending, see Naming). Association declarations verify it:
   `belongsTo`/`via` sees both sides, so it can require the fk column's
   brand to equal the target's id brand, making a wrong or stale tag a
@@ -268,7 +268,7 @@ Names settled by the per-surface pass:
   modes are properties, `Column.Int64.number` and `Column.Int64.bigint`;
   bare `Column.Int64` is deliberately not a schema, so a declaration that
   skips the choice fails the columns constraint at define.
-- The tag combinator is `Column.tag` ("brand" is the substrate's word,
+- The tag combinator is `Column.foreignKey` ("brand" is the substrate's word,
   "tag" is the ORM's; the design section already spoke of identity tags).
   Tags read back as `Column.meta(...).tags`, a new Meta field.
 - The metadata channel is the generic `orm/kind`, NOT a physical SQL type

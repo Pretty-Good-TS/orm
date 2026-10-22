@@ -215,23 +215,26 @@ namespace Preload {
   // The demand gate shared by both Resolved forms. Scope args in a demand
   // must be literals: a dynamic argument is an independent runtime value
   // on each side, so nothing could be guaranteed loaded — such demands are
-  // rejected wholesale rather than accepted vacuously.
+  // rejected wholesale rather than accepted vacuously. The record is the
+  // accepting form (effect.md §3): a record in any preload state at or
+  // above the demand is assignable, so every member the demand does not
+  // serve is `V | Lazy<V>` here, where a query result types it precisely.
   type ResolvedRecord<
     M extends Class,
     I
   > = Record_.SpecArgsLiteral<I> extends true
-    ? Record_.RecordType<InstanceType<M>, I>
+    ? Record_.RecordType<InstanceType<M>, I, {}, "atLeast">
     : {
         "a demand requires literal scope args — a dynamic argument cannot be guaranteed loaded": I;
       };
 
-  /** "A record with this preload spec resolved" — the serializer-facing
-   * alias (associations are `Promise`s until preloading resolves them; this
-   * names the after state, like `Awaited`). The recommended form derives
-   * everything from a `Preload.spec` value:
+  /** "A record with at least this preload spec resolved": the same
+   * accepting type as `Model.RecordType<Inst, I>`, derived from a
+   * `Preload.spec` value so callers compose demands by reference:
    * `Preload.Resolved<typeof spec>`. Demands can also be written by hand
    * in the same tree language as `includes(...)`:
-   * `Preload.Resolved<typeof User, { books: {} }>`. */
+   * `Preload.Resolved<typeof User, { books: {} }>` (which is
+   * `Model.RecordType<User, { books: {} }>`). */
   export type Resolved<
     MOrSpec,
     I extends [MOrSpec] extends [Class]

@@ -58,14 +58,14 @@ describe("correlated existence filters", () => {
       id: Column.Int32,
       minAmount: Column.Int32,
     }).base() {
-      docs = Association.hasMany(Doc);
+      docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
     }
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32,
       ownerId: Column.Nullable(Column.Int32),
       amount: Column.Nullable(Column.Int32),
     }).base() {
-      owner = Association.belongsTo(Owner, { inverse: (o) => o.docs });
+      owner = Association.belongsTo(Owner);
     }
     const fake = new FakeAdapter({
       owners: [
@@ -154,7 +154,7 @@ describe("correlated existence filters", () => {
       id: Column.Int32,
       grade: Column.Int32,
     }).base() {
-      enrollments = Association.hasMany(Enrollment);
+      enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.student });
       courses = Association.hasMany(Course, {
         through: Association.via(Enrollment, (e) => [e.student, e.course]),
       });
@@ -163,15 +163,15 @@ describe("correlated existence filters", () => {
       id: Column.Int32,
       level: Column.Int32,
     }).base() {
-      enrollments = Association.hasMany(Enrollment);
+      enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.course });
     }
     class Enrollment extends Model.define("Enrollment", "enrollments", {
       id: Column.Int32,
       studentId: Column.Int32,
       courseId: Column.Int32,
     }).base() {
-      student = Association.belongsTo(Student, { inverse: (s) => s.enrollments });
-      course = Association.belongsTo(Course, { inverse: (c) => c.enrollments });
+      student = Association.belongsTo(Student);
+      course = Association.belongsTo(Course);
     }
     const fake = new FakeAdapter({
       students: [
@@ -297,7 +297,7 @@ describe("correlated existence filters", () => {
     class Mall extends Model.define("Mall", "malls2", {
       id: Column.Int32,
     }).base() {
-      shops = Association.hasMany(Shop);
+      shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
     }
     class Shop extends Model.define("Shop", "shops2", {
       id: Column.Int32,
@@ -309,15 +309,15 @@ describe("correlated existence filters", () => {
           q.where((s: any) => s.visits.some((v: any) => v.count.gt(s.cap))),
       })
       .base() {
-      mall = Association.belongsTo(Mall, { inverse: (m) => m.shops });
-      visits = Association.hasMany(Visit);
+      mall = Association.belongsTo(Mall);
+      visits = Association.hasMany(Visit, { inverse: (v) => v.shop });
     }
     class Visit extends Model.define("Visit", "visits2", {
       id: Column.Int32,
       shopId: Column.Int32,
       count: Column.Int32,
     }).base() {
-      shop = Association.belongsTo(Shop, { inverse: (s) => s.visits });
+      shop = Association.belongsTo(Shop);
     }
     void Visit;
     const tables = {

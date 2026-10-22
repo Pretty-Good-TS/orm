@@ -23,7 +23,7 @@ describe("typed aggregate preloads", () => {
 
     const bare = await User.relation().first();
     expectTypeOf(bare!.paymentMethods.count()).toEqualTypeOf<
-      number | Orm.EffectPromise<number, Orm.ReadError, never>
+      Orm.EffectPromise<number, Orm.ReadError, never>
     >();
     // @ts-expect-error — not preloaded: a lazy count is the dual, not a number
     const n: number = bare!.paymentMethods.count();
@@ -41,11 +41,11 @@ describe("typed aggregate preloads", () => {
     ).toEqualTypeOf<number | null>();
     // A DIFFERENT numeric column falls through to the lazy signature.
     expectTypeOf(user!.paymentMethods.sum((pm) => pm.id)).toEqualTypeOf<
-      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
+      Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
     // Other verbs over the same column are their own demands — lazy.
     expectTypeOf(user!.paymentMethods.avg((pm) => pm.chargesCount)).toEqualTypeOf<
-      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
+      Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
   });
 
@@ -59,7 +59,7 @@ describe("typed aggregate preloads", () => {
       "card" | "bank" | null
     >();
     expectTypeOf(user!.paymentMethods.max((pm) => pm.kind)).toEqualTypeOf<
-      "card" | "bank" | null | Orm.EffectPromise<"card" | "bank" | null, Orm.ReadError, never>
+      Orm.EffectPromise<"card" | "bank" | null, Orm.ReadError, never>
     >();
   });
 
@@ -73,13 +73,13 @@ describe("typed aggregate preloads", () => {
       number
     >();
     // The unscoped demand, different args, and dynamic args all stay lazy.
-    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
+    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<Orm.EffectPromise<number, Orm.ReadError, never>>();
     expectTypeOf(user!.paymentMethods.byKind("card").count()).toEqualTypeOf<
-      number | Orm.EffectPromise<number, Orm.ReadError, never>
+      Orm.EffectPromise<number, Orm.ReadError, never>
     >();
     const kind = Math.random() > 0.5 ? ("card" as const) : ("bank" as const);
     expectTypeOf(user!.paymentMethods.byKind(kind).count()).toEqualTypeOf<
-      number | Orm.EffectPromise<number, Orm.ReadError, never>
+      Orm.EffectPromise<number, Orm.ReadError, never>
     >();
   });
 
@@ -99,10 +99,10 @@ describe("typed aggregate preloads", () => {
     // The two demands stay distinct: the scoped sum's chain does not serve
     // the unscoped sum, nor the scoped count.
     expectTypeOf(user!.paymentMethods.sum((pm) => pm.chargesCount)).toEqualTypeOf<
-      number | null | Orm.EffectPromise<number | null, Orm.ReadError, never>
+      Orm.EffectPromise<number | null, Orm.ReadError, never>
     >();
     expectTypeOf(user!.paymentMethods.cards().count()).toEqualTypeOf<
-      number | Orm.EffectPromise<number, Orm.ReadError, never>
+      Orm.EffectPromise<number, Orm.ReadError, never>
     >();
   });
 
@@ -143,7 +143,7 @@ describe("typed aggregate preloads", () => {
       number
     >();
     // Nothing widened: the whole set stays lazy.
-    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<number | Orm.EffectPromise<number, Orm.ReadError, never>>();
+    expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<Orm.EffectPromise<number, Orm.ReadError, never>>();
   });
 
   test("through associations take demands like any plural member", async () => {
@@ -307,7 +307,7 @@ describe("typed aggregate preloads", () => {
     );
     const user = await User.includes(spec).first();
     expectTypeOf(user!.paymentMethods[0]!.id).toEqualTypeOf<
-      Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"orm/generated"> & Brand.Brand<"PaymentMethod.id"> & Brand.Brand<"orm/prop:id">
     >();
     expectTypeOf(user!.paymentMethods.count()).toEqualTypeOf<
       number

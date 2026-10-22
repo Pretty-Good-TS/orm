@@ -1,5 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
-import type { Schema } from "effect";
+import { Schema } from "effect";
 import type * as Brand from "effect/Brand";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
@@ -7,9 +7,12 @@ import Column from "../../src/model/Column.js";
 import { PaymentMethod, User } from "../helpers/models.js";
 import Orm from "../../src/Orm.js";
 
-// Column metadata combinators are IDENTITY at the type level — a column with
-// annotations types exactly like the bare schema. Pinned with negative
-// assertions so an `any` leak cannot pass silently.
+// Column metadata combinators leave the decoded type alone: a column with
+// annotations reads, filters and narrows exactly like the bare schema. The
+// write-side combinators (generated, defaultTo, immutable, lockVersion,
+// generate) add an `orm/` brand the payload types read and every value door
+// strips (writes.md §3); the rest add nothing at the type level. Pinned
+// with negative assertions so an `any` leak cannot pass silently.
 
 class Gadget extends Model.define("Gadget", "gadgets", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
@@ -104,12 +107,15 @@ describe("column metadata types", () => {
   test("the dialect gate reaches durations through a singular path too", async () => {
     class Detail extends Model.define("Detail", "details", {
       id: Column.Int32,
+      jobId: Column.Int32,
       span: Column.Duration,
-    }).base() {}
+    }).base() {
+      job = Association.belongsTo(Job);
+    }
     class Job extends Model.define("Job", "jobs", {
       id: Column.Int32,
     }).base() {
-      detail = Association.hasOne(Detail);
+      detail = Association.hasOne(Detail, { inverse: (d) => d.job });
     }
     // under the postgres registration a path-reached duration scalar
     // compares and orders (the scalar side of the gate), same as an own
@@ -195,7 +201,9 @@ declare const foreignId: number & Brand.Brand<"Organization.id">;
 describe("identity tags", () => {
   test("ids carry the automatic tag; untagged values still flow in", async () => {
     const user = (await User.first())!;
-    expectTypeOf(user.id).toEqualTypeOf<Column.Branded<number, "int32"> & Brand.Brand<"User.id">>();
+    expectTypeOf(user.id).toEqualTypeOf<
+      Column.Branded<number, "int32"> & Brand.Brand<"orm/generated"> & Brand.Brand<"User.id"> & Brand.Brand<"orm/prop:id">
+    >();
     // tagged values are still plain numbers to everything downstream
     const asNumber: number = user.id;
     void asNumber;
@@ -259,13 +267,13 @@ describe("kind brands", () => {
   });
 });
 
-describe("Column.tag thunks and Model.self", () => {
+describe("Column.foreignKey thunks and Model.self", () => {
   class TagUser extends Model.define("TagUser", "tag_users", { id: Column.Int32 }).base() {}
   class Node extends Model.define("Node", "nodes", {
     id: Column.Int32,
-    userId: Column.Int32.pipe(Column.tag(() => TagUser)),
-    parentId: Column.Nullable(Column.Int32.pipe(Column.tag(Model.self))),
-    rootId: Column.Int32.pipe(Column.tag(Model.self)),
+    userId: Column.Int32.pipe(Column.foreignKey(() => TagUser)),
+    parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
+    rootId: Column.Int32.pipe(Column.foreignKey(Model.self)),
   }).base() {}
 
   test("a thunk brands with the target's id tag; Model.self with the owner's", async () => {
@@ -276,8 +284,48 @@ describe("Column.tag thunks and Model.self", () => {
     expectTypeOf<Column.KindOf<typeof node.rootId>>().toEqualTypeOf<"int32">();
     expectTypeOf<Column.Untagged<typeof node.parentId>>().toEqualTypeOf<number | null>();
     // the sentinel is excluded from TagOf like every orm/ brand
-    const raw = Column.Int32.pipe(Column.tag(Model.self));
+    const raw = Column.Int32.pipe(Column.foreignKey(Model.self));
     expectTypeOf<Column.TagOf<(typeof raw)["Type"]>>().toEqualTypeOf<never>();
+  });
+
+  test("a single self form stacked over a list naming Model.self: both resolve to the owner, the value untags to the base", async () => {
+    // the shape single-table inheritance will want: the id column is the
+    // model's own id AND one of a listed set
+    class Tree extends Model.define("Tree", "trees", {
+      id: Column.Int32,
+      rootId: Column.Int32.pipe(Column.foreignKey(() => [TagUser, Model.self]), Column.foreignKey(Model.self)),
+      parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => [TagUser, Model.self]), Column.foreignKey(Model.self))),
+    }).base() {}
+    const tree = (await Tree.first())!;
+    expectTypeOf<Column.TagOf<typeof tree.rootId>>().toEqualTypeOf<"TagUser.id" | "Tree.id">();
+    expectTypeOf<Column.StackedTags<typeof tree.rootId>>().toEqualTypeOf<"Tree.id">();
+    expectTypeOf<Column.ListedTags<typeof tree.rootId>>().toEqualTypeOf<"TagUser.id">();
+    expectTypeOf<Column.Untagged<typeof tree.rootId>>().toEqualTypeOf<number>();
+    expectTypeOf<Column.Untagged<typeof tree.parentId>>().toEqualTypeOf<number | null>();
+    // the sentinel is gone from every brand once owned
+    expectTypeOf<Extract<Column.BrandKeys<typeof tree.rootId>, "orm/self">>().toEqualTypeOf<never>();
+    void Tree.where({ rootId: 1 });
+    void Tree.where({ rootId: tree.id });
+    void Tree.where({ parentId: tree.rootId });
+    void Tree.create({ id: 1, rootId: 1, parentId: null });
+    // before ownership the value still untags to the base (the define-time
+    // value-type rule compares it to the id)
+    const declared = Column.Int32.pipe(Column.foreignKey(() => [TagUser, Model.self]), Column.foreignKey(Model.self));
+    expectTypeOf<Column.Untagged<(typeof declared)["Type"]>>().toEqualTypeOf<number>();
+  });
+
+  test("a brand over a Nullable self key: the sentinel is rewritten beneath the brand, not stacked beside it", async () => {
+    class Branded extends Model.define("Branded", "brandeds", {
+      id: Column.Int32,
+      selfId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))).pipe(Schema.brand("Anything")),
+    }).base() {}
+    const branded = (await Branded.first())!;
+    expectTypeOf<Extract<Column.BrandKeys<NonNullable<typeof branded.selfId>>, "orm/self">>().toEqualTypeOf<never>();
+    // a plain brand reads as a tag like any non-orm brand; untagging strips
+    // both (the brand over the Nullable folds null away: `null & Brand` is
+    // never, effect's own shape for a brand over a nullable schema)
+    expectTypeOf<Column.TagOf<typeof branded.selfId>>().toEqualTypeOf<"Anything" | "Branded.id">();
+    expectTypeOf<Column.Untagged<typeof branded.selfId>>().toEqualTypeOf<number>();
   });
 
   test("tagged values stay nominal across models at the criteria door", async () => {
@@ -287,6 +335,6 @@ describe("Column.tag thunks and Model.self", () => {
     // @ts-expect-error a TagUser id does not fill a Node id
     void Node.where({ parentId: node.userId });
     // @ts-expect-error the string form is gone
-    void Column.Int32.pipe(Column.tag("User.id"));
+    void Column.Int32.pipe(Column.foreignKey("User.id"));
   });
 });

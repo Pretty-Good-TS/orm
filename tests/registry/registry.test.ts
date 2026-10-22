@@ -38,6 +38,10 @@ describe("adapter registry", () => {
     compiles("tests/registry/dialect-durations");
   });
 
+  test("a dialect without conflict targets refuses the upsert conflict option", () => {
+    compiles("tests/registry/dialect-upsert");
+  });
+
   test("a byte-comparing dialect blocks json equality until canonicalJson is declared", () => {
     compiles("tests/registry/json-undeclared");
   });

@@ -21,21 +21,10 @@ import {
 // association-routing columns, which always follow the fetched row so the
 // visible key, the served branch, and a lazy load agree on the target.
 
-// A discriminator written as a plain literal column: the type level cannot
-// tell it from any other narrowed column, so keepColumns is refused.
-class Bookmark extends Model.define("Bookmark", "bookmarks", {
-  id: Column.Int32,
-  subjectType: Column.Literal("User", "PaymentMethod"),
-  subjectId: Column.Int32,
-  label: Column.String,
-}).base() {
-  subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-}
-
 // A picked foreign key is a routing column like a conventional one.
 class Reply extends Model.define("Reply", "replies", {
   id: Column.Int32,
-  parentCharge: Column.Int32.pipe(Column.tag(() => Charge)),
+  parentCharge: Column.Int32.pipe(Column.foreignKey(() => Charge)),
   text: Column.String,
 }).base() {
   charge = Association.belongsTo(Charge, { foreignKey: () => this.parentCharge });
@@ -43,7 +32,6 @@ class Reply extends Model.define("Reply", "replies", {
 
 const fixture = () => ({
   ...seed(),
-  bookmarks: [{ id: 1, subject_type: "User", subject_id: 1, label: "home" }],
   replies: [{ id: 1, parent_charge: 1, text: "thanks" }],
 });
 
@@ -73,22 +61,22 @@ describe("the receiver is untouched", () => {
 });
 
 describe("columns", () => {
-  test("the plain surface refetches: the new record has the database value, the receiver its write", async () => {
+  test("the plain surface refetches: the new record has the database value, the receiver keeps its own", async () => {
     const user = (await User.on(adapter).find(1))!;
-    user.email = "changed" as typeof user.email;
     adapter.tables["users"]![0]!["email"] = "third";
     const next = await user.include({ profile: {} });
     expect(next.email).toBe("third");
-    expect(user.email).toBe("changed");
+    expect(user.email).toBe("a@x.com");
   });
 
-  test("keepColumns keeps the receiver's property values, runtime writes included", async () => {
+  test("keepColumns keeps the receiver's column values; the include statement's columns are ignored", async () => {
     const user = (await User.on(adapter).find(1))!;
-    user.email = "changed" as typeof user.email;
     adapter.tables["users"]![0]!["email"] = "third";
+    adapter.calls = [];
     const next = await user.include.keepColumns({ profile: {} });
-    expect(next.email).toBe("changed");
+    expect(next.email).toBe("a@x.com");
     expect(next.profile!.bio).toBe("hi");
+    expect(adapter.selects().map((q) => q.table)).toEqual(["users"]);
   });
 
   test("the new record runs on the receiver's adapter", async () => {
@@ -103,12 +91,13 @@ describe("columns", () => {
 describe("the association exception", () => {
   test("a belongsTo foreign key follows the database under keepColumns; the served branch and a lazy load agree", async () => {
     const charge = (await Charge.on(adapter).find(1))!;
-    charge.amount = 999 as typeof charge.amount;
     adapter.tables["charges"]![0]!["payment_method_id"] = 3;
+    adapter.tables["charges"]![0]!["amount"] = 999;
     const served = await charge.include.keepColumns({ paymentMethod: {} });
     expect(served.paymentMethodId).toBe(3);
     expect(served.paymentMethod.id).toBe(3);
-    expect(served.amount).toBe(999);
+    // the non-routing column is kept from the receiver, not refetched
+    expect(served.amount).toBe(100);
     expect(charge.paymentMethodId).toBe(1);
     // an annotation-only spec leaves the branch lazy: the stored row the
     // lazy load reads is the fetched one
@@ -121,26 +110,28 @@ describe("the association exception", () => {
 
   test("a picked foreign key is a routing column too", async () => {
     const reply = (await Reply.on(adapter).find(1))!;
-    reply.text = "edited" as typeof reply.text;
+    const original = reply.text;
     adapter.tables["replies"]![0]!["parent_charge"] = 3;
+    adapter.tables["replies"]![0]!["text"] = "edited";
     const next = await reply.include.keepColumns({ charge: {} });
     expect(next.parentCharge).toBe(3);
     expect(next.charge.id).toBe(3);
-    expect(next.text).toBe("edited");
+    expect(next.text).toBe(original);
   });
 
   test("a polymorphic pair follows the database under keepColumns, and the served class with it", async () => {
     const note = (await Note.on(adapter).find(2))!;
-    note.body = "edited" as typeof note.body;
     const row = adapter.tables["notes"]!.find((n) => n["id"] === 2)!;
     row["subject_type"] = "User";
     row["subject_id"] = 2;
+    row["body"] = "edited";
     const next = await note.include.keepColumns({ subject: {} });
     expect(next.subjectType).toBe("User");
     expect(next.subjectId).toBe(2);
     expect(next.subject).toBeInstanceOf(User);
-    expect(next.subject.id).toBe(2);
-    expect(next.body).toBe("edited");
+    expect(next.subject!.id).toBe(2);
+    // the non-routing column is kept from the receiver
+    expect(next.body).toBe("short card note");
     expect(note.subjectType).toBe("PaymentMethod");
   });
 
@@ -150,28 +141,6 @@ describe("the association exception", () => {
     expect(next.subjectType).toBeNull();
     expect(next.subjectId).toBeNull();
     expect(next.subject).toBeUndefined();
-  });
-});
-
-describe("the hand-written discriminator refusal", () => {
-  test("keepColumns is refused by name before any statement; the plain surface works", async () => {
-    const bookmark = (await Bookmark.on(adapter).find(1))!;
-    adapter.calls = [];
-    await expect(bookmark.include.keepColumns({ subject: {} })).rejects.toThrow(
-      /Cannot include\.keepColumns\(\.\.\.\) on Bookmark: the discriminator column "subjectType" of "subject" is a hand-written column.*Column\.PolymorphicRef\.discriminator/,
-    );
-    expect(adapter.calls).toHaveLength(0);
-    const loaded = await bookmark.include({ subject: {} });
-    expect(loaded.subject).toBeInstanceOf(User);
-  });
-
-  test("the refusal is model-level: a spec that never names the member is refused too", async () => {
-    const bookmark = (await Bookmark.on(adapter).find(1))!;
-    adapter.calls = [];
-    await expect(
-      bookmark.include.keepColumns(Preload.annotate(Bookmark, (b) => ({ l: b.label }))),
-    ).rejects.toThrow(/hand-written column/);
-    expect(adapter.calls).toHaveLength(0);
   });
 });
 
@@ -212,9 +181,6 @@ describe("record sharing per row object", () => {
     expect(charges[0]!.paymentMethod).toBe(charges[1]!.paymentMethod);
     expect(charges[2]!.paymentMethod).not.toBe(charges[0]!.paymentMethod);
     expect(charges[2]!.paymentMethod.id).toBe(3);
-    // one record: a column write through one parent is visible through the other
-    charges[0]!.paymentMethod.chargesCount = 42 as typeof charges[0]["paymentMethod"]["chargesCount"];
-    expect(charges[1]!.paymentMethod.chargesCount).toBe(42);
     // include on the shared child returns a record neither parent holds
     const more = await charges[0]!.paymentMethod.include({ user: {} });
     expect(more).not.toBe(charges[0]!.paymentMethod);

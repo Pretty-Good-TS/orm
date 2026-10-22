@@ -10,7 +10,7 @@ export default class Organization extends Model.define(
   "organizations",
   { publicId: Column.String }
 ).base() {
-  customerProfiles = Association.hasMany(CustomerProfile);
-  staffProfiles = Association.hasMany(StaffProfile);
-  bookables = Association.hasMany(Bookable);
+  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.organization });
+  staffProfiles = Association.hasMany(StaffProfile, { inverse: (s) => s.organization });
+  bookables = Association.hasMany(Bookable, { inverse: (b) => b.organization });
 }

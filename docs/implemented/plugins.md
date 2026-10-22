@@ -40,7 +40,10 @@ option — arrived 2026-07-11, section below.)
 
 `Adapter.Plugin = { name, capabilities?, conditions?, derivations?, execute? }`.
 `execute(request, next, context)` receives a reified `Adapter.Request`
-(select / count / group / update / delete, results typed per kind), may
+(select / count / group / insert / update / delete, results typed per
+kind; `insert` and `update` carry `returning`, and their result is rows
+when it is set and a count otherwise, keyed on the request, so an author
+writes one method per kind), may
 transform the request, short-circuit (return without calling `next`),
 observe, or retry. `next(request)` is an `Orm.EffectPromise`: a
 promise-style plugin awaits it, an Effect-style plugin yields it.
@@ -283,6 +286,12 @@ contract: execute or throw, never skip), or they reach an adapter that
 gated them away for a reason. Per-statement-kind policy (e.g. refuse
 `updateAll` rather than accept a race) is likewise plugin configuration,
 not an interface split: `Adapter.Request` already reifies the kind.
+Inserts run through the onion like every statement (2026-10-22,
+[writes.md](writes.md) §10): every shipped plugin dispatches on
+`request.kind` and passes the kinds it does not handle through, which
+the build pins, and `Query.Insert.onConflict` rides the statement for a
+plugin to see (the `conflictTargets` dialect capability gates the
+target at the type level).
 Surfacing these gates at COMPILE time — including how a curing plugin's
 contribution becomes type-visible (literal-typed factories folded from a
 tuple-typed `plugins` member) — is its own design:

@@ -2605,3 +2605,330 @@ group compiles `1=1` on PGlite, carriers inside groups + filterAs
 through a group, and the two edges over real SQL with a NATIVE-bodied
 backend def). package.json/tsdown grew the three plugin entries.
 602 tests, typecheck clean.
+
+## 2026-10-18: Effect-first follow-ups (housekeeping on the built rework)
+
+Four decisions from the Effect-first review list, folded in together
+(record: docs/implemented/effect.md §3, §5, §14; this entry amends the
+2026-10-15 build):
+
+1. **Exact and accepting record types.** A query result is the exact
+   state (a bare member is `Lazy<V>`, a bare verb `Lazy<number>`; `await`
+   and `yield*` read one type), inferred and never spelled by hand. The
+   hand-written `Model.RecordType<Inst, I>` and `Preload.Resolved<typeof
+   spec>` are the accepting form for parameters ("at least this loaded"),
+   where unserved members are `V | Lazy<V>` (names settled 2026-10-20: the
+   first cut put the public name on the exact form). One `Loadedness` mode
+   parameter threads the record module's `RecordType`, the handle
+   branches, sub-handles, the aggregate verb surface and the include door.
+   `MaybeLazy` deleted. `Model.is` narrows to the accepting form (a value
+   of unknown state may carry loaded members, so a union of records
+   narrows honestly both ways). The exact form is public as
+   `Model.RecordType.Strict<Inst, I, N>` (a type-only namespace merged onto
+   the alias), for pins, `satisfies`, and parameters that want a fresh
+   result and refuse a more-loaded one.
+2. **The per-model adapter override deleted** (`SomeModel.adapter =`,
+   the static, the reserved scope name, the `state.model.adapter` rung).
+   Resolution is `.on(adapter)`, then the `Orm.Adapter` service. The
+   declared successor (a per-model adapter service) is recorded as a
+   follow-up in effect.md §11.
+3. **Phantom readers on a required key.** `Adapter.FailureOf`,
+   `QueryEntry`, `NativeTables` match a required `declare` member and
+   guard `any` explicitly (`Adapter.IsAny`), instead of landing on the
+   undeclared arm through the weak-type rule. `Adapter.Base` and the
+   kysely adapter declare the phantoms as required. A phantom declared
+   optional is refused by name (`Orm.TypeError` in the reader, 2026-10-20),
+   never read as undeclared.
+4. **Lint lands.** `eslint.config.js` with
+   `@typescript-eslint/no-floating-promises` (`checkThenables: true`) over
+   the type-aware project service; two dropped terminals in the sandbox
+   playground fixed. driver-dates.md moved to docs/implemented/.
+5. **Package manager pinned** (2026-10-20): `packageManager: pnpm@12.3.4`
+   in package.json and `mise.toml` (`pnpm = "12.3.4"`), so every tool
+   resolves the same pnpm and the store the lockfile was linked from.
+
+1257 tests, typecheck and lint clean.
+
+## 2026-10-22: Writes (the persistence lifecycle)
+
+Built from [docs/implemented/writes.md](implemented/writes.md) (designed
+2026-10-21, moved from docs/designing/ with its "As built" section) over
+the plan at docs/superpowers/plans/2026-10-21-writes.md, inline in one
+session with code reviews after Tasks 4, 7 and 9 and over the whole
+diff. Closes gaps.md §1 (writes) and §5 (validations and hooks).
+
+1. **The Insert IR and the verbs.** `Query.Insert { rows, returning?,
+   onConflict? }`, `Query.Update.returning`, `Adapter.Result` keyed on
+   the `returning` flag, `Adapter.insert` on the kysely adapter (MySQL
+   emulates `returning`: one insert per row then a select by the insert
+   id, an update then a select by the id arm) and FakeAdapter
+   (auto-increment ids, declared `unique` sets, defaults and NULLs
+   filled). `create` (one or many; model, relation, handle), `insertAll`
+   with `onConflict: "skip"`, `record.update` (a NEW record from the
+   returned row; the receiver is immutable and columns readonly),
+   `record.delete`, `upsert`/`upsertAll` (conflict targets a typed dialect
+   capability, `conflictTargets`, defaulting to the primary key where the
+   dialect has one, refused by name on MySQL; `update` picks columns,
+   refusals ride the return type), `findOrCreateBy` (select, insert-skip,
+   select; `null` criteria refused). `values`/`changes` statics and the
+   verbs join the reserved names.
+2. **Payloads.** `Model.Values`/`Model.Changes` derived from the column
+   brands (`orm/generated`, `orm/generate` carrying E and R as a type
+   argument of the brand, `orm/default`, `orm/immutable`,
+   `orm/lockVersion`), the relation's single-valued narrowing filling
+   columns, excess keys refused (`Payload.Only`), tags checked at the
+   door, the exactly-one-of rule for required references. Association
+   slots: a record points, a plain object (or `Target.values`) inserts,
+   `Target.changes` patches; belongsTo members first, then the row, then
+   the has side with the keys injected (the association's own routing
+   columns, read off `As`/`FK` phantoms on the has-side types); the
+   returned record is loaded as far as the payload built (`IncludesOf`);
+   a has-side record is re-parented through its own update pipeline, one
+   already pointing is left alone; `handle.create` on hasMany handles in
+   every state and on the exact unloaded hasOne handle.
+3. **Generation and hooks.** `Column.generate(make, { onUpdate })`,
+   `Column.createdAt`/`updatedAt` over `Clock`, the `.generate` chain
+   step (`Model.generate(fn, options)`, `q` typed with earlier blocks),
+   explicit wins, bulk verbs apply `onUpdate` generators and refuse
+   row-aware ones by name. Hooks are body methods found by reserved name
+   (`validate`, `before*`, `after*`), `this` the draft or the record,
+   one context object (`tx`, `previous`, `changes`), patch-returning
+   before-hooks whose patch type narrows the returned record, E and R
+   threading to the terminals, promise hooks as defects, nested models'
+   hooks inside the parent's transaction.
+4. **Presence, errors, transactions.** belongsTo and polymorphic presence
+   from the key columns, `Association.hasOne.required`, a required member
+   with no row as `DecodeFailed.MissingRequiredAssociation`;
+   `Orm.ValidationFailed` (encode-on-write and `validate`) and
+   `Orm.StaleRecord` (zero rows, `Column.lockVersion`, a nested `changes`
+   with nothing to reach), `Orm.WriteError` one wide alias; a write of
+   more than one statement or with hooks runs in a transaction
+   (`Orm.transactionOver`), joined or opened, refused without `begin`;
+   the after-hook's record is the record returned when the write joined.
+5. **Type-system work the build surfaced**, recorded in writes.md §15:
+   non-distributive slot folds that stop at the constraint union; empty
+   phantom pieces resolving to `unknown` (the recursion limiter counts
+   shared identities, found with an instrumented tsc); the record
+   template naming the include tree only as an alias argument;
+   `HandleCreate` as a mapped type over the target; `RecordMark` carrying
+   the instance only.
+
+Rename rig: payload keys on every verb, slot keys, the branded forms,
+handle create, the pickers, `.generate` block keys and draft reads, hook
+`changes` reads and patch literals all rename with their columns and
+associations (the `generate` and `patch` doors intersect their argument
+with the homomorphic block type, the `where` door's shape).
+
+1424 tests, typecheck and lint clean.
+
+## 2026-10-22: Has-side inverses, `Column.foreignKey`, the key-name stamp
+
+Plan: `docs/superpowers/plans/2026-10-22-has-side-inverses.md`. Built
+inline in four tasks with a code review after Task 3 and over the whole
+diff at the end; the rulings are in the plan's ledger and summarized in
+docs/implemented/inverse-associations.md (the 2026-10-22 addendum),
+renamable-references.md and writes.md §15.
+
+1. **`Column.foreignKey`** replaces `Column.tag` (the combinator, its
+   error text, the babel recognizer); the type-level readers keep their
+   names (`TagOf`, `Untagged`, `ValidTags`).
+2. **The key-name stamp.** `define` re-brands every tagged column with
+   `orm/prop:<property>` (`Column.Named`, through `Nullable`; `Column.NameOf`
+   reads it), so a belongsTo's picked key is known BY NAME to the payload
+   types (`Payload.ReferenceKeyColumns`); the unique-owner-tagged-column
+   guess is gone. A picked key must carry its target's tag
+   (`Association.OwnForeignKey`), so every picked key is stamped; stamping
+   every column was tried and rejected (every hover would carry the brand).
+   A payload supplying a reference member and its key column with a
+   different value is refused at runtime (`ValidationFailed` at the key,
+   root and nested, inline values and `changes` included).
+3. **Inverses on the has side.** `hasMany`/`hasOne`/`hasOne.required`
+   take a required `{ inverse: (c) => c.member }` naming the belongsTo or
+   polymorphic belongsTo on the child; `as`, the has-side `foreignKey`
+   picker, `HasOptions`, `PolymorphicNames` and the `<ownerModel>_id`
+   default are deleted; `belongsTo` takes no `inverse`. Reflection
+   (`Reflect_.inverseMember`, `polymorphicRouting`, `hasForeignKey`)
+   refuses by name a missing member, a member of another kind, a belongsTo
+   targeting another class, a polymorphic member not listing the owner, at
+   the owner's first reflection; nothing scans. `Payload.InjectedKeys<Child, A>`
+   is a lookup off the named member; `RoutedMembers` reads a picked key by
+   its stamp. A has-side child supplying an injected key that disagrees
+   with its parent is refused (handle create and insertAll, nested slots).
+4. **Rename rig and docs.** The rig pins the has-side selector in both
+   directions and the belongsTo picker; the three design docs carry the
+   amendment; README's examples follow.
+
+1429 tests, typecheck and lint clean.
+
+## 2026-10-23: Polymorphic tags
+
+Plan: `docs/superpowers/plans/2026-10-23-polymorphic-tags.md`. Built
+inline in eight tasks with a code review after Task 6 and over the whole
+diff at the end; the rulings are in the plan's ledger
+(`.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md`) and
+summarized in renamable-references.md ("The polymorphic id column is a
+union") and writes.md §3 and §15 (the 2026-10-23 amendment).
+
+1. **The union id column.** `Column.PolymorphicRef.columns` emits a
+   `Schema.Union` of one single-target `Column.foreignKey` per target
+   (`Column.foreignKey(Model.self)` for a self target) over the picked
+   base; `Column.info` folds a same-kind union into one declaration (tags
+   merged, every other declaration must agree, refused by name otherwise;
+   a union mixing columns with non-columns refused too); `NameOf`, the
+   brand readers and `define`'s self rewrite distribute over the union.
+2. **The subset rule.** `Relation.TagsAgree` reads per union member of the
+   value: a stacked tag passes on one overlap, a union's members must each
+   overlap; `find` checks tags too (`Relation.ValidId`).
+3. **The `ref` reader.** `note.subject.ref` on the unloaded polymorphic
+   handle, typed per target (`Association.Reference`), read off the row
+   through the target's id kind, the load's `DecodeFailed` on drift.
+   (Amended 2026-10-23, the review fixes below: under the pair layout the
+   id is typed as the owner's id column, which is what the runtime
+   decodes it through.)
+4. **The stamp widened.** `Column.Named` stamps tagged, discriminator and
+   polymorphic-ref columns; the single-column presets take the targets
+   thunk (babel splits it; the member checks it at resolution);
+   `PolymorphicBelongsTo<Ts, Key, TypeKey>`; `ReferenceKeyColumns` and
+   `RoutedMembers` read the stamped names before the conventions.
+5. **"Both" refused on every door** (`Payload.NoDoubleReference`);
+   `RequiredReferences` keeps the neither half.
+6. **The minors.** `serveParent` once per branch, the dead has-side `ref`
+   arm deleted, `inverseMember` memoized once settled, `RoutedMembers`'s
+   belongsTo arm stamp-first with `SameTypeAs` and `InjectedOf`'s `Owner`
+   deleted, one disagreement helper, the column-level `onUpdate` flag on
+   the generate phantom (`Column.IsUpdateGenerated`, counted by the upsert
+   default set), `Orm.transactionOver(base, use, { what, why })`.
+7. **Rename rig and docs.** The rig pins a union id column's member
+   thunks, a preset's targets thunk, the picked union column and the
+   `ref` read's receiver.
+
+Not in this plan (deferred, on record): the exactly-one-of fold over
+nested slot elements; `Column.encode`'s full encode on read-side callers;
+association `dependent`; the `hook-this-is-draft` lint rule; the review's
+deferred minors in the ledger (an id-column tag cross-check at
+reflection, `ref` skipping the declared-targets agreement check, tag
+dedupe, a `ref` memo, the presets' unused `Targets` parameter, an `info`
+fold memo).
+
+
+## 2026-10-23: The foreign-key list form (reversing the union id column)
+
+Plan: docs/superpowers/plans/2026-10-23-foreign-key-list.md; the ledger
+under `.superpowers/sdd/2026-10-23-foreign-key-list/`. The same day's
+polymorphic-tags build typed the polymorphic id column as a runtime
+`Schema.Union` of one foreign key per target, which had to read the
+targets thunk at define time to know the member count and so started
+every code-split import at module evaluation; this plan replaces it with
+a list form of `Column.foreignKey`, one brand whose key is the union of
+the targets' tags, stored and resolved lazily like the single form, and
+deletes everything that existed only for the union.
+
+1. **`Column.foreignKey(() => [User, Team])`.** One brand, union key,
+   `Model.self` allowed in the list (`define` replaces the key in the
+   type and stamps the owner's name for the runtime), a duplicate or
+   empty list refused by name at resolution. `Column.Untagged` strips the
+   union-keyed brand; the subset rule reads stacked and listed tags apart
+   (`Column.StackedTags`, `Column.ListedTags`) so a shared primary key
+   still fits either column. `IdUnion`, the `Column.info` fold,
+   `MemberDisagrees` and the member-wise self rewrite are gone.
+2. **The keyed spread.** `Column.PolymorphicRef.columns({ subjectType:
+   "type", subjectId: "id" }, () => [User, Team])`, a homomorphic mapped
+   type over the names object (exactly one key per role, refused by name
+   otherwise), so the keys rename into the pickers and payloads; the
+   name-string form is gone.
+3. **Polymorphic columns are the presets.** A member's type column must
+   be `Column.PolymorphicRef.discriminator` (refused at reflection) and
+   its id column must carry every target's tag (refused at resolution,
+   through `Column.settledTags`); the pickers demand both at the type
+   level (`DiscriminatorFor`, `IdTagsFor`). The hand-written
+   discriminator refusal under `include.keepColumns` is deleted.
+4. **The id is stamped** (`orm/prop:id`), so a belongsTo over
+   `() => this.id` has a named key.
+5. **The minors.** `ref` is parsed once per record and member and
+   resolves the type through the declared-targets checks the load runs
+   (`Reflect_.peekPolymorphicTargets`); the presets' unused `Targets`
+   type parameters are gone.
+
+## 2026-10-23: The remaining minors from the four October ledgers
+
+Plan: docs/superpowers/plans/2026-10-23-minors.md; the ledger under
+`.superpowers/sdd/2026-10-23-minors/`. The deferred minors of the writes,
+has-side inverses, polymorphic tags and foreign-key list ledgers, closed
+in three tasks; everything else those ledgers deferred was either built
+in an earlier pass or is a feature with its own design, listed at the end
+so the record is closed.
+
+1. **The reference rules fold over the elements of a nested slot**
+   (`Payload.NestedReferences`, writes.md §3 and §15). Every inline
+   insert a payload carries, singular or a tuple element, plain or
+   `Target.values`, is checked as a payload of its target: "neither" with
+   the owner's injected columns counted as supplied for a has-side slot
+   (a belongsTo slot injects nothing), "both" as the element spells it,
+   recursively through the element's own slots. Built as `NestedError`
+   is: non-distributive, tuple elements only, `unknown` at a union or a
+   non-tuple array, so the hook-type cycle guard holds; the elements are
+   keyed by index as a plain object, since a second tuple drags the array
+   methods into the comparison. Intersected on every door that carried
+   `RequiredReferences` or `NoDoubleReference`.
+2. **Three small cleanups.** `Column.UnionToIntersection` is exported and
+   the copies in Record.ts and Relation.ts are gone; `Column.peekTags`
+   resolves the thunks once and reads the names it resolved;
+   `Reflect_.Meta.propNames` is the column-to-property reverse map, built
+   once at reflection and read by `Write.propOf`, the scope fill and
+   `polymorphicReference` instead of a scan per call.
+3. **The record.** writes.md §15 names the fold and drops the two minors
+   that are now built from its left-open list.
+
+Deferred items the plan declines, and why: `Column.encode`'s full encode
+on read-side callers (no measured cost, and the design asked for it);
+association `dependent` on delete and the `hook-this-is-draft` lint rule
+(features with their own designs); the README's em dashes (the user's
+prose throughout, a separate style pass). Everything else the four
+ledgers deferred landed in the polymorphic-tags Task 7 or the
+foreign-key-list Task 5.
+
+## 2026-10-23: Review fixes after the minors plan
+
+Ledger: `.superpowers/sdd/2026-10-23-review-fixes/progress.md`. The
+minors plan's final code review surfaced eight findings in the
+uncommitted builds around it (writes, has-side inverses, polymorphic
+tags, the foreign-key list form); each was pinned RED, then fixed.
+
+1. **`Column.own` sees through `Schema.brand`.** A brand over a
+   `Nullable` tagged column crashed `define()` (the brand wrapper has no
+   `members`); the wrapped schema is owned and branded again. The self
+   rewrite and the `orm/owner` stamp are independent and both apply, so a
+   stacked self form over a list naming `Model.self` keeps the owner
+   (and a list naming it twice is refused); `tags` reports each tag once.
+   2026-10-24: that shape is fully supported at the type level too
+   (`OwnSelf` recurses beneath a stacked self brand; `Column.Untagged`'s
+   brand splitting reads the constituents off the brand map), see
+   renamable-references.md "The value-type rule".
+2. **A has-side child's inverse is typed as served.** A record passed as
+   the inverse (`user.paymentMethods.create({ ..., user })`, or the same
+   element under a nested slot) is a bare exact owner record in the
+   type, as `Write.serveParent` makes it (writes.md §15). The inverse
+   members carry a `Served` mark in `BuiltIncludes`' intersection, read
+   by `Payload.Outcome`; a homomorphic rewrite of the payload reproduced
+   the hook-type cycle and was dropped.
+3. **`ref.id` under the pair layout is the owner's id column**
+   (`Association.Reference<T, Id>`, `Association.ReferenceId`), since the
+   runtime decodes it through that column; a single-column layout keeps
+   the target's id per arm. (Superseded 2026-10-24: the value-type rule
+   of `Column.foreignKey` makes the pair's id column equal to every
+   target's id, so `ref.id` is the target's id in every layout,
+   `Association.Reference<T>`, and `ReferenceId` is gone; see
+   renamable-references.md "The value-type rule".)
+4. **A null reference reads before split targets settle**: the row is
+   parsed first, and a null reference is `undefined` with no targets.
+5. **The has-side disagreement names the member.** A child created under
+   a parent whose inverse member points elsewhere is refused at the
+   member, naming the member, the parent and the injected column with
+   both values (previously at the injected key column, which the payload
+   never carried).
+6. **`serveParent` takes the caller's injected columns and a parent built
+   once per node** (shared by every has-side branch);
+   `routedThroughInjected` is the one helper for the routed-member set.
+7. **`Payload.ChildValues`/`ChildRows` lose the dead `Owner` parameter.**
+8. (Folded into 1: the stacked self forms keep `orm/owner`.)
+

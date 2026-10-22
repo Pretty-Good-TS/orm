@@ -28,6 +28,7 @@ const adapterOf = (select: Adapter["select"]): Adapter => ({
   capabilities: { jsonEquality: true },
   select,
   count: async () => 0,
+  insert: async () => 0,
   update: async () => 0,
   delete: async () => 0,
   classifyError: (error) => new Mine(String((error as Error).message)),

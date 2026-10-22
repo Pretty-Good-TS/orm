@@ -492,6 +492,30 @@ namespace Query {
     readonly conditions: readonly Condition[];
     /** Keyed by database column name. */
     readonly changes: { readonly [column: string]: unknown };
+    /** Hand back the updated rows (every column, as the database holds
+     * them) instead of a count (writes.md §10). An adapter whose dialect
+     * has no RETURNING emulates it. */
+    readonly returning?: boolean;
+  };
+
+  /** The insert statement (writes.md §10). */
+  export type Insert = {
+    readonly type: "insert";
+    readonly model: string;
+    readonly table: string;
+    /** Rows in wire form, keyed by database column name; one statement. */
+    readonly rows: readonly { readonly [column: string]: unknown }[];
+    /** Hand back the inserted rows (every column, as the database holds
+     * them) instead of a count. */
+    readonly returning?: boolean;
+    readonly onConflict?: {
+      /** Database column names; required where the dialect has
+       * `conflictTargets`, absent where it does not. */
+      readonly target?: readonly string[];
+      /** Skip the conflicting row, or write the listed columns from the
+       * new row onto the existing one (`SET name = excluded.name`). */
+      readonly action: "nothing" | { readonly update: readonly string[] };
+    };
   };
 
   export type Delete = {

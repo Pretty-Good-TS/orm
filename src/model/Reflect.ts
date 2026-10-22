@@ -6,7 +6,9 @@ import Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
+import type Payload from "./Payload.js";
 import Scope from "./Scope.js";
+import type Write from "./Write.js";
 
 // Runtime model metadata. `define(...).base()` stashes its definition under a
 // symbol static; associations only exist on instances, so the model is
@@ -21,6 +23,8 @@ namespace Reflect_ {
     readonly table: string;
     readonly columns: { readonly [prop: string]: Column.Any };
     readonly scopeDefs: Scope.AnyScopes;
+    /** The `.generate` blocks in chain order (writes.md §5). */
+    readonly generators: readonly Write.GenerateBlock[];
   };
 
   export type Meta = {
@@ -28,9 +32,17 @@ namespace Reflect_ {
     readonly table: string;
     readonly columns: { readonly [prop: string]: Column.Any };
     readonly scopeDefs: Scope.AnyScopes;
+    readonly generators: readonly Write.GenerateBlock[];
+    /** The hooks the class declares, by reserved name, read off the
+     * prototype chain once (writes.md §6). */
+    readonly hooks: ReadonlySet<Payload.HookName>;
     readonly associations: ReadonlyMap<string, Association.Any>;
     /** property name → database column name */
     readonly columnNames: ReadonlyMap<string, string>;
+    /** database column name → property name (the reverse of
+     * `columnNames`, built once, for the writers and readers that hold a
+     * column name and need the property). */
+    readonly propNames: ReadonlyMap<string, string>;
     /** database column name → column schema (the matcher's `columns` hook
      * speaks column names, like the rows it evaluates). */
     readonly columnsByName: { readonly [column: string]: Column.Any };
@@ -56,12 +68,15 @@ namespace Reflect_ {
   // initializer reads a key, not a value, when reflection calls it.
   let echoDepth = 0;
   export const echoing = (): boolean => echoDepth > 0;
-  /** The has-side picker's argument: every key echoes itself. */
+  /** The selectors' argument: every key echoes itself. */
   export const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
 
   export const of = (cls: any): Meta => {
     const cached = cache.get(cls);
-    if (cached) return cached;
+    if (cached) {
+      verifySettled(cls, cached);
+      return cached;
+    }
     const definition: Definition | undefined = cls?.[defMeta];
     if (!definition)
       throw new Error(
@@ -94,6 +109,7 @@ namespace Reflect_ {
     const columnNames = new Map(
       Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
     );
+    const propNames = new Map([...columnNames].map(([prop, column]) => [column, prop]));
     const declaredByName: { readonly [column: string]: Column.Any } = Object.fromEntries(
       Object.entries(definition.columns).map(([prop, column]) => [
         snakeCase(prop),
@@ -108,8 +124,11 @@ namespace Reflect_ {
       table: definition.table,
       columns: definition.columns,
       scopeDefs: definition.scopeDefs,
+      generators: definition.generators,
+      hooks: new Set(hookNames.filter((name) => typeof cls.prototype?.[name] === "function")),
       associations,
       columnNames,
+      propNames,
       columnsByName: declaredByName,
       decode: (row) => {
         const input: { [prop: string]: unknown } = {};
@@ -134,6 +153,47 @@ namespace Reflect_ {
 
   export const scopeDefs = (cls: any): Scope.AnyScopes => of(cls).scopeDefs;
 
+  /** The model's `.generate` blocks in chain order, for tooling
+   * (`Model.generators`). */
+  export const generators = (cls: any): readonly Write.GenerateBlock[] => of(cls).generators;
+
+  const hookNames: readonly Payload.HookName[] = [
+    "validate",
+    "beforeCreate",
+    "beforeUpdate",
+    "beforeDelete",
+    "afterCreate",
+    "afterUpdate",
+    "afterDelete",
+  ];
+  /** The hooks a model declares, for tooling (`Model.hooks`). */
+  export const hooks = (cls: any): ReadonlySet<Payload.HookName> => of(cls).hooks;
+
+  /** Whether a singular member must find a row (writes.md §7), the runtime
+   * twin of `Association.IsRequired`: a belongsTo from its foreign-key
+   * column's nullability, a polymorphic member from its reference
+   * columns' (the id column of the columns layout, the ref column
+   * otherwise), a hasOne from its declaration. Plural members never. */
+  export const required = (cls: any, key: string, association: Association.Any): boolean => {
+    switch (association.kind) {
+      case "hasOne":
+      case "hasOneThrough":
+        return association.required === true;
+      case "belongsTo":
+        return !Column.isNullable(
+          of(cls).columnsByName[belongsToForeignKey(cls, key, association)]!,
+        );
+      case "polymorphicBelongsTo": {
+        const ref = polymorphicRef(cls, key, association);
+        return !Column.isNullable(
+          of(cls).columnsByName[ref.layout === "columns" ? ref.idColumn : ref.column]!,
+        );
+      }
+      default:
+        return false;
+    }
+  };
+
   // ------------------------- identity-tag checks -------------------------
 
   const tagsByColumn = (cls: any, column: string): readonly string[] => {
@@ -149,7 +209,26 @@ namespace Reflect_ {
     return schema ? (Column.info(schema).tags ?? []) : [];
   };
 
-  /** Cross-checks declared identity tags (Column.tag) against association
+  /** The value-type rule at runtime (`Column.foreignKey`, 2026-10-24): a
+   * foreign key holds its target's id, so the column's constructor (its
+   * kind, `Int64` by its mode: what the type compares as the kind brand
+   * plus the decoded value) must be the target's id constructor. Checked
+   * here as well as in the type because the type cannot see a code-split
+   * target. A target without an id column, or an unkinded column,
+   * compares nothing. The disagreement, for the refusal, or undefined. */
+  const idConstructorDisagreement = (
+    column: Column.Any,
+    target: any,
+  ): { readonly declared: string; readonly expected: string; readonly target: string } | undefined => {
+    const targetId = of(target).columns["id"];
+    if (targetId === undefined) return undefined;
+    const declared = Column.constructorOf(column);
+    const expected = Column.constructorOf(targetId);
+    if (declared === undefined || expected === undefined || declared === expected) return undefined;
+    return { declared, expected, target: of(target).name };
+  };
+
+  /** Cross-checks declared identity tags (Column.foreignKey) against association
    * targets, once per model, at first reflection: a foreign-key column
    * tagged with anything but its target's id tag is a wrong or stale
    * declaration, refused loudly here because no type-level encoding can
@@ -160,59 +239,108 @@ namespace Reflect_ {
    * unresolved-target `.query` contract depends on laziness). Through
    * hops need nothing here: their doors are plain belongsTo members that
    * self-verify when the hop model reflects. */
-  const verifyAssociationTags = (cls: any, meta: Meta): void => {
-    const refused = (
-      key: string,
-      fkColumn: string,
-      fkTags: readonly string[],
-      targetIdTags: readonly string[],
-      fkHolder: string,
-    ): never => {
-      throw new Error(
-        `Association "${key}" on ${meta.name}: foreign-key column ` +
-          `"${fkColumn}" on ${fkHolder} is tagged ` +
-          `[${fkTags.join(", ")}], which does not include the target id ` +
-          `tag [${targetIdTags.join(", ")}]. The Column.tag at the ` +
-          `foreign-key declaration is wrong or stale.`,
-      );
-    };
+  /** The belongsTo keys whose checks could not run at first reflection
+   * because a code-split target had not settled. Re-checked on every later
+   * reflection until each settles, so a declaration against a split
+   * target is refused on the first load or write after the import lands
+   * instead of never. (A polymorphic member's checks run at resolution,
+   * `polymorphicTargets`, which every load, `ref` read and write awaits.) */
+  const pendingChecks = new WeakMap<object, Set<string>>();
+  const verifying = new WeakSet<object>();
+  const verifySettled = (cls: any, meta: Meta): void => {
+    const pending = pendingChecks.get(cls);
+    if (pending === undefined || pending.size === 0 || verifying.has(cls)) return;
+    verifying.add(cls);
+    try {
+      for (const key of [...pending]) {
+        const association = meta.associations.get(key)! as Association.BelongsTo<any>;
+        const target = Association.peekTarget(association);
+        if (target === undefined) continue;
+        // settled only once the check passes: a refused declaration keeps
+        // refusing on every reflection, as a static one does
+        checkBelongsTo(cls, meta, key, association, target);
+        pending.delete(key);
+      }
+    } finally {
+      verifying.delete(cls);
+    }
+  };
+  const deferCheck = (cls: any, key: string): void => {
+    let pending = pendingChecks.get(cls);
+    if (pending === undefined) pendingChecks.set(cls, (pending = new Set()));
+    pending.add(key);
+  };
+
+  /** A belongsTo's checks against its (settled) target: the key column's
+   * tags agree with the target's id tags, and its constructor is the
+   * target's id constructor (the value-type rule). */
+  const checkBelongsTo = (cls: any, meta: Meta, key: string, association: Association.BelongsTo<any>, target: any): void => {
     const agree = (a: readonly string[], b: readonly string[]) =>
       a.length === 0 || b.length === 0 || a.some((tag) => b.includes(tag));
+    const fkColumn = belongsToForeignKey(cls, key, association);
+    const fkTags = tagsByColumn(cls, fkColumn);
+    if (!agree(fkTags, idTags(target))) refused(key, fkColumn, fkTags, idTags(target), meta.name);
+    const fkProp = meta.propNames.get(fkColumn)!;
+    const disagreement = idConstructorDisagreement(meta.columns[fkProp]!, target);
+    if (disagreement !== undefined)
+      throw new Error(
+        `"${key}" on ${meta.name}: the foreign-key column "${fkProp}" is a ${disagreement.declared} column ` +
+          `but ${disagreement.target}'s id is a ${disagreement.expected} column; a foreign key holds its ` +
+          `target's id, so declare the column with ${disagreement.target}'s id constructor.`,
+      );
+  };
+
+  const refused = (
+    key: string,
+    fkColumn: string,
+    fkTags: readonly string[],
+    targetIdTags: readonly string[],
+    fkHolder: string,
+  ): never => {
+    throw new Error(
+      `Association "${key}" on ${fkHolder}: foreign-key column ` +
+        `"${fkColumn}" on ${fkHolder} is tagged ` +
+        `[${fkTags.join(", ")}], which does not include the target id ` +
+        `tag [${targetIdTags.join(", ")}]. The Column.foreignKey at the ` +
+        `foreign-key declaration is wrong or stale.`,
+    );
+  };
+
+  const verifyAssociationTags = (cls: any, meta: Meta): void => {
     for (const [key, association] of meta.associations) {
       // A polymorphic member binds to its declared columns here, so a
       // mis-declaration (both conventions, neither, a plain column as the
-      // ref) is refused at reflection, before any query touches it.
+      // ref) is refused at reflection, before any query touches it; its
+      // target checks run at resolution.
       if (association.kind === "polymorphicBelongsTo") {
         bindPolymorphic(cls, key, association);
         continue;
       }
       if (association.kind === "belongsTo") {
         const target = Association.peekTarget(association);
-        if (target === undefined) continue;
-        const fkColumn = belongsToForeignKey(cls, key, association);
-        const fkTags = tagsByColumn(cls, fkColumn);
-        if (!agree(fkTags, idTags(target)))
-          refused(key, fkColumn, fkTags, idTags(target), meta.name);
-      } else if (
-        (association.kind === "hasMany" || association.kind === "hasOne") &&
-        association.as === undefined
-      ) {
+        if (target === undefined) {
+          deferCheck(cls, key);
+          continue;
+        }
+        checkBelongsTo(cls, meta, key, association, target);
+      } else if (association.kind === "hasMany" || association.kind === "hasOne") {
+        // A has side names its inverse; the named member is checked by name
+        // here (exists, is a belongsTo or polymorphic belongsTo, points at
+        // this model when its targets are known), so a stale or missing
+        // inverse is loud at first reflection. The key's tags are the
+        // member's own, verified when the target reflects.
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
-        const fkColumn = hasForeignKey(cls, key, association, target);
-        const fkTags = tagsByColumn(target, fkColumn);
-        if (!agree(fkTags, idTags(cls)))
-          refused(key, fkColumn, fkTags, idTags(cls), of(target).name);
+        inverseMember(cls, key, association, target);
       }
     }
   };
 
   // ------------------------- foreign keys --------------------------------
 
-  /** A picked foreign key: the picker runs against the keys-echo proxy (a
-   * has-side picker reads its argument, an own-side picker reads the
-   * reflection instance it captured as `this`), yields a property name,
-   * and the holder must declare it. */
+  /** A picked foreign key: the picker runs against the keys-echo proxy
+   * (an own-side picker reads the reflection instance it captured as
+   * `this`), yields a property name, and the holder must declare it. */
   const pickedForeignKey = (
     holderCls: any,
     key: string,
@@ -280,10 +408,21 @@ namespace Reflect_ {
    * descriptor, at first reflection; the delimiter is NOT part of it (it
    * is read when the ref is used, so configure-once-at-startup holds for
    * a model reflected before `Orm.configure`). */
-  type PolymorphicBinding =
+  export type PolymorphicBinding =
     | { readonly layout: "columns"; readonly typeProp: string; readonly idProp: string }
     | { readonly layout: "json"; readonly prop: string }
     | { readonly layout: "delimited"; readonly prop: string; readonly delimiter: string | undefined };
+  /** The owner's property names a polymorphic member's reference rides
+   * (the pair, or the single column): what a write through them must
+   * check against the targets first. */
+  export const polymorphicProps = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+  ): readonly string[] => {
+    const binding = bindPolymorphic(ownerCls, key, association);
+    return binding.layout === "columns" ? [binding.typeProp, binding.idProp] : [binding.prop];
+  };
   const polymorphicBindings = new WeakMap<
     Association.PolymorphicBelongsTo<any>,
     PolymorphicBinding
@@ -292,8 +431,12 @@ namespace Reflect_ {
   /** Binds a polymorphic member to the OWNER's declared columns
    * (renamable-references.md): the pickers when given, else the convention
    * `<member>Type` + `<member>Id` or `<member>Ref` among the declared
-   * properties; both found, or neither, is refused by name. A single
-   * column's kind says delimited (text) or json. Runs at first reflection
+   * properties; both found, or neither, is refused by name. The columns
+   * must be the presets (foreign-key-list decision 4): the type column a
+   * `Column.PolymorphicRef.discriminator` (checked here; the id column's
+   * tags are checked at resolution, `polymorphicTargets`, since a split
+   * target's name is unknown before then), a single column a `delimited`
+   * or `json` preset, whose kind says the layout. Runs at first reflection
    * (verifyAssociationTags) so a mis-declaration is loud before any query. */
   const bindPolymorphic = (
     ownerCls: any,
@@ -308,17 +451,23 @@ namespace Reflect_ {
       if (info.polymorphicRef === undefined)
         throw new Error(
           `"${key}" on ${meta.name}: "${prop}" is not a Column.PolymorphicRef preset ` +
-            `(Column.PolymorphicRef.delimited() or .json()); a reference column declares its layout.`,
+            `(Column.PolymorphicRef.delimited(targets) or .json(targets)); a reference column declares its layout.`,
         );
       return info.polymorphicRef === "json"
         ? { layout: "json", prop }
         : { layout: "delimited", prop, delimiter: info.delimiter };
     };
-    const pair = (typeProp: string, idProp: string): PolymorphicBinding => ({
-      layout: "columns",
-      typeProp,
-      idProp,
-    });
+    const pair = (typeProp: string, idProp: string): PolymorphicBinding => {
+      if (Column.info(meta.columns[typeProp]!).polymorphicTargets === undefined) {
+        const known = Association.peekPolymorphicTargets(association);
+        const targets = known === undefined ? "..." : known.map((cls) => of(cls).name).join(", ");
+        throw new Error(
+          `"${key}" on ${meta.name}: the type column "${typeProp}" is not a Column.PolymorphicRef.discriminator; ` +
+            `declare it with Column.PolymorphicRef.discriminator(() => [${targets}]) or the columns spread.`,
+        );
+      }
+      return { layout: "columns", typeProp, idProp };
+    };
     let binding: PolymorphicBinding;
     if (association.columns !== undefined)
       binding = pair(
@@ -382,12 +531,71 @@ namespace Reflect_ {
     Association.PolymorphicBelongsTo<any>,
     Promise<readonly Class[]>
   >();
+  const polymorphicTargetsChecked = new WeakMap<Association.PolymorphicBelongsTo<any>, readonly Class[]>();
 
-  /** The member's resolved target classes, checked against the
-   * discriminator column's own declared targets when it has them (the
-   * `Column.PolymorphicRef.columns` preset): the two name lists must agree,
-   * `Model.self` standing for the owner. Validation happens here, at
-   * resolution, because a split target's name is unknown at define time. */
+  /** The checks every resolution of a polymorphic member runs, once its
+   * inputs are known: the declaring column's targets (the discriminator's
+   * or the single preset's) must be exactly the member's, the pair's id
+   * column must carry every target's tag, and the pair's id column must be
+   * declared with every target's id constructor (the value-type rule).
+   * Refused by name with the cure. */
+  const checkPolymorphicColumns = (
+    ownerCls: any,
+    key: string,
+    binding: PolymorphicBinding,
+    targets: readonly Class[],
+    declared: readonly Class[],
+    idTags: readonly string[] | undefined,
+  ): void => {
+    const meta = of(ownerCls);
+    const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
+    const column = binding.layout === "columns" ? "discriminator" : "reference";
+    const names = declared.map((cls) => of(cls).name);
+    const targetNames = targets.map((cls) => of(cls).name);
+    const twice = names.find((name, index) => names.indexOf(name) !== index);
+    if (twice !== undefined)
+      throw new Error(
+        `"${key}" on ${meta.name}: the ${column} column "${prop}" names ${twice} twice; list each target once.`,
+      );
+    // Distinct names of the same count, each among the targets: the two
+    // lists are the same set (the member's own list is distinct by construction).
+    const same =
+      names.length === targetNames.length && names.every((name) => targetNames.includes(name));
+    if (!same)
+      throw new Error(
+        `"${key}" on ${meta.name}: the ${column} column "${prop}" names ` +
+          `[${names.join(", ")}] but the association targets [${targetNames.join(", ")}]; ` +
+          `the two lists must agree.`,
+      );
+    if (binding.layout === "columns" && idTags !== undefined) {
+      const expected = targetNames.map((name) => `${name}.id`);
+      if (expected.some((tag) => !idTags.includes(tag)))
+        throw new Error(
+          `"${key}" on ${meta.name}: the id column "${binding.idProp}" is ` +
+            (idTags.length === 0 ? `untagged, so it` : `tagged [${idTags.join(", ")}], which`) +
+            ` does not include every target's tag [${expected.join(", ")}]; tag it with the list form, ` +
+            `Column.Int32.pipe(Column.foreignKey(() => [${targetNames.join(", ")}])), or use the columns spread.`,
+        );
+      for (const target of targets) {
+        const disagreement = idConstructorDisagreement(meta.columns[binding.idProp]!, target);
+        if (disagreement !== undefined)
+          throw new Error(
+            `"${key}" on ${meta.name}: the id column "${binding.idProp}" is a ${disagreement.declared} column ` +
+              `but ${disagreement.target}'s id is a ${disagreement.expected} column; a foreign key holds its ` +
+              `target's id, so declare the column with ${disagreement.target}'s id constructor ` +
+              `(every target's id must share it).`,
+          );
+      }
+    }
+  };
+
+  /** The member's resolved target classes, checked against the reference
+   * columns' own declarations: the discriminator's or the single preset's
+   * targets must be exactly the member's (`Model.self` standing for the
+   * owner), and the pair's id column must carry every target's tag (the
+   * list form of `Column.foreignKey`; a stacked extra tag is fine).
+   * Validation happens here, at resolution, because a split target's name
+   * is unknown at define time. */
   export const polymorphicTargets = (
     ownerCls: any,
     key: string,
@@ -397,37 +605,50 @@ namespace Reflect_ {
     if (cached !== undefined) return cached;
     const promise = (async () => {
       const targets = await Association.resolvePolymorphicTargets(association);
-      const ref = polymorphicRef(ownerCls, key, association);
-      if (ref.layout === "columns") {
-        const meta = of(ownerCls);
-        const typeProp = [...meta.columnNames].find(([, name]) => name === ref.typeColumn)![0];
-        const info = Column.info(meta.columns[typeProp]!);
-        // The spread's discriminator names its targets by thunk; a
-        // hand-written Column.Literal names them by its literals. Either
-        // list must be exactly the association's targets.
-        const names =
-          info.polymorphicTargets !== undefined
-            ? (await Association.resolveDeclaredTargets(info.polymorphicTargets, ownerCls)).map(
-                (cls) => of(cls).name,
-              )
-            : info.literals?.map((literal) => String(literal));
-        if (names !== undefined) {
-          const targetNames = targets.map((cls) => of(cls).name);
-          const same =
-            names.length === targetNames.length && names.every((name) => targetNames.includes(name));
-          if (!same)
-            throw new Error(
-              `"${key}" on ${meta.name}: the discriminator column "${typeProp}" names ` +
-                `[${names.join(", ")}] but the association targets [${targetNames.join(", ")}]; ` +
-                `the two lists must agree.`,
-            );
-        }
-      }
+      const binding = bindPolymorphic(ownerCls, key, association);
+      const meta = of(ownerCls);
+      // The column that declares the targets: the pair's discriminator,
+      // or the single preset column (every reference column is a preset,
+      // so the thunk is always there).
+      const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
+      const info = Column.info(meta.columns[prop]!);
+      const declared = await Association.resolveDeclaredTargets(info.polymorphicTargets!, ownerCls);
+      const idTags =
+        binding.layout === "columns" ? await Column.settledTags(meta.columns[binding.idProp]!) : undefined;
+      checkPolymorphicColumns(ownerCls, key, binding, targets, declared, idTags);
+      polymorphicTargetsChecked.set(association, targets);
       return targets;
     })();
     polymorphicTargetLists.set(association, promise);
     promise.catch(() => polymorphicTargetLists.delete(association));
     return promise;
+  };
+
+  /** The member's checked targets without waiting: what `polymorphicTargets`
+   * settled to, or the same checks run now when every input is known
+   * without starting an import (class references or settled split
+   * imports on both the member and its columns, settled tags); undefined
+   * while anything is pending. For a synchronous reader (`ref`). */
+  export const peekPolymorphicTargets = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+  ): readonly Class[] | undefined => {
+    const checked = polymorphicTargetsChecked.get(association);
+    if (checked !== undefined) return checked;
+    const targets = Association.peekPolymorphicTargets(association);
+    if (targets === undefined) return undefined;
+    const binding = bindPolymorphic(ownerCls, key, association);
+    const meta = of(ownerCls);
+    const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
+    const info = Column.info(meta.columns[prop]!);
+    const declared = Association.peekDeclaredTargets(info.polymorphicTargets!, ownerCls);
+    if (declared === undefined) return undefined;
+    const idTags = binding.layout === "columns" ? Column.peekTags(meta.columns[binding.idProp]!) : undefined;
+    if (binding.layout === "columns" && idTags === undefined) return undefined;
+    checkPolymorphicColumns(ownerCls, key, binding, targets, declared, idTags);
+    polymorphicTargetsChecked.set(association, targets);
+    return targets;
   };
 
   const routingColumnSets = new WeakMap<object, ReadonlySet<string>>();
@@ -455,32 +676,23 @@ namespace Reflect_ {
     return columns;
   };
 
-  /** The columns-layout polymorphic members whose discriminator is a
-   * hand-written column (a `Column.Literal`, carrying no
-   * `Column.PolymorphicRef.discriminator` target thunk), as the member key
-   * and the type column's property name. The type level cannot tell such
-   * a column from any other narrowed one, so `include.keepColumns` refuses
-   * the model by name (immutable-records.md "The discriminator phantom"). */
-  const handWrittenDiscriminatorLists = new WeakMap<
-    object,
-    readonly { readonly key: string; readonly prop: string }[]
-  >();
-  export const handWrittenDiscriminators = (
-    cls: any,
-  ): readonly { readonly key: string; readonly prop: string }[] => {
-    const cached = handWrittenDiscriminatorLists.get(cls);
-    if (cached !== undefined) return cached;
-    const meta = of(cls);
-    const found: { readonly key: string; readonly prop: string }[] = [];
-    for (const [key, association] of meta.associations) {
-      if (association.kind !== "polymorphicBelongsTo") continue;
-      const ref = polymorphicRef(cls, key, association);
-      if (ref.layout !== "columns") continue;
-      const prop = [...meta.columnNames].find(([, name]) => name === ref.typeColumn)![0];
-      if (Column.info(meta.columns[prop]!).polymorphicTargets === undefined) found.push({ key, prop });
+  /** The association members whose routing columns a change set touches
+   * (writes.md §1), by member key: a belongsTo whose foreign key is in
+   * `columns` (database names), a polymorphic member whose reference
+   * columns are. Has-side members route through the child and are never
+   * here. The runtime twin of `Payload.RoutedMembers`. */
+  export const routedMembers = (cls: any, columns: ReadonlySet<string>): ReadonlySet<string> => {
+    const out = new Set<string>();
+    for (const [key, association] of of(cls).associations) {
+      if (association.kind === "belongsTo") {
+        if (columns.has(belongsToForeignKey(cls, key, association))) out.add(key);
+      } else if (association.kind === "polymorphicBelongsTo") {
+        const ref = polymorphicRef(cls, key, association);
+        const routing = ref.layout === "columns" ? [ref.typeColumn, ref.idColumn] : [ref.column];
+        if (routing.some((column) => columns.has(column))) out.add(key);
+      }
     }
-    handWrittenDiscriminatorLists.set(cls, found);
-    return found;
+    return out;
   };
 
   /** The kind of a model's id as a single-column polymorphic reference
@@ -530,38 +742,93 @@ namespace Reflect_ {
     return kind;
   };
 
-  /** The polymorphic belongsTo member an `as`-declared hasMany/hasOne rides
-   * through, on the (already resolved) target class. */
-  const asMember = (
+  /** The member a has side named as its inverse, on the (already resolved)
+   * target class: the belongsTo or polymorphic belongsTo whose key routes
+   * the has side's rows. Refused by name when none was declared, when the
+   * name is not an association member, when the member is of another kind,
+   * when a belongsTo targets another class, or when a polymorphic member
+   * does not list the owner among its targets. The target checks run only
+   * when the target is known without an import (`peekTarget`,
+   * `peekPolymorphicTargets`); a split target still pending is checked on
+   * the next read after it settles, and the discriminator catches a
+   * polymorphic mismatch at resolution. Never guessed, never scanned. */
+  const inverseMembers = new WeakMap<
+    object,
+    [string, Association.BelongsTo<any> | Association.PolymorphicBelongsTo<any>]
+  >();
+  export const inverseMember = (
     ownerCls: any,
     key: string,
     association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
-  ): [string, Association.PolymorphicBelongsTo<any>] => {
-    const asName = association.as!;
-    const member = of(targetCls).associations.get(asName);
-    if (member?.kind !== "polymorphicBelongsTo")
+  ): [string, Association.BelongsTo<any> | Association.PolymorphicBelongsTo<any>] => {
+    // Memoized per descriptor once the inverse's target is known: the
+    // checks below ran once and cannot change; while a split target is in
+    // flight every read re-checks, so a target settling elsewhere is
+    // refused on the next read.
+    const cached = inverseMembers.get(association);
+    if (cached !== undefined) return cached;
+    const resolved = resolveInverseMember(ownerCls, key, association, targetCls);
+    if (inverseSettled(resolved[1])) inverseMembers.set(association, resolved);
+    return resolved;
+  };
+  const resolveInverseMember = (
+    ownerCls: any,
+    key: string,
+    association: Association.HasMany<any> | Association.HasOne<any>,
+    targetCls: any,
+  ): [string, Association.BelongsTo<any> | Association.PolymorphicBelongsTo<any>] => {
+    const owner = of(ownerCls).name;
+    const target = of(targetCls);
+    const name = association.inverse;
+    if (typeof name !== "string") {
+      const param = target.name.charAt(0).toLowerCase();
       throw new Error(
-        `"as" on ${of(ownerCls).name} names "${asName}", which is not a ` +
-          `polymorphic belongsTo on ${of(targetCls).name}.`,
+        `"${key}" on ${owner}: a ${association.kind} names the belongsTo or polymorphic ` +
+          `member on ${target.name} that points back, { inverse: (${param}) => ${param}.<member> }; ` +
+          `none was declared.`,
       );
-    // The member must target the owner, or its rows can never point here.
-    // Checked when every target is known without an import (a split target
-    // still pending is checked by the discriminator at resolution instead).
-    const targets = Association.peekPolymorphicTargets(member);
-    if (targets !== undefined && !targets.includes(ownerCls))
+    }
+    const member = target.associations.get(name);
+    if (member === undefined)
       throw new Error(
-        `"${key}" on ${of(ownerCls).name}: "${asName}" on ${of(targetCls).name} targets ` +
-          `[${targets.map((cls) => of(cls).name).join(", ")}], not ${of(ownerCls).name}; ` +
-          `add ${of(ownerCls).name} to its targets or drop the \`as\`.`,
+        `"${key}" on ${owner}: inverse names "${name}", which is not an association member of ${target.name}.`,
       );
-    return [asName, member];
+    if (member.kind !== "belongsTo" && member.kind !== "polymorphicBelongsTo")
+      throw new Error(
+        `"${key}" on ${owner}: inverse names "${name}" on ${target.name}, which is a ${member.kind}, ` +
+          `not a belongsTo or polymorphic belongsTo.`,
+      );
+    if (member.kind === "belongsTo") {
+      const pointsAt = Association.peekTarget(member);
+      if (pointsAt !== undefined && pointsAt !== ownerCls)
+        throw new Error(
+          `"${key}" on ${owner}: "${name}" on ${target.name} targets ${of(pointsAt).name}, not ${owner}.`,
+        );
+    } else {
+      const targets = Association.peekPolymorphicTargets(member);
+      if (targets !== undefined && !targets.includes(ownerCls))
+        throw new Error(
+          `"${key}" on ${owner}: "${name}" on ${target.name} targets ` +
+            `[${targets.map((cls) => of(cls).name).join(", ")}], not ${owner}; ` +
+            `add ${owner} to its targets or name another member.`,
+        );
+    }
+    return [name, member];
   };
 
-  /** Everything an `as`-declared hasMany/hasOne needs to locate its rows,
-   * resolved against the polymorphic member's storage layout. Undefined
-   * without `as`. */
-  export type AsRouting = {
+  /** Whether the named inverse's target is known: the memo guard for the
+   * has side's routing, so nothing is kept while a split target is still
+   * in flight (it may settle elsewhere, and the next read must see it). */
+  const inverseSettled = (member: Association.BelongsTo<any> | Association.PolymorphicBelongsTo<any>): boolean =>
+    member.kind === "belongsTo"
+      ? Association.peekTarget(member) !== undefined
+      : Association.peekPolymorphicTargets(member) !== undefined;
+
+  /** Everything a has side riding a POLYMORPHIC inverse needs to locate
+   * its rows, resolved against the member's storage layout. Undefined
+   * when the named inverse is a plain belongsTo. */
+  export type PolymorphicRouting = {
     /** Join column for include batching: the id column (columns layout) or
      * the single ref column. */
     readonly foreignKey: string;
@@ -573,21 +840,18 @@ namespace Reflect_ {
     readonly via: Extract<Query.IncludeNode, { children: any }>["via"];
   };
 
-  export const asRouting = (
+  export const polymorphicRouting = (
     ownerCls: any,
     key: string,
     association: Association.HasMany<any> | Association.HasOne<any>,
     targetCls: any,
-  ): AsRouting | undefined => {
-    if (association.as === undefined) return undefined;
-    const [asName, member] = asMember(ownerCls, key, association, targetCls);
-    const ref = polymorphicRef(targetCls, asName, member);
+  ): PolymorphicRouting | undefined => {
+    const [name, member] = inverseMember(ownerCls, key, association, targetCls);
+    if (member.kind !== "polymorphicBelongsTo") return undefined;
+    const ref = polymorphicRef(targetCls, name, member);
     const ownerType = of(ownerCls).name;
     if (ref.layout === "columns") {
-      const foreignKey =
-        association.foreignKey !== undefined
-          ? pickedForeignKey(targetCls, key, ownerType, association.foreignKey)
-          : ref.idColumn;
+      const foreignKey = ref.idColumn;
       const typeCondition: Query.Condition = {
         operand: { column: ref.typeColumn },
         op: "eq",
@@ -617,14 +881,11 @@ namespace Reflect_ {
     };
   };
 
-  /** Foreign-key column on the target table for a PLAIN hasMany/hasOne (an
-   * `as`-declared one routes through `asRouting` instead): the inverse
-   * belongsTo's foreign key when declared, else the owner-name convention.
-   * An inverse only counts if its belongsTo actually points back at the OWNER
-   * class — inverse member names alone are ambiguous (two models can both
-   * declare `comments` and Comment a belongsTo per each). A candidate whose
-   * target class isn't synchronously known yet (code-split import in flight)
-   * is used only when it is the sole name match. */
+  /** Foreign-key column on the target table for a hasMany/hasOne whose
+   * named inverse is a plain belongsTo: that member's own key (picked or
+   * convention). A polymorphic inverse routes through `polymorphicRouting`
+   * instead and is refused here. Memoized per descriptor once the
+   * inverse's target is known. */
   export const hasForeignKey = (
     ownerCls: any,
     key: string,
@@ -633,38 +894,15 @@ namespace Reflect_ {
   ): string => {
     const cached = foreignKeys.get(association);
     if (cached !== undefined) return cached;
-    const owner = of(ownerCls);
-    const resolved = (column: string): string => {
-      foreignKeys.set(association, column);
-      return column;
-    };
-    if (association.foreignKey !== undefined)
-      return resolved(pickedForeignKey(targetCls, key, owner.name, association.foreignKey));
-    const unverified: [string, Association.BelongsTo<any>][] = [];
-    for (const [targetKey, targetAssoc] of of(targetCls).associations) {
-      if (targetAssoc.kind !== "belongsTo" || targetAssoc.inverse !== key)
-        continue;
-      const pointsAt = Association.syncTarget(targetAssoc);
-      if (pointsAt === ownerCls)
-        return resolved(belongsToForeignKey(targetCls, targetKey, targetAssoc));
-      if (pointsAt === undefined) unverified.push([targetKey, targetAssoc]);
-    }
-    // One inverse whose split target has not settled: the best guess, and
-    // only a guess, so it is not kept; once the target settles the next
-    // read verifies it or falls through.
-    if (unverified.length === 1)
-      return belongsToForeignKey(targetCls, unverified[0]![0], unverified[0]![1]);
-    const fallback = `${snakeCase(owner.name)}_id`;
-    if (![...of(targetCls).columnNames.values()].includes(fallback)) {
-      const target = of(targetCls).name;
-      const param = target.charAt(0).toLowerCase();
+    const [name, member] = inverseMember(ownerCls, key, association, targetCls);
+    if (member.kind !== "belongsTo")
       throw new Error(
-        `"${key}" on ${owner.name}: the default foreign key "${fallback}" is not a ` +
-          `declared column of ${target}; declare it, or pick the column with ` +
-          `foreignKey: (${param}) => ${param}.<column>.`,
+        `"${key}" on ${of(ownerCls).name}: "${name}" on ${of(targetCls).name} is polymorphic; ` +
+          `its routing is polymorphicRouting, not a single foreign key.`,
       );
-    }
-    return resolved(fallback);
+    const column = belongsToForeignKey(targetCls, name, member);
+    if (inverseSettled(member)) foreignKeys.set(association, column);
+    return column;
   };
 
   // -------------------------- through routing ----------------------------

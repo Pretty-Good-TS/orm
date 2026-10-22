@@ -14,10 +14,10 @@ class User extends Model.define("User", "users", {
 })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Association.hasMany(CustomerProfile);
-  paymentMethods = Association.hasMany(PaymentMethod);
-  staffProfiles = Association.hasMany(StaffProfile);
-  config = Association.hasOne(User.Config);
+  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user });
+  paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user });
+  staffProfiles = Association.hasMany(StaffProfile, { inverse: (s) => s.user });
+  config = Association.hasOne(User.Config, { inverse: (c) => c.user });
 
   static test() {
     return this;
@@ -48,6 +48,6 @@ namespace User {
   export class Config extends Model.define("UserConfig", "user_configs", {
     someFlag: Column.Boolean,
   }).base() {
-    user = Association.belongsTo(User, { inverse: (u) => u.config });
+    user = Association.belongsTo(User);
   }
 }

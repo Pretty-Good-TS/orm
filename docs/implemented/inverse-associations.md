@@ -1,6 +1,8 @@
 # Inverse associations: findings and design record
 
 Status: **Option B (class-hybrid models) adopted** — 2026-07-04.
+Amended 2026-10-22: inverses moved to the HAS side (see the addendum at the
+end); invariant 5 is mirrored, not dropped.
 This file records why, what else was tried, and the invariants the implementation
 must preserve. Everything below was either verified against primary sources
 (two adversarially-verified research runs, 206 agents total, citations inline)
@@ -122,16 +124,17 @@ type InverseNames<O, Kind extends AssocKind> = {
 belongsTo(User, { inverse: (u) => u.customerProfiles })
 ```
 
-Inverses are declarable on the **belongsTo side only** (the has-side helpers
-take no inverse). That makes kind-correct cycles impossible by construction:
-the selector always lands on a has-side member whose initializer is a bare
-target reference (no selector of its own), so resolving the accessed member's
-type terminates in one hop. This
-loses no expressiveness — the disambiguation case (two belongsTo pointing at
-the same model) is handled from the belongsTo side, which names its own
-inverse; a has-side reverse map is derivable at the type level. The only
-TS7022 left is doubly-wrong code (two belongsTo inverses pointing at each
-other's belongsTo members); a single wrong-kind pick gets the clean
+Inverses are declarable on **one side only**, so that the selector always
+lands on a member with no selector of its own and resolving the accessed
+member's type terminates in one hop; kind-correct cycles are then
+impossible by construction. The side was the belongsTo until 2026-10-22
+(the selector landed on a bare `hasMany(Target)` initializer); it is the
+HAS side since (the selector lands on a bare `belongsTo(Target)` or a
+polymorphic member, whose only option is a picker reading `this`), for the
+reasons in the addendum. The disambiguation case (two belongsTo pointing at
+the same model) is handled by each has side naming its own belongsTo. The
+only TS7022 left is doubly-wrong code (two has-side inverses pointing at
+each other's has-side members); a single wrong-kind pick gets the clean
 `invalidInverse` error.
 
 `keyof InstanceType<T>` needs only the member list, so even **mutual** inverse
@@ -165,7 +168,7 @@ The placement is forced in both directions, not just this one:
 class User extends Model.define("User", "users", { id: Column.Int32, email: Column.String })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Association.hasMany(CustomerProfile); // inverse lives on the belongsTo side
+  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user }); // names the belongsTo on the child
   static test() { return this; }   // real static `this`
   test3() { return this; }         // real instance `this`
 }
@@ -192,9 +195,11 @@ methods replaces the `This<>`/`ThisType`/`ResolveModelThis` machinery.
    reintroduce TS7022. Kind enforcement lives in the **values** as
    per-property conditionals (`InverseNames`), evaluated only for the member
    actually accessed.
-5. Inverses are declarable on the **belongsTo side only**. Adding an inverse
-   option back to `hasMany`/`hasOne` re-enables mutual selector pairs, which
-   are the one kind-correct topology that cycles (TS7022).
+5. Inverses are declarable on the **has side only** (mirrored 2026-10-22;
+   the belongsTo side only before). Adding an inverse option back to
+   `belongsTo` re-enables mutual selector pairs, which are the one
+   kind-correct topology that cycles (TS7022). The belongsTo's only option
+   is a picker reading `this`, never a selector over another model.
 
 ## Known trade-offs and risks
 
@@ -249,8 +254,7 @@ discipline this record establishes: `Association.DoorNames<J>` is
 homomorphic over the HOP model's instance keys (bind-time key resolution,
 per-member lazy value conditionals — rename linking intact, pinned in
 tests/rename for both doors), and each picked member is a **belongsTo**,
-whose descriptor type resolves in one hop (its own `inverse` selector, if
-any, terminates against a bare has-side initializer). The value conditional
+whose descriptor type resolves in one hop (its only option is a picker reading `this`, never a selector). The value conditional
 checks kind and extracts the door's target class into a `Door<C>` phantom;
 target-correctness moves OUT of the selector into `Association.ValidPath`
 at the `hasMany`/`hasOne` call (chain adjacency + last-exit-reaches-target,
@@ -265,10 +269,11 @@ through member has none of its own.
 
 Every remaining string on the association surface became a typed
 reference ([renamable-references.md](renamable-references.md)). The has
-side's `foreignKey` is a picker over the TARGET's keys-echo projection
-(`Association.ColumnNames`), the same bind-time key resolution and
-per-member value conditional as `InverseNames`, so a non-column pick
-errors at the declaration. The own side (belongsTo, and the polymorphic
+side's `foreignKey` was a picker over the TARGET's keys-echo projection
+(`Association.ColumnNames`, the same bind-time key resolution and
+per-member value conditional as `InverseNames`); it was deleted on
+2026-10-22 with the has-side inverse (the key has one home, see the
+addendum). The own side (belongsTo, and the polymorphic
 `{ type, id }` / `{ ref }` pickers) reads `this`: `foreignKey: () =>
 this.userId`. No parameter can be typed as the class being defined from
 inside its own field initializer, and a `this`-typed static would resolve
@@ -279,3 +284,53 @@ and identity tag. Reflection runs the captured arrow against a throwaway
 instance whose column properties echo their names. `Association.belongsTo.polymorphic`
 is the polymorphic door; the array overload and the string `foreignKey`
 are gone.
+
+## Addendum (2026-10-22), inverses on the has side
+
+The side flipped. A has side (`hasMany`, `hasOne`, `hasOne.required`,
+never a through form) now NAMES the belongsTo or polymorphic belongsTo on
+the child that points back, and the option is required:
+
+```ts
+class Writer extends Model.define("Writer", "writers", { ... }).base() {
+  docs = Association.hasMany(Doc, { inverse: (d) => d.author });
+  notes = Association.hasMany(Note, { inverse: (n) => n.subject }); // a polymorphic member
+}
+class Doc extends Model.define("Doc", "docs", {
+  authorId: Column.Int32.pipe(Column.foreignKey(() => Writer)),
+  ...
+}).base() {
+  author = Association.belongsTo(Writer); // binds to authorId by name, or to a picked column
+}
+```
+
+Why, from first principles: the key has one home, the belongsTo, which
+binds to its `<member>Id` column by name (same file, local) or to a picked
+column (`foreignKey: () => this.col`). Everything the has side used to
+bind by itself was either name binding across files (not rename-safe, a
+stale name caught non-locally) or inference from column tags ("the unique
+column tagged with the owner", which broke an existing declaration when a
+second foreign key was ADDED beside it); an explicit `inverse` on the has
+side is one identifier the editor renames, and resolution is one lookup,
+never a scan. The has side's `as` option (it was this selector under
+another name), its `foreignKey` picker, and the `<ownerModel>_id` default
+are gone; `belongsTo` takes no `inverse`.
+
+The cycle argument is mirrored, not weakened: the selector lands on a
+member whose initializer is a bare target reference or a picker over
+`this`, so it terminates in one hop. Probed 2026-10-22 against the real
+`define` in every topology (the mutual pair, two has sides to one model,
+hasOne with a picked key, a self reference, a code-split target on both
+sides, a polymorphic member) with no TS7022; a wrong-kind pick errors at
+the definition with `invalidInverse`. The descriptor carries the named
+member (`HasMany<T, Inv>`, `HasOne<T, Inv, Required>`), the write types
+read the injected keys off it (`Payload.InjectedKeys<Child, A>`, the
+named member's convention or stamped picked key, or the polymorphic pair),
+and reflection (`Reflect_.inverseMember`) refuses by name a missing
+member, a member of another kind, a belongsTo targeting another class, or
+a polymorphic member not listing the owner, at the owner's first
+reflection. A picked key's NAME reaches the type through the key-name
+stamp (`Column.Named`, applied by `define` to every tagged column, read by
+`Column.NameOf`); a picked key must therefore carry its target's tag
+(`Association.OwnForeignKey` refuses an untagged pick, naming the cure).
+The rename rig pins both directions (`tests/rename`).

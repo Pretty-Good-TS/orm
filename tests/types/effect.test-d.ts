@@ -3,10 +3,10 @@ import { SqlError } from "effect/sql";
 import { describe, expectTypeOf, test } from "vitest";
 import Adapter from "../../src/query/Adapter.js";
 import Orm from "../../src/Orm.js";
-import type Model from "../../src/Model.js";
+import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Preload from "../../src/model/Preload.js";
-import { PaymentMethod, User } from "../helpers/models.js";
+import { Charge, PaymentMethod, User } from "../helpers/models.js";
 
 describe("adapter failure typing", () => {
   test("an adapter without the phantom types QueryFailed", () => {
@@ -17,8 +17,33 @@ describe("adapter failure typing", () => {
     class Mine extends Error {
       readonly _tag = "Mine";
     }
-    type Declaring = Adapter & { readonly [Adapter.failureType]?: Mine };
+    type Declaring = Adapter & { readonly [Adapter.failureType]: Mine };
     expectTypeOf<Adapter.FailureOf<Declaring>>().toEqualTypeOf<Mine>();
+  });
+
+  test("a phantom declared optional is refused, never silently undeclared", () => {
+    class Mine extends Error {
+      readonly _tag = "Mine";
+    }
+    type Optional = Adapter & { readonly [Adapter.failureType]?: Mine };
+    expectTypeOf<Adapter.FailureOf<Optional>>().toEqualTypeOf<
+      Orm.TypeError<"declare the failure phantom as a required member: `declare readonly [Adapter.failureType]: F`">
+    >();
+    type OptionalQuery = Adapter & { readonly [Adapter.queryTypes]?: { users: { model: 1 } } };
+    expectTypeOf<Adapter.QueryOf<OptionalQuery, "users">>().toEqualTypeOf<
+      Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
+    >();
+    expectTypeOf<Adapter.NativeTables<OptionalQuery>>().toEqualTypeOf<string>();
+  });
+
+  test("an any registration reads as undeclared, never as the structural base", () => {
+    // the unregistered arm is a required-key miss, not the weak-type rule, so
+    // `any` cannot widen the failure type to `{ _tag: string }`
+    expectTypeOf<Adapter.FailureOf<any>>().toEqualTypeOf<Orm.QueryFailed>();
+    expectTypeOf<Adapter.NativeTables<any>>().toEqualTypeOf<string>();
+    expectTypeOf<keyof Adapter.QueryOf<any, "users">>().toEqualTypeOf<
+      keyof Adapter.QueryOf<Adapter, "users">
+    >();
   });
 
   test("Outcome admits a promise or an effect of the declared failure", () => {
@@ -32,15 +57,40 @@ describe("adapter failure typing", () => {
   });
 });
 
+describe("adapter routing", () => {
+  test("explicit .on(adapter) is the one route beside the service; no per-model override exists", () => {
+    // @ts-expect-error the mutable per-model override was deleted; declare a model's
+    // own adapter service instead (effect.md §11), or route with .on(adapter)
+    User.adapter = undefined;
+    expectTypeOf<"adapter" extends keyof typeof User ? true : false>().toEqualTypeOf<false>();
+  });
+});
+
 describe("terminal types", () => {
   test("reads carry ReadError, writes WriteError, R is the adapter service", () => {
     expectTypeOf(User.all()).toEqualTypeOf<
-      Orm.EffectPromise<Model.RecordType<User>[], Orm.ReadError>
+      Orm.EffectPromise<Model.RecordType.Strict<User>[], Orm.ReadError>
     >();
     expectTypeOf(User.count()).toEqualTypeOf<Orm.EffectPromise<number, Orm.Failure>>();
     expectTypeOf(User.exists()).toEqualTypeOf<Orm.EffectPromise<boolean, Orm.Failure>>();
+    // the terminals stay precise (writes.md §8): deleteAll is the adapter's
+    // failure alone, updateAll adds the encoding failure
     expectTypeOf(User.where({ id: 1 }).deleteAll()).toEqualTypeOf<
-      Orm.EffectPromise<number, Orm.WriteError>
+      Orm.EffectPromise<number, Orm.Failure>
+    >();
+    expectTypeOf(User.where({ id: 1 }).updateAll({ role: "admin" })).toEqualTypeOf<
+      Orm.EffectPromise<number, Orm.Failure | Orm.ValidationFailed>
+    >();
+    expectTypeOf(User.updateAll({ role: "admin" })).toEqualTypeOf<
+      Orm.EffectPromise<number, Orm.Failure | Orm.ValidationFailed>
+    >();
+    // the wide alias accepts every write verb's inferred E in an annotation
+    const widened: Orm.EffectPromise<number, Orm.WriteError> = User.updateAll({ role: "admin" });
+    const widenedDelete: Orm.EffectPromise<number, Orm.WriteError> = User.deleteAll();
+    void widened;
+    void widenedDelete;
+    expectTypeOf<Orm.WriteError>().toEqualTypeOf<
+      Orm.Failure | Orm.DecodeFailed | Orm.ValidationFailed | Orm.StaleRecord
     >();
     expectTypeOf(PaymentMethod.sum((pm) => pm.chargesCount)).toEqualTypeOf<
       Orm.EffectPromise<number | null, Orm.ReadError>
@@ -53,7 +103,7 @@ describe("terminal types", () => {
   });
 
   test("await and yield* both type", async () => {
-    const rows: Model.RecordType<User>[] = await User.all();
+    const rows: Model.RecordType.Strict<User>[] = await User.all();
     void rows;
     const program = Effect.gen(function* () {
       const first = yield* User.first();
@@ -61,29 +111,88 @@ describe("terminal types", () => {
     });
     // the column's own value type (text columns carry the kind brand)
     expectTypeOf(program).toEqualTypeOf<
-      Effect.Effect<Model.RecordType<User>["email"] | undefined, Orm.ReadError, Orm.Adapter>
+      Effect.Effect<Model.RecordType.Strict<User>["email"] | undefined, Orm.ReadError, Orm.Adapter>
     >();
   });
 });
 
 describe("handle types", () => {
-  test("loaded is the plain array; unloaded is the union; yield* only on the lazy arm", async () => {
+  test("a query result is precise: loaded is the plain array, unloaded is the dual, and yield* works on it", async () => {
     const loaded = (await User.includes({ paymentMethods: {} }).find(1))!;
-    expectTypeOf(loaded.paymentMethods).toMatchTypeOf<Model.RecordType<PaymentMethod>[]>();
+    expectTypeOf(loaded.paymentMethods).toMatchTypeOf<Model.RecordType.Strict<PaymentMethod>[]>();
     const bare = (await User.find(1))!;
-    expectTypeOf(bare.paymentMethods).toMatchTypeOf<
-      | Model.RecordType<PaymentMethod>[]
-      | Orm.EffectPromise<Model.RecordType<PaymentMethod>[], Orm.ReadError, never>
-    >();
-    // a more-preloaded record is assignable to a less-preloaded one
-    const widened: Model.RecordType<User> = loaded;
-    void widened;
-    // a maybe-loaded union does not yield; narrow (Array.isArray) or lift it
-    // @ts-expect-error the generator yields the array's elements too
-    const ok = Effect.gen(function* () {
+    // awaiting the unloaded member yields exactly the array
+    expectTypeOf(await bare.paymentMethods).toEqualTypeOf<Model.RecordType.Strict<PaymentMethod>[]>();
+    // and so does yield*, with the record's own E and R
+    const program = Effect.gen(function* () {
       return yield* bare.paymentMethods;
     });
-    void ok;
+    expectTypeOf(program).toEqualTypeOf<
+      Effect.Effect<Model.RecordType.Strict<PaymentMethod>[], Orm.ReadError, never>
+    >();
+    const method = (await PaymentMethod.find(1))!;
+    const owner = Effect.gen(function* () {
+      return yield* method.user;
+    });
+    expectTypeOf(owner).toEqualTypeOf<Effect.Effect<Model.RecordType.Strict<User>, Orm.ReadError, never>>();
+    // a loaded member is the plain value: not an Effect, so yield* refuses it
+    // @ts-expect-error a loaded array has no Effect iterator
+    const refused = Effect.gen(function* () {
+      return yield* loaded.paymentMethods;
+    });
+    void refused;
+    // nested unserved members are precise too (the mode rides every level)
+    const deep = (await User.includes({ paymentMethods: {} }).find(1))!;
+    expectTypeOf(await deep.paymentMethods[0]!.charges).toEqualTypeOf<
+      Model.RecordType.Strict<Charge>[]
+    >();
+  });
+
+  test("Model.is narrows to the accepting form, so a union of states narrows honestly", async () => {
+    const either = (await User.find(1))! as Model.RecordType<User> | Model.RecordType<PaymentMethod>;
+    if (Model.is(either, User)) {
+      expectTypeOf(either).toEqualTypeOf<Model.RecordType<User>>();
+    } else {
+      expectTypeOf(either).toEqualTypeOf<Model.RecordType<PaymentMethod>>();
+    }
+  });
+
+  test("Model.RecordType.Strict is what a query returns: exactly I loaded, the rest the dual", async () => {
+    const bare = (await User.find(1))!;
+    expectTypeOf(bare).toEqualTypeOf<Model.RecordType.Strict<User>>();
+    const loaded = (await User.includes({ paymentMethods: {} }).find(1))!;
+    // (the include tree is inferred `const`, hence readonly)
+    expectTypeOf(loaded).toEqualTypeOf<
+      Model.RecordType.Strict<User, { readonly paymentMethods: {} }>
+    >();
+    // a strict parameter yields its unloaded members directly
+    const load = (user: Model.RecordType.Strict<User>) =>
+      Effect.gen(function* () {
+        return yield* user.paymentMethods;
+      });
+    expectTypeOf(load(bare)).toEqualTypeOf<
+      Effect.Effect<Model.RecordType.Strict<PaymentMethod>[], Orm.ReadError, never>
+    >();
+    // ...and refuses a more-loaded record: that is what the accepting form is for
+    // @ts-expect-error a loaded record is not the strict bare result
+    load(loaded);
+  });
+
+  test("Model.RecordType is the accepting form: a record in any state at or above the demand", async () => {
+    const loaded = (await User.includes({ paymentMethods: {} }).find(1))!;
+    // every member the demand does not serve is the union
+    const accepted: Model.RecordType<User> = loaded;
+    void accepted;
+    expectTypeOf(accepted.paymentMethods).toMatchTypeOf<
+      Model.RecordType<PaymentMethod>[] | Orm.EffectPromise<Model.RecordType<PaymentMethod>[], Orm.ReadError, never>
+    >();
+    // Preload.Resolved is the same type, derived from a spec
+    const viaSpec: Preload.Resolved<typeof User, { paymentMethods: {} }> = loaded;
+    void viaSpec;
+    // the exact result type is internal: a more-loaded record is not an exact bare one
+    // @ts-expect-error a more-loaded record is not an exact bare record
+    const exact: Model.RecordType.Strict<User> = loaded;
+    void exact;
   });
 });
 
@@ -93,6 +202,11 @@ describe("aggregate and load types", () => {
     expectTypeOf(served.paymentMethods.count()).toEqualTypeOf<number>();
     const bare = (await User.find(1))!;
     expectTypeOf(bare.paymentMethods.count()).toEqualTypeOf<
+      Orm.EffectPromise<number, Orm.ReadError, never>
+    >();
+    // on the accepting type the verb is the union, which Association.load lifts
+    const accepted: Model.RecordType<User> = bare;
+    expectTypeOf(accepted.paymentMethods.count()).toEqualTypeOf<
       number | Orm.EffectPromise<number, Orm.ReadError, never>
     >();
   });
@@ -103,7 +217,7 @@ describe("aggregate and load types", () => {
       return yield* Association.load(bare.paymentMethods);
     });
     expectTypeOf(program).toMatchTypeOf<
-      Effect.Effect<Model.RecordType<PaymentMethod>[], Orm.ReadError, never>
+      Effect.Effect<Model.RecordType.Strict<PaymentMethod>[], Orm.ReadError, never>
     >();
   });
 });

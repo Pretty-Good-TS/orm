@@ -24,9 +24,9 @@ export interface Registry {}
 // Library-level configuration and execution scoping. In the promise world
 // all scoping is explicit argument passing; in the Effect world the adapter
 // rides the fiber's context (isomorphic, unlike AsyncLocalStorage).
-// Resolution order for a query's adapter: explicit `.on(adapter)` > per-model
-// override (`User.adapter = ...`) > the `Orm.Adapter` service, which the
-// promise edge provides from the default configured here.
+// Resolution order for a query's adapter: explicit `.on(adapter)`, then the
+// `Orm.Adapter` service, which the promise edge provides from the default
+// configured here.
 namespace Orm {
   /** The registered default-adapter type ([[Registry]]), or `Adapter` when
    * the app registered none. Registering a non-Adapter is a loud error type
@@ -62,11 +62,24 @@ namespace Orm {
    * and siblings, effect.md §4). */
   export import DecodeFailed = Failure.DecodeFailed;
 
+  /** A payload failing its column schemas at the door, or a model's
+   * `validate` refusing it (writes.md §8). */
+  export const ValidationFailed = Failure.ValidationFailed;
+  export type ValidationFailed = Failure.ValidationFailed;
+  /** A record write that reached no row: gone, or its lock version moved;
+   * a nested `changes` with no referent (writes.md §8). */
+  export const StaleRecord = Failure.StaleRecord;
+  export type StaleRecord = Failure.StaleRecord;
+
   /** The registered adapter's failure type (effect.md §4): what every
    * terminal fails with, plus `DecodeFailed` on the decoding reads. */
   export type Failure = AdapterContract.FailureOf<DefaultAdapter>;
   export type ReadError = Failure | DecodeFailed;
-  export type WriteError = Failure;
+  /** Everything core can raise from a write, short of a model's own hooks
+   * and generators (writes.md §8). The terminals stay precise by
+   * inference; the alias is for hand-written annotations, where wider
+   * compiles. */
+  export type WriteError = Failure | DecodeFailed | ValidationFailed | StaleRecord;
 
   /** A type-level refusal, in the ecosystem's shape (Drizzle's
    * `DrizzleTypeError`): a branded object carrying the message, RETURNED
@@ -154,7 +167,7 @@ namespace Orm {
      * at the one place the promise is made. Explicit matcher uses —
      * FakeAdapter query evaluation, registered `ops` — are not governed. */
     matcher?: Matcher.Extension & { readonly enabled?: MatcherServingEnabled };
-    /** The default delimiter of `Column.PolymorphicRef.delimited()` columns
+    /** The default delimiter of `Column.PolymorphicRef.delimited(targets)` columns
      * that declare none (built-in ":"). The layout itself is declared by
      * the columns, never configured. */
     polymorphic?: {
@@ -194,8 +207,7 @@ namespace Orm {
     if (!config.adapter)
       throw new Error(
         "No adapter configured. Call Orm.configure({ adapter }) once at " +
-          "startup, set a per-model override (User.adapter = ...), or bind " +
-          "one explicitly with User.on(adapter).",
+          "startup, or bind one explicitly with User.on(adapter).",
       );
     return config.adapter;
   };
@@ -212,9 +224,8 @@ namespace Orm {
         : Effect.die(
             new Error(
               "No adapter configured. Call Orm.configure({ adapter }) once at " +
-                "startup, provide Orm.layer(adapter) to the effect, set a " +
-                "per-model override (User.adapter = ...), or bind one " +
-                "explicitly with User.on(adapter).",
+                "startup, provide Orm.layer(adapter) to the effect, or bind " +
+                "one explicitly with User.on(adapter).",
             ),
           ),
   );
@@ -223,11 +234,22 @@ namespace Orm {
    * opening a second transaction on the same connection. */
   const guardedAdapters = new WeakSet<object>();
 
-  const noTransactions = (): Error =>
+  /** What a transaction was opened for, when the caller can say: a write
+   * names itself and the feature that needs one (`create on User` runs
+   * `hooks`), so the refusal below reads as the write's own. */
+  export type TransactionNaming = { readonly what: string; readonly why: string };
+
+  /** The one refusal text for an adapter without `begin`, with the
+   * write's name and reason in front when the caller gave them. */
+  const noTransactions = (naming?: TransactionNaming): Error =>
     new Error(
-      "The configured adapter does not support transactions (no " +
-        "`begin` capability). HTTP-style adapters typically don't; " +
-        "run this against a database-backed adapter.",
+      naming === undefined
+        ? "The configured adapter does not support transactions (no " +
+            "`begin` capability). HTTP-style adapters typically don't; " +
+            "run this against a database-backed adapter."
+        : `${naming.what} runs ${naming.why}, which needs a transaction, and the adapter does not ` +
+            "support transactions (no `begin` capability). HTTP-style adapters typically don't; " +
+            "use a database-backed adapter, or the single-statement form (no hooks, no nested payload).",
     );
 
   /** The Effect form (effect.md §7): `acquireUseRelease` over the adapter's
@@ -239,9 +261,26 @@ namespace Orm {
   const transactionEffect = <A, E, R>(
     body: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>> =>
+    Effect.flatMap(requireAdapter, (base) => transactionOver(base, () => body)) as Effect.Effect<
+      A,
+      E | WriteError,
+      Adapter | Exclude<R, Adapter>
+    >;
+
+  /** The transaction effect over an EXPLICIT adapter (what a write that
+   * resolved its adapter runs its statements inside, writes.md §9): join
+   * when `base` is a guarded transaction (its `begin` hands itself back),
+   * open one through `begin` otherwise, refuse without `begin`. `use`
+   * receives the guarded transaction adapter, also provided as
+   * `Orm.Adapter` for the body; `naming` puts the write's name and reason
+   * in front of the no-`begin` refusal. Package-internal. */
+  export const transactionOver = <A, E, R>(
+    base: AdapterContract,
+    use: (tx: DefaultAdapter) => Effect.Effect<A, E, R>,
+    naming?: TransactionNaming,
+  ): Effect.Effect<A, E | WriteError, Exclude<R, Adapter>> =>
     Effect.gen(function* () {
-      const base = yield* requireAdapter;
-      if (!base.begin) return yield* Effect.die(noTransactions());
+      if (!base.begin) return yield* Effect.die(noTransactions(naming));
       const classify = (error: unknown) => base.classifyError(error) as WriteError;
       /** One transaction step: a synchronous throw (a closed guard, a
        * driver's state assertion) is a defect, a rejection is classified. */
@@ -256,7 +295,7 @@ namespace Orm {
             return { tx, scoped, done };
           }),
         ),
-        ({ scoped }) => Effect.provideService(body, Adapter, scoped),
+        ({ scoped }) => Effect.provideService(use(scoped), Adapter, scoped),
         ({ tx, done }, exit) =>
           (Exit.isSuccess(exit)
             ? // A failed commit still rolls back (the server already did; the
@@ -274,7 +313,7 @@ namespace Orm {
               step(() => tx.rollback()).pipe(Effect.ignore)
           ).pipe(Effect.ensuring(Effect.sync(done))),
       );
-    }) as Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>>;
+    }) as Effect.Effect<A, E | WriteError, Exclude<R, Adapter>>;
 
   /**
    * A transaction over the adapter's `begin` capability. The Effect form
@@ -339,6 +378,10 @@ namespace Orm {
       count: (query, options) => {
         check();
         return inner.count(query, options);
+      },
+      insert: (query, options) => {
+        check();
+        return inner.insert(query, options);
       },
       update: (query, options) => {
         check();

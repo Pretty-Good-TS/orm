@@ -155,7 +155,12 @@ namespace Serialize {
 
   type OfTargets<T extends Class> = T extends Class ? Record<InstanceType<T>> : never;
 
-  type Member<V, IV> = V extends {
+  /** A singular member serializes as the record, `| null` only when the
+   * member is optional (writes.md §7: presence flows to toJSON). */
+  type MaybeNull<Inst, K extends PropertyKey, V> = Association.IsRequired<V, Inst, K> extends true
+    ? never
+    : null;
+  type Member<V, IV, Inst, K extends PropertyKey> = V extends {
     readonly [Association.brand]: true;
     readonly kind: "hasMany" | "hasManyThrough";
     readonly target: () => infer T extends Class;
@@ -166,20 +171,25 @@ namespace Serialize {
           readonly kind: "hasOne" | "hasOneThrough" | "belongsTo";
           readonly target: () => infer T extends Class;
         }
-      ? Record<InstanceType<T>, RecordPart<IV>> | null
+      ? Record<InstanceType<T>, RecordPart<IV>> | MaybeNull<Inst, K, V>
       : V extends {
             readonly [Association.brand]: true;
             readonly kind: "polymorphicBelongsTo";
             readonly targets: readonly (() => infer T extends Class)[];
           }
-        ? OfTargets<T> | null
+        ? OfTargets<T> | MaybeNull<Inst, K, V>
         : Value<V>;
 
   /** What `record.toJSON()` returns for a record of `Inst` loaded with the
    * include tree `I`. (Shadows the global `Record` utility inside this
    * namespace; the runtime walk is the lowercase `record`.) */
   export type Record<Inst, I = {}> = {
-    readonly [K in keyof Inst as Key<Inst[K], BranchOf<I, K>, K>]: Member<Inst[K], BranchOf<I, K>>;
+    readonly [K in keyof Inst as Key<Inst[K], BranchOf<I, K>, K>]: Member<
+      Inst[K],
+      BranchOf<I, K>,
+      Inst,
+      K
+    >;
   } & {
     readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>
       ? Value<T>

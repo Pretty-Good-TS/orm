@@ -42,7 +42,7 @@ The first cut also listed `Duration` magnitude off Postgres here. It is
 not solved by this design: a portable magnitude expression over ISO text
 does not exist, and the companion-column route needs a DDL layer this
 library does not have. It stays where
-[driver-dates.md](../designing/driver-dates.md) left it.
+[driver-dates.md](driver-dates.md) left it.
 
 ## What already exists (build on, don't rebuild)
 

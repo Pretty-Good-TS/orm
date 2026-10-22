@@ -73,12 +73,12 @@ describe("relation IR building", () => {
     class Author extends Model.define("Author", "fk_authors", {
       id: Column.Int32,
     }).base() {
-      notes = Association.hasMany(Note);
+      notes = Association.hasMany(Note, { inverse: (n) => n.author });
     }
     class Post extends Model.define("Post", "fk_posts", {
       id: Column.Int32,
     }).base() {
-      notes = Association.hasMany(Note);
+      notes = Association.hasMany(Note, { inverse: (n) => n.post });
     }
     class Note extends Model.define("Note", "fk_notes", {
       id: Column.Int32,
@@ -86,8 +86,8 @@ describe("relation IR building", () => {
       postId: Column.Int32,
     }).base() {
       // author first, so a name-only match would wrongly serve Post too
-      author = Association.belongsTo(Author, { inverse: (a) => a.notes });
-      post = Association.belongsTo(Post, { inverse: (p) => p.notes });
+      author = Association.belongsTo(Author);
+      post = Association.belongsTo(Post);
     }
     const local = new FakeAdapter({
       fk_authors: [{ id: 1 }],
@@ -276,7 +276,7 @@ describe("relation IR building", () => {
     class Broken extends Model.define("Broken", "brokens", {
       id: Column.Int32,
     }).base() {
-      other = Association.hasMany(
+      other = (Association.hasMany as (target: unknown) => unknown)(
         (() => {
           throw new ReferenceError(
             "Cannot access 'Other' before initialization"

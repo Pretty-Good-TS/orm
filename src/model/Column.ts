@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaAST, SchemaGetter } from "effect";
+import { Clock, Effect, Schema, SchemaAST, SchemaGetter } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
 import type Orm from "../Orm.js";
@@ -7,6 +7,7 @@ import Chainable from "../utils/Chainable.mts";
 import Decimal from "../query/Decimal.js";
 import Derived from "../query/Derived.js";
 import JsonPath from "./JsonPath.js";
+import type Class from "./Class.js";
 import { isSelf, type Self } from "./Self.js";
 import type SortKey from "./SortKey.js";
 import TemporalValues from "../query/Temporal.js";
@@ -42,6 +43,11 @@ import TemporalValues from "../query/Temporal.js";
 // beside it, so `Untagged` yields the decoded value, not the stored shape.
 // Type-level only: no value ever has the property.
 declare const jsonSchemaKey: unique symbol;
+// The generator phantom (writes.md §5): an app-generated column carries its
+// generator's E and R on the value type under this key, beside the
+// `orm/generate` brand, so the write verbs read them off the instance type.
+// Type-level only, like the json phantom.
+declare const generateKey: unique symbol;
 
 namespace Column {
   export type Any = Schema.Top;
@@ -432,7 +438,11 @@ namespace Column {
       }
     : To;
 
-  const inheritedKeys = ["orm/numeric", "orm/encodeSubset"] as const;
+  // What a codec inherits from its base: the numeric parameters, the
+  // encode subset, and the Int64 mode (the constructor the value-type rule
+  // compares, and the id kind a single-column polymorphic layout restores
+  // through).
+  const inheritedKeys = ["orm/numeric", "orm/encodeSubset", "orm/int64Mode"] as const;
 
   /** Pipes a codec onto a base column: `Column.String.pipe(Column.decodeTo(
    * Schema.instanceOf(RRule), { decode, encode }))`. `decode` receives the
@@ -560,8 +570,9 @@ namespace Column {
   // (Query.PolymorphicRef), and the COLUMNS declare which
   // (renamable-references.md "Column.PolymorphicRef"): a single text column
   // ("User:7", the delimited layout), a single json column
-  // ({"type":"User","id":7}), or a pair, `${name}Type` plus `${name}Id`,
-  // which the `columns` spread emits. The single-column presets carry the
+  // ({"type":"User","id":7}), or a pair, a discriminator plus an id
+  // column, which the `columns` spread emits under the keys the caller
+  // names. The single-column presets carry the
   // reserved `orm/polymorphicRef` brand, which the ref surface reads to
   // offer isNull/isNotNull and nothing else: the association member is the
   // one way to read or filter a reference. The pair's discriminator is a
@@ -578,22 +589,46 @@ namespace Column {
       Schema.brand<typeof Schema.String, "orm/text">,
       "orm/polymorphicRef"
     >;
+    // The single-column presets declare their targets like the spread
+    // (`orm/polymorphicTargets`, the thunk the babel transform splits);
+    // the association checks the list against its own at resolution, the
+    // way it checks the spread's discriminator. A missing thunk is refused
+    // by name: the targets are declared, never inferred from the member.
+    const targetsThunk = (preset: string, targets: unknown): (() => readonly Target[]) => {
+      if (typeof targets !== "function")
+        throw new Error(
+          `Column.PolymorphicRef.${preset} takes a thunk of the target classes (() => [User, Team]), ` +
+            `with Model.self for the model's own class.`,
+        );
+      return targets as () => readonly Target[];
+    };
     const delimitedFactory =
       ({ delimiter }: { readonly delimiter?: string }) =>
-      (): Delimited =>
+      (targets: () => readonly Target[]): Delimited =>
         String.annotate({
           "orm/polymorphicRef": "delimited",
+          "orm/polymorphicTargets": targetsThunk("delimited", targets),
           ...(delimiter === undefined ? {} : { "orm/delimiter": delimiter }),
         }).pipe(Schema.brand("orm/polymorphicRef")) as unknown as Delimited;
-    /** `Column.PolymorphicRef.delimited()`, or
-     * `Column.PolymorphicRef.delimited.delimiter("|")()`. Without the
-     * modifier the delimiter is the configured default
+    /** The delimited preset's surface: the targets thunk, and the
+     * `delimiter` modifier returning the same callable. Written by hand
+     * since the chainable's inferred type would carry the factory's
+     * loose parameter. */
+    export type DelimitedPreset = ((targets: () => readonly Target[]) => Delimited) & {
+      readonly delimiter: (text: string) => DelimitedPreset;
+    };
+    /** `Column.PolymorphicRef.delimited(() => [User, Team])`, or
+     * `Column.PolymorphicRef.delimited.delimiter("|")(() => [User, Team])`.
+     * Without the modifier the delimiter is the configured default
      * (`Orm.configure({ polymorphic: { delimiter } })`, built-in ":"), read
      * when the association resolves its layout. Nullability is
      * `Column.Nullable(...)` outside, like every column. */
-    export const delimited = Chainable.create(Chainable.wrapFactory(delimitedFactory), {
-      delimiter: (options) => (text: string) => ({ ...options, delimiter: text }),
-    });
+    export const delimited: DelimitedPreset = Chainable.create(
+      Chainable.wrapFactory(delimitedFactory),
+      {
+        delimiter: (options) => (text: string) => ({ ...options, delimiter: text }),
+      },
+    ) as unknown as DelimitedPreset;
 
     /** The single json column's shape: the type name and the id (a bigint
      * id as its decimal string, json.md). */
@@ -602,10 +637,13 @@ namespace Column {
       id: Schema.Union([Schema.Number, Schema.String]),
     });
     export type Json = Schema.brand<JsonColumn<typeof RefShape>, "orm/polymorphicRef">;
-    /** `Column.PolymorphicRef.json()`: `{"type":"User","id":7}`. */
-    export const json = (): Json =>
+    /** `Column.PolymorphicRef.json(() => [User, Team])`: `{"type":"User","id":7}`. */
+    export const json = (targets: () => readonly Target[]): Json =>
       Column.Json(RefShape)
-        .annotate({ "orm/polymorphicRef": "json" })
+        .annotate({
+          "orm/polymorphicRef": "json",
+          "orm/polymorphicTargets": targetsThunk("json", targets),
+        })
         .pipe(Schema.brand("orm/polymorphicRef")) as unknown as Json;
 
     /** A class list's model-name union; `Model.self` reads as the sentinel
@@ -639,35 +677,88 @@ namespace Column {
     type Wrap<S extends Any, Nullable extends boolean> = Nullable extends true
       ? Schema.NullOr<S>
       : S;
-    /** What the spread emits: `${Name}Type` and `${Name}Id`. */
-    export type Spread<Name extends string, Targets, Id extends Any, Nullable extends boolean> = {
-      readonly [K in `${Name}Type`]: Wrap<Discriminator<TargetNames<Targets>>, Nullable>;
-    } & { readonly [K in `${Name}Id`]: Wrap<Id, Nullable> };
+    /** The two roles the spread's keys take. */
+    export type Role = "type" | "id";
+    type KeysWithRole<Names, R extends Role> = {
+      [K in keyof Names]: Names[K] extends R ? K : never;
+    }[keyof Names];
+    /** Whether a key set is exactly one key (`All` is the undistributed
+     * set, compared against each member). */
+    type IsOne<K, All = K> = [K] extends [never]
+      ? false
+      : (K extends unknown ? ([All] extends [K] ? true : false) : never) extends true
+        ? true
+        : false;
+    /** Exactly one `"type"` key and one `"id"` key, refused by name
+     * otherwise (a type-level refusal, never a silent `never`). */
+    export type ExactlyOneEach<Names> = IsOne<KeysWithRole<Names, "type">> extends true
+      ? IsOne<KeysWithRole<Names, "id">> extends true
+        ? [Exclude<keyof Names, KeysWithRole<Names, Role>>] extends [never]
+          ? unknown
+          : { 'the spread takes exactly one "type" key and one "id" key; this key has neither role': Exclude<keyof Names, KeysWithRole<Names, Role>> }
+        : { 'the spread takes exactly one "id" key ({ subjectType: "type", subjectId: "id" })': KeysWithRole<Names, "id"> }
+      : { 'the spread takes exactly one "type" key ({ subjectType: "type", subjectId: "id" })': KeysWithRole<Names, "type"> };
+    /** What the spread emits, under the keys the caller named: the
+     * discriminator under the `"type"` key and the picked base tagged with
+     * every target (the list form of `Column.foreignKey`) under the `"id"`
+     * key. A homomorphic mapped type over the names object, so the keys
+     * are property keys the editor renames into the pickers and payloads. */
+    export type Spread<Names, Targets, Id extends Any, Nullable extends boolean> = {
+      readonly [K in keyof Names]: Names[K] extends "type"
+        ? Wrap<Discriminator<TargetNames<Targets>>, Nullable>
+        : ForeignKeyChecked<
+            Id,
+            Targets extends readonly (infer T)[] ? T : never,
+            Wrap<Schema.brand<Id["Rebuild"], TagNames<Targets>>, Nullable>
+          >;
+    };
     /** The spread's chainable: the modifiers change the output type, so the
      * type is written by hand (typescript-conventions, Chainable edge case
      * 1): `nullable` wraps both columns, `id(constructor)` picks the id
      * column (default `Column.Int32`). */
     export type Columns<Id extends Any, Nullable extends boolean> = (<
-      const Name extends string,
+      const Names extends Record<string, Role>,
       const Targets extends readonly Target[],
     >(
-      name: Name,
+      names: Names & ExactlyOneEach<Names>,
       targets: () => Targets,
-    ) => Spread<Name, Targets, Id, Nullable>) & {
+    ) => Spread<Names, Targets, Id, Nullable>) & {
       readonly nullable: Columns<Id, true>;
       readonly id: <I extends Any>(id: I) => Columns<I, Nullable>;
     };
+    // Both columns keep the targets thunk and read it lazily: the
+    // discriminator at resolution, the id column's tags on the first read
+    // of `Column.info(...).tags`, so a class declared below the model, or
+    // a split import, is never reached at define time.
     const columnsFactory =
       ({ nullable = false, id = Int32 as Any }: { readonly nullable?: boolean; readonly id?: Any }) =>
-      (name: string, targets: () => readonly Target[]) => {
+      (names: { readonly [key: string]: Role }, targets: () => readonly Target[]) => {
+        const entries = typeof names === "object" && names !== null ? Object.entries(names) : [];
+        const roles = entries.map(([, role]) => role);
+        if (
+          entries.length !== 2 ||
+          roles.filter((role) => role === "type").length !== 1 ||
+          roles.filter((role) => role === "id").length !== 1
+        )
+          throw new Error(
+            `Column.PolymorphicRef.columns names its columns by property key with the roles "type" and "id", ` +
+              `exactly one of each ({ subjectType: "type", subjectId: "id" }); got ` +
+              `${typeof names === "object" && names !== null ? JSON.stringify(names) : globalThis.String(names)}.`,
+          );
         const wrap = (column: Any): Any => (nullable ? Nullable(column) : column);
-        return {
-          [`${name}Type`]: wrap(discriminator(targets) as unknown as Any),
-          [`${name}Id`]: wrap(id),
-        };
+        return Object.fromEntries(
+          entries.map(([key, role]) => [
+            key,
+            wrap(
+              role === "type"
+                ? (discriminator(targets) as unknown as Any)
+                : id.pipe(foreignKey(targets as () => readonly { readonly modelName: string }[])),
+            ),
+          ]),
+        );
       };
-    /** `...Column.PolymorphicRef.columns("subject", () => [User, Team])` and
-     * its modifier forms, `columns.nullable(...)`,
+    /** `...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, Team])`
+     * and its modifier forms, `columns.nullable(...)`,
      * `columns.id(Column.Int64.number)(...)`, `columns.nullable.id(...)(...)`. */
     export const columns: Columns<typeof Int32, false> = Chainable.create(
       Chainable.wrapFactory(columnsFactory),
@@ -816,7 +907,7 @@ namespace Column {
 
   /** The constructor a kind was declared with, for refusal messages.
    * Exhaustive over `Kind`, so a new kind cannot be forgotten. */
-  const constructorNames: { readonly [kind in Kind]: string } = {
+  const constructorNames = {
     int16: "Column.Int16",
     int32: "Column.Int32",
     int64: "Column.Int64",
@@ -831,6 +922,13 @@ namespace Column {
     plainTime: "Column.PlainTime",
     duration: "Column.Duration",
     json: "Column.Json",
+  } as const satisfies { readonly [kind in Kind]: string };
+  /** The constructor a column was declared with, as a refusal names it
+   * (`Column.Int64.number` by its mode); undefined for an unkinded column. */
+  export const constructorOf = (column: Any): string | undefined => {
+    const { kind, int64Mode } = info(column);
+    if (kind === undefined) return undefined;
+    return kind === "int64" && int64Mode !== undefined ? `Column.Int64.${int64Mode}` : constructorNames[kind];
   };
 
   /** The schema's AST with every plain object node (a struct, a struct
@@ -1208,7 +1306,7 @@ namespace Column {
   // ----------------------------- identity tags ---------------------------
   // Ids should not be assignable across models. `define` tags the id
   // column's type with `${modelName}.id` automatically, and foreign keys
-  // tag with a THUNK of the target class (`Column.tag(() => User)`) or
+  // tag with a THUNK of the target class (`Column.foreignKey(() => User)`) or
   // `Model.self`. The substrate is effect's own `Schema.brand`: the tag
   // intersects the column's decoded Type with a nominal brand and rides
   // the AST annotations (introspectable as `Column.info(...).tags`), so
@@ -1227,22 +1325,113 @@ namespace Column {
   // effect, no bearing on dbType. An untagged value (a literal, a plain
   // number) still flows into tagged positions.
 
+  /** The tags a targets list declares: `${modelName}.id` per class, the
+   * `orm/self` sentinel for `Model.self` (rewritten by `define`). */
+  export type TagNames<Targets> = Targets extends readonly (infer T)[]
+    ? T extends { readonly modelName: infer N extends string }
+      ? `${N}.id`
+      : T extends Self
+        ? "orm/self"
+        : never
+    : never;
+
+  // The value-type rule (2026-10-24): a foreign key holds its target's id,
+  // so the column's value type must equal each target's id type, read as
+  // the kind brand plus the decoded value (the two `Int64` modes share a
+  // kind and differ in value; `Int16` and `Int32` share a value and differ
+  // in kind). Null is set aside: `Nullable` wraps outside the tag. The
+  // combinator compares the class targets of a thunk; `Model.self` is
+  // compared by `define` (`Define.SelfIdAgrees`), since a column cannot
+  // read its own model's id during its own definition. Refused by name
+  // where the column schema would be, so the error reads at the
+  // declaration (the project's refusal shape, `Orm.TypeError`).
+  /** The constructor a value type was declared with ("Column.Int32"), as
+   * the runtime's `constructorOf` names it. */
+  type ConstructorName<V> = KindOf<V> extends "int64"
+    ? [V] extends [bigint]
+      ? "Column.Int64.bigint"
+      : "Column.Int64.number"
+    : (typeof constructorNames)[KindOf<V>];
+  /** The same with its article, as the refusal reads it ("a Column.Int32
+   * column", "an unkinded column"). */
+  type ConstructorOf<V> = [KindOf<V>] extends [never] ? "an unkinded column" : `a ${ConstructorName<V>} column`;
+  /** The value a column stores, null set aside. */
+  type StoredValue<S extends Any> = NonNullable<S["Type"]>;
+  type Eq<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+  /** Whether a column may hold an id of value type `Id`: the same kind and
+   * the same decoded value. The runtime compares the constructor alone
+   * (`constructorOf`); the decoded value is the type's own, stricter,
+   * comparison, so a literal, a codec or a refinement on one side is
+   * refused here and passes at runtime (the safe direction). */
+  export type ForeignKeyAgrees<S extends Any, Id> = Eq<KindOf<StoredValue<S>>, KindOf<Id>> extends true
+    ? Eq<Untagged<StoredValue<S>>, Untagged<Id>>
+    : false;
+  /** The refusal of the value-type rule, naming the target whose id
+   * disagrees and what disagreed: the constructors when they differ, else
+   * the decoded values (the constructors agree, so naming them twice would
+   * read as a contradiction), with the cure. */
+  export type ForeignKeyRefusal<S extends Any, N extends string, Id> = Eq<
+    ConstructorOf<Id>,
+    ConstructorOf<StoredValue<S>>
+  > extends true
+    ? Orm.TypeError<`a foreign key holds its target's id: ${N}'s id and this column are both ${ConstructorName<Id>} columns but decode to different values (a literal, a codec or a refinement on one side); declare the column exactly as ${N}'s id`>
+    : Orm.TypeError<`a foreign key holds its target's id: ${N}'s id is ${ConstructorOf<Id>} and this column is ${ConstructorOf<StoredValue<S>>}; declare the column with ${N}'s id constructor`>;
+  /** `never` when the column may hold `Id`, else the refusal: the one
+   * reader `foreignKey`'s overloads (per target) and `define`'s `Model.self`
+   * comparison share. */
+  export type RefusedFor<S extends Any, N extends string, Id> = ForeignKeyAgrees<S, Id> extends true
+    ? never
+    : ForeignKeyRefusal<S, N, Id>;
+  type IdOf<C extends Class> = NonNullable<InstanceType<C>["id" & keyof InstanceType<C>]>;
+  /** The class targets among `C` whose id disagrees with the column; a
+   * target without an id column, or `Model.self`, is not compared here. */
+  type Disagreeing<S extends Any, C> = C extends Class
+    ? "id" extends keyof InstanceType<C>
+      ? ForeignKeyAgrees<S, IdOf<C>> extends true
+        ? never
+        : C
+      : never
+    : never;
+  /** `Out` when every class target's id agrees with the column, else the
+   * refusal for the first that disagrees. */
+  export type ForeignKeyChecked<S extends Any, C, Out> = 0 extends 1 & C
+    ? Out
+    : [Disagreeing<S, C>] extends [never]
+      ? Out
+      : Disagreeing<S, C> extends infer D extends Class & { readonly modelName: string }
+        ? ForeignKeyRefusal<S, D["modelName"], IdOf<D>>
+        : never;
+
   /** Tags a column with the identity it stores:
-   * `userId: Column.Int64.number.pipe(Column.tag(() => User))`, or
-   * `Column.tag(Model.self)` for the model's own id. For a nullable
+   * `userId: Column.Int64.number.pipe(Column.foreignKey(() => User))`, or
+   * `Column.foreignKey(Model.self)` for the model's own id. For a nullable
    * foreign key, tag the inner schema,
-   * `Column.Nullable(Column.Int32.pipe(Column.tag(() => User)))`, so the
+   * `Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => User)))`, so the
    * tag intersects the value type, not the union with null. A brand that
-   * is not a model's id tag is `Schema.brand` directly. */
-  export const tag: {
+   * is not a model's id tag is `Schema.brand` directly.
+   *
+   * The list form, `Column.foreignKey(() => [User, Team])`, is a column
+   * storing the id of ONE of several models (a polymorphic id column):
+   * one brand whose key is the union of the targets' tags, so the value
+   * may be either identity and `TagOf` reads both. `Model.self` may be
+   * listed. Stacking two single forms instead means "both" (a shared
+   * primary key is every identity it is tagged with).
+   *
+   * A foreign key holds its target's id: the column's value type must
+   * equal every target's id type (`ForeignKeyChecked`), refused by name at
+   * the declaration; `define` compares `Model.self`. */
+  export const foreignKey: {
     <C extends { readonly modelName: string }>(
       target: () => C,
-    ): <S extends Any>(column: S) => Schema.brand<S["Rebuild"], `${C["modelName"]}.id`>;
+    ): <S extends Any>(column: S) => ForeignKeyChecked<S, C, Schema.brand<S["Rebuild"], `${C["modelName"]}.id`>>;
     (self: Self): <S extends Any>(column: S) => Schema.brand<S["Rebuild"], "orm/self">;
+    <const Targets extends readonly ({ readonly modelName: string } | Self)[]>(
+      targets: () => Targets,
+    ): <S extends Any>(column: S) => ForeignKeyChecked<S, Targets[number], Schema.brand<S["Rebuild"], TagNames<Targets>>>;
   } = (target: unknown) => {
     if (!isSelf(target) && typeof target !== "function")
       throw new Error(
-        `Column.tag takes a thunk of the model class (() => User) or Model.self; ` +
+        `Column.foreignKey takes a thunk of the model class (() => User) or Model.self; ` +
           `a brand that is not a model's id tag is Schema.brand.`,
       );
     return (column: Any): any => {
@@ -1258,14 +1447,19 @@ namespace Column {
     };
   };
 
-  /** A thunk's model name, resolved once per thunk: a class answers at
+  /** A thunk's model names, resolved once per thunk: a class answers at
    * once; a promise (the babel transform's dynamic import) answers when
    * it settles and is omitted until then; a thunk whose class is still in
    * its TDZ (read at define time) is retried on the next read. A thunk
-   * that yields anything but a model class, or an import that fails, is
-   * refused by name (on the read that learns it): a tag that silently
-   * reported nothing would let the fk check pass on a wrong declaration. */
-  const tagTargets = new WeakMap<() => unknown, { name?: string; error?: Error }>();
+   * that yields anything but a model class (or, in the list form, a list
+   * of classes and `Model.self`), or an import that fails, is refused by
+   * name on the read that learns it: a tag that silently reported nothing
+   * would let the fk check pass on a wrong declaration. `Model.self` in a
+   * list stands for the owner, whose name `define` stamps on the column
+   * (`orm/owner`); outside a model nothing names it and it is omitted. A
+   * target listed twice is refused by name once both names are known. */
+  type TagItem = { name?: string; self?: true; error?: Error; pending?: Promise<void> };
+  const tagTargets = new WeakMap<() => unknown, readonly TagItem[]>();
   const modelNameOf = (value: unknown): string | undefined =>
     typeof value === "function" &&
     typeof (value as { readonly modelName?: unknown }).modelName === "string"
@@ -1273,14 +1467,95 @@ namespace Column {
       : undefined;
   const notAModel = (value: unknown): Error =>
     new Error(
-      `Column.tag: the thunk returned something that is not a model class (a class with a ` +
+      `Column.foreignKey: the thunk returned something that is not a model class (a class with a ` +
         `static modelName): ${typeof value === "function" ? (value as { name?: string }).name || "a function" : globalThis.String(value)}.`,
     );
-  const resolvedTagNames = (thunks: readonly (() => unknown)[]): string[] => {
+  const tagItem = (value: unknown, listed: boolean): TagItem => {
+    if (listed && isSelf(value)) return { self: true };
+    const item: TagItem = { name: modelNameOf(value) };
+    if (item.name !== undefined) return item;
+    if (typeof (value as PromiseLike<unknown> | undefined)?.then !== "function") throw notAModel(value);
+    item.pending = Promise.resolve(value).then(
+      (cls) => {
+        item.name = modelNameOf(cls);
+        if (item.name === undefined) item.error = notAModel(cls);
+      },
+      (error: unknown) => {
+        item.error = new Error(
+          `Column.foreignKey: the target import failed: ${error instanceof Error ? error.message : globalThis.String(error)}`,
+          { cause: error },
+        );
+      },
+    );
+    return item;
+  };
+  /** A tags read on a column naming `Model.self` that no model owns yet:
+   * nothing names the model, so the read refuses by name rather than
+   * omit the tag (`define` owns the column before it reads tags). */
+  const unownedSelf = (): never => {
+    throw new Error(
+      `Column.foreignKey: Model.self names the model that owns the column; ` +
+        `declare the column inside Model.define, or name the class.`,
+    );
+  };
+  /** The tag thunks a column declares (its own and its `Nullable`
+   * member's), with the owner `define` stamped, and whether the single
+   * self form is still unowned (`orm/self` not yet rewritten). */
+  const tagThunksOf = (
+    column: Any,
+  ): {
+    readonly brands: readonly string[];
+    readonly thunks: readonly (() => unknown)[];
+    readonly owner: string | undefined;
+    readonly unownedSelf: boolean;
+  } => {
+    const ast = column.ast as Parameters<typeof nodeAnnotations>[0] & Parameters<typeof nullableMember>[0];
+    const member = nullableMember(ast);
+    const merged = {
+      ...(member === undefined ? undefined : nodeAnnotations(member as Parameters<typeof nodeAnnotations>[0])),
+      ...nodeAnnotations(ast),
+    };
+    return {
+      brands: Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [],
+      thunks: Array.isArray(merged["orm/tagTargets"]) ? (merged["orm/tagTargets"] as readonly (() => unknown)[]) : [],
+      owner: typeof merged["orm/owner"] === "string" ? merged["orm/owner"] : undefined,
+      unownedSelf: merged["orm/self"] === true,
+    };
+  };
+  /** The column's tags when every element of its thunks is known without
+   * waiting (a class, a settled split import), undefined while one is
+   * still pending or a thunk's class is still in its TDZ: `settledTags`'s
+   * synchronous sibling, for a reader (`ref`). A refusal the read raises
+   * is thrown. */
+  export const peekTags = (column: Any): readonly string[] | undefined => {
+    const { brands, thunks, owner, unownedSelf: unowned } = tagThunksOf(column);
+    if (unowned) unownedSelf();
+    // resolved once: the names read here are the ones `info` would read
+    const names = resolvedTagNames(thunks, owner);
+    for (const thunk of thunks) {
+      const items = tagTargets.get(thunk);
+      if (items === undefined) return undefined;
+      for (const item of items)
+        if (item.pending !== undefined && item.name === undefined && item.error === undefined) return undefined;
+    }
+    return [...new Set([...brands, ...names])];
+  };
+  /** The column's tags once every split element of its thunks has
+   * settled: the lazy read, awaited, for a check that must see a
+   * code-split target (a polymorphic id column's tags against the
+   * member's targets at resolution). A refusal the read raises is thrown. */
+  export const settledTags = async (column: Any): Promise<readonly string[]> => {
+    const { thunks, owner, unownedSelf: unowned } = tagThunksOf(column);
+    if (unowned) unownedSelf();
+    resolvedTagNames(thunks, owner);
+    await Promise.all(thunks.flatMap((thunk) => (tagTargets.get(thunk) ?? []).map((item) => item.pending ?? Promise.resolve())));
+    return [...(info(column).tags ?? [])];
+  };
+  const resolvedTagNames = (thunks: readonly (() => unknown)[], owner: string | undefined): string[] => {
     const names: string[] = [];
     for (const thunk of thunks) {
-      let entry = tagTargets.get(thunk);
-      if (entry === undefined) {
+      let items = tagTargets.get(thunk);
+      if (items === undefined) {
         let value: unknown;
         try {
           value = thunk();
@@ -1288,28 +1563,21 @@ namespace Column {
           if (error instanceof ReferenceError) continue;
           throw error;
         }
-        const settled: { name?: string; error?: Error } = { name: modelNameOf(value) };
-        entry = settled;
-        if (settled.name === undefined) {
-          if (typeof (value as PromiseLike<unknown> | undefined)?.then === "function")
-            Promise.resolve(value).then(
-              (cls) => {
-                settled.name = modelNameOf(cls);
-                if (settled.name === undefined) settled.error = notAModel(cls);
-              },
-              (error: unknown) => {
-                settled.error = new Error(
-                  `Column.tag: the target import failed: ${error instanceof Error ? error.message : globalThis.String(error)}`,
-                  { cause: error },
-                );
-              },
-            );
-          else throw notAModel(value);
-        }
-        tagTargets.set(thunk, entry);
+        if (Array.isArray(value) && value.length === 0)
+          throw new Error(`Column.foreignKey: the targets list is empty; list at least one target.`);
+        items = Array.isArray(value) ? value.map((element) => tagItem(element, true)) : [tagItem(value, false)];
+        tagTargets.set(thunk, items);
       }
-      if (entry.error !== undefined) throw entry.error;
-      if (entry.name !== undefined) names.push(`${entry.name}.id`);
+      const resolved: string[] = [];
+      for (const item of items) {
+        if (item.error !== undefined) throw item.error;
+        const name = item.self === true ? (owner ?? unownedSelf()) : item.name;
+        if (name === undefined) continue;
+        if (resolved.includes(name))
+          throw new Error(`Column.foreignKey: the targets list names ${name} twice; list each target once.`);
+        resolved.push(name);
+      }
+      for (const name of resolved) names.push(`${name}.id`);
     }
     return names;
   };
@@ -1324,27 +1592,39 @@ namespace Column {
     return tags.includes(tag) ? column : column.annotate({ "orm/tags": [...tags, tag] });
   };
 
-  /** `define`'s runtime half of `Model.self`: the reserved `orm/self`
-   * brand becomes the model's own id tag, on the column or on its
-   * `Nullable` member (rebuilt, the wrapper's own annotations kept). */
-  export const ownSelf = (column: Any, name: string): Any => {
-    const retag = (schema: Any): Any | undefined => {
-      const annotations = nodeAnnotations(schema.ast as Parameters<typeof nodeAnnotations>[0]);
-      if (annotations["orm/self"] !== true) return undefined;
-      return withTag(schema.annotate({ "orm/self": false }), `${name}.id`);
+  /** `define`'s runtime half of ownership: the reserved `orm/self` brand
+   * becomes the model's own id tag, and a column whose tag thunks may list
+   * `Model.self` learns the owner's name (`orm/owner`), which the lazy
+   * resolution substitutes for the token. The two are independent (a
+   * stacked self form over a list naming `Model.self` gets both), and both
+   * apply on the column and on its `Nullable` member (rebuilt, the
+   * wrapper's own annotations kept, a `Schema.brand` over the wrapper
+   * branded again); untouched when neither applies. */
+  // `Schema.brand` for a key read at runtime (its signature wants a literal)
+  const rebrand = Schema.brand as unknown as (identifier: string) => (schema: Any) => Any;
+  export const own = (column: Any, name: string): Any => {
+    const annotations = nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0]);
+    let owned = column;
+    if (annotations["orm/tagTargets"] !== undefined) owned = owned.annotate({ "orm/owner": name });
+    if (annotations["orm/self"] === true) owned = withTag(owned.annotate({ "orm/self": false }), `${name}.id`);
+    const memberAst = nullableMember(column.ast as Parameters<typeof nullableMember>[0]);
+    if (memberAst === undefined) return owned;
+    const shape = column as unknown as {
+      readonly members?: readonly Any[];
+      readonly schema?: Any;
+      readonly identifier?: string;
     };
-    const own = retag(column);
-    if (own !== undefined) return own;
-    const members = (column as unknown as { readonly members?: readonly Any[] }).members;
-    if (column.ast._tag === "Union" && members?.length === 2) {
-      const member = members.find((candidate) => candidate.ast._tag !== "Null");
-      const rebuilt = member === undefined ? undefined : retag(member);
-      if (rebuilt !== undefined)
-        return Schema.NullOr(rebuilt).annotate(
-          nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0]),
-        );
+    const ownAnnotations = nodeAnnotations(owned.ast as Parameters<typeof nodeAnnotations>[0]);
+    // `Schema.brand` wraps the union without members of its own: the
+    // brand's schema is owned and branded again
+    if (shape.members === undefined) {
+      if (shape.schema === undefined || typeof shape.identifier !== "string") return owned;
+      const inner = own(shape.schema, name);
+      return inner === shape.schema ? owned : rebrand(shape.identifier)(inner).annotate(ownAnnotations);
     }
-    return column;
+    const member = shape.members.find((candidate) => candidate.ast._tag !== "Null")!;
+    const ownedMember = own(member, name);
+    return ownedMember === member ? owned : (Schema.NullOr(ownedMember).annotate(ownAnnotations) as Any);
   };
 
   /** The tag names a value's type carries (`"User.id"`), `never` when
@@ -1352,17 +1632,112 @@ namespace Column {
    * value member's tags. */
   export type TagOf<V> = V extends Brand.Brand<infer K> ? Exclude<K, `orm/${string}`> : never;
 
+  /** The key-name stamp: `define` re-brands every TAGGED column, every
+   * discriminator and every single-column polymorphic reference with
+   * `orm/prop:<property>` (through `Nullable`), so a picked key
+   * (`foreignKey: () => this.payRef`, `{ type, id }`, `{ ref }`) carries
+   * its own name at the type level and the payload types read it
+   * (`NameOf`) instead of guessing from column tags. A plain column gets
+   * no stamp (a picked belongsTo key must carry its target's tag,
+   * `Association.OwnForeignKey`; stamping every column would put the
+   * brand in every hover); `Untagged` strips it with every other `orm/`
+   * brand and `TagOf` never reports it. Type-level only, like every stamp
+   * `define` applies. */
+  export type Named<C, P extends string> = C extends Schema.Top
+    ? Stamped<C["Type"]> extends true
+      ? C extends Schema.NullOr<infer I extends Schema.Top>
+        ? Schema.NullOr<Schema.brand<I["Rebuild"], `orm/prop:${P}`>>
+        : Schema.brand<C["Rebuild"], `orm/prop:${P}`>
+      : C
+    : C;
+  /** Which columns the stamp covers (polymorphic-tags design point 5): a
+   * column carrying an identity tag, the `orm/discriminator` brand or the
+   * `orm/polymorphicRef` brand, so every column a reference member can
+   * pick carries its name. */
+  type Stamped<V> = [TagOf<NonNullable<V>>] extends [never]
+    ? IsDiscriminator<V> extends true
+      ? true
+      : IsPolymorphicRef<V>
+    : true;
+  /** The property name a stamped value type carries, `never` when the
+   * value is unstamped (untagged, or not a model's column). Distributes
+   * over a union of values (a narrowed literal union), null and undefined
+   * set aside. */
+  export type NameOf<V> = V extends null | undefined
+    ? never
+    : V extends Brand.Brand<infer K>
+      ? K extends `orm/prop:${infer P}`
+        ? P
+        : never
+      : never;
+
+  /** Whether a value type carries the `orm/<B>` brand (on its non-null
+   * member); a wide brand key names nothing. */
+  type HasBrand<V, B extends string> = [NonNullable<V>] extends [Brand.Brand<infer K>]
+    ? string extends K
+      ? false
+      : B extends K
+        ? true
+        : false
+    : false;
+
+  // The write-side declarations (writes.md §3), read off a value type.
+  /** Database-generated (`Column.generated`). */
+  export type IsGenerated<V> = HasBrand<V, "orm/generated">;
+  /** Declares a database default (`Column.defaultTo`). */
+  export type IsDefaulted<V> = HasBrand<V, "orm/default">;
+  /** App-generated (`Column.generate`, the timestamp presets, a `.generate`
+   * block). */
+  export type IsGenerate<V> = HasBrand<V, "orm/generate">;
+  /** Written once (`Column.immutable`, `Column.createdAt`). */
+  export type IsImmutable<V> = HasBrand<V, "orm/immutable">;
+  /** The optimistic lock (`Column.lockVersion`). */
+  export type IsLockVersion<V> = HasBrand<V, "orm/lockVersion">;
+  /** The generator's `{ e, r }` pair for an app-generated column, read off
+   * the phantom; `never` for every other column. */
+  // Both phantom readers test the brand first: a function type (a method
+  // on the instance) satisfies an all-optional object type, so the phantom
+  // alone cannot tell a generated column from a hook.
+  export type GeneratorOf<V> = IsGenerate<V> extends true
+    ? NonNullable<V> extends { readonly [generateKey]?: infer P }
+      ? P extends { readonly e: infer E; readonly r: infer R }
+        ? { readonly e: E; readonly r: R }
+        : never
+      : never
+    : never;
+  /** Whether the column is filled from the ROW on update (a `.generate`
+   * block entry with `onUpdate`): a bulk update has no row to offer it,
+   * so `updateAll` and the upsert update arm refuse the model unless the
+   * changes supply the column (writes.md §2). */
+  export type IsRowUpdateGenerated<V> = IsGenerate<V> extends true
+    ? NonNullable<V> extends { readonly [generateKey]?: infer P }
+      ? P extends { readonly row: true }
+        ? true
+        : false
+      : false
+    : false;
+  /** Whether the column form's generator runs on update too
+   * (`Column.generate(make, { onUpdate: true })`, `Column.updatedAt`): the
+   * column is written on every update and on the conflict branch of an
+   * upsert, so a supplied value counts as written there
+   * (`Payload.DefaultUpdateSet`). */
+  export type IsUpdateGenerated<V> = IsGenerate<V> extends true
+    ? NonNullable<V> extends { readonly [generateKey]?: infer P }
+      ? P extends { readonly onUpdate: true }
+        ? true
+        : false
+      : false
+    : false;
+
   /** Whether a value type is a polymorphic discriminator (the columns
    * layout's type column, `Column.PolymorphicRef.discriminator` or the
    * spread): it carries the `orm/discriminator` brand. Not a kind, so
    * `KindOf` reads past it; `orm/`-prefixed, so `TagOf` excludes it. */
-  export type IsDiscriminator<V> = [NonNullable<V>] extends [Brand.Brand<infer K>]
-    ? string extends K
-      ? false // a wide brand key names no discriminator
-      : "orm/discriminator" extends K
-        ? true
-        : false
-    : false;
+  export type IsDiscriminator<V> = HasBrand<V, "orm/discriminator">;
+  /** Whether a value type is a single-column polymorphic reference
+   * (`Column.PolymorphicRef.delimited` or `.json`): the
+   * `orm/polymorphicRef` brand. */
+  export type IsPolymorphicRef<V> = HasBrand<V, "orm/polymorphicRef">;
 
   /** Strips the json schema phantom off a value type. The intersection
    * splitting trick `Brand.Unbranded` uses does not factor an optional
@@ -1377,20 +1752,123 @@ namespace Column {
         : U
     : U;
 
-  /** The value type with its identity tags, kind brand, and json schema
-   * phantom stripped: what criteria and comparison positions accept, so
-   * literals and plain values keep working against tagged columns. */
-  export type Untagged<V> = StripJsonSchema<
-    V extends Brand.Brand<string> ? Brand.Brand.Unbranded<V> : V
-  >;
+  /** The generator phantom as the exact constituent the value type
+   * carries (`unknown` when it carries none), so it can be split off
+   * beside the brands. */
+  type GeneratePhantomOf<V> = V extends { readonly [generateKey]?: infer P }
+    ? { readonly [generateKey]?: P }
+    : unknown;
 
-  /** The value type with its KIND brand and json schema phantom stripped
-   * and its identity tags kept: what `ids()` yields (an id stays an id). */
+  /** Every brand key a value type carries, `orm/` ones included. */
+  export type BrandKeys<V> = V extends Brand.Brand<infer K> ? K : never;
+
+  /** `define`'s type-level half of `Model.self` (Define.ts `Owned`): the
+   * brand whose key is the sentinel (`Column.foreignKey(Model.self)`) or
+   * includes it (the list form, `Column.foreignKey(() => [Model.self,
+   * User])`) is rebuilt with the sentinel replaced by the model's id tag
+   * and the other keys kept; brands piped on top are rebuilt around it.
+   * The generate wrapper (`Generated`: a brand over the schema beside a
+   * `Type` override carrying the phantom) is walked by reading the inner
+   * brand back through `schema` and the keys it added, never by inferring
+   * through the intersection, and rebuilt in the same shape. A wrapper the
+   * walk cannot see through stacks the tag instead. */
+  export type OwnSelf<C extends Schema.Top, Tag extends string> = C extends Schema.brand<
+    infer I extends Schema.Top,
+    infer K extends string
+  >
+    ? "orm/self" extends K
+      ? // the sentinel rewritten here, AND beneath: a single self form may
+        // be stacked over a list that names the self too (the shape
+        // single-table inheritance wants, both resolving to the owner)
+        Schema.brand<OwnSelfInner<I, Tag>, Exclude<K, "orm/self"> | Tag>
+      : Schema.brand<OwnSelfInner<I, Tag>, K>
+    : // a Nullable beneath a brand (`define` unwraps only the outermost one)
+      C extends Schema.NullOr<infer I extends Schema.Top>
+      ? Schema.NullOr<OwnSelf<I, Tag>>
+      : [NonNullable<C["Type"]>] extends [Brand.Brand<"orm/self">]
+        ? Schema.brand<C["Rebuild"], Tag>
+        : C;
+  type OwnSelfInner<I extends Schema.Top, Tag extends string> = I["Type"] extends {
+    readonly [generateKey]?: infer P;
+  }
+    ? I extends { readonly schema: infer S extends Schema.Top }
+      ? OwnSelf<Schema.brand<S, Exclude<BrandKeys<I["Type"]>, BrandKeys<S["Type"]>> & string>, Tag> & {
+          readonly Type: OwnSelf<
+            Schema.brand<S, Exclude<BrandKeys<I["Type"]>, BrandKeys<S["Type"]>> & string>,
+            Tag
+          >["Type"] & { readonly [generateKey]?: P };
+        }
+      : OwnSelf<I, Tag>
+    : OwnSelf<I, Tag>;
+  /** The tags a value carries as a brand of their own, one brand per key:
+   * a stacked tag (a shared primary key, `id: Int32.pipe(foreignKey(() =>
+   * Import))`) makes the value BOTH identities. Read per key against the
+   * whole value, so a union of values claims only what every member
+   * carries. */
+  export type StackedTags<V> = BrandKeys<NonNullable<V>> extends infer K
+    ? K extends `orm/${string}`
+      ? never
+      : K extends string
+        ? [NonNullable<V>] extends [Brand.Brand<K>]
+          ? K
+          : never
+        : never
+    : never;
+  /** The tags the value may be ONE of: the keys of a union-keyed brand
+   * (the list form of `Column.foreignKey`), and the tags of a union of
+   * values. `TagOf` is the two together. */
+  export type ListedTags<V> = Exclude<TagOf<V>, StackedTags<V>>;
+  /** The intersection of a union's members (shared by Record.ts and
+   * Relation.ts, which build branch objects and served-pick signatures
+   * from it). */
+  export type UnionToIntersection<U> = (U extends unknown ? (member: U) => void : never) extends (
+    member: infer I,
+  ) => void
+    ? I
+    : never;
+  /** The value's brands as the constituents it actually carries, read off
+   * the brand map itself: effect's `Brand<K>` is `{ [TypeId]: { [k in K]:
+   * K } }`, so under key `k` the map holds the WHOLE key set of the
+   * constituent that contributed it (a stacked brand's single key, a
+   * union-keyed list brand's union; a key both contribute intersects to
+   * the single one). One `Brand` per distinct key set is exactly the
+   * intersection the value was built from, which is what the
+   * intersection-splitting trick needs handed to it: effect's own
+   * `Brand.Brands` builds a brand per key and never matches a union-keyed
+   * constituent, and deriving the list's keys as "every key the value
+   * does not carry as a stacked brand" lost a key the list shared with a
+   * stacked brand (`foreignKey(() => [User, Model.self])` under
+   * `foreignKey(Model.self)`), after which the split failed. */
+  type Brands<V> = UnionToIntersection<
+    V extends Brand.Brand<string> ? BrandConstituents<V[typeof brandTypeId]> : never
+  >;
+  type BrandConstituents<M> = { [K in keyof M]: M[K] extends string ? Brand.Brand<M[K]> : never }[keyof M];
+  // effect's brand map key (`Brand.d.ts` declares it, a non-exported const)
+  declare const brandTypeId: "~effect/Brand";
+  /** `Brand.Unbranded` over the brands as carried, extended to split the
+   * generator phantom off in the same step: the intersection-splitting
+   * trick matches every constituent it is handed at once, and (probed
+   * 2026-10-21) an optional-key constituent splits only when handed
+   * together with the brands, never alone. Narrowing intersections
+   * survive (`V & "a"` yields `"a"`). */
+  type Unbranded<V extends Brand.Brand<string>> = V extends infer U & (Brands<V> & GeneratePhantomOf<V>)
+    ? U
+    : V;
+
+  /** The value type with its identity tags, kind brand, write-side brands,
+   * generator phantom and json schema phantom stripped: what criteria and
+   * comparison positions accept, so literals and plain values keep working
+   * against tagged columns. */
+  export type Untagged<V> = StripJsonSchema<V extends Brand.Brand<string> ? Unbranded<V> : V>;
+
+  /** The value type with its KIND brand, write-side brands and phantoms
+   * stripped and its identity tags kept: what `ids()` yields (an id stays
+   * an id). */
   export type Unkinded<V> = StripJsonSchema<
     V extends Brand.Brand<string>
       ? [TagOf<V>] extends [never]
-        ? Brand.Brand.Unbranded<V>
-        : Brand.Brand.Unbranded<V> & Brand.Brand<TagOf<V>>
+        ? Unbranded<V>
+        : Unbranded<V> & Brand.Brand<TagOf<V>>
       : V
   >;
 
@@ -1426,9 +1904,17 @@ namespace Column {
    * - `dbType` — a physical database type name, present only when the
    *   author pinned one with `Column.dbType(...)`; the escape hatch for
    *   specifics the kind doesn't capture (`uuid`, `citext`).
-   * - `generated`, `default` — carried for tooling (DDL, insert payload
-   *   typing when writes land); nothing consumes them yet.
-   * - `tags` — the identity tags (`Column.tag`, define's automatic
+   * - `generated`, `default` — the write side reads them: a generated
+   *   column is optional in `Model.Values` and absent from `Model.Changes`,
+   *   a defaulted one optional in both (writes.md §3). Carried for DDL too.
+   * - `immutable` — written once (`Column.immutable`): absent from
+   *   `Model.Changes`.
+   * - `lockVersion` — the optimistic lock (`Column.lockVersion`): `update`
+   *   and `delete` condition on it and `update` increments it (writes.md §8).
+   * - `generate` — the app-side generator (`Column.generate`): `make` runs
+   *   on create when the payload leaves the column out, and on update too
+   *   when `onUpdate` is set (writes.md §5).
+   * - `tags`: the identity tags (`Column.foreignKey`, define's automatic
    *   `${modelName}.id`), resolved lazily from the thunks on read; an
    *   unsettled split import is omitted. Association declarations are
    *   checked against them at runtime.
@@ -1449,6 +1935,9 @@ namespace Column {
     readonly primaryKey?: true;
     readonly generated?: true;
     readonly default?: unknown;
+    readonly immutable?: true;
+    readonly lockVersion?: true;
+    readonly generate?: Generator;
     readonly kind?: Kind;
     /** An `int64` column's decode domain (`Int64.number` or `Int64.bigint`),
      * the declaration a polymorphic target's id kind is read from. */
@@ -1478,17 +1967,126 @@ namespace Column {
   export const primaryKey = <S extends Schema.Top>(column: S): S["Rebuild"] =>
     column.annotate({ "orm/primaryKey": true });
 
-  /** Marks a database-generated column (serial ids, computed columns). */
-  export const generated = <S extends Schema.Top>(column: S): S["Rebuild"] =>
-    column.annotate({ "orm/generated": true });
+  /** A column with one more `orm/` brand on its value type, applied inside
+   * `Nullable` (a brand on the union with null would drop the null). The
+   * write-side combinators return this; the runtime half is the matching
+   * annotation on the top node, which `info` reads through `Nullable`. */
+  export type Marked<S extends Any, B extends string> = S extends Schema.NullOr<
+    infer I extends Schema.Top
+  >
+    ? Schema.NullOr<Schema.brand<I["Rebuild"], B>>
+    : Schema.brand<S["Rebuild"], B>;
 
-  /** Declares the column's database-side default. The value is carried as
-   * data (untyped — nothing consumes it yet); use the decoded
-   * representation. */
+  /** Marks a database-generated column (serial ids, computed columns):
+   * optional in `Model.Values` (an explicit value is allowed, for seeding),
+   * absent from `Model.Changes`. */
+  export const generated = <S extends Any>(column: S): Marked<S, "orm/generated"> =>
+    column.annotate({ "orm/generated": true }) as never;
+
+  /** Declares the column's database-side default, carried as data in the
+   * decoded representation: the column is optional in `Model.Values` and
+   * `Model.Changes`. */
   export const defaultTo =
     (value: unknown) =>
-    <S extends Schema.Top>(column: S): S["Rebuild"] =>
-      column.annotate({ "orm/default": value });
+    <S extends Any>(column: S): Marked<S, "orm/default"> =>
+      column.annotate({ "orm/default": value }) as never;
+
+  /** Marks a column written once: present in `Model.Values` as its base
+   * says, absent from `Model.Changes`. */
+  export const immutable = <S extends Any>(column: S): Marked<S, "orm/immutable"> =>
+    column.annotate({ "orm/immutable": true }) as never;
+
+  /** Marks an integer column as the optimistic lock (writes.md §8):
+   * `update` and `delete` condition on its current value and `update`
+   * increments it; zero affected rows is `Orm.StaleRecord`. Optional in
+   * `Model.Values` (zero when absent), absent from `Model.Changes`. */
+  export const lockVersion = <S extends Any & { readonly Type: number }>(
+    column: S,
+  ): Marked<S, "orm/lockVersion"> => column.annotate({ "orm/lockVersion": true }) as never;
+
+  // ------------------------------ generation -----------------------------
+  // An app-side generator rides the column (writes.md §5): `make` runs on
+  // the write's fiber when the payload leaves the column out, and with
+  // `onUpdate` on updates too. The value type carries the `orm/generate`
+  // brand plus the generator's E and R under the phantom key, so a
+  // terminal's E and R tell the truth about what the write needs.
+
+  /** The runtime half of `Column.generate`, read back as `Info.generate`. */
+  export interface Generator {
+    readonly make: () => unknown;
+    readonly onUpdate: boolean;
+  }
+
+  /** An app-generated column's schema: the base under the `orm/generate`
+   * brand, the generator's E and R on the value type. Applied inside
+   * `Nullable` like every write-side brand. */
+  export type Generate<
+    S extends Any,
+    E,
+    R,
+    Row extends boolean = false,
+    OnUpdate extends boolean = false,
+  > = S extends Schema.NullOr<infer I extends Schema.Top>
+    ? Schema.NullOr<Generated<I, E, R, Row, OnUpdate>>
+    : Generated<S, E, R, Row, OnUpdate>;
+  // The phantom rides a type ARGUMENT of the brand (the json precedent,
+  // `Retargeted`): a later combinator rebuilds through `S["Rebuild"]`,
+  // which a brand declares as itself with its arguments intact, so an
+  // intersection on the outside would be lost at the next pipe. `Row`
+  // marks a `.generate` block entry with `onUpdate` (see
+  // `IsRowUpdateGenerated`); `OnUpdate` the column form's flag (see
+  // `IsUpdateGenerated`).
+  type Generated<S extends Any, E, R, Row extends boolean, OnUpdate extends boolean> = Schema.brand<
+    S["Rebuild"] & {
+      readonly Type: S["Type"] & {
+        readonly [generateKey]?: { readonly e: E; readonly r: R; readonly row: Row; readonly onUpdate: OnUpdate };
+      };
+    },
+    "orm/generate"
+  >;
+
+  /** The door check for a generator: its value must be the column's own
+   * decoded type (untagged), named as a type error at the column. */
+  type GenerateAccepts<S extends Any, T> = [T] extends [Untagged<S["Type"]>]
+    ? unknown
+    : Orm.TypeError<"Column.generate: the generator does not return this column's type">;
+
+  /** Declares an app-side generator for the column:
+   * `Column.String.pipe(Column.generate(() => crypto.randomUUID()))`.
+   * `make` returns the column's decoded type or an Effect of it; it runs on
+   * create when the payload leaves the column out, and with
+   * `{ onUpdate: true }` on `update`, `updateAll` and the update arm of
+   * `upsert` when the changes leave it out. An explicit value always wins.
+   * A return that is not the column's type is refused at the pipe. */
+  export const generate =
+    <T, E = never, R = never, const OnUpdate extends boolean = false>(
+      make: () => T | Effect.Effect<T, E, R>,
+      options?: { readonly onUpdate?: OnUpdate },
+    ) =>
+    <S extends Any>(column: S & GenerateAccepts<S, T>): Generate<S, E, R, false, OnUpdate> =>
+      column.annotate({
+        "orm/generate": { make, onUpdate: options?.onUpdate === true } satisfies Generator,
+      }) as never;
+
+  /** The current instant off the Effect `Clock`, so `TestClock` drives the
+   * timestamp presets. */
+  const now: Effect.Effect<Temporal.Instant> = Effect.map(Clock.currentTimeMillis, (millis) =>
+    Temporal.Instant.fromEpochMilliseconds(millis),
+  );
+
+  /** A creation timestamp: an Instant generated from the Clock on create
+   * and never written again (`Column.generate(now)` plus
+   * `Column.immutable`). Instant only: a zoneless kind needs a zone the
+   * column cannot know. */
+  export const createdAt = Instant.pipe(
+    generate(() => now),
+    immutable,
+  );
+
+  /** A modification timestamp: an Instant generated from the Clock on
+   * create and on every non-empty update (`Column.generate(now, { onUpdate:
+   * true })`). */
+  export const updatedAt = Instant.pipe(generate(() => now, { onUpdate: true }));
 
   /** Pins a physical database type where the logical kind doesn't capture
    * it (`"uuid"` for a text-shaped id, `"citext"`, a domain type). This is
@@ -1574,6 +2172,11 @@ namespace Column {
         },
       });
 
+  /** Whether the column is `Column.Nullable(...)`: its top node is the
+   * two-member union with null. The runtime half of `null extends Type`. */
+  export const isNullable = (column: Any): boolean =>
+    nullableMember(column.ast as Parameters<typeof nullableMember>[0]) !== undefined;
+
   /** Reads a column's declarations back from the top schema node (and its
    * checks), seeing through `Nullable` to the wrapped member. */
   export const info = (column: Any): Info => {
@@ -1590,6 +2193,9 @@ namespace Column {
       primaryKey?: true;
       generated?: true;
       default?: unknown;
+      immutable?: true;
+      lockVersion?: true;
+      generate?: Generator;
       kind?: Kind;
       int64Mode?: "number" | "bigint";
       numeric?: { precision?: number; scale?: number };
@@ -1615,6 +2221,10 @@ namespace Column {
     if (merged["orm/primaryKey"] === true) out.primaryKey = true;
     if (merged["orm/generated"] === true) out.generated = true;
     if ("orm/default" in merged) out.default = merged["orm/default"];
+    if (merged["orm/immutable"] === true) out.immutable = true;
+    if (merged["orm/lockVersion"] === true) out.lockVersion = true;
+    if (typeof merged["orm/generate"] === "object" && merged["orm/generate"] !== null)
+      out.generate = merged["orm/generate"] as Generator;
     if (typeof merged["orm/kind"] === "string")
       out.kind = merged["orm/kind"] as Kind;
     if (merged["orm/int64Mode"] === "number" || merged["orm/int64Mode"] === "bigint")
@@ -1631,16 +2241,23 @@ namespace Column {
     // Tags ride the `orm/tags` annotation (the type-level brand is not in
     // the AST). Thunk tags resolve on read, so `tags` is a getter: a
     // define-time read (the id dedupe) never calls a thunk whose class is
-    // still in its TDZ.
+    // still in its TDZ. `Model.self` in a list resolves to the owner
+    // `define` stamped.
     const brands = Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [];
     const thunks = Array.isArray(merged["orm/tagTargets"])
       ? (merged["orm/tagTargets"] as readonly (() => unknown)[])
       : [];
-    if (brands.length > 0 || thunks.length > 0)
+    const owner = typeof merged["orm/owner"] === "string" ? merged["orm/owner"] : undefined;
+    // the single self form before `define` owns it: refused at the read
+    const unowned = merged["orm/self"] === true;
+    if (brands.length > 0 || thunks.length > 0 || unowned)
       Object.defineProperty(out, "tags", {
         enumerable: true,
         get: () => {
-          const tags = [...brands, ...resolvedTagNames(thunks)];
+          if (unowned) unownedSelf();
+          // each tag once: a stacked self form and a list naming
+          // `Model.self` both resolve to the owner's tag
+          const tags = [...new Set([...brands, ...resolvedTagNames(thunks, owner)])];
           return tags.length > 0 ? tags : undefined;
         },
       });
@@ -1714,16 +2331,20 @@ namespace Column {
   export const decode = (column: Any, value: unknown): unknown =>
     Schema.decodeUnknownSync(column as any)(value, { reportInput: true });
 
-  /** A decoded value in wire form: the column's own encode direction (a
-   * codec: the temporal columns, the json column, a custom column), else
-   * identity (a plain column is its wire form). Identity for null and
-   * undefined, and when `column` is undefined (a property that is not a
-   * column). Sees through `Nullable`. */
+  /** A decoded value in wire form through the column's full encode
+   * direction: a codec's encoder (the temporal columns, the json column, a
+   * custom column) and every check the schema declares, so a plain
+   * column's literal set or refinement refuses a value that fails it
+   * (writes.md §8: validation on write is symmetric with decode on read).
+   * Throws the schema's error; the write pipeline turns it into
+   * `Orm.ValidationFailed`. Identity for null and undefined, and when
+   * `column` is undefined (a property that is not a column). Sees through
+   * `Nullable`. */
   export const encode = (column: Any | undefined, value: unknown): unknown => {
     if (column === undefined || value === null || value === undefined) return value;
     const ast = column.ast as Node;
     const member = (nullableMember(ast) as Node | undefined) ?? ast;
-    return member.encoding === undefined ? value : encoderOf(member)(value);
+    return encoderOf(member)(value);
   };
 
   /** Same-kind ORDER comparison of two values in wire OR decoded form

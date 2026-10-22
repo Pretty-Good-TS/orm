@@ -53,7 +53,7 @@ describe("through association types", () => {
   test("target scope calls chain, and scoped loads serve subsets", async () => {
     const user = (await User.includes({ organizations: {} }).first())!;
     expectTypeOf(user.organizations.pro().map((o) => o.id)).toEqualTypeOf<
-      (Column.Branded<number, "int32"> & Brand.Brand<"Organization.id">)[]
+      (Column.Branded<number, "int32"> & Brand.Brand<"orm/generated"> & Brand.Brand<"Organization.id"> & Brand.Brand<"orm/prop:id">)[]
     >();
     void user.organizations.byPlan("free");
     // @ts-expect-error — not a scope on Organization
@@ -108,7 +108,7 @@ describe("through association types", () => {
     class Team extends Model.define("Team", "teams", {
       id: Column.Int32,
     }).base() {
-      rosters = Association.hasMany(Roster);
+      rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
       players = Association.hasMany(Player, {
         through: Association.via(Roster, (r) => [r.team, r.player]),
       });
@@ -121,7 +121,7 @@ describe("through association types", () => {
       teamId: Column.Int32,
       playerId: Column.Int32,
     }).base() {
-      team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
+      team = Association.belongsTo(Team);
       player = Association.belongsTo(Player);
     }
     const wrongExit = Association.via(Roster, (r) => [r.player, r.team]);
@@ -155,27 +155,30 @@ describe("through association types", () => {
     void Association.hasMany(Feature, { through: [toOrganizations, backToUsers] });
   });
 
-  test("a through member is not a valid inverse for a belongsTo", () => {
+  test("a through member is not a valid inverse for a has side", () => {
     class Group extends Model.define("Group", "groups", {
       id: Column.Int32,
     }).base() {
-      seats = Association.hasMany(Seat);
+      seats = Association.hasMany(Seat, { inverse: (s) => s.group });
       people = Association.hasMany(Person, {
         through: Association.via(Seat, (s) => [s.group, s.person]),
       });
+      // @ts-expect-error an inverse names a belongsTo or polymorphic member; a through member has no key of its own
+      members = Association.hasMany(Person, { inverse: (p) => p.groups });
     }
     class Person extends Model.define("Person", "people", {
       id: Column.Int32,
     }).base() {
-      // @ts-expect-error — inverses land on plain has-side members only
-      group = Association.belongsTo(Group, { inverse: (g) => g.people });
+      groups = Association.hasMany(Group, {
+        through: Association.via(Seat, (s) => [s.person, s.group]),
+      });
     }
     class Seat extends Model.define("Seat", "seats", {
       id: Column.Int32,
       groupId: Column.Int32,
       personId: Column.Int32,
     }).base() {
-      group = Association.belongsTo(Group, { inverse: (g) => g.seats });
+      group = Association.belongsTo(Group);
       person = Association.belongsTo(Person);
     }
     void [Group, Person, Seat];
@@ -187,7 +190,7 @@ describe("through association types", () => {
     >().toEqualTypeOf<Association.HasManyThrough<typeof Organization>>();
     expectTypeOf<
       InstanceType<typeof User>["primaryOrganization"]
-    >().toEqualTypeOf<Association.HasOneThrough<typeof Organization>>();
+    >().toEqualTypeOf<Association.HasOneThrough<typeof Organization, false>>();
     expectTypeOf<
       InstanceType<typeof User>["features"]
     >().toEqualTypeOf<Association.HasManyThrough<typeof Feature>>();

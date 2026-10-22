@@ -435,14 +435,14 @@ describe("every", () => {
     class Bin extends Model.define("Bin", "scalar_bins", {
       id: Column.Int32,
     }).base() {
-      items = Association.hasMany(Item);
+      items = Association.hasMany(Item, { inverse: (i) => i.bin });
     }
     class Item extends Model.define("Item", "scalar_items", {
       id: Column.Int32,
       binId: Column.Int32,
       weight: Column.Nullable(Column.Int32),
     }).base() {
-      bin = Association.belongsTo(Bin, { inverse: (b) => b.items });
+      bin = Association.belongsTo(Bin);
     }
     void Item;
     const fake = new FakeAdapter({
@@ -467,13 +467,13 @@ describe("every", () => {
       id: Column.Int32,
       grade: Column.Int32,
     }).base() {
-      books = Association.hasMany(Book);
+      books = Association.hasMany(Book, { inverse: (b) => b.shelf });
     }
     class Book extends Model.define("Book", "scalar_books", {
       id: Column.Int32,
       shelfId: Column.Nullable(Column.Int32),
     }).base() {
-      shelf = Association.belongsTo(Shelf, { inverse: (s) => s.books });
+      shelf = Association.belongsTo(Shelf);
     }
     const fake = new FakeAdapter({
       scalar_shelves: [
@@ -578,7 +578,7 @@ describe("execution plumbing", () => {
     class Venue extends Model.define("Venue", "scalar_venues", {
       id: Column.Int32,
     }).base() {
-      stands = Association.hasMany(Stand);
+      stands = Association.hasMany(Stand, { inverse: (s) => s.venue });
     }
     class Stand extends Model.define("Stand", "scalar_stands", {
       id: Column.Int32,
@@ -588,14 +588,14 @@ describe("execution plumbing", () => {
         popular: (q) => q.where((s: any) => s.sales.count().gte(2)),
       })
       .base() {
-      venue = Association.belongsTo(Venue, { inverse: (v) => v.stands });
-      sales = Association.hasMany(Sale);
+      venue = Association.belongsTo(Venue);
+      sales = Association.hasMany(Sale, { inverse: (s) => s.stand });
     }
     class Sale extends Model.define("Sale", "scalar_sales", {
       id: Column.Int32,
       standId: Column.Int32,
     }).base() {
-      stand = Association.belongsTo(Stand, { inverse: (s) => s.sales });
+      stand = Association.belongsTo(Stand);
     }
     void Sale;
     const tables = {

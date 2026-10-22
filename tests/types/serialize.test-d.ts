@@ -105,7 +105,8 @@ describe("Serialized", () => {
     expectTypeOf(user.toJSON().profile).toEqualTypeOf<Model.Serialized<Profile> | null>();
     expectTypeOf(user.toJSON().primaryOrganization!.plan).toEqualTypeOf<"free" | "pro">();
     const profile = (await Profile.includes({ user: {} }).first())!;
-    expectTypeOf(profile.toJSON().user).toEqualTypeOf<Model.Serialized<User> | null>();
+    // a belongsTo over a non-nullable key is present, so never null (writes.md §7)
+    expectTypeOf(profile.toJSON().user).toEqualTypeOf<Model.Serialized<User>>();
     const note = (await Note.includes({ subject: {} }).first())!;
     expectTypeOf(note.toJSON().subject).toEqualTypeOf<
       Model.Serialized<User> | Model.Serialized<PaymentMethod> | null

@@ -2,12 +2,14 @@ import type Class from "./model/Class.js";
 import * as Define_ from "./model/Define.js";
 // A value import (aggKey — the aggregate-demand symbol, for scoped's
 // rows-only guard); safe: Record.ts never imports back into Model.ts.
+import Payload_ from "./model/Payload.js";
 import * as Record_ from "./model/Record.js";
 import type * as Relation_ from "./model/Relation.js";
 import type * as Serialize_ from "./model/Serialize.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
 import * as Self_ from "./model/Self.js";
+import Write_ from "./model/Write.js";
 
 // The behavior namespace. Models are class declarations whose heritage
 // clause carries the fluent definition chain (columns, scopes) and whose
@@ -24,8 +26,8 @@ namespace Model {
   export const define: typeof Define_.define = Define_.define;
 
   /** The model being defined, for column sites that name a model by class
-   * thunk when the class is its own target: `Column.tag(Model.self)`, and
-   * `Column.PolymorphicRef.columns("subject", () => [Model.self, User])`.
+   * thunk when the class is its own target: `Column.foreignKey(Model.self)`, and
+   * `Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Model.self, User])`.
    * One token, no per-site sugar. */
   export const self: Self_.Self = Self_.self;
 
@@ -38,6 +40,52 @@ namespace Model {
   /** Enumerate a model's scopes for data-driven tooling:
    * `Model.scopes(User)` → `[{ name, params, meta }, ...]`. */
   export const scopes: typeof Reflect_.scopes = Reflect_.scopes;
+
+  // --------------------------- generation --------------------------------
+
+  /** Tag a `.generate` entry with options (`{ onUpdate: true }`), the
+   * `Model.scope` precedent: `position: Model.generate((draft, q) => ...,
+   * { onUpdate: true })`. A plain function stays valid (writes.md §5). */
+  export const generate: typeof Write_.tagGenerator = Write_.tagGenerator;
+
+  /** Enumerate a model's `.generate` blocks in chain order, for tooling. */
+  export const generators: typeof Reflect_.generators = Reflect_.generators;
+
+  /** Reads the brand off a `Target.values(...)` or `Target.changes(...)`
+   * object: its kind and class, or undefined for a plain object. */
+  export const payloadOf = (
+    value: unknown,
+  ): { readonly kind: Payload_.PayloadKind; readonly target: Class } | undefined =>
+    typeof value === "object" && value !== null
+      ? ((value as { [Payload_.payloadMark]?: { kind: Payload_.PayloadKind; target: Class } })[
+          Payload_.payloadMark
+        ] ?? undefined)
+      : undefined;
+
+  // ------------------------------- hooks ---------------------------------
+
+  /** Enumerate the hooks a model declares (writes.md §6), for tooling. */
+  export const hooks: typeof Reflect_.hooks = Reflect_.hooks;
+
+  /** Lifts `this` in an instance method to the record type, so
+   * `Model.record(this).paymentMethods` reads as a handle rather than the
+   * association descriptor (writes.md §6). An identity at runtime; a
+   * before-hook's draft is refused at the type level (it has no row). */
+  export const record = <T extends object>(self: T & Payload_.NotDraft): RecordType<T> => self as never;
+
+  /** The would-be row a before-hook or `validate` sees as `this`
+   * (writes.md §6): the columns (those `create` may leave out possibly
+   * undefined), the class's methods, and `patch`. */
+  export type Draft<T extends Payload_.WithPhantom> = Payload_.Draft<T>;
+  /** The update-side hooks' context: `tx`, `previous`, and the resolved
+   * `changes` (writes.md §6). */
+  export type Update<T extends Payload_.WithPhantom> = Payload_.Update<T>;
+  export namespace Hook {
+    /** Every hook's context: the transaction adapter. */
+    export type Context<T> = Payload_.Hook.Context<T>;
+    /** `validate`'s context: the update pair, or neither on create. */
+    export type Validate<T extends Payload_.WithPhantom> = Payload_.Hook.Validate<T>;
+  }
 
   /** Enumerate a model's columns for data-driven tooling:
    * `Model.columns(User)` → `[{ name, column, meta }, ...]` — the property
@@ -141,11 +189,15 @@ namespace Model {
    * branches. Plain `instanceof` narrows by CLASS DERIVATION, which
    * structural record types fail — it can offer the model's columns on the
    * true branch (a declared `[Symbol.hasInstance]` predicate) but can never
-   * shrink the else branch; this guard is the precise form. */
+   * shrink the else branch; this guard is the precise form. The predicate
+   * names the accepting record form (effect.md §3): a value whose preload
+   * state is unknown here may carry loaded members, so the narrowed type
+   * must admit both states, and a union of records narrows honestly in
+   * both branches. */
   export const is = <T extends Class>(
     record: unknown,
     model: T
-  ): record is Record_.RecordType<InstanceType<T>> => record instanceof model;
+  ): record is RecordType<InstanceType<T>> => record instanceof model;
 
   // ------------------------------- types ---------------------------------
 
@@ -157,12 +209,36 @@ namespace Model {
     Table extends string = string
   > = Relation_.Relation<Inst, Scopes, I, N, Table>;
 
-  export type RecordType<Inst, I = {}, N = {}> = Record_.RecordType<Inst, I, N>;
+  /** A record of the model with at least `I` loaded, narrowed by `N`: the
+   * type of a parameter that takes a record in any preload state at or
+   * above the demand (effect.md §3). Every member the demand does not
+   * serve is `V | Lazy<V>` here (`Association.load` lifts it for
+   * `yield*`), so a more-loaded record is assignable by union membership.
+   * What a query returns is the exact state, inferred and never spelled
+   * by hand: there every unserved member is precisely the dual. */
+  export type RecordType<Inst, I = {}, N = {}> = Record_.RecordType<Inst, I, N, "atLeast">;
+  export namespace RecordType {
+    /** What a query returns: a record with exactly `I` loaded, narrowed by
+     * `N`, every other member precisely the dual (`Lazy<V>`), so `yield*`
+     * works on it directly. Inferred from every terminal; spelled by hand
+     * for a pin, a `satisfies`, or a parameter that wants a fresh result
+     * and refuses a more-loaded one (which the plain `RecordType` accepts). */
+    export type Strict<Inst, I = {}, N = {}> = Record_.RecordType<Inst, I, N, "exact">;
+  }
 
   /** What `record.toJSON()` returns for a record loaded with `I`: columns
    * with Temporal and bigint values as strings, loaded branches recursed,
    * nothing else. `Model.Serialized<User, { posts: {} }>`. */
   export type Serialized<Inst, I = {}> = Serialize_.Serialized<Inst, I>;
+
+  /** What `create` takes for a model: every column, required unless
+   * nullable, database-generated, app-generated, defaulted or the lock
+   * version (writes.md §3). */
+  export type Values<Inst> = Payload_.Values<Inst>;
+  /** What `update` takes for a model: every column optional, except
+   * database-generated, immutable and lock-version columns, which are
+   * absent (writes.md §3). */
+  export type Changes<Inst> = Payload_.Changes<Inst>;
 
   export type Includes<Inst> = Record_.Includes<Inst>;
 

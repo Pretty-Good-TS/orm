@@ -4,7 +4,9 @@
 // soon as anything actually executes.
 import User from "./models/User.js";
 
-User.test()
+// Terminals are lazy: an unconsumed one runs nothing, so even a type
+// playground marks what it drops.
+void User.test()
   .test2("a")
   .scope1()
   .scope1()
@@ -20,4 +22,4 @@ User.test()
     })
   );
 User.test().test().scope1();
-User.scope1().scope1().first();
+void User.scope1().scope1().first();

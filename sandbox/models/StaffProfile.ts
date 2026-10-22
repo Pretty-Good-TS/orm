@@ -8,12 +8,8 @@ import User from "./User.ts";
 class StaffProfile extends Model.define("StaffProfile", "staff_profiles", {
   publicId: Column.String,
 }).base() {
-  user = Association.belongsTo(User, {
-    inverse: (u) => u.staffProfiles,
-  });
-  organization = Association.belongsTo(Organization, {
-    inverse: (o) => o.staffProfiles,
-  });
+  user = Association.belongsTo(User);
+  organization = Association.belongsTo(Organization);
 }
 export default StaffProfile;
 

@@ -4,6 +4,7 @@ import type Column from "../model/Column.js";
 import Derived from "./Derived.js";
 import type EffectPromise from "./EffectPromise.js";
 import type Failure_ from "./Failure.js";
+import type Orm from "../Orm.js";
 import type Matcher from "./Matcher.js";
 import type Query from "./Query.js";
 
@@ -46,8 +47,22 @@ interface Adapter {
    */
   select(query: Query.Select, options?: Adapter.Options): Adapter.Outcome<readonly Adapter.Row[]>;
   count(query: Query.Select, options?: Adapter.Options): Adapter.Outcome<number>;
-  /** Returns the number of affected rows. */
-  update(query: Query.Update, options?: Adapter.Options): Adapter.Outcome<number>;
+  /** Inserts the rows (writes.md §10): the inserted rows, every column as
+   * the database holds them, when `query.returning` is set, else the
+   * number of rows written. `onConflict` resolves against the target
+   * columns' unique index (or any unique key where the dialect has no
+   * `conflictTargets`). A dialect without RETURNING emulates it; a
+   * conflict clause the adapter cannot run is refused, never skipped. */
+  insert(
+    query: Query.Insert,
+    options?: Adapter.Options,
+  ): Adapter.Outcome<readonly Adapter.Row[] | number>;
+  /** Returns the updated rows when `query.returning` is set, else the
+   * number of affected rows. */
+  update(
+    query: Query.Update,
+    options?: Adapter.Options,
+  ): Adapter.Outcome<readonly Adapter.Row[] | number>;
   /** Returns the number of affected rows. */
   delete(query: Query.Delete, options?: Adapter.Options): Adapter.Outcome<number>;
   /**
@@ -144,6 +159,14 @@ interface Adapter {
    * before any round trip, and
    * `@repo/orm/plugins/lower-composite-comparisons` cures it.
    *
+   * `conflictTargets`: the dialect names the unique index an insert's
+   * conflict clause resolves against (`ON CONFLICT (cols)`, Postgres and
+   * SQLite). MySQL has none (`ON DUPLICATE KEY UPDATE` fires on any
+   * unique key), so an insert carrying `onConflict.target` is refused
+   * there before any round trip, and the `upsert` options refuse
+   * `conflict` at the type level under a MySQL registration (writes.md
+   * §2). Dialect-dependent, like `orderableDurations`.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -158,6 +181,7 @@ interface Adapter {
     /** Row-value comparison (`Condition.composite`) compiles natively.
      * Cured by @repo/orm/plugins/lower-composite-comparisons. */
     readonly compositeComparisons?: boolean;
+    readonly conflictTargets?: boolean;
     readonly jsonEquality: boolean;
   };
   /**
@@ -231,16 +255,39 @@ namespace Adapter {
   };
 
   /** Phantom under which an adapter declares its failure type, beside
-   * `queryTypes`: `declare readonly [Adapter.failureType]?: SqlError`.
-   * `Adapter.Base<P, E, F>` sets it from its third parameter. */
+   * `queryTypes`: `declare readonly [Adapter.failureType]: SqlError`, a
+   * required `declare` member (nothing at runtime). `Adapter.Base<P, E, F>`
+   * sets it from its third parameter. Required, not optional, so the
+   * readers below match a declaration structurally and an undeclared
+   * adapter is a genuine key miss, never a weak-type rejection. */
   export const failureType = Symbol("orm.adapter.failureType");
 
+  /** `true` for `any`, the one type every conditional distributes over both
+   * arms of. A registration typed `any` is a mistake, and the readers below
+   * answer it the undeclared way instead of widening to their constraint. */
+  export type IsAny<A> = 0 extends 1 & A ? true : false;
+
+  /** `true` when `A` declares the phantom `K` as an OPTIONAL member: the
+   * one declaration shape the readers below cannot match (a required
+   * pattern never matches an optional property), so instead of reading as
+   * undeclared it is refused by name (Orm.TypeError). */
+  type DeclaredOptional<A, K extends PropertyKey> = K extends keyof A
+    ? {} extends Pick<A, K>
+      ? true
+      : false
+    : false;
+
   /** The registered adapter's failure type, `QueryFailed` when none is
-   * declared (the unregistered program, or an adapter that classifies into
-   * core's own error). */
-  export type FailureOf<A> = A extends { readonly [failureType]?: infer F extends Failure }
-    ? F
-    : Failure_.QueryFailed;
+   * declared (the unregistered program, an `any` registration, or an
+   * adapter that classifies into core's own error); a refusal when it is
+   * declared optional. */
+  export type FailureOf<A> = IsAny<A> extends true
+    ? Failure_.QueryFailed
+    : DeclaredOptional<A, typeof failureType> extends true
+      ? Orm.TypeError<"declare the failure phantom as a required member: `declare readonly [Adapter.failureType]: F`">
+      : A extends { readonly [failureType]: infer F extends Failure }
+        ? F
+        : Failure_.QueryFailed;
 
   /** What an adapter or plugin throws for IR it cannot run (the contract:
    * execute every condition kind you receive or throw, never skip). A
@@ -271,12 +318,23 @@ namespace Adapter {
     | { readonly kind: "select"; readonly query: Query.Select }
     | { readonly kind: "count"; readonly query: Query.Select }
     | { readonly kind: "group"; readonly query: Query.Group }
+    | { readonly kind: "insert"; readonly query: Query.Insert }
     | { readonly kind: "update"; readonly query: Query.Update }
     | { readonly kind: "delete"; readonly query: Query.Delete };
 
-  export type Result<K extends Request["kind"]> = K extends "select" | "group"
+  /** A request's result, keyed on the request: rows for a select or a
+   * group, rows for an insert or an update whose query sets `returning`,
+   * a count otherwise (writes.md §10). A request whose `returning` is not
+   * the literal `true` reads as a count; core builds its returning
+   * requests with the literal. */
+  export type Result<R extends Request> = R extends { readonly kind: "select" | "group" }
     ? readonly Row[]
-    : number;
+    : R extends {
+          readonly kind: "insert" | "update";
+          readonly query: { readonly returning: true };
+        }
+      ? readonly Row[]
+      : number;
 
   /** Runs one request through a full execution stack (gates, every plugin,
    * the adapter) — what `context.run` re-enters for a plugin's own inner
@@ -285,7 +343,7 @@ namespace Adapter {
    * plugin yields it. */
   export type Next = <R extends Request>(
     request: R,
-  ) => EffectPromise<Result<R["kind"]>, Failure, never>;
+  ) => EffectPromise<Result<R>, Failure, never>;
   export type Execute = Next;
 
   export type Context = {
@@ -333,9 +391,9 @@ namespace Adapter {
     readonly derivations?: readonly Derivations.Binding<E>[];
     readonly execute?: <R extends Request>(
       request: R,
-      next: (request: R) => EffectPromise<Result<R["kind"]>, Failure, never>,
+      next: (request: R) => EffectPromise<Result<R>, Failure, never>,
       context: Context,
-    ) => Outcome<Result<R["kind"]>>;
+    ) => Outcome<Result<R>>;
   };
 
   /** A plugin's `execute` as a plugin author writes it: one function over
@@ -501,13 +559,14 @@ namespace Adapter {
 
   export abstract class Base<P, E = P, F extends Failure = Failure_.QueryFailed> implements Adapter {
     /** The declared failure type (effect.md §4), read by `FailureOf`. */
-    declare readonly [failureType]?: F;
+    declare readonly [failureType]: F;
     /** Declared by every adapter class (`Adapter.capabilities`): the one
      * required flag is `jsonEquality`. */
     abstract readonly capabilities: Adapter["capabilities"];
     abstract select(query: Query.Select, options?: Options): Outcome<readonly Row[], F>;
     abstract count(query: Query.Select, options?: Options): Outcome<number, F>;
-    abstract update(query: Query.Update, options?: Options): Outcome<number, F>;
+    abstract insert(query: Query.Insert, options?: Options): Outcome<readonly Row[] | number, F>;
+    abstract update(query: Query.Update, options?: Options): Outcome<readonly Row[] | number, F>;
     abstract delete(query: Query.Delete, options?: Options): Outcome<number, F>;
     abstract classifyError(error: unknown): F;
     begin?(): Outcome<Transaction, F>;
@@ -733,35 +792,37 @@ namespace Adapter {
   };
 
   /** Phantom key an adapter declares its per-table native query map under:
-   * `declare readonly [Adapter.queryTypes]?: { [T in tables]: { model: ...;
+   * `declare readonly [Adapter.queryTypes]: { [T in tables]: { model: ...;
    * relation: ... } }` — `model` is the whole-table anchor (`Model.query`),
    * `relation` the condition-scoped one (`relation.query`). Purely
-   * type-level on adapters (a `declare` field), but a real symbol so
-   * third-party adapters can reference it without ambient tricks. */
+   * type-level on adapters (a required `declare` field, nothing at
+   * runtime), but a real symbol so third-party adapters can reference it
+   * without ambient tricks. Required like `failureType`, for the same
+   * reason: the readers match a declaration structurally, and the bare
+   * `Adapter` interface is a genuine key miss. */
   export const queryTypes = Symbol("orm.adapter.queryTypes");
 
   /** The registered adapter's `queryTypes` entry for one table (a conditional
    * over the adapter's GENERIC `query` method cannot work: conditional
    * inference does not instantiate generic signatures — probed). Resolves to
-   * an explanatory error type when no adapter type is registered, or the
-   * adapter declares no native surface. (The bare `Adapter` interface takes
-   * the FALSE branch here — the weak-type rule rejects matching a type with
-   * no overlapping members against an all-optional pattern — so unregistered
-   * lands on NoSurface, probed.) */
+   * an explanatory error type when no adapter type is registered (or it is
+   * registered as `any`), or the adapter declares no native surface. */
   type NoSurface<A> = {
     "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@repo/orm\" { interface Registry { adapter: ... } })": A;
   };
-  export type QueryEntry<A, T extends string> = A extends {
-    readonly [queryTypes]?: infer M;
-  }
-    ? M extends object
-      ? T extends keyof M
-        ? M[T]
-        : {
-            "the registered adapter declares no native query surface for this table": T;
-          }
-      : NoSurface<A>
-    : NoSurface<A>;
+  export type QueryEntry<A, T extends string> = IsAny<A> extends true
+    ? NoSurface<A>
+    : DeclaredOptional<A, typeof queryTypes> extends true
+      ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
+      : A extends { readonly [queryTypes]: infer M }
+        ? M extends object
+          ? T extends keyof M
+            ? M[T]
+            : {
+                "the registered adapter declares no native query surface for this table": T;
+              }
+          : NoSurface<A>
+        : NoSurface<A>;
 
   /** The whole-table native anchor (`Model.query`); error types pass through. */
   export type QueryOf<A, T extends string> = QueryEntry<A, T> extends {
@@ -774,11 +835,13 @@ namespace Adapter {
    * what constrains (and autocompletes) `Condition.native`'s table argument.
    * `string` when no adapter type is registered: the error then surfaces on
    * the predicate parameter (NativeOf), where it can explain itself. */
-  export type NativeTables<A> = A extends { readonly [queryTypes]?: infer M }
-    ? M extends object
-      ? keyof M & string
-      : string
-    : string;
+  export type NativeTables<A> = IsAny<A> extends true
+    ? string
+    : A extends { readonly [queryTypes]: infer M }
+      ? M extends object
+        ? keyof M & string
+        : string
+      : string;
 
   /** The forwarded-predicate callback type the registered adapter declares
    * for one table (the `native` entry of its `queryTypes` map) — what types

@@ -281,6 +281,9 @@ export type DialectCapabilities<
   readonly scalarSubqueries: true;
   readonly orderableDurations: [D] extends ["postgres"] ? true : false;
   readonly compositeComparisons: true;
+  /** Postgres and SQLite name the conflict target (`ON CONFLICT (cols)`);
+   * MySQL resolves against any unique key (writes.md §2, §10). */
+  readonly conflictTargets: [D] extends ["postgres" | "sqlite"] ? true : false;
   readonly jsonEquality: [D] extends ["postgres" | "mysql"]
     ? true
     : [Declared] extends [{ readonly canonicalJson: true }]
@@ -298,6 +301,7 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     scalarSubqueries: true,
     orderableDurations: dialect === "postgres",
     compositeComparisons: true,
+    conflictTargets: dialect !== "mysql",
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
 
@@ -476,7 +480,7 @@ export class KyselyAdapter<
    * seam check; `filterAs` is a generic FUNCTION type on a concrete entry,
    * which is how the alias type parameter survives projection (no
    * higher-kinded types needed). */
-  declare readonly [Adapter.queryTypes]?: {
+  declare readonly [Adapter.queryTypes]: {
     [T in Tables<DB>]: {
       model: TableQuery<DB, T>;
       relation: ScopedTableQuery<DB, T>;
@@ -920,11 +924,131 @@ export class KyselyAdapter<
     return Number((row as { count: unknown } | undefined)?.count ?? 0);
   }
 
-  async update(query: Query.Update, _options?: Adapter.Options): Promise<number> {
+  /** The insert statement (writes.md §10). Postgres and SQLite run one
+   * statement with `RETURNING *` and `ON CONFLICT (target) DO NOTHING |
+   * DO UPDATE SET col = excluded.col`. MySQL has neither: the conflict
+   * clause lowers to `ON DUPLICATE KEY UPDATE` (the no-op `id = id` form
+   * for do nothing, never `INSERT IGNORE`, which swallows unrelated
+   * errors), and `returning` is emulated as one insert per row followed
+   * by a select by the row's id (the row's own `id` when it carries one,
+   * else the driver's `insertId`; on a conflict update the clause also
+   * sets `id = LAST_INSERT_ID(id)` so the existing row's id comes back).
+   * An empty row list writes nothing and answers zero or no rows. */
+  async insert(
+    query: Query.Insert,
+    _options?: Adapter.Options,
+  ): Promise<readonly Adapter.Row[] | number> {
+    if (query.rows.length === 0) return query.returning ? [] : 0;
+    const rows = query.rows.map((row) => Object.fromEntries(Object.entries(row).map(([c, v]) => [c, bindValue(v)])));
+    if (this.dialect === "mysql") return this.insertMysql(query, rows);
+    let qb = this.raw.insertInto(query.table).values(rows);
+    const onConflict = query.onConflict;
+    if (onConflict !== undefined) {
+      const target = onConflict.target;
+      if (target === undefined && onConflict.action !== "nothing")
+        throw new Adapter.Refusal(
+          `KyselyAdapter (${this.dialect}): an insert's conflict update needs a target ` +
+            `(ON CONFLICT (columns) DO UPDATE); the statement names none.`,
+        );
+      const action = onConflict.action;
+      qb = qb.onConflict((oc) => {
+        const targeted = target === undefined ? oc : oc.columns(target);
+        return action === "nothing"
+          ? targeted.doNothing()
+          : targeted.doUpdateSet((eb) =>
+              Object.fromEntries(
+                action.update.map((column) => [column, eb.ref(`excluded.${column}`)]),
+              ),
+            );
+      });
+    }
+    if (query.returning) return qb.returningAll().execute();
+    const result = await qb.executeTakeFirst();
+    return Number(result.numInsertedOrUpdatedRows ?? 0n);
+  }
+
+  private async insertMysql(
+    query: Query.Insert,
+    rows: readonly { readonly [column: string]: unknown }[],
+  ): Promise<readonly Adapter.Row[] | number> {
+    const onConflict = query.onConflict;
+    const clause = (qb: InsertQueryBuilder<any, any, any>, returning: boolean) => {
+      if (onConflict === undefined) return qb;
+      const updates: { [column: string]: unknown } =
+        onConflict.action === "nothing"
+          ? { id: sql.ref("id") }
+          : Object.fromEntries(
+              onConflict.action.update.map((column) => [column, sql`values(${sql.ref(column)})`]),
+            );
+      // The returning emulation reads the written row's id back through
+      // the driver's insertId, which a duplicate-key update leaves at the
+      // new row's would-be id; LAST_INSERT_ID(id) points it at the row
+      // that was actually written (MySQL's documented idiom). Not for
+      // do nothing: a skipped row writes nothing and comes back as no row.
+      if (returning && onConflict.action !== "nothing")
+        updates["id"] = sql`last_insert_id(${sql.ref("id")})`;
+      return qb.onDuplicateKeyUpdate(updates);
+    };
+    if (!query.returning) {
+      const result = await clause(this.raw.insertInto(query.table).values([...rows]), false).executeTakeFirst();
+      return Number(result.numInsertedOrUpdatedRows ?? 0n);
+    }
+    const out: Adapter.Row[] = [];
+    for (const row of rows) {
+      const result = await clause(this.raw.insertInto(query.table).values(row), true).executeTakeFirst();
+      // A skipped row (do nothing on a duplicate) affects nothing and, like
+      // RETURNING, yields no row.
+      if (onConflict !== undefined && Number(result.numInsertedOrUpdatedRows ?? 0n) === 0) continue;
+      // Under a conflict clause the written row may be the existing one,
+      // whose id LAST_INSERT_ID reports; a row's own id is only trusted
+      // when no clause could have redirected the write.
+      const reported = result.insertId === undefined || result.insertId === 0n ? undefined : Number(result.insertId);
+      const id = onConflict !== undefined ? (reported ?? row["id"]) : (row["id"] ?? reported);
+      if (id === undefined)
+        throw new Adapter.Refusal(
+          `KyselyAdapter (mysql): cannot emulate RETURNING for an insert into ` +
+            `"${query.table}": the row carries no id and the driver reported no insertId.`,
+        );
+      const selected = await this.raw.selectFrom(query.table).selectAll().where("id", "=", id).execute();
+      if (selected[0] !== undefined) out.push(selected[0] as Adapter.Row);
+    }
+    return out;
+  }
+
+  async update(
+    query: Query.Update,
+    _options?: Adapter.Options,
+  ): Promise<readonly Adapter.Row[] | number> {
     // Change values arrive in wire form (encoded at the door, like
     // condition values): json changes are canonical text already.
     let qb = this.raw.updateTable(query.table).set({ ...query.changes });
     qb = this.withConditions(qb, query.conditions);
+    if (query.returning && this.dialect !== "mysql") return qb.returningAll().execute();
+    if (query.returning) {
+      // MySQL has no RETURNING: select the row back by the id arm the
+      // single-row forms carry, never by the full conditions (a lock
+      // version arm no longer matches after the update).
+      const idArm = query.conditions.find(
+        (
+          c,
+        ): c is { readonly operand: { readonly column: string }; readonly op: "eq"; readonly value: unknown } =>
+          "operand" in c &&
+          "column" in c.operand &&
+          c.operand.column === "id" &&
+          c.op === "eq" &&
+          "value" in c,
+      );
+      if (idArm === undefined)
+        throw new Adapter.Refusal(
+          `KyselyAdapter (mysql): cannot emulate RETURNING for an update of ` +
+            `"${query.table}": the statement carries no \`id = ...\` condition to select the row back by.`,
+        );
+      const updated = await qb.executeTakeFirst();
+      // Nothing matched (the row is gone, or its lock version moved): no
+      // row comes back, as RETURNING would give none.
+      if (Number(updated?.numUpdatedRows ?? 0n) === 0) return [];
+      return this.raw.selectFrom(query.table).selectAll().where("id", "=", bindValue(idArm.value)).execute();
+    }
     const result = await qb.executeTakeFirst();
     return Number(result?.numUpdatedRows ?? 0n);
   }

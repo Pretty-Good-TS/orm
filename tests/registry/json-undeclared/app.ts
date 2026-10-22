@@ -23,13 +23,15 @@ class Detail extends Model.define("Detail", "details", {
   id: Column.Int32,
   docId: Column.Int32,
   extra: Column.Json(Schema.Json),
-}).base() {}
+}).base() {
+  doc = Association.belongsTo(Doc);
+}
 
 class Doc extends Model.define("Doc", "docs", {
   id: Column.Int32,
   data: Column.Nullable(Column.Json(Schema.Struct({ a: Schema.Number }))),
 }).base() {
-  detail = Association.hasOne(Detail);
+  detail = Association.hasOne(Detail, { inverse: (d) => d.doc });
 }
 
 // Storage and null tests are available on every dialect.

@@ -11,12 +11,13 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import Booking from "./Booking.js";
       export default class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
       }
     `);
     expect(out).toContain(
-      'Association.hasMany(() => import("./Booking.js").then(m => m.default))'
+      'Association.hasMany(() => import("./Booking.js").then(m => m.default), {'
     );
+    expect(out).toContain("inverse: b => b.bookable");
     expect(out).not.toContain('import Booking from "./Booking.js"');
   });
 
@@ -25,7 +26,7 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import { Booking } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m.Booking)');
@@ -34,16 +35,16 @@ describe("association code-splitting transform", () => {
 
   test("covers hasOne and belongsTo, preserving the options argument", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association, Column } from "@repo/orm";
       import User from "./User.js";
-      class Profile extends Model.define("Profile", "profiles", {}).base() {
-        user = Association.belongsTo(User, { inverse: (u) => u.profile });
+      class Profile extends Model.define("Profile", "profiles", { userId: Column.Int32 }).base() {
+        user = Association.belongsTo(User, { foreignKey: () => this.userId });
       }
     `);
     expect(out).toContain(
       'Association.belongsTo(() => import("./User.js").then(m => m.default), {'
     );
-    expect(out).toContain("inverse: u => u.profile");
+    expect(out).toContain("foreignKey: () => this.userId");
     expect(out).not.toContain('import User from "./User.js"');
   });
 
@@ -52,7 +53,7 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import Booking from "./Booking.js";
       class CustomerProfile extends Model.define("CustomerProfile", "cps", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
       }
       export const spec = { bookings: Booking.scopes.upcoming };
     `);
@@ -66,7 +67,7 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import { Booking, helper } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
       }
       helper();
     `);
@@ -89,10 +90,10 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "some-other-orm";
       import Booking from "./Booking.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.x });
       }
     `);
-    expect(foreign).toContain("Association.hasMany(Booking)");
+    expect(foreign).toContain("Association.hasMany(Booking, {");
     expect(foreign).toContain('import Booking from "./Booking.js"');
   });
 
@@ -103,7 +104,7 @@ describe("association code-splitting transform", () => {
       import Association from "../../src/model/Association.js";
       import Booking from "./Booking.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Association.hasMany(Booking);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.x });
       }
     `,
       {
@@ -119,7 +120,7 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import * as Models from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Association.hasMany(Models.Booking);
+        bookings = Association.hasMany(Models.Booking, { inverse: (b) => b.x });
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m.Booking)');
@@ -131,7 +132,7 @@ describe("association code-splitting transform", () => {
       import { Model, Association } from "@repo/orm";
       import { "weird name" as B } from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
-        bookings = Association.hasMany(B);
+        bookings = Association.hasMany(B, { inverse: (b) => b.x });
       }
     `);
     expect(out).toContain('import("./models.js").then(m => m["weird name"])');
@@ -144,7 +145,7 @@ describe("association code-splitting transform", () => {
       const lazy = () => Something;
       class Something {}
       class Widget extends Model.define("Widget", "widgets", {}).base() {
-        parts = Association.hasMany(Part);
+        parts = Association.hasMany(Part, { inverse: (p) => p.widget });
       }
       class Part {}
       const other = someLib.hasMany(() => 42);
@@ -152,7 +153,7 @@ describe("association code-splitting transform", () => {
     `;
     const out = await transform(source);
     // local class targets (no import) are untouched
-    expect(out).toContain("Association.hasMany(Part)");
+    expect(out).toContain("Association.hasMany(Part, {");
     expect(out).toContain("const lazy = () => Something");
     expect(out).toContain("someLib.hasMany(() => 42)");
     expect(out).toContain("Association.hasMany(x => x)");
@@ -237,19 +238,38 @@ describe("association code-splitting transform", () => {
     expect(foreign).toContain('import Membership from "./Membership.js"');
   });
 
-  test("rewrites the class thunk of Column.tag and drops the import", async () => {
+  test("rewrites the class thunk of Column.foreignKey and drops the import", async () => {
     const out = await transform(`
       import { Model, Column } from "@repo/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", {
         id: Column.Int32,
-        userId: Column.Int32.pipe(Column.tag(() => User)),
-        selfId: Column.Int32.pipe(Column.tag(Model.self)),
+        userId: Column.Int32.pipe(Column.foreignKey(() => User)),
+        selfId: Column.Int32.pipe(Column.foreignKey(Model.self)),
       }).base() {}
     `);
-    expect(out).toContain('Column.tag(() => import("./User.js").then(m => m.default))');
-    expect(out).toContain("Column.tag(Model.self)");
+    expect(out).toContain('Column.foreignKey(() => import("./User.js").then(m => m.default))');
+    expect(out).toContain("Column.foreignKey(Model.self)");
     expect(out).not.toContain('import User from "./User.js"');
+  });
+
+  test("rewrites every class in a Column.foreignKey list thunk, leaving Model.self", async () => {
+    const out = await transform(`
+      import { Model, Column } from "@repo/orm";
+      import User from "./User.js";
+      import { Team } from "./models.js";
+      class Note extends Model.define("Note", "notes", {
+        id: Column.Int32,
+        subjectId: Column.Int32.pipe(Column.foreignKey(() => [User, Team])),
+        parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => [Model.self, User]))),
+      }).base() {}
+    `);
+    expect(out).toContain(
+      'Column.foreignKey(() => [import("./User.js").then(m => m.default), import("./models.js").then(m => m.Team)])',
+    );
+    expect(out).toContain('Column.foreignKey(() => [Model.self, import("./User.js").then(m => m.default)])');
+    expect(out).not.toContain('import User from "./User.js"');
+    expect(out).not.toContain('import { Team } from "./models.js"');
   });
 
   test("rewrites every class in a PolymorphicRef.columns thunk, through the modifiers, leaving Model.self", async () => {
@@ -259,18 +279,20 @@ describe("association code-splitting transform", () => {
       import { Team } from "./models.js";
       class Note extends Model.define("Note", "notes", {
         id: Column.Int32,
-        ...Column.PolymorphicRef.columns("subject", () => [User, Team]),
-        ...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)("parent", () => [Model.self, User]),
+        ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, Team]),
+        ...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)({ parentType: "type", parentId: "id" }, () => [Model.self, User]),
         kind: Column.PolymorphicRef.discriminator(() => [Team]),
       }).base() {
         subject = Association.belongsTo.polymorphic([User, Team]);
       }
     `);
-    expect(out).toContain(
-      'Column.PolymorphicRef.columns("subject", () => [import("./User.js").then(m => m.default), import("./models.js").then(m => m.Team)])',
+    // the names object is printed over several lines; compare on one
+    const flat = out.replace(/\s+/g, " ");
+    expect(flat).toContain(
+      'Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [import("./User.js").then(m => m.default), import("./models.js").then(m => m.Team)])',
     );
-    expect(out).toContain(
-      'Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)("parent", () => [Model.self, import("./User.js").then(m => m.default)])',
+    expect(flat).toContain(
+      'Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)({ parentType: "type", parentId: "id" }, () => [Model.self, import("./User.js").then(m => m.default)])',
     );
     expect(out).toContain('Column.PolymorphicRef.discriminator(() => [import("./models.js").then(m => m.Team)])');
     expect(out).toContain(
@@ -280,28 +302,53 @@ describe("association code-splitting transform", () => {
     expect(out).not.toContain("import { Team }");
   });
 
+  test("rewrites the classes in a single-column preset's targets thunk, through the delimiter modifier", async () => {
+    const out = await transform(`
+      import { Model, Column } from "@repo/orm";
+      import User from "./User.js";
+      import { Team } from "./models.js";
+      class Note extends Model.define("Note", "notes", {
+        id: Column.Int32,
+        a: Column.PolymorphicRef.delimited(() => [User, Model.self]),
+        b: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("|")(() => [Team])),
+        c: Column.PolymorphicRef.json(() => [User, Team]),
+      }).base() {}
+    `);
+    expect(out).toContain(
+      'a: Column.PolymorphicRef.delimited(() => [import("./User.js").then(m => m.default), Model.self])',
+    );
+    expect(out).toContain(
+      'b: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("|")(() => [import("./models.js").then(m => m.Team)]))',
+    );
+    expect(out).toContain(
+      'c: Column.PolymorphicRef.json(() => [import("./User.js").then(m => m.default), import("./models.js").then(m => m.Team)])',
+    );
+    expect(out).not.toContain('import User from "./User.js"');
+    expect(out).not.toContain("import { Team }");
+  });
+
   test("the new sites fire only on the ORM's own Column import", async () => {
     const out = await transform(`
       import { Column } from "some-other-lib";
       import User from "./User.js";
-      const c = Column.tag(() => User);
-      const d = Column.PolymorphicRef.columns("x", () => [User]);
+      const c = Column.foreignKey(() => User);
+      const d = Column.PolymorphicRef.columns({ xType: "type", xId: "id" }, () => [User]);
     `);
-    expect(out).toContain("Column.tag(() => User)");
-    expect(out).toContain('columns("x", () => [User])');
+    expect(out).toContain("Column.foreignKey(() => User)");
+    expect(out.replace(/\s+/g, " ")).toContain('columns({ xType: "type", xId: "id" }, () => [User])');
     expect(out).toContain('import User from "./User.js"');
   });
 
-  test("leaves a block-bodied or parameterized Column.tag thunk alone, unsplit", async () => {
+  test("leaves a block-bodied or parameterized Column.foreignKey thunk alone, unsplit", async () => {
     const out = await transform(`
       import { Model, Column } from "@repo/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", {
         id: Column.Int32,
-        userId: Column.Int32.pipe(Column.tag(() => { return User; })),
+        userId: Column.Int32.pipe(Column.foreignKey(() => { return User; })),
       }).base() {}
     `);
-    expect(out).toContain("Column.tag(() => {");
+    expect(out).toContain("Column.foreignKey(() => {");
     expect(out).toContain('import User from "./User.js"');
     expect(out).not.toContain('import("./User.js")');
   });
@@ -311,10 +358,10 @@ describe("association code-splitting transform", () => {
       import * as Orm from "@repo/orm";
       import Booking from "./Booking.js";
       class X extends Orm.Model.define("X", "xs", {}).base() {
-        bookings = Orm.Association.hasMany(Booking);
+        bookings = Orm.Association.hasMany(Booking, { inverse: (b) => b.x });
       }
     `);
-    expect(out).toContain('Orm.Association.hasMany(() => import("./Booking.js").then(m => m.default))');
+    expect(out).toContain('Orm.Association.hasMany(() => import("./Booking.js").then(m => m.default), {');
     expect(out).not.toContain('import Booking from "./Booking.js"');
   });
 

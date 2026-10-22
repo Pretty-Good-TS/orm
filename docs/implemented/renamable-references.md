@@ -19,14 +19,14 @@ The audit (2026-10-13) found exactly these string references to fix:
 
 | Surface today | Names | Fix |
 |---|---|---|
-| `Column.tag("User.id")` | another model | thunk of the class, or `Model.self` |
+| `Column.foreignKey("User.id")` | another model | thunk of the class, or `Model.self` |
 | `Column.Literal("User", "PaymentMethod")` as a polymorphic discriminator | other models | the `Column.PolymorphicRef.columns` spread with a class thunk |
 | `foreignKey: "user_id"` on `belongsTo` / `hasMany` / `hasOne` | a column | a picker over the holder's refs |
 | polymorphic `layout`, `typeColumn`, `foreignKey`, `column` options | columns | pickers and preset columns; `layout` is gone |
 | `at("meta", "points")` on a json ref, `stored.at(...)` in `Column.sortKey` | a json path | a picker over a keys-only proxy |
 
 Everything else on the authoring surface is already a picker or a class
-(`inverse`, `as`, `via`, preload and aggregate picks, `contains`/`has`
+(`inverse`, `via`, preload and aggregate picks, `contains`/`has`
 needles).
 
 ## Code splitting is the constraint that shapes every fix
@@ -48,8 +48,8 @@ Consequences:
   happens after module load (the TDZ), and the transform must rewrite these
   two new sites exactly as it rewrites association targets, so the static
   import can still be dropped. The transform matches member calls on ORM
-  imports; the new sites are `Column.tag(<thunk>)` and
-  `Column.PolymorphicRef.columns(<name>, <thunk>)` (a longer member chain,
+  imports; the new sites are `Column.foreignKey(<thunk>)` and
+  `Column.PolymorphicRef.columns(<names>, <thunk>)` (a longer member chain,
   same rewrite: each class identifier in the thunk's returned array or
   expression becomes `import("./X.js").then((m) => m.default)`; `Model.self`
   is not a class import and is left alone). Add a code-split integration
@@ -67,7 +67,7 @@ Consequences:
 - Probed 2026-10-13 with an isolated tsc program (deleted after): a thunk
   of OTHER model classes inside the base expression compiles and yields the
   literal union, even when both targets point back through
-  `hasMany(Note, { as: (n) => n.subject })` and a static method on a target
+  `hasMany(Note, { inverse: (n) => n.subject })` (spelled `as` at the time) and a static method on a target
   mentions the referencing class. A class naming ITSELF in its own base
   expression is TS2506 under any spelling, thunk or not. Hence `Model.self`.
 
@@ -79,8 +79,8 @@ name another model but the class is its own target:
 ```ts
 class Note extends Model.define("Note", "notes", {
   id: Column.Int32,
-  parentId: Column.Nullable(Column.Int32.pipe(Column.tag(Model.self))),
-  ...Column.PolymorphicRef.columns("subject", () => [Model.self, User]),
+  parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
+  ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Model.self, User]),
   body: Column.String,
 }).base() {
   parent = Association.belongsTo(Note, { foreignKey: (n) => n.parentId });
@@ -88,7 +88,7 @@ class Note extends Model.define("Note", "notes", {
 }
 ```
 
-- Type level: `Column.tag(Model.self)` brands with a reserved sentinel
+- Type level: `Column.foreignKey(Model.self)` brands with a reserved sentinel
   (`orm/self`, kept out of `TagOf` like every `orm/` brand) and `define`'s
   mapped type rewrites it to `` `${Name}.id` ``, the same pass that brands
   the `id` column today (`IdTagged`; rename it to something that says it
@@ -100,37 +100,117 @@ class Note extends Model.define("Note", "notes", {
   a value the association substitutes with its owner class when it resolves
   targets.
 - It lives on `Model` because it names a model; both sites spell it the
-  same way. There are no `Column.tag.self` / `Column.PolymorphicRef.self`
+  same way. There are no `Column.foreignKey.self` / `Column.PolymorphicRef.self`
   sugar forms.
 
-## `Column.tag`
+## `Column.foreignKey`
 
-`Column.tag(() => User)` brands with `` `${(typeof User)["modelName"]}.id` ``
+`Column.foreignKey(() => User)` brands with `` `${(typeof User)["modelName"]}.id` ``
 (at the type level; at runtime a tag is the `orm/tags` annotation, since
 effect 4 stable keeps a brand on the schema object and not in the AST);
-`Column.tag(Model.self)` as above. The string form is removed (a brand
+`Column.foreignKey(Model.self)` as above. The string form is removed (a brand
 string that is not a model's id tag is `Schema.brand` directly). The auto
 id tag from `define` is unchanged. `Column.info(column).tags` keeps
 reporting resolved names: a static thunk resolves at read, a settled split
 import resolves, an unsettled one is omitted (and `verifyAssociationTags`
-skips it, as it skips an unresolved target today).
+skips it, as it skips an unresolved target today). A column naming
+`Model.self` that no model owns yet (read outside `Model.define`, single
+or list form) is refused by name at the read, since nothing names the
+model (2026-10-24; the first cut omitted the tag silently). `define` owns
+every column before it reads tags, and reflection reads owned columns
+only, so the refusal reaches a bare column fixture and nothing else.
 
-## `foreignKey` is a picker on the three plain doors
+**The value-type rule** (2026-10-24): a foreign key holds its target's id,
+so the column's value type must equal each target's id type, for every
+target, read as the column's constructor: the kind brand plus the decoded
+value (the two `Int64` modes share a kind and differ in value, `Int16`
+and `Int32` share a value and differ in kind; both disagree). Null is set
+aside, since `Nullable` wraps outside the tag. `userId:
+Column.String.pipe(Column.foreignKey(() => User))` against a numeric
+`User` id is refused, so is `Column.Int32.pipe(Column.foreignKey(() =>
+[Owner, Widget]))` when `Widget`'s id is a string, and
+`Column.Int64.bigint` against an `Int64.number` id. The refusal names the
+target whose id disagrees and both constructors, with the cure, and
+stands where the column schema would be (`Orm.TypeError`, the project's
+refusal shape), so it reads at the declaration: `Column.foreignKey`'s
+single and list overloads and the columns spread's id column
+(`Column.ForeignKeyChecked`) compare the class targets, reading
+`InstanceType<Target>["id"]`; `define` compares a column naming
+`Model.self` (alone or in a list) with the `id` column
+(`Define.SelfIdAgrees`, on the `columns` parameter), since a column
+cannot read its own model's id during its own definition. The probe
+before the build (2026-10-24) showed the read adds no cycle: a pair
+whose foreign keys point at each other from both base expressions, and
+a class thunk naming its own model, already cycle today on `modelName`
+alone (TS2506; `Model.self` exists for the second), while the common
+shape (the key in one base expression, the other side a class-body
+member) is clean with the comparison. The runtime compares the same
+thing at the places the type cannot see, a code-split target or a cast:
+`Column.constructorOf` (the kind, `Int64` by its mode) of the foreign-key
+column against the target's id column, at a belongsTo's first reflection
+beside the tag check (`verifyAssociationTags`; a split belongsTo target
+skips both, as before) and at a polymorphic member's resolution for
+every target once split targets settle (`checkPolymorphicColumns`, on
+the awaited and the `ref` reader's peek path). A code-split belongsTo
+target skipped at first reflection is re-checked on every later
+reflection until it settles (2026-10-24), so the first load or write
+after the import lands refuses; a write that supplies a polymorphic
+member's reference columns, by slot or as plain columns, awaits the
+member's target checks in its encode step before any value passes
+through them. The type's comparison is the stricter of the two: it reads
+the decoded value as well as the constructor, so a literal, a codec or a
+refinement on one side is refused at the declaration (the message names
+the value disagreement) and passes the runtime's constructor comparison.
+A codec over an `Int64` mode keeps the mode, so both halves read the
+same constructor. A single self form stacked
+over a list naming `Model.self` (`Int32.pipe(foreignKey(() => [A,
+Model.self]), foreignKey(Model.self))`, the shape single-table inheritance
+will want) is supported (user ruling 2026-10-24): `Column.OwnSelf`
+rewrites the sentinel beneath a stacked self brand too, and the brand
+splitting behind `Column.Untagged` rebuilds a value's brand constituents
+off effect's brand map itself (under key `k` the map holds the whole key
+set of the constituent that contributed it), so a key a list shares with
+a stacked brand no longer breaks the split. The one shape still outside
+it is a value stacked with every member of its own list, which rebuilds
+no list constituent and keeps a residual brand after untagging.
+
+**The list form** (2026-10-23, docs/superpowers/plans/2026-10-23-foreign-key-list.md):
+`Column.foreignKey(() => [User, Team])` is a column storing the id of ONE
+of several models, the polymorphic id column. It is one brand whose key
+is the union of the targets' tags (`Schema.brand<Int32["Rebuild"],
+"User.id" | "Team.id">`), so `TagOf` reads both and the value may be
+either identity, where stacking two single forms means "both" (a shared
+primary key). `Model.self` may be listed; `define` replaces its key with
+the model's own tag in the type and stamps the owner's name on the column
+(`orm/owner`) so the lazy resolution can substitute it at runtime. The
+thunk is stored and read on the first read of `tags`, exactly like the
+single form, so a class declared below the model or a split import is
+never reached at define time; a target listed twice, or an empty list,
+is refused by name at that read. `Column.Untagged` strips the union-keyed
+brand (effect's `Brand.Unbranded` cannot: it builds a brand per key), so
+`Values` reads the plain value.
+
+## `foreignKey` is a picker on the belongsTo door
+
+Amended 2026-10-22: the key has one home, the belongsTo. The has side's
+picker (`hasMany(Charge, { foreignKey: (c) => c.paymentMethodId })`) and
+its `<ownerModel>_id` default are gone; a has side names the belongsTo or
+polymorphic member on the child as its required `inverse` and routes by
+that member's key ([inverse-associations.md](inverse-associations.md),
+the 2026-10-22 addendum).
 
 ```ts
-paymentMethod = Association.belongsTo(PaymentMethod, { foreignKey: (c) => c.paymentMethodId });
-charges = Association.hasMany(Charge, { foreignKey: (c) => c.paymentMethodId });
-detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
+paymentMethod = Association.belongsTo(PaymentMethod, { foreignKey: () => this.paymentMethodId });
+charges = Association.hasMany(Charge, { inverse: (c) => c.paymentMethod });
 ```
 
-- The picker runs over the refs of the model that HOLDS the key: the own
-  model for `belongsTo`, the target for `hasMany`/`hasOne`. It is typed so
-  a non-column or a column of the wrong model fails to compile, and the
-  existing fk-tag check applies to the picked column.
-- Defaults are unchanged in shape (`<member>Id` for belongsTo; the inverse
-  belongsTo's key, else `<ownerModel>_id`, for hasMany/hasOne) but the
-  default must now be a DECLARED column of the holder; an undeclared
-  default is refused at reflection by name, with the picker as the cure.
+- The picker reads the own model through `this` (see "As built"). It is
+  typed so a non-column, an untagged column, or a column tagged with
+  another model fails to compile, and the fk-tag check applies to the
+  picked column at reflection.
+- The default is `<member>Id`, which must be a DECLARED column of the
+  holder; an undeclared default is refused at reflection by name, with the
+  picker as the cure.
 - The picker resolves to the property and snake-cases through `Reflect`,
   the same path refs take, so nothing downstream of the IR changes.
 
@@ -138,8 +218,9 @@ detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
 
 `Association.belongsTo.polymorphic(targets, options?)`. The array overload
 of `belongsTo` is removed, so a class list in the plain door is a compile
-error pointing at `.polymorphic`. `hasMany(Note, { as: (n) => n.subject })`
-is unchanged.
+error pointing at `.polymorphic`. The has side names the polymorphic
+member as its `inverse` (`hasMany(Note, { inverse: (n) => n.subject })`;
+spelled `as` until 2026-10-22).
 
 Options are the two layout shapes; there is no `layout` key:
 
@@ -151,9 +232,13 @@ subject = Association.belongsTo.polymorphic([User, PaymentMethod], { type: (n) =
 subject = Association.belongsTo.polymorphic([User, PaymentMethod], { ref: (n) => n.ownerRef });
 ```
 
-- `{ type, id }`: `type` must be a discriminator column (the spread's, or a
-  hand-written `Column.Literal` whose union equals the targets' names,
-  checked at the type level); `id` an id-kinded column.
+- `{ type, id }`: `type` must be a `Column.PolymorphicRef.discriminator`
+  (the spread's type column, or the preset declared by hand) whose
+  targets equal the member's; `id` an id-kinded column tagged with every
+  target (the list form). Both are checked at the type level on the
+  pickers and at runtime (the type column at reflection, the id column's
+  tags at resolution), refused by name with the cure (amended
+  2026-10-23: polymorphic columns are always the presets).
 - `{ ref }`: a column carrying the `orm/polymorphicRef` brand; its kind
   (text or json) says delimited or json.
 - Convention lookup: `<member>Type` + `<member>Id`, or `<member>Ref`, by
@@ -169,16 +254,17 @@ Namespace name ruling: `PolymorphicRef`, matching the IR's
 `Query.PolymorphicRef`.
 
 ```ts
-// single-column layouts: plain constructors, piped like every other column
-subjectRef: Column.Nullable(Column.PolymorphicRef.delimited())            // text, "User:7"
-subjectRef: Column.PolymorphicRef.delimited.delimiter("|")()              // Chainable modifier for the delimiter
-subjectRef: Column.Nullable(Column.PolymorphicRef.json())                 // json, {"type":"User","id":7}
+// single-column layouts: constructors taking the targets thunk (amended
+// 2026-10-23), piped like every other column
+subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [User, PaymentMethod]))   // text, "User:7"
+subjectRef: Column.PolymorphicRef.delimited.delimiter("|")(() => [User, PaymentMethod])     // Chainable modifier for the delimiter
+subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [User, PaymentMethod]))        // json, {"type":"User","id":7}
 
-// columns layout: a spread emitting `${name}Type` and `${name}Id`
-...Column.PolymorphicRef.columns("subject", () => [User, PaymentMethod])
-...Column.PolymorphicRef.columns.nullable("subject", () => [User, PaymentMethod])
-...Column.PolymorphicRef.columns.id(Column.Int64.number)("subject", () => [User, PaymentMethod])
-...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)("subject", () => [User, PaymentMethod])
+// columns layout: a spread emitting a discriminator and an id column under the keys you name
+...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod])
+...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod])
+...Column.PolymorphicRef.columns.id(Column.Int64.number)({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod])
+...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod])
 ```
 
 - The single-column presets carry a reserved brand `orm/polymorphicRef`
@@ -192,22 +278,80 @@ subjectRef: Column.Nullable(Column.PolymorphicRef.json())                 // jso
 - `delimited` is a `Chainable` (`src/utils/Chainable.mts`) with one form-3
   modifier, `delimiter(text)`; the global configured delimiter is the
   factory's default. Nullability is `Column.Nullable(...)` like every
-  column, never a modifier here (one way per thing).
+  column, never a modifier here (one way per thing). Since 2026-10-23 the
+  single-column presets take the targets thunk the spread takes
+  (`delimited(() => [User, Team])`, `delimited.delimiter("|")(() =>
+  [...])`, `json(() => [...])`), stored as `orm/polymorphicTargets` like
+  the discriminator's and checked against the member's targets when the
+  member resolves them; a missing thunk is refused by name at the call,
+  and the babel transform splits the classes inside it.
 - `columns` is a `Chainable` with `nullable` (form 1) and `id(constructor)`
   (form 3; constructors on the surface, never kind strings; default
   `Column.Int32`). Modifiers change the output type, so the chainable gets
   a hand-written type (the typescript-conventions skill's edge case 1): a
-  mapped type over `` `${Name}Type` `` and `` `${Name}Id` `` with the
-  nullable and id parameters. The emitted type column is a text-kinded
-  discriminator preset whose value type is the literal union of the
-  targets' names (with `Model.self` rewritten by `define`), carrying the
-  `orm/discriminator` phantom brand that `include.keepColumns` reads to
-  drop the column's narrowing (immutable-records.md); the emitted id
-  column is the picked constructor; `nullable` wraps both.
-- Hand-written columns keep working for the columns layout (a
-  `Column.Literal` discriminator plus an id column, bound by convention or
-  pickers); the spread is sugar over the same two declarations.
+  homomorphic mapped type over the names object (`{ subjectType: "type",
+  subjectId: "id" }`, exactly one key per role, refused by name at the
+  type level and at the call otherwise; amended 2026-10-23, the name
+  string form is gone), so the keys are property keys the editor renames
+  into the pickers, the payload keys and the criteria. The emitted type
+  column is a text-kinded discriminator preset whose value type is the
+  literal union of the targets' names (with `Model.self` rewritten by
+  `define`), carrying the `orm/discriminator` phantom brand that
+  `include.keepColumns` reads to drop the column's narrowing
+  (immutable-records.md); the emitted id column is the picked
+  constructor tagged with every target through the list form of
+  `Column.foreignKey` (amended 2026-10-23, see below); `nullable` wraps
+  both.
+- A pair declared by hand is the same two presets
+  (`Column.PolymorphicRef.discriminator(() => [...])` plus a list-form
+  foreign key), bound by convention or pickers; the spread is sugar over
+  the same two declarations. A plain `Column.Literal` type column is
+  refused by name at reflection, an id column missing a target's tag at
+  resolution (a stacked extra tag is fine), and the pickers refuse both
+  at the type level.
 - Target thunks accept classes and `Model.self` only; no string form.
+
+**The polymorphic id column is the list form of `Column.foreignKey`**
+(amended 2026-10-23 by docs/superpowers/plans/2026-10-23-foreign-key-list.md,
+reversing the same day's `Schema.Union` form: a runtime union needed one
+member per target when the schema was built, which read the targets
+thunk at define time and started every split import at module
+evaluation, defeating code splitting). The spread's id column is
+`base.pipe(Column.foreignKey(targets))`, one brand whose key is every
+target's tag, the thunk read lazily; a hand-written column spells it the
+same way, with `Model.self` in the list for a self target. The union
+fold in `Column.info`, `IdUnion`, the member-wise self rewrite and the
+distributive brand readers that existed for the union are gone. A tagged
+value fits a tagged column when every identity it MAY be is one the
+column carries (`Relation.TagsAgree`), reading the value's tags in two
+shapes: the keys of a union-keyed brand (`Column.ListedTags`, the value
+is one of them, every one must be among the column's) and the keys the
+value carries as brands of their own (`Column.StackedTags`, a shared
+primary key is every one of them, one among the column's passes).
+`user.id` fits the list column, `note.subjectId` (a `User.id` or a
+`Team.id`) does not fit `User.find` or a `User.id` column; `find` checks
+this too (`Relation.ValidId`). The key-name stamp covers every tagged
+column, the `id` included since 2026-10-23 (`orm/prop:id`, so a
+belongsTo picking `() => this.id` has a named key), `orm/discriminator`
+and `orm/polymorphicRef`, so every column a polymorphic picker can name
+carries its name (`Column.NameOf`), which the payload types read
+(`Payload.ReferenceKeyColumns`, `RoutedMembers`) before the convention
+names; `PolymorphicBelongsTo<Ts, Key, TypeKey>` carries the picked type
+column's value type beside the id's. The unloaded polymorphic handle
+offers the stored reference without a load: `note.subject.ref` is
+`{ type: "User"; id: User["id"] } | { type: "Team"; id: Team["id"] } |
+undefined` (`Association.Reference<T>`), read off the row once per record
+and member, each arm's id that target's id in every layout (2026-10-24;
+the 2026-10-23 amendment typed the pair layout's arms as the owner's id
+column, which the value-type rule above now makes equal to every
+target's id, so `Association.ReferenceId` is gone): decoded through the
+owner's id column under the pair layout and restored through the
+matched target's id kind under the single-column ones, the stored
+type resolved through the same declared-targets checks the load runs
+(`Reflect_.peekPolymorphicTargets`, refused by name while a split target
+is pending; a null reference reads `undefined` without them), a
+malformed ref or an undeclared type the same `DecodeFailed` the load
+raises; a loaded member is the record union and has no `ref`.
 
 ## Json paths: a picker over a keys-only proxy
 
@@ -259,7 +403,7 @@ Job.where((j) => j.detail.data.at((f) => f.weight).gt(2))
 4. Discriminator validation happens at association resolution, not at
    decode (code splitting makes the names unavailable at define time).
 5. Target thunks take classes and `Model.self` only; no string targets.
-6. `Column.tag`'s string form is removed; `Schema.brand` is the escape for
+6. `Column.foreignKey`'s string form is removed; `Schema.brand` is the escape for
    a non-id brand.
 7. `Model.self` is one token on `Model`, no per-site sugar.
 8. Nullability on the single-column presets is `Column.Nullable`, on the
@@ -287,14 +431,14 @@ Job.where((j) => j.detail.data.at((f) => f.weight).gt(2))
 - `src/babel.ts`: the two new split sites, with transform tests.
 - `src/Orm.ts`: drop the polymorphic `layout` default, keep `delimiter`.
 - Fixtures (`tests/helpers/models.ts`), every test and type test that
-  uses `Column.tag("…")`, string `foreignKey`, `belongsTo([...])`, layout
+  uses `Column.foreignKey("…")`, string `foreignKey`, `belongsTo([...])`, layout
   options, or string `at`; the isolated registry programs; the PGlite
   integration suite.
 - Docs: `docs/implemented/inverse-associations.md`, `json.md` (grain 2
   `at`), `custom-columns.md` (sort keys), `gaps.md` (the `Column.name`
   entry's phantom-channel note, the polymorphic entries), the association
   and code-splitting sections wherever they live (grep `belongsTo([`,
-  `typeColumn`, `Column.tag(`, `at("`).
+  `typeColumn`, `Column.foreignKey(`, `at("`).
 - Memory: record the build in the user's memory directory per its
   conventions (`custom-columns-derived-values.md` or a new
   `renamable-references.md` entry plus the `MEMORY.md` index line).
@@ -331,10 +475,10 @@ bound by convention is checked against the targets at resolution with the
 same refusal as the spread's thunk; `hasForeignKey` no longer memoizes
 the guess it makes while an inverse's split target is pending, so a
 target that settles elsewhere is caught on the next read; a has side
-through `as` is refused when the member does not target the owner
+naming a polymorphic inverse is refused when the member does not target the owner
 (checked when every target is known without an import,
 `Association.peekPolymorphicTargets`); and the transform pins that a
-block-bodied `Column.tag` thunk is left unsplit and that a namespace ORM
+block-bodied `Column.foreignKey` thunk is left unsplit and that a namespace ORM
 import is matched for the association sites.
 
 
@@ -357,13 +501,16 @@ with its reason, then the probes and the rulings.
   runtime, reflection builds one throwaway instance with `Reflect_.echoing()`
   on, and `Base`'s constructor (Define.ts) gives it column properties that
   echo their names, so the captured arrow reads a key. Records never see
-  this: `materialize` constructs outside reflection. The has side is the
+  this: `materialize` constructs outside reflection. The has side was the
   keys-echo projection the spec describes (`Association.ColumnNames`, the
-  same discipline as `InverseNames`).
-- **Defaults must be declared.** `belongsTo`'s `<member>Id` and the has
-  side's `<owner>_id` must be declared columns of the holder, else refused
-  at reflection naming the holder and the picker as the cure. Four test
-  fixtures that relied on undeclared defaults now declare the column.
+  same discipline as `InverseNames`) until 2026-10-22, when the has-side
+  picker went with the has-side default; `ColumnNames` stays as the upsert
+  pickers' projection.
+- **Defaults must be declared.** `belongsTo`'s `<member>Id` (and, until
+  2026-10-22, the has side's `<owner>_id`) must be a declared column of
+  the holder, else refused at reflection naming the holder and the picker
+  as the cure. Four test fixtures that relied on undeclared defaults now
+  declare the column.
 - **Lazy tags.** `Column.info(column).tags` is a getter: the thunk is
   called on the first read (reflection time, after module load), a
   promise result (the babel split import) is awaited in the background
@@ -375,12 +522,14 @@ with its reason, then the probes and the rulings.
   wrong model is reported by `Column.info` but not re-verified: the same
   precedent as an unsettled association target. Brand tags report before
   thunk tags.
-- **`Owned` replaces `IdTagged`** in Define.ts: the id brand, the
-  `orm/self` tag rewrite (through `Nullable`, which infers its member with
-  `S extends Schema.NullOr<infer I>`; the sentinel stays on the type,
-  excluded from `TagOf` like every `orm/` brand), and the discriminator's
-  `"orm/self"` literal rewrite to the model's name. `Column.ownSelf` is the
-  runtime half.
+- **`Owned` replaces `IdTagged`** in Define.ts: the id brand (and, since
+  2026-10-23, the id's name stamp), the `orm/self` tag rewrite (through
+  `Nullable`, which infers its member with `S extends Schema.NullOr<infer
+  I>`; since 2026-10-23 `Column.OwnSelf` replaces the sentinel key inside
+  the brand, alone or in a list, walking brands piped on top and the
+  generate wrapper), and the discriminator's `"orm/self"` literal rewrite
+  to the model's name. `Column.own` is the runtime half: the sentinel's
+  tag, and the owner's name stamped for a tag list (`orm/owner`).
 - **Polymorphic binding happens at reflection.** `bindPolymorphic` (Reflect)
   binds a member to its declared columns by property name, by pickers or
   by convention, refusing "both", "neither", and a plain column in the
@@ -400,7 +549,9 @@ with its reason, then the probes and the rulings.
   `src/utils/Chainable.mts` chainables (the first value import of a utils
   module from core; `pnpm build` bundles it). Form-3 modifiers must spread
   the options they receive (`(options) => (text) => ({ ...options,
-  delimiter: text })`), or `columns.nullable.id(X)` loses `nullable`. The
+  delimiter: text })`), or `columns.nullable.id(X)` loses `nullable`.
+  `delimited`'s surface is a hand-written type (`DelimitedPreset`) since
+  2026-10-23, when the presets gained the targets thunk. The
   json preset's record type is `{ type: string; id: number | string }`
   under the `orm/json` and `orm/polymorphicRef` brands, the delimited
   preset's is `string` under `orm/text` and the brand: visible, no
@@ -442,11 +593,12 @@ with its reason, then the probes and the rulings.
   schema field through `at` and `Column.sortKey`, nested too, plus the
   foreign-key column through both picker spellings and the model class
   through its tag and target thunks. What the rig deliberately does not
-  assert: the convention bindings. The spread's name string and the
-  `<member>Type`/`<member>Id` and `<member>Id` conventions are bound by
-  name, so renaming a member does not reach them; a stale binding is
-  refused by name at reflection, and the pickers are the rename-safe
-  form.
+  assert: the convention bindings. The `<member>Type`/`<member>Id` and
+  `<member>Id` conventions are bound by name, so renaming a member does
+  not reach them; a stale binding is refused by name at reflection, and
+  the pickers are the rename-safe form. The spread's keys are property
+  keys since 2026-10-23 and the rig pins them into the pickers and the
+  payload keys.
 - **The rig was made exhaustive (2026-10-14).** `tests/rename` now pins
   every authoring surface that refers to a renamable declaration, grouped
   by declaration kind and in both directions: columns through `order`,
@@ -479,8 +631,9 @@ with its reason, then the probes and the rulings.
   Encoded (both map over `Exclude<keyof F, ...>`) as links outside this
   package.
 - **The babel transform** matches callee chains from an ORM-imported root
-  (`chainOf`), so `Association.belongsTo.polymorphic([A, B])`, `Column.tag(()
-  => A)`, `Column.PolymorphicRef.columns[.nullable][.id(X)](name, () =>
+  (`chainOf`), so `Association.belongsTo.polymorphic([A, B])`, `Column.foreignKey(()
+  => A)`, `Column.foreignKey(() => [A, B])` (the array-body path),
+  `Column.PolymorphicRef.columns[.nullable][.id(X)](names, () =>
   [Model.self, A])` (matched by its two-argument arity, so the inner
   `id(X)` call is not) and `.discriminator(() => [A])` all split; inside a
   thunk the reference becomes the dynamic import and the thunk stays. A
@@ -499,7 +652,7 @@ and refuses a string key on an array and a key on a codec leaf.
 `() => this.column`; the delimiter is read per use; tag thunks resolve on
 first read and start a split import then; discriminator validation at
 resolution; the json preset's visible struct type; brand tags before thunk
-tags; `Column.tag("…")` throws at the call; index steps `| undefined`;
+tags; `Column.foreignKey("…")` throws at the call; index steps `| undefined`;
 interfaces for the open-index nodes; the implicit json column deleted.
 Deferred minors from the review: `Association.IdColumn` admits any
 number/bigint/string column; a half `{ type }` pair and a non-function

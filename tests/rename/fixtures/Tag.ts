@@ -7,5 +7,5 @@ export default class Tag extends Model.define("Tag", "tags", {
   id: Column.Int32,
   label: Column.String,
 }).base() {
-  taggings = Association.hasMany(Tagging);
+  taggings = Association.hasMany(Tagging, { inverse: (t) => t.tag });
 }

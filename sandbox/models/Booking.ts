@@ -12,10 +12,6 @@ export default class Booking extends Model.define("Booking", "bookings", {
     pending: (q) => q.where({ status: "pending" }),
   })
   .base() {
-  bookable = Association.belongsTo(Bookable, {
-    inverse: (b) => b.bookings,
-  });
-  customerProfile = Association.belongsTo(CustomerProfile, {
-    inverse: (cp) => cp.bookings,
-  });
+  bookable = Association.belongsTo(Bookable);
+  customerProfile = Association.belongsTo(CustomerProfile);
 }

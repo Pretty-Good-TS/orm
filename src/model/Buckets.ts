@@ -56,14 +56,26 @@ class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E> 
 
   /** The wire key: each component encoded through its column and checked
    * to be JSON, shaped like the decoded key; `miss` for a key of the wrong
-   * shape. */
+   * shape. A component the column's own encode refuses (a Date handed to
+   * a text column, an instance a hand-rolled declaration cannot encode) is
+   * refused by the key's name too, as the wire check names it. */
   private wire(key: unknown): unknown {
     const components = this.split(key);
     if (components === miss) return miss;
     const encoded = components.map((component, i) => {
       const entry = this.components[i]!;
-      const value = Column.encode(entry.column, component);
-      Wire.assert(value, `groupBy key "${entry.label}"`);
+      const position = `groupBy key "${entry.label}"`;
+      let value: unknown;
+      try {
+        value = Column.encode(entry.column, component);
+      } catch (error) {
+        throw new Error(
+          `${position}: the value does not encode through its column: ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      Wire.assert(value, position);
       return value;
     });
     if (this.shape === "bare") return encoded[0];

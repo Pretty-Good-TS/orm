@@ -70,6 +70,22 @@ hand-written parameter type, and criteria `where({ col })` or a scope's
 flagged. Low frequency by design (those idioms are the common paths), so
 a warning, not an error.
 
+**`hook-this-is-draft`** (added 2026-10-22, cited by
+[writes.md](../implemented/writes.md) §6) — a `validate`, `beforeCreate`
+or `beforeUpdate` method on a model class written WITHOUT the `this:
+Model.Draft<this>` parameter. The base declares every hook as an
+optional method with that `this` type, so the method still typechecks
+against it, but inside the body an unannotated `this` is the full
+instance type: `this.id` reads as present on a create draft (the
+database has not assigned it), association members read as handles a
+draft cannot load, and `this.patch` is missing, so the author reaches
+for `return { ... }` and loses the patch's literal types. Probed
+2026-10-21: a `this` parameter is the only way to retype a method's own
+`this`, and the type system cannot require one. Pure syntax check on a
+class whose heritage traces to `Model.define(...).base()`; autofixable by
+inserting the parameter. The after-hooks and `beforeDelete` are not
+flagged: their `this` is the record, as the base declares.
+
 ## Tier 2 — better errors for known cryptic failures
 
 **`preload-fn-beside-class`** — a `Preload.fn` value defined as a class
@@ -132,16 +148,18 @@ rewrite) is what distinguishes it from generic `no-await-in-loop`.
 - **Transaction-scope misuse** (statements bypassing the transaction's
   scoped adapter inside a `transaction` callback): resolved by the
   Effect-first rework ([effect.md](../implemented/effect.md), built
-  2026-10-15) for the common case. The Effect form provides the
-  transaction's adapter as the `Orm.Adapter` service for the body, so an
-  unbound terminal cannot escape it. The two explicit routes still win
-  over the service by the documented resolution order (`.on(adapter)`,
-  then a per-model override, then the service), so a model with an
-  override set runs outside the transaction in both forms; a rule for
-  that is declined for the reasons above (a terminal built elsewhere is
-  not visible to lint).
+  2026-10-15). The Effect form provides the transaction's adapter as the
+  `Orm.Adapter` service for the body, and with the per-model override
+  deleted (2026-10-18) the only route that beats the service is an
+  explicit `.on(adapter)` on the chain itself, which says what it does.
+  The promise callback form keeps explicit `.on(tx)` routing, where an
+  unbound terminal still escapes; a rule for that is declined for the
+  reasons above (a terminal built elsewhere is not visible to lint).
 - **Floating terminals** (`@typescript-eslint/no-floating-promises` with
-  `checkThenables: true`): required, not optional, since the rework:
+  `checkThenables: true`): required, not optional, since the rework, and
+  enabled in this repo's own `eslint.config.js` since 2026-10-18 (the
+  only rule it carries; the plugin's recommended config will carry it
+  too):
   every terminal is a lazy `Orm.EffectPromise`, so a dropped
   `relation.updateAll({...})` runs nothing. The thenable check is the
   stock rule's own option; the plugin's recommended config enables it.

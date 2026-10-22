@@ -49,14 +49,14 @@ class CustomPaymentMethod extends Model.define(
     weird: (q) => q.where(opaque({})),
   })
   .base() {
-  user = Association.belongsTo(CustomUser, { inverse: (u) => u.paymentMethods });
+  user = Association.belongsTo(CustomUser);
 }
 
 class CustomUser extends Model.define("CustomUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  paymentMethods = Association.hasMany(CustomPaymentMethod);
+  paymentMethods = Association.hasMany(CustomPaymentMethod, { inverse: (c) => c.user });
 }
 
 describe("custom conditions (definition-site semantics)", () => {

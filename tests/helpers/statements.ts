@@ -14,7 +14,9 @@ namespace Statements {
     EffectPromise.make(() => Execute.count(adapter, query));
   export const group = (adapter: Adapter, query: Query.Group) =>
     EffectPromise.make(() => Execute.group(adapter, query));
-  export const update = (adapter: Adapter, query: Query.Update) =>
+  export const insert = <Q extends Query.Insert>(adapter: Adapter, query: Q) =>
+    EffectPromise.make(() => Execute.insert(adapter, query));
+  export const update = <Q extends Query.Update>(adapter: Adapter, query: Q) =>
     EffectPromise.make(() => Execute.update(adapter, query));
   export const delete_ = (adapter: Adapter, query: Query.Delete) =>
     EffectPromise.make(() => Execute.delete_(adapter, query));

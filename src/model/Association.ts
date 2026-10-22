@@ -33,30 +33,26 @@ namespace Association {
   // Inverse-selector projection of a class instance. The KEYS resolve at
   // bind time (homomorphic, no `as` remap — required both to avoid eagerly
   // resolving sibling member types and to keep the language service linking
-  // `(u) => u.customerProfiles` to the member declaration for rename). Each
-  // VALUE is a conditional over that one member's type, evaluated only when
-  // the selector accesses it, so picking a column/method/wrong-kind member
-  // errors right at the definition. Inverses are declarable on the belongsTo
-  // side ONLY: the selector then lands on a has-side member whose initializer
-  // is a bare thunk, so resolution terminates in one hop and kind-correct
-  // code can never re-enter an in-flight inference (mutual has-side inverses
-  // were the one topology that produced TS7022 here).
+  // `(d) => d.author` to the member declaration for rename). Each VALUE is
+  // a conditional over that one member's type, evaluated only when the
+  // selector accesses it, so picking a column/method/wrong-kind member
+  // errors right at the definition. Inverses are declarable on the HAS side
+  // only (amended 2026-10-22): the selector lands on a belongsTo or
+  // polymorphic belongsTo on the child, which has no selector of its own
+  // (its initializer is a bare target reference, or a picker reading
+  // `this`), so resolution terminates in one hop and kind-correct code can
+  // never re-enter an in-flight inference. A has side with no inverse is
+  // refused at the definition and at reflection: nothing is guessed.
   export type InverseNames<O, K extends Kind> = {
     [P in keyof O]: O[P] extends { kind: K }
       ? InverseTag<P>
       : { invalidInverse: P; expectedKind: K };
   };
-
-  // Selector projection picking a POLYMORPHIC belongsTo member on the target
-  // — the has-side `as` option (`{ as: (n) => n.subject }`). Same bind-time
-  // key resolution as InverseNames; the selector lands on a member whose
-  // initializer is a bare targets array (polymorphic belongsTo takes no
-  // selector options), so resolution terminates in one hop.
-  export type PolymorphicNames<O> = {
-    [P in keyof O]: O[P] extends { kind: "polymorphicBelongsTo" }
-      ? InverseTag<P>
-      : { notAPolymorphicBelongsTo: P };
-  };
+  /** The has side's inverse selector: the belongsTo or polymorphic
+   * belongsTo on the target that points back at this model. */
+  export type InverseSelector<T extends Class, Inv extends PropertyKey> = (
+    child: InverseNames<InstanceType<T>, "belongsTo" | "polymorphicBelongsTo">,
+  ) => InverseTag<Inv>;
 
   // A "door" of a through hop: a plain belongsTo member on the hop's model,
   // tagged with the class it targets so the path checker can verify the
@@ -145,17 +141,19 @@ namespace Association {
     T
   >;
 
-  // The foreign-key picker (renamable-references.md "foreignKey is a picker
-  // on the three plain doors"). Has side: a keys-echo projection of the
-  // TARGET's instance, the same bind-time key resolution as InverseNames,
-  // each value a conditional over that one member so a non-column pick
-  // errors at the declaration. Own side (belongsTo): the holder is the
-  // class being defined, which no parameter can be typed as from inside
-  // its own field initializer; `this` can, so the picker reads
+  // The foreign-key picker (renamable-references.md "foreignKey is a
+  // picker"), on the belongsTo only: the key has one home. The holder is
+  // the class being defined, which no parameter can be typed as from
+  // inside its own field initializer; `this` can, so the picker reads
   // `() => this.userId`, and reflection runs it against an instance whose
-  // column properties echo their names. The check there is on the picked
-  // VALUE type: it must carry a kind brand (a column) and, when tagged,
-  // the target's id tag.
+  // column properties echo their names. The check is on the picked VALUE
+  // type: it must carry a kind brand (a column) and the target's id tag
+  // (`Column.foreignKey(() => Target)`), which is also what stamps it with
+  // its name for the payload types (`Column.Named`).
+  // A column picker over a model's instance keys (the upsert conflict and
+  // update pickers, `Payload.Picks`): a keys-echo projection with the same
+  // bind-time key resolution as InverseNames, each value a conditional
+  // over that one member so a non-column pick errors at the declaration.
   declare const columnKey: unique symbol;
   export type ColumnTag<K extends PropertyKey> = { readonly [columnKey]: K };
   export type ColumnNames<O> = {
@@ -169,7 +167,9 @@ namespace Association {
   export type OwnForeignKey<FK, T> = [Column.KindOf<NonNullable<FK>>] extends [never]
     ? { "foreignKey must read one of this model's columns, () => this.someId": FK }
     : [Column.TagOf<NonNullable<FK>>] extends [never]
-      ? unknown
+      ? {
+          "the picked column must carry the target's identity tag, Column.foreignKey(() => Target), so the payload types can name it": FK;
+        }
       : [Extract<Column.TagOf<NonNullable<FK>>, `${ModelName<T>}.id`>] extends [never]
         ? {
             "the picked column carries another model's identity tag": {
@@ -179,38 +179,43 @@ namespace Association {
           }
         : unknown;
 
-  /** The has-side options: the foreign key picked over the TARGET's
-   * columns (`{ foreignKey: (c) => c.userId }`). Defaults: the inverse
-   * belongsTo's key when declared, else `<ownerModel>_id`, which must be a
-   * declared column of the target. */
-  export type HasOptions<T extends Class> = {
-    readonly foreignKey?: (target: ColumnNames<InstanceType<T>>) => ColumnTag<PropertyKey>;
-  };
-
-  export type HasMany<T extends Class, Inv extends PropertyKey = never> = {
+  /** `Inv` is the member on the target the has side named as its
+   * inverse (the belongsTo or polymorphic belongsTo that points back);
+   * the has side routes by that member's key, and the write types read
+   * which of the child's columns the parent injects off it (writes.md
+   * §3). The runtime holds the name as a string. */
+  export type HasMany<T extends Class, Inv extends PropertyKey = PropertyKey> = {
     readonly [brand]: true;
     readonly kind: "hasMany";
     readonly target: () => T;
     readonly inverse: Inv;
-    /** The picker (a has-side picker reads its argument, an own-side one
-     * reads `this`); reflection resolves it to a column. */
-    readonly foreignKey: ((refs: unknown) => unknown) | undefined;
-    readonly as: string | undefined;
   };
-  export type HasOne<T extends Class, Inv extends PropertyKey = never> = {
+  export type HasOne<
+    T extends Class,
+    Inv extends PropertyKey = PropertyKey,
+    Required extends boolean = boolean,
+  > = {
     readonly [brand]: true;
     readonly kind: "hasOne";
     readonly target: () => T;
     readonly inverse: Inv;
-    readonly foreignKey: ((refs: unknown) => unknown) | undefined;
-    readonly as: string | undefined;
+    /** Declared presence (writes.md §7): `Association.hasOne.required`
+     * sets it; the database cannot express "a child must exist", so the
+     * default is optional. */
+    readonly required: Required;
   };
-  export type BelongsTo<T extends Class, Inv extends PropertyKey = never> = {
+  /** `Key` is the value type of the own foreign-key column when a picker
+   * named it (stamped with the column's name by `define`, see
+   * `Column.Named`), `never` for the default `<member>Id`; the record and
+   * payload types read presence and the key's name off it (writes.md §7,
+   * §3). Type-level only. A belongsTo takes no inverse: the has side
+   * names it. */
+  export type BelongsTo<T extends Class, Key = never> = {
     readonly [brand]: true;
     readonly kind: "belongsTo";
     readonly target: () => T;
-    readonly inverse: Inv;
     readonly foreignKey: ((refs: unknown) => unknown) | undefined;
+    readonly key?: Key;
   };
   /** `Association.belongsTo.polymorphic([Post, Photo])`: the member's row
    * names its class and id, in a layout the COLUMNS declare
@@ -218,8 +223,9 @@ namespace Association {
    * single `subjectRef` by convention, or the columns the pickers name.
    * Targets are enumerated classes (the type needs the union; the babel
    * transform splits each), never an open set. No inverse option: the has
-   * side points here with `as`, so nothing ever needs to resolve backwards. */
-  export type PolymorphicBelongsTo<Ts extends readonly Class[]> = {
+   * side names this member as its `inverse`, so nothing ever needs to
+   * resolve backwards. */
+  export type PolymorphicBelongsTo<Ts extends readonly Class[], Key = never, TypeKey = never> = {
     readonly [brand]: true;
     readonly kind: "polymorphicBelongsTo";
     readonly targets: { readonly [K in keyof Ts]: () => Ts[K] };
@@ -227,7 +233,31 @@ namespace Association {
     readonly columns: { readonly type: () => unknown; readonly id: () => unknown } | undefined;
     /** The single-column picker (`{ ref }`), when declared. */
     readonly ref: (() => unknown) | undefined;
+    /** The picked reference column's value type (the id column of the
+     * columns layout, the ref column otherwise), `never` by convention;
+     * presence reads off it (writes.md §7) and the payload types read its
+     * stamped name (`Column.NameOf`). Type-level only. */
+    readonly key?: Key;
+    /** The picked type column's value type (`{ type }` of the columns
+     * layout), `never` otherwise; the payload types read its stamped name.
+     * Type-level only. */
+    readonly typeKey?: TypeKey;
   };
+
+  /** The stored reference a polymorphic member's unloaded handle reads
+   * off the row (`note.subject.ref`, polymorphic-tags design point 4):
+   * one `{ type, id }` arm per declared target, so `ref.type === "User"`
+   * narrows the arm, each arm's id that target's id. Every layout agrees:
+   * under the pair layout the id is decoded through the owner's id
+   * column, whose value type equals every target's id type (the
+   * value-type rule of `Column.foreignKey`, 2026-10-24), under a
+   * single-column layout it is restored through the matched target's id
+   * kind. Read with no statement; `undefined` when the reference is null. */
+  export type Reference<T extends Class> = T extends {
+    readonly modelName: infer N extends string;
+  }
+    ? { readonly type: N; readonly id: InstanceType<T>["id" & keyof InstanceType<T>] }
+    : never;
 
   /** `Association.hasMany(Organization, { through: Association.via(Membership, (m) =>
    * [m.user, m.organization]) })` — a collection reached through a PATH of
@@ -252,12 +282,49 @@ namespace Association {
   /** The singular form: the first target reached through the path
    * (`hasOne :through`). Which one is unspecified when several join rows
    * match — the same no-order caveat as a plain hasOne. */
-  export type HasOneThrough<T extends Class> = {
+  export type HasOneThrough<T extends Class, Required extends boolean = boolean> = {
     readonly [brand]: true;
     readonly kind: "hasOneThrough";
     readonly target: () => T;
     readonly path: readonly Via[];
+    readonly required: Required;
   };
+
+  /** Whether a singular member must find a row (writes.md §7): a
+   * belongsTo from its key column's nullability (the picked column, else
+   * the default `<member>Id` looked up on the instance), a polymorphic
+   * member from its reference columns' (the picked id or ref column, else
+   * the convention pair's id or the convention ref), a hasOne from its
+   * declaration. Every plural member is never required. Non-distributing. */
+  export type IsRequired<Member, Inst, K extends PropertyKey> = [Member] extends [
+    { readonly kind: "belongsTo"; readonly key?: infer Key },
+  ]
+    ? [PickedKey<Key>] extends [never]
+      ? ConventionRequired<Inst, `${K & string}Id`>
+      : null extends PickedKey<Key>
+        ? false
+        : true
+    : [Member] extends [{ readonly kind: "polymorphicBelongsTo"; readonly key?: infer Key }]
+      ? [PickedKey<Key>] extends [never]
+        ? `${K & string}Id` extends keyof Inst
+          ? ConventionRequired<Inst, `${K & string}Id`>
+          : ConventionRequired<Inst, `${K & string}Ref`>
+        : null extends PickedKey<Key>
+          ? false
+          : true
+      : [Member] extends [{ readonly kind: "hasOne" | "hasOneThrough"; readonly required: infer R }]
+        ? [R] extends [true]
+          ? true
+          : false
+        : false;
+  // The phantom is an optional property, so inferring it adds `undefined`;
+  // a column's value type never carries `undefined` (null is nullability).
+  type PickedKey<Key> = Exclude<Key, undefined>;
+  type ConventionRequired<Inst, P extends string> = P extends keyof Inst
+    ? null extends Inst[P]
+      ? false
+      : true
+    : true;
 
   export type Any =
     | HasMany<Class>
@@ -275,11 +342,11 @@ namespace Association {
 
   // Runtime: the selector is executed against a proxy that echoes the
   // accessed key, so the inverse's name is available as a value as well.
+  // An untyped call with no selector leaves it undefined; reflection
+  // refuses that by name (a has side never guesses its inverse).
   const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
   const resolveInverse = (options?: { inverse?: (other: any) => any }) =>
-    (options?.inverse ? options.inverse(keyEcho) : undefined) as never;
-  const resolveAs = (options?: { as?: (member: any) => any }): string | undefined =>
-    options?.as ? (options.as(keyEcho) as string) : undefined;
+    (typeof options?.inverse === "function" ? options.inverse(keyEcho) : undefined) as never;
 
   // The TYPED surface takes the class itself — field initializers only run
   // at (lazy) instantiation, so direct references are safe in every mutual /
@@ -335,18 +402,20 @@ namespace Association {
     target: T,
     options: { readonly through: P & ValidPath<P, T> },
   ): HasManyThrough<T>;
-  export function hasMany<T extends Class>(
+  export function hasMany<T extends Class, Inv extends PropertyKey>(
     target: T,
-    options?: HasOptions<T> & {
-      /** This collection rides through a polymorphic belongsTo on the target:
-       * `{ as: (n) => n.subject }` filters by `subject_type` = the owner's
-       * model name and joins on `subject_id`. */
-      as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
+    options: {
+      /** The member on the target that points back here, a belongsTo
+       * (`{ inverse: (c) => c.user }`) or a polymorphic belongsTo
+       * (`{ inverse: (n) => n.subject }`, which also filters by the
+       * owner's model name). Required: the has side routes by that
+       * member's key and never guesses it. */
+      readonly inverse: InverseSelector<T, Inv>;
     },
-  ): HasMany<T>;
+  ): HasMany<T, Inv>;
   export function hasMany(
     target: Class,
-    options?: HasOptions<Class> & { as?: (member: any) => any; through?: unknown },
+    options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
       return through("hasManyThrough", target, options as { through: unknown });
@@ -354,53 +423,62 @@ namespace Association {
       [brand]: true,
       kind: "hasMany",
       target: normalizeTarget(target),
-      inverse: undefined as never,
-      foreignKey: options?.foreignKey,
-      as: resolveAs(options),
+      inverse: resolveInverse(options),
     };
   }
 
   export function hasOne<T extends Class, const P extends Via | readonly Via[]>(
     target: T,
     options: { readonly through: P & ValidPath<P, T> },
-  ): HasOneThrough<T>;
-  export function hasOne<T extends Class>(
+  ): HasOneThrough<T, false>;
+  export function hasOne<T extends Class, Inv extends PropertyKey>(
     target: T,
-    options?: HasOptions<T> & {
-      as?: (member: PolymorphicNames<InstanceType<T>>) => InverseTag<PropertyKey>;
-    },
-  ): HasOne<T>;
+    options: { readonly inverse: InverseSelector<T, Inv> },
+  ): HasOne<T, Inv, false>;
   export function hasOne(
     target: Class,
-    options?: HasOptions<Class> & { as?: (member: any) => any; through?: unknown },
+    options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined)
-      return through("hasOneThrough", target, options as { through: unknown });
+      return { ...through("hasOneThrough", target, options as { through: unknown }), required: false };
     return {
       [brand]: true,
       kind: "hasOne",
       target: normalizeTarget(target),
-      inverse: undefined as never,
-      foreignKey: options?.foreignKey,
-      as: resolveAs(options),
+      inverse: resolveInverse(options),
+      required: false,
     };
   }
 
-  export function belongsTo<T extends Class, Inv extends PropertyKey = never, FK = never>(
+  export namespace hasOne {
+    /** `Association.hasOne.required(Profile)`: the member must find a row;
+     * the loaded handle and the lazy value are the record itself, never
+     * `undefined`, `Model.Values` requires the member on create, and a
+     * load that finds no child fails as decode drift
+     * (`DecodeFailed.MissingRequiredAssociation`). Same options as
+     * `hasOne`. */
+    export function required<T extends Class, const P extends Via | readonly Via[]>(
+      target: T,
+      options: { readonly through: P & ValidPath<P, T> },
+    ): HasOneThrough<T, true>;
+    export function required<T extends Class, Inv extends PropertyKey>(
+      target: T,
+      options: { readonly inverse: InverseSelector<T, Inv> },
+    ): HasOne<T, Inv, true>;
+    export function required(target: Class, options?: unknown): any {
+      return { ...(hasOne as any)(target, options), required: true };
+    }
+  }
+
+  export function belongsTo<T extends Class, FK = never>(
     target: T,
     options?: {
       /** The own column holding the key: `{ foreignKey: () => this.userId }`.
        * Default `<member>Id`, which must be a declared column. */
       readonly foreignKey?: () => FK & OwnForeignKey<FK, T>;
-      readonly inverse?: (
-        other: InverseNames<InstanceType<T>, "hasMany" | "hasOne">,
-      ) => InverseTag<Inv>;
     },
-  ): BelongsTo<T, Inv>;
-  export function belongsTo(
-    target: Class,
-    options?: { foreignKey?: unknown; inverse?: (other: any) => any },
-  ): any {
+  ): BelongsTo<T, FK>;
+  export function belongsTo(target: Class, options?: { foreignKey?: unknown }): any {
     if (Array.isArray(target))
       throw new Error(
         "Association.belongsTo takes one target class; a polymorphic member is " +
@@ -410,29 +488,46 @@ namespace Association {
       [brand]: true,
       kind: "belongsTo",
       target: normalizeTarget(target),
-      inverse: resolveInverse(options),
       foreignKey: options?.foreignKey as ((refs: unknown) => unknown) | undefined,
     };
   }
 
   // The polymorphic door's option checks, on the picked VALUE types (the
-  // own model is `this`, as for foreignKey): the type column's literal
-  // union must equal the targets' names, the id column must be id-kinded,
-  // the ref column must carry the preset brand.
+  // own model is `this`, as for foreignKey): the polymorphic columns must
+  // be the presets (foreign-key-list decision 4): the type column a
+  // `Column.PolymorphicRef.discriminator` whose names equal the targets',
+  // the id column id-kinded and tagged with every target (the list form of
+  // `Column.foreignKey`), the ref column one carrying the preset brand.
+  // The same is checked at reflection and at resolution for the runtime.
   type TargetNames<Ts extends readonly Class[]> = ModelName<Ts[number]>;
   type NamesMismatch<T, Ts extends readonly Class[]> = {
-    "the type column's literals must equal the targets' names": {
+    "the discriminator's targets must equal the member's targets": {
       column: Column.Untagged<NonNullable<T>>;
       targets: TargetNames<Ts>;
     };
   };
-  export type DiscriminatorFor<T, Ts extends readonly Class[]> = [
-    Column.Untagged<NonNullable<T>>,
-  ] extends [TargetNames<Ts>]
-    ? [TargetNames<Ts>] extends [Column.Untagged<NonNullable<T>>]
-      ? unknown
+  export type DiscriminatorFor<T, Ts extends readonly Class[]> = Column.IsDiscriminator<T> extends true
+    ? [Column.Untagged<NonNullable<T>>] extends [TargetNames<Ts>]
+      ? [TargetNames<Ts>] extends [Column.Untagged<NonNullable<T>>]
+        ? unknown
+        : NamesMismatch<T, Ts>
       : NamesMismatch<T, Ts>
-    : NamesMismatch<T, Ts>;
+    : {
+        "the type column must be a Column.PolymorphicRef.discriminator (or the columns spread's type column)": T;
+      };
+  /** The id column must carry every target's identity tag: the list form,
+   * `Column.foreignKey(() => [A, B])` over the member's targets (or the
+   * columns spread's id column). */
+  export type IdTagsFor<I, Ts extends readonly Class[]> = [
+    Exclude<`${TargetNames<Ts>}.id`, Column.TagOf<NonNullable<I>>>,
+  ] extends [never]
+    ? unknown
+    : {
+        "the id column must carry every target's identity tag, Column.foreignKey(() => [A, B]) (or the columns spread's id column)": {
+          column: Column.TagOf<NonNullable<I>>;
+          targets: `${TargetNames<Ts>}.id`;
+        };
+      };
   /** The kinds an id column can be: the integer kinds and text (a uuid).
    * A float, boolean, json, or temporal column is not an identity. */
   export type IdKind = "int16" | "int32" | "int64" | "text";
@@ -457,16 +552,16 @@ namespace Association {
         /** The discriminator column: `{ type: () => this.subjectType }`. */
         readonly type: () => T & DiscriminatorFor<T, Ts>;
         /** The id column: `{ id: () => this.subjectId }`. */
-        readonly id: () => I & IdColumn<I>;
+        readonly id: () => I & IdColumn<I> & IdTagsFor<I, Ts>;
       },
-    ): PolymorphicBelongsTo<[...Ts]>;
+    ): PolymorphicBelongsTo<[...Ts], I, T>;
     export function polymorphic<const Ts extends readonly Class[], R>(
       targets: Ts,
       options: {
         /** The single reference column: `{ ref: () => this.subjectRef }`. */
         readonly ref: () => R & PolymorphicRefColumn<R>;
       },
-    ): PolymorphicBelongsTo<[...Ts]>;
+    ): PolymorphicBelongsTo<[...Ts], R>;
     export function polymorphic(
       targets: readonly Class[],
       options?: { type?: () => unknown; id?: () => unknown; ref?: () => unknown },
@@ -601,18 +696,60 @@ namespace Association {
     PolymorphicBelongsTo<Class[]>,
     Promise<readonly Class[]>
   >();
+  /** A column's declared targets, resolved once per thunk: the thunk is
+   * called once (the babel emission returns fresh `import()` promises on
+   * every call, so a second call could never be matched to the first),
+   * its imports settle into the entry, and both readers below share it.
+   * A failed import drops the entry so the next read retries. */
+  type DeclaredEntry = {
+    readonly values: readonly unknown[];
+    classes?: readonly Class[];
+    readonly promise: Promise<readonly Class[]>;
+  };
+  const declaredTargets = new WeakMap<() => readonly unknown[], DeclaredEntry>();
+  const declaredEntry = (declared: () => readonly unknown[], owner: Class): DeclaredEntry => {
+    let entry = declaredTargets.get(declared);
+    if (entry === undefined) {
+      const values = declared();
+      const settled: DeclaredEntry = {
+        values,
+        promise: Promise.all(
+          values.map((value) =>
+            isSelf(value) ? Promise.resolve(owner) : Promise.resolve(value as Class | Promise<Class>),
+          ),
+        ).then((classes) => {
+          settled.classes = classes;
+          return classes;
+        }),
+      };
+      settled.promise.catch(() => declaredTargets.delete(declared));
+      entry = settled;
+      declaredTargets.set(declared, entry);
+    }
+    return entry;
+  };
   /** A discriminator's declared targets (`Column.PolymorphicRef.columns`'s
    * thunk) resolved against the owner: `Model.self` is the owner class, a
    * class is itself, a dynamic import (the babel emission) settles. */
   export const resolveDeclaredTargets = (
     declared: () => readonly unknown[],
     owner: Class,
-  ): Promise<readonly Class[]> =>
-    Promise.all(
-      declared().map((value) =>
-        isSelf(value) ? Promise.resolve(owner) : Promise.resolve(value as Class | Promise<Class>),
-      ),
-    );
+  ): Promise<readonly Class[]> => declaredEntry(declared, owner).promise;
+  /** `resolveDeclaredTargets` without waiting: the classes when the thunk
+   * has settled, or when every element is a class or `Model.self`;
+   * undefined while an import is pending (the first read starts it, as
+   * the first read of a column's tags does, and a later read finds it
+   * settled). */
+  export const peekDeclaredTargets = (
+    declared: () => readonly unknown[],
+    owner: Class,
+  ): readonly Class[] | undefined => {
+    const entry = declaredEntry(declared, owner);
+    if (entry.classes !== undefined) return entry.classes;
+    return entry.values.every((value) => isSelf(value) || typeof value === "function")
+      ? entry.values.map((value) => (isSelf(value) ? owner : (value as Class)))
+      : undefined;
+  };
 
   /** The member's target classes when every one is known without
    * starting an import (a class reference, or a split import that has
@@ -646,8 +783,11 @@ namespace Association {
     return promise;
   };
   /** Lifts a maybe-loaded association or aggregate value for `yield*`
-   * (effect.md §3): a loaded value succeeds, a lazy handle runs. Returns a
-   * plain Effect, never an EffectPromise; promise code just awaits. */
+   * (effect.md §3): a loaded value succeeds, a lazy handle runs. For the
+   * accepting record form (`Preload.Resolved`), whose unserved members
+   * are the union; an exact query result's members yield directly.
+   * Returns a plain Effect, never an EffectPromise; promise code just
+   * awaits. */
   export const load = <T, E = never, R = never>(
     value: T | Orm.EffectPromise<T, E, R>,
   ): Effect.Effect<T, E, R> =>

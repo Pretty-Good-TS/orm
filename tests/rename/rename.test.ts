@@ -21,6 +21,7 @@ const FILES = [
   "usage.ts",
   "columns.ts",
   "queries.ts",
+  "writes.ts",
 ].map(fixture);
 
 let service: ts.LanguageService;
@@ -94,13 +95,11 @@ const expectSite = (
 };
 
 describe("rename propagation", () => {
-  test("association declaration ↔ inverse selector ↔ include literals ↔ demand literals", () => {
+  test("association declaration ↔ include literals ↔ demand literals", () => {
     const targets = renameTargets(
       fixture("Author.ts"),
       positionOf(fixture("Author.ts"), "books = Association.hasMany", "books")
     );
-    // inverse selector on the belongsTo side
-    expectSite(targets, fixture("Book.ts"), "(a) => a.books", "books");
     // include spec literal (scoped)
     expectSite(targets, fixture("usage.ts"), "books: Model.scoped(", "books");
     // include literal (plain, inline)
@@ -129,20 +128,29 @@ describe("rename propagation", () => {
     // (`satisfies Model.Includes<...>` + `typeof spec`), asserted above.
   });
 
-  test("inverse selector renames back to the declaration", () => {
+  test("belongsTo declaration ↔ the has side's inverse selector, both directions", () => {
+    // the has side names the belongsTo on the child; renaming the member
+    // reaches every selector that names it, on hasMany and hasOne alike
     const targets = renameTargets(
       fixture("Book.ts"),
-      positionOf(fixture("Book.ts"), "(a) => a.books", "books")
+      positionOf(fixture("Book.ts"), "author = Association.belongsTo", "author")
     );
-    expectSite(targets, fixture("Author.ts"), "books = Association.hasMany", "books");
+    expectSite(targets, fixture("Author.ts"), "hasMany(Book, { inverse: (b) => b.author", "author");
+    expectSite(targets, fixture("Author.ts"), "hasOne(Book, { inverse: (b) => b.author", "author");
+    // and back from the selector to the declaration
+    const back = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "(b) => b.author", "author")
+    );
+    expectSite(back, fixture("Book.ts"), "author = Association.belongsTo", "author");
   });
 
-  test("polymorphic member ↔ `as` selector ↔ include literals", () => {
+  test("polymorphic member ↔ the has side's inverse selector ↔ include literals", () => {
     const targets = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "owner = Association.belongsTo", "owner")
     );
-    // the has side's `as` selector
+    // the has side's selector naming the polymorphic member
     expectSite(targets, fixture("Author.ts"), "(b) => b.owner", "owner");
     // the include spec literal
     expectSite(targets, fixture("usage.ts"), "{ owner: {} }", "owner");
@@ -214,7 +222,7 @@ describe("rename propagation", () => {
   test("a nested array inside a scoped value's children links every element", () => {
     const targets = renameTargets(
       fixture("Tagging.ts"),
-      positionOf(fixture("Tagging.ts"), "book = Association.belongsTo(Book,", "book")
+      positionOf(fixture("Tagging.ts"), "book = Association.belongsTo(Book)", "book")
     );
     expectSite(targets, fixture("queries.ts"), "{ taggings: [{ tag: {} }, { book: {} }] }", "book");
   });
@@ -279,34 +287,66 @@ describe("rename propagation", () => {
     expectSite(latestBook, fixture("queries.ts"), "a.latestBook.stats", "latestBook");
   });
 
-  test("foreign-key column ↔ foreignKey pickers on both sides; model class ↔ tag and target thunks", () => {
+  test("foreign-key column ↔ the belongsTo's foreignKey picker; model class ↔ foreignKey and target thunks", () => {
     const authorId = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "authorId: Column.Int32", "authorId")
     );
-    // the own side's `() => this.column` picker
+    // the belongsTo's `() => this.column` picker (the key's one home)
     expectSite(authorId, fixture("Book.ts"), "this.authorId", "authorId");
-    // the has side's `(b) => b.column` picker
-    expectSite(authorId, fixture("Author.ts"), "(b) => b.authorId", "authorId");
     const sequelOfId = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "sequelOfId: Column.Nullable", "sequelOfId")
     );
     expectSite(sequelOfId, fixture("Book.ts"), "this.sequelOfId", "sequelOfId");
-    // the polymorphic pickers over the spread's emitted columns
+    // the keyed spread's property keys reach the polymorphic pickers, the
+    // payload keys and the convention-free binding, in both directions
     const ownerType = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), '{ ownerType: "type", ownerId: "id" }', "ownerType")
+    );
+    expectSite(ownerType, fixture("Book.ts"), "this.ownerType", "ownerType");
+    expectSite(ownerType, fixture("writes.ts"), 'authorId: 1, ownerType: "Author"', "ownerType");
+    const ownerId = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), '{ ownerType: "type", ownerId: "id" }', "ownerId")
+    );
+    expectSite(ownerId, fixture("Book.ts"), "this.ownerId", "ownerId");
+    expectSite(ownerId, fixture("writes.ts"), 'ownerType: "Author", ownerId: 1 });', "ownerId");
+    const fromPicker = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "this.ownerType", "ownerType")
     );
-    expectSite(ownerType, fixture("Book.ts"), "this.ownerType", "ownerType");
-    // the model class reaches its tag thunk and its polymorphic target thunks
+    expectSite(fromPicker, fixture("Book.ts"), '{ ownerType: "type", ownerId: "id" }', "ownerType");
+    // the model class reaches its foreignKey thunk and its polymorphic target thunks
     const author = renameTargets(
       fixture("Author.ts"),
       positionOf(fixture("Author.ts"), "class Author extends", "Author")
     );
-    expectSite(author, fixture("Book.ts"), "tag(() => Author)", "Author");
+    expectSite(author, fixture("Book.ts"), "foreignKey(() => Author)", "Author");
     expectSite(author, fixture("Book.ts"), "() => [Author]", "Author");
     expectSite(author, fixture("Book.ts"), "polymorphic([Author]", "Author");
+    // a list-form id column's targets and a single-column preset's targets
+    // are class thunks like any other: the class reaches each
+    expectSite(author, fixture("Book.ts"), "foreignKey(() => [Author, Tag])", "Author");
+    expectSite(author, fixture("Book.ts"), "delimited(() => [Author])", "Author");
+    const tag = renameTargets(
+      fixture("Tag.ts"),
+      positionOf(fixture("Tag.ts"), "class Tag extends", "Tag")
+    );
+    expectSite(tag, fixture("Book.ts"), "foreignKey(() => [Author, Tag])", "Tag");
+    expectSite(tag, fixture("Book.ts"), "discriminator(() => [Author, Tag])", "Tag");
+    // the picked list-form id column and its discriminator reach their pickers
+    const holderId = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "holderId: Column.Nullable", "holderId")
+    );
+    expectSite(holderId, fixture("Book.ts"), "id: () => this.holderId", "holderId");
+    const holderType = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "holderType: Column.Nullable", "holderType")
+    );
+    expectSite(holderType, fixture("Book.ts"), "type: () => this.holderType", "holderType");
     // NOT asserted: the convention names. The spread's "owner" string and
     // the `<member>Type`/`<member>Id` convention are bound by name, not by
     // reference, so renaming the member does not reach them; a stale
@@ -326,12 +366,12 @@ describe("rename propagation", () => {
     // never would)
     const tag = renameTargets(
       fixture("Tagging.ts"),
-      positionOf(fixture("Tagging.ts"), "tag = Association.belongsTo(Tag,", "tag")
+      positionOf(fixture("Tagging.ts"), "tag = Association.belongsTo(Tag)", "tag")
     );
     expectSite(tag, fixture("Book.ts"), "(t) => [t.book, t.tag]", "tag");
     const book = renameTargets(
       fixture("Tagging.ts"),
-      positionOf(fixture("Tagging.ts"), "book = Association.belongsTo(Book,", "book")
+      positionOf(fixture("Tagging.ts"), "book = Association.belongsTo(Book)", "book")
     );
     expectSite(book, fixture("Book.ts"), "(t) => [t.book, t.tag]", "book");
     // and back from the selector to the declaration
@@ -342,7 +382,7 @@ describe("rename propagation", () => {
     expectSite(
       back,
       fixture("Tagging.ts"),
-      "tag = Association.belongsTo(Tag,",
+      "tag = Association.belongsTo(Tag)",
       "tag"
     );
   });
@@ -455,7 +495,7 @@ describe("rename propagation", () => {
     expectSite(back, fixture("Book.ts"), "title: Column.String", "title");
   });
 
-  test("custom column ↔ class values; polymorphic ref column ↔ `ref` picker; hasOne picker", () => {
+  test("custom column ↔ class values; polymorphic ref column ↔ `ref` picker", () => {
     const price = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "price: Cents", "price")
@@ -473,17 +513,19 @@ describe("rename propagation", () => {
       positionOf(fixture("Book.ts"), "coverRef: Column.Nullable", "coverRef")
     );
     expectSite(coverRef, fixture("Book.ts"), "ref: () => this.coverRef", "coverRef");
-    const authorId = renameTargets(
-      fixture("Book.ts"),
-      positionOf(fixture("Book.ts"), "authorId: Column.Int32", "authorId")
-    );
-    expectSite(authorId, fixture("Author.ts"), "hasOne(Book, { foreignKey: (b) => b.authorId", "authorId");
     // and back from the `ref` picker and from a class value
     const fromRef = renameTargets(
       fixture("Book.ts"),
       positionOf(fixture("Book.ts"), "ref: () => this.coverRef", "coverRef")
     );
     expectSite(fromRef, fixture("Book.ts"), "coverRef: Column.Nullable", "coverRef");
+    // the member reaches the `ref` reader's receiver; `ref` itself is the
+    // handle's own member and names nothing of the model
+    const cover = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "cover = Association", "cover")
+    );
+    expectSite(cover, fixture("usage.ts"), "book.cover.ref", "cover");
     const fromValue = renameTargets(
       fixture("queries.ts"),
       positionOf(fixture("queries.ts"), "b.price.gt(new Money(100))", "Money")
@@ -523,7 +565,7 @@ describe("rename propagation", () => {
     expectSite(taggings, fixture("queries.ts"), "taggingCount: b.taggings.count()", "taggings");
     const tag = renameTargets(
       fixture("Tagging.ts"),
-      positionOf(fixture("Tagging.ts"), "tag = Association.belongsTo(Tag,", "tag")
+      positionOf(fixture("Tagging.ts"), "tag = Association.belongsTo(Tag)", "tag")
     );
     expectSite(tag, fixture("queries.ts"), "{ tag: {} }", "tag");
     const author = renameTargets(
@@ -668,18 +710,93 @@ describe("rename propagation", () => {
     expectSite(author, fixture("queries.ts"), "} satisfies Model.Includes<Author>;\nexport const topRating", "Author");
   });
 
+  // ----------------------------------------------------------------------
+  // Write-side surfaces (fixtures/writes.ts, the Author fixture's generate
+  // block and hook): payload keys on every verb, slot keys, the branded
+  // inline forms, handle create, the pickers, generation and hooks.
+
+  test("column ↔ payload keys on create, update, upsert, insertAll, findOrCreateBy, Target.values and Target.changes, handle create", () => {
+    const title = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "title: Column.String", "title")
+    );
+    expectSite(title, fixture("writes.ts"), 'Book.create({ title: "t"', "title");
+    expectSite(title, fixture("writes.ts"), 'Book.values({ title: "nested"', "title");
+    expectSite(title, fixture("writes.ts"), 'update({ title: "u"', "title");
+    expectSite(title, fixture("writes.ts"), 'books.create({ title: "h"', "title");
+    expectSite(title, fixture("writes.ts"), '{ id: 1, title: "t"', "title");
+    const rating = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "rating: Column.Int32", "rating")
+    );
+    // the upsert `update` picker
+    expectSite(rating, fixture("writes.ts"), "update: (b) => [b.rating]", "rating");
+    const fullName = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "fullName: Column.String", "fullName")
+    );
+    expectSite(fullName, fixture("writes.ts"), 'Author.changes({ fullName: "b" })', "fullName");
+    expectSite(fullName, fixture("writes.ts"), 'findOrCreateBy({ fullName: "a" }', "fullName");
+    expectSite(fullName, fixture("writes.ts"), 'insertAll([{ fullName: "a"', "fullName");
+    expectSite(fullName, fixture("writes.ts"), 'Author.create({\n    fullName: "a"', "fullName");
+    // and back from a payload key to the column
+    const back = renameTargets(
+      fixture("writes.ts"),
+      positionOf(fixture("writes.ts"), 'update({ title: "u"', "title")
+    );
+    expectSite(back, fixture("Book.ts"), "title: Column.String", "title");
+  });
+
+  test("column ↔ .generate block key and draft read, hook context and patch; association ↔ slot keys and handle create", () => {
+    const slug = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "slug: Column.String", "slug")
+    );
+    // the block key, the hook's patch literal, and a payload key
+    expectSite(slug, fixture("Author.ts"), "slug: (draft) =>", "slug");
+    expectSite(slug, fixture("Author.ts"), "this.patch({ slug:", "slug");
+    expectSite(slug, fixture("writes.ts"), '{ slug: "a" }', "slug");
+    const fullName = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "fullName: Column.String", "fullName")
+    );
+    // the draft read inside the generator, and the hook's `changes` read
+    expectSite(fullName, fixture("Author.ts"), "draft.fullName.toLowerCase()", "fullName");
+    expectSite(fullName, fixture("Author.ts"), "changes.fullName === undefined", "fullName");
+    expectSite(fullName, fixture("Author.ts"), "changes.fullName.toLowerCase()", "fullName");
+    // association slot keys in payloads, and the handle
+    const books = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "books = Association.hasMany", "books")
+    );
+    expectSite(books, fixture("writes.ts"), "books: [Book.values(", "books");
+    expectSite(books, fixture("writes.ts"), ".books.create({", "books");
+    const author = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "author = Association.belongsTo", "author")
+    );
+    expectSite(author, fixture("writes.ts"), "author: Author.changes(", "author");
+    // and back from the block key
+    const back = renameTargets(
+      fixture("Author.ts"),
+      positionOf(fixture("Author.ts"), "slug: (draft) =>", "slug")
+    );
+    expectSite(back, fixture("Author.ts"), "slug: Column.String", "slug");
+  });
+
   // What does NOT rename, and why. This list is the one place that says so;
   // every surface here is either bound by name on purpose, or linked by a
   // type outside this package. A stale name in any of them is loud: refused
   // by name at reflection, or a compile error.
   //
   // Name-bound by design:
-  // - Convention bindings: the `Column.PolymorphicRef.columns("owner", ...)`
-  //   name string and the `<member>Type` / `<member>Id` / `<member>Ref`
-  //   columns it implies, belongsTo's `<member>Id` default, and the has
-  //   side's `<owner>_id` default. Renaming a member does not reach them; a
-  //   stale binding is refused by name at reflection, and the pickers
-  //   (`foreignKey`, `type`/`id`, `ref`) are the rename-safe form.
+  // - Convention bindings: a polymorphic member's `<member>Type` /
+  //   `<member>Id` / `<member>Ref` columns and belongsTo's `<member>Id`
+  //   default (the has side has no convention: it names its inverse).
+  //   Renaming a member does not reach them; a stale binding is refused by
+  //   name at reflection, and the pickers (`foreignKey`, `type`/`id`,
+  //   `ref`) are the rename-safe form. The spread's own keys are property
+  //   keys and rename (pinned above).
   // - Wire identities: `Derivation.define("rename.twice", ...)`,
   //   `Condition.custom("rename.longerThan")`, scope names as they travel to
   //   a backend (forwarded scopes), and a model naming itself in

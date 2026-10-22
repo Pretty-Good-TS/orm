@@ -55,6 +55,7 @@ export class FakeAdapter implements Adapter {
     | { method: "select"; query: Query.Select }
     | { method: "count"; query: Query.Select }
     | { method: "group"; query: Query.Group }
+    | { method: "insert"; query: Query.Insert }
     | { method: "update"; query: Query.Update }
     | { method: "delete"; query: Query.Delete }
     | { method: "begin" | "commit" | "rollback"; query: null }
@@ -76,9 +77,17 @@ export class FakeAdapter implements Adapter {
     readonly correlatedSubqueries: boolean;
     readonly scalarSubqueries: boolean;
     readonly compositeComparisons: boolean;
+    /** The fake names conflict targets like Postgres unless told
+     * otherwise (`{ conflictTargets: false }` reads like MySQL: any
+     * declared unique set conflicts). */
+    readonly conflictTargets: boolean;
     /** Rows hold canonical text and the matcher compares json by value. */
     readonly jsonEquality: true;
   };
+  /** Declared unique column sets per table (`unique: { accounts: [["email"]] }`):
+   * what `onConflict` resolves against and what a plain duplicate insert
+   * violates. The primary key `id` is always unique. */
+  readonly unique: { readonly [table: string]: readonly (readonly string[])[] };
   /** The dialect whose NULL placement ORDER BY mirrors (Adapter.nullsFirst). */
   readonly dialect: Adapter.Dialect;
   plugins?: readonly Adapter.Plugin[];
@@ -100,10 +109,14 @@ export class FakeAdapter implements Adapter {
       plugins?: readonly Adapter.PluginEntry[];
       /** Declared, never sniffed; defaults to Postgres like the test rig. */
       dialect?: Adapter.Dialect;
+      /** Unique column sets per table, the fake's stand-in for unique
+       * indexes (writes.md §10). */
+      unique?: { readonly [table: string]: readonly (readonly string[])[] };
       capabilities?: {
         correlatedSubqueries?: boolean;
         scalarSubqueries?: boolean;
         compositeComparisons?: boolean;
+        conflictTargets?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -145,10 +158,12 @@ export class FakeAdapter implements Adapter {
       options?.plugins === undefined
         ? undefined
         : Adapter.flattenPlugins(options.plugins);
+    this.unique = options?.unique ?? {};
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
       scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,
       compositeComparisons: options?.capabilities?.compositeComparisons ?? true,
+      conflictTargets: options?.capabilities?.conflictTargets ?? true,
       jsonEquality: true,
     };
     if (options?.capabilities?.group === false)
@@ -479,16 +494,87 @@ export class FakeAdapter implements Adapter {
     return out;
   }
 
-  async update(query: Query.Update) {
+  /** The insert statement with SQL semantics (writes.md §10): rows are
+   * appended as given, a missing `id` filled with max plus one the way a
+   * serial column fills it; a conflict is a row equal on every column of
+   * a declared unique set (or on `id`), resolved by `onConflict` (skip,
+   * or write the listed columns from the new row onto the existing one)
+   * and otherwise a rejection carrying a `UniqueViolation`-shaped cause,
+   * which `classifyError` wraps. A named target must be a declared unique
+   * set or the primary key, as Postgres refuses a target with no index;
+   * without a target every unique set conflicts, the MySQL reading.
+   * `returning` hands back copies of the rows written (inserted or
+   * updated), else the count. */
+  async insert(query: Query.Insert): Promise<readonly Row[] | number> {
+    this.calls.push({ method: "insert", query });
+    const rows = (this.tables[query.table] ??= []);
+    const sets = [["id"], ...(this.unique[query.table] ?? [])];
+    const target = query.onConflict?.target;
+    if (target !== undefined) {
+      const declared = sets.some(
+        (set) => set.length === target.length && set.every((column) => target.includes(column)),
+      );
+      if (!declared)
+        throw new Error(
+          `FakeAdapter: there is no unique index matching the ON CONFLICT ` +
+            `specification (${target.join(", ")}) on "${query.table}".`,
+        );
+    }
+    const candidates = target === undefined ? sets : [target];
+    const conflicting = (row: Row): { existing: Row; set: readonly string[] } | undefined => {
+      for (const set of candidates) {
+        if (set.some((column) => row[column] === null || row[column] === undefined)) continue;
+        const existing = rows.find((other) => set.every((column) => other[column] === row[column]));
+        if (existing !== undefined) return { existing, set };
+      }
+      return undefined;
+    };
+    const written: Row[] = [];
+    for (const given of query.rows) {
+      const row: Row = { ...given };
+      const hit = conflicting(row);
+      if (hit !== undefined) {
+        const action = query.onConflict?.action;
+        if (action === undefined)
+          throw Object.assign(
+            new Error(
+              `duplicate key value violates unique constraint "${query.table}.${hit.set.join("_")}"`,
+            ),
+            { _tag: "UniqueViolation", constraint: `${query.table}.${hit.set.join("_")}` },
+          );
+        if (action === "nothing") continue;
+        for (const column of action.update) hit.existing[column] = row[column];
+        written.push(hit.existing);
+        continue;
+      }
+      if (row["id"] === undefined) {
+        const ids = rows.map((other) => other["id"]).filter((id): id is number => typeof id === "number");
+        row["id"] = ids.length === 0 ? 1 : Math.max(...ids) + 1;
+      }
+      // Like a database: a column the row leaves out takes its declared
+      // default, or NULL when nullable, when `models` covers the table.
+      for (const [column, schema] of Object.entries(this.matcher.columns?.(query.table) ?? {}))
+        if (row[column] === undefined) {
+          const info = Column.info(schema);
+          if (info.default !== undefined) row[column] = Column.encode(schema, info.default);
+          else if (Column.isNullable(schema)) row[column] = null;
+        }
+      rows.push(row);
+      written.push(row);
+    }
+    return query.returning ? written.map((row) => ({ ...row })) : written.length;
+  }
+
+  async update(query: Query.Update): Promise<readonly Row[] | number> {
     this.calls.push({ method: "update", query });
     const matcher = this.evaluator();
-    let affected = 0;
+    const affected: Row[] = [];
     for (const row of this.tables[query.table] ?? [])
       if (matcher.evaluateAll(query.conditions, row, query.table)) {
         Object.assign(row, query.changes);
-        affected += 1;
+        affected.push(row);
       }
-    return affected;
+    return query.returning ? affected.map((row) => ({ ...row })) : affected.length;
   }
 
   async delete(query: Query.Delete) {

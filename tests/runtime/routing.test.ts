@@ -17,7 +17,6 @@ describe("execution routing", () => {
 
   afterEach(() => {
     Orm.configure({ adapter: undefined });
-    User.adapter = undefined;
   });
 
   test("throws a descriptive error when nothing is configured", async () => {
@@ -26,21 +25,17 @@ describe("execution routing", () => {
     );
   });
 
-  test("resolves explicit .on over the per-model override over the default", async () => {
-    const override = new FakeAdapter(seed());
+  test("resolves explicit .on over the default; nothing else routes", async () => {
     configureAdapter(defaultAdapter);
 
     await User.first();
     expect(defaultAdapter.selects()).toHaveLength(1);
 
-    User.adapter = override;
-    await User.first();
-    expect(override.selects()).toHaveLength(1);
-    expect(defaultAdapter.selects()).toHaveLength(1);
-
     await User.on(explicit).first();
     expect(explicit.selects()).toHaveLength(1);
-    expect(override.selects()).toHaveLength(1);
+    expect(defaultAdapter.selects()).toHaveLength(1);
+    // the only per-model surface is the class itself: no routing state lives on it
+    expect("adapter" in User).toBe(false);
   });
 
   test("records capture their executor: lazy loads stay on the loading adapter", async () => {
@@ -106,6 +101,7 @@ describe("execution routing", () => {
       capabilities: { jsonEquality: true },
       select: async () => [],
       count: async () => 0,
+      insert: async () => 0,
       update: async () => 0,
       delete: async () => 0,
       classifyError: (error) => new Orm.QueryFailed({ cause: error }),

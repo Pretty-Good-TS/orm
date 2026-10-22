@@ -4,6 +4,7 @@ import Failure from "./Failure.js";
 import EffectPromise from "./EffectPromise.js";
 import type Orm from "../Orm.js";
 import Query from "./Query.js";
+import Wire from "./Wire.js";
 
 /**
  * The execution seam (effect.md §6): gates, then the plugin onion
@@ -281,11 +282,41 @@ namespace Execute {
               `in app code.`,
           );
         return adapter.group(request.query, { signal });
+      case "insert":
+        return adapter.insert(request.query, { signal });
       case "update":
         return adapter.update(request.query, { signal });
       case "delete":
         return adapter.delete(request.query, { signal });
     }
+  };
+
+  /** The write statements' own gates (writes.md §10): rows and changes
+   * are wire values (`Wire.assert`, the contract condition values already
+   * meet at the door), and a conflict target needs the dialect to name
+   * the index (`conflictTargets`); a stack without it is refused before
+   * any round trip, the capability pattern. Both are builder-side
+   * defects, never classified failures. */
+  const assertWrite = (adapter: Adapter, request: Adapter.Request): void => {
+    if (request.kind === "insert") {
+      request.query.rows.forEach((row, index) => {
+        for (const [column, value] of Object.entries(row))
+          Wire.assert(value, `insert row ${index} column "${column}"`);
+      });
+      if (
+        request.query.onConflict?.target !== undefined &&
+        Adapter.effectiveCapabilities(adapter).conflictTargets !== true
+      )
+        throw new Error(
+          `This insert names a conflict target (ON CONFLICT (columns)), and ` +
+            `neither the adapter nor a mounted plugin declares the ` +
+            `\`conflictTargets\` capability: the dialect resolves conflicts ` +
+            `against any unique key (MySQL's ON DUPLICATE KEY UPDATE). Drop ` +
+            `the target, or execute through a dialect that names one.`,
+        );
+    } else if (request.kind === "update")
+      for (const [column, value] of Object.entries(request.query.changes))
+        Wire.assert(value, `update change "${column}"`);
   };
 
   /** OpenTelemetry database semantic-convention attributes. */
@@ -304,12 +335,13 @@ namespace Execute {
   export const statement = <R extends Adapter.Request>(
     adapter: Adapter,
     request: R,
-  ): Effect.Effect<Adapter.Result<R["kind"]>, Orm.Failure> =>
+  ): Effect.Effect<Adapter.Result<R>, Orm.Failure> =>
     Effect.gen(function* () {
       try {
+        assertWrite(adapter, request);
         assertCapabilities(
           adapter,
-          request.query.conditions,
+          request.kind === "insert" ? [] : request.query.conditions,
           request.kind === "select" ? request.query.includes : undefined,
           "order" in request.query ? request.query.order : undefined,
           request.kind === "select" || request.kind === "count"
@@ -343,7 +375,7 @@ namespace Execute {
         innermost,
       );
       return yield* (
-        chain(request).asEffect() as Effect.Effect<Adapter.Result<R["kind"]>, Orm.Failure>
+        chain(request).asEffect() as Effect.Effect<Adapter.Result<R>, Orm.Failure>
       ).pipe(Effect.onInterrupt(() => Effect.sync(() => controller.abort())));
     }).pipe(
       Effect.withSpan(`orm.${request.kind}`, { attributes: spanAttributes(adapter, request) }),
@@ -355,8 +387,10 @@ namespace Execute {
     statement(adapter, { kind: "count", query });
   export const group = (adapter: Adapter, query: Query.Group) =>
     statement(adapter, { kind: "group", query });
-  export const update = (adapter: Adapter, query: Query.Update) =>
-    statement(adapter, { kind: "update", query });
+  export const insert = <Q extends Query.Insert>(adapter: Adapter, query: Q) =>
+    statement(adapter, { kind: "insert" as const, query });
+  export const update = <Q extends Query.Update>(adapter: Adapter, query: Q) =>
+    statement(adapter, { kind: "update" as const, query });
   export const delete_ = (adapter: Adapter, query: Query.Delete) =>
     statement(adapter, { kind: "delete", query });
 }

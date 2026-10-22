@@ -271,6 +271,7 @@ describe("forward-scopes", () => {
       },
       count: (q) => Statements.count(backend, hop(q)),
       group: (q) => Statements.group(backend, hop(q)),
+      insert: (q) => Statements.insert(backend, hop(q)),
       update: (q) => Statements.update(backend, hop(q)),
       delete: (q) => Statements.delete_(backend, hop(q)),
       classifyError: (error) => backend.classifyError(error),

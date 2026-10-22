@@ -40,6 +40,7 @@ import {
 // The isomorphism proof rig: kysely over in-process PGlite (real Postgres,
 // no server, no Node-only APIs in core).
 let db: Kysely<any>;
+let client: PGlite;
 let adapter: KyselyAdapter<any, "postgres">;
 /** The same database through a driver that records emitted SQL. */
 let capturing: KyselyAdapter<any, "postgres">;
@@ -60,7 +61,7 @@ const resetTables = async () => {
 };
 
 beforeAll(async () => {
-  const client = pgliteClient();
+  client = pgliteClient();
   db = new Kysely({ dialect: pgliteDialect(client) });
   capturing = new KyselyAdapter(
     new Kysely({ dialect: capturingDialect(pgliteDialect(client), capturedSql) }),
@@ -426,8 +427,9 @@ describe("kysely + PGlite integration", () => {
 
   test("driver errors classify into SqlError reasons, catchable by reason", async () => {
     Orm.configure({ adapter });
-    // a primary key collision is a unique violation
-    await expect(User.where({ id: 1 }).updateAll({ id: 2 })).rejects.toMatchObject({
+    // a primary key collision is a unique violation (an explicit id on
+    // create is allowed, for seeding; the id is never written by update)
+    await expect(User.create({ id: 1, email: "dup@x.com", role: "member" })).rejects.toMatchObject({
       _tag: "SqlError",
       reason: { _tag: "UniqueViolation" },
     });
@@ -437,8 +439,7 @@ describe("kysely + PGlite integration", () => {
       reason: { _tag: "ConstraintError" },
     });
     const caught = await Effect.runPromise(
-      User.where({ id: 1 })
-        .updateAll({ id: 2 })
+      User.create({ id: 1, email: "dup@x.com", role: "member" })
         .pipe(
           Effect.catchReason("SqlError", "UniqueViolation", (reason) =>
             Effect.succeed(reason.constraint),
@@ -497,7 +498,7 @@ describe("kysely + PGlite integration", () => {
     class TagUser extends Model.define("TagUser", "tag_users", {
       id: Column.Int32,
     }).base() {
-      notes = Association.hasMany(TagNote, { foreignKey: (n) => n.userId });
+      notes = Association.hasMany(TagNote, { inverse: (n) => n.user });
     }
     class TagNote extends Model.define("TagNote", "tag_notes", {
       id: Column.Int32,
@@ -508,7 +509,9 @@ describe("kysely + PGlite integration", () => {
         notX: (q) => q.where((n) => Model.not(n.tag.eq("x"))),
         untagged: (q) => q.where({ tag: null }),
       })
-      .base() {}
+      .base() {
+      user = Association.belongsTo(TagUser);
+    }
     await sql`create table tag_users (id integer primary key)`.execute(db);
     await sql`create table tag_notes (
       id integer primary key,
@@ -561,19 +564,19 @@ describe("kysely + PGlite integration", () => {
       id: Column.Int32,
       name: Column.String,
     }).base() {
-      stickers = Association.hasMany(PolySticker, { as: (s) => s.subject });
-      badges = Association.hasMany(PolyBadge, { as: (b) => b.subject });
+      stickers = Association.hasMany(PolySticker, { inverse: (s) => s.subject });
+      badges = Association.hasMany(PolyBadge, { inverse: (b) => b.subject });
     }
     class PolySticker extends Model.define("PolySticker", "poly_stickers", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [PolyOwner])),
       label: Column.String,
     }).base() {
       subject = Association.belongsTo.polymorphic([PolyOwner]);
     }
     class PolyBadge extends Model.define("PolyBadge", "poly_badges", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [PolyOwner])),
       label: Column.String,
     }).base() {
       subject = Association.belongsTo.polymorphic([PolyOwner]);
@@ -619,7 +622,7 @@ describe("kysely + PGlite integration", () => {
       .includes({ subject: {} })
       .find(1))!;
     expect(Model.is(sticker.subject, PolyOwner)).toBe(true);
-    expect(sticker.subject.id).toBe(1); // text ref id restored to number
+    expect(sticker.subject!.id).toBe(1); // text ref id restored to number
     const owner = (await PolyOwner.on(adapter).find(2))!;
     expect((await owner.stickers).map((s) => s.label)).toEqual(["s2"]);
     const preloadedOwner = (await PolyOwner.on(adapter)
@@ -642,12 +645,17 @@ describe("kysely + PGlite integration", () => {
       .includes({ subject: {} })
       .find(2))!;
     expect(Model.is(badge.subject, PolyOwner)).toBe(true);
-    expect(badge.subject.name).toBe("b");
+    expect(badge.subject!.name).toBe("b");
     // The has side matches a ref stored in another key order: the lookup
     // binds canonical text and jsonb compares by value; preload serving
     // parses both sides by the implicit column's json kind.
     const ownerTwo = (await PolyOwner.on(adapter).includes({ badges: {} }).find(2))!;
     expect(ownerTwo.badges.map((b) => b.label)).toEqual(["silver"]);
+    // A polymorphic member under a has-side branch: the subject lookup runs
+    // inside the re-entered stickers statement, one level down.
+    const nested = (await PolyOwner.on(adapter).includes({ stickers: { subject: {} } }).find(1))!;
+    expect(nested.stickers.map((s) => s.label)).toEqual(["s1"]);
+    expect(nested.stickers.every((s) => Model.is(s.subject, PolyOwner) && s.subject.id === 1)).toBe(true);
   });
 
   test("a bigint id under the json layout is stored as a JSON string and restored on real SQL", async () => {
@@ -655,11 +663,11 @@ describe("kysely + PGlite integration", () => {
       id: Column.Int64.bigint,
       name: Column.String,
     }).base() {
-      badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
+      badges = Association.hasMany(BigBadge, { inverse: (b) => b.subject });
     }
     class BigBadge extends Model.define("BigBadge", "big_badges", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [BigOwner])),
       label: Column.String,
     }).base() {
       subject = Association.belongsTo.polymorphic([BigOwner]);
@@ -843,16 +851,6 @@ describe("kysely + PGlite integration", () => {
     }
   });
 
-  test("Model.query honors the per-model adapter override", async () => {
-    User.adapter = adapter; // no global default configured
-    try {
-      const rows = await User.query.select.selectAll().execute();
-      expect(rows).toHaveLength(2);
-    } finally {
-      User.adapter = undefined;
-    }
-  });
-
   test("relation.query anchors the native builders with the WHERE pre-applied", async () => {
     Orm.configure({ adapter });
     try {
@@ -1006,9 +1004,16 @@ describe("kysely + PGlite integration", () => {
       email: Column.String,
       role: Column.String,
     }).base() {
-      methods = Association.hasMany(codeSplit(PaymentMethod), {
-        foreignKey: (pm) => pm.userId,
-      });
+      methods = Association.hasMany(codeSplit(SplitPM), { inverse: (pm) => pm.user });
+    }
+    class SplitPM extends Model.define("SplitPM", "payment_methods", {
+      id: Column.Int32,
+      userId: Column.Int32,
+      kind: Column.Literal("card", "bank"),
+      status: Column.Literal("ok", "expired"),
+      chargesCount: Column.Int32,
+    }).base() {
+      user = Association.belongsTo(SplitUser);
     }
     const user = (await SplitUser.on(adapter).find(1))!;
     expect(() => user.methods.query).toThrow(/code-split target/);
@@ -1076,7 +1081,7 @@ class FtsPaymentMethod extends Model.define(
     vip: (q) => q.where(vip({})),
   })
   .base() {
-  user = Association.belongsTo(NativeOwner, { inverse: (u) => u.paymentMethods });
+  user = Association.belongsTo(NativeOwner);
 }
 
 class NativeOwner extends Model.define("NativeOwner", "users", {
@@ -1084,7 +1089,7 @@ class NativeOwner extends Model.define("NativeOwner", "users", {
   email: Column.String,
   role: Column.String,
 }).base() {
-  paymentMethods = Association.hasMany(FtsPaymentMethod);
+  paymentMethods = Association.hasMany(FtsPaymentMethod, { inverse: (f) => f.user });
 }
 
 describe("NULL placement on real SQL", () => {
@@ -2298,7 +2303,9 @@ describe("forwarded scopes on real SQL", () => {
       id: Column.Int32,
       paymentMethodId: Column.Int32,
       amount: Column.Int32,
-    }).base() {}
+    }).base() {
+      paymentMethod = Association.belongsTo(ScopedPM);
+    }
     class ScopedPM extends Model.define("ScopedPM", "payment_methods", {
       id: Column.Int32,
       kind: Column.Literal("card", "bank"),
@@ -2319,9 +2326,7 @@ describe("forwarded scopes on real SQL", () => {
           ),
       })
       .base() {
-      charges = Association.hasMany(TwinCharge, {
-        foreignKey: (c) => c.paymentMethodId,
-      });
+      charges = Association.hasMany(TwinCharge, { inverse: (c) => c.paymentMethod });
     }
     // a native inside an annexed group: the gate sees it, kysely compiles it
     expect((await ScopedPM.on(adapter).heavy().all()).map((m) => m.id)).toEqual(
@@ -2372,6 +2377,7 @@ describe("forwarded scopes on real SQL", () => {
       capabilities: backend.capabilities,
       select: (q) => Statements.select(backend, hop(q)),
       count: (q) => Statements.count(backend, hop(q)),
+      insert: (q) => Statements.insert(backend, hop(q)),
       update: (q) => Statements.update(backend, hop(q)),
       delete: (q) => Statements.delete_(backend, hop(q)),
       classifyError: (error) => backend.classifyError(error),
@@ -2765,7 +2771,7 @@ describe("json columns", () => {
   });
 
   test("at through a singular path pushes the leaf inside the scalar subquery, agreeing with the matcher", async () => {
-    class Holder extends Model.define("Holder", "holders", { id: Column.Int32, docId: Column.Nullable(Column.Int32) }).base() {
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32, docId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Doc))) }).base() {
       doc = Association.belongsTo(Doc, { foreignKey: () => this.docId });
     }
     await sql`create table if not exists holders (id integer primary key, doc_id integer)`.execute(db);
@@ -3128,7 +3134,7 @@ describe("lower-includes on kysely", () => {
     }).base() {}
     class DriftSticker extends Model.define("DriftSticker", "drift_stickers", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [DriftOwner])),
       label: Column.String,
     }).base() {
       subject = Association.belongsTo.polymorphic([DriftOwner]);
@@ -3169,5 +3175,265 @@ describe("lower-includes on kysely", () => {
     });
     await User.on(observed).includes({ paymentMethods: { charges: {} } }).all();
     expect(tables).toEqual(["users", "payment_methods", "charges"]);
+  });
+});
+
+// The write statements on real SQL (writes.md §10): RETURNING on insert
+// and update, ON CONFLICT by the declared target, a unique violation as
+// the adapter's reason, and the MySQL emulation pinned at the statement
+// level (no MySQL runs here: the emulated statements are plain SQL that
+// PGlite executes, and the captured text shows what was emitted).
+describe("write statements on real SQL", () => {
+  type Extra = Partial<Omit<Query.Insert, "type" | "model" | "table" | "rows">>;
+  const targets = <E extends Extra>(rows: Query.Insert["rows"], extra: E = {} as E): Query.Insert & E => ({
+    type: "insert",
+    model: "WriteTarget",
+    table: "write_targets",
+    rows,
+    ...extra,
+  });
+  const byId = (id: number): Query.Condition => ({ operand: { column: "id" }, op: "eq", value: id });
+
+  beforeAll(async () => {
+    await sql`create table write_targets (
+      id serial primary key,
+      code text not null unique,
+      name text not null
+    )`.execute(db);
+  });
+  afterEach(async () => {
+    await db.deleteFrom("write_targets").execute();
+  });
+
+  test("insert returning hands back the rows the database holds, serial ids included", async () => {
+    const rows = await Statements.insert(
+      adapter,
+      targets([{ code: "a", name: "A" }, { code: "b", name: "B" }], { returning: true as const }),
+    );
+    expect(rows.map((row) => row["code"])).toEqual(["a", "b"]);
+    expect(rows.every((row) => typeof row["id"] === "number")).toBe(true);
+    expect(await Statements.insert(adapter, targets([{ code: "c", name: "C" }]))).toBe(1);
+  });
+
+  test("update returning hands back the updated rows; without it, the count", async () => {
+    await Statements.insert(adapter, targets([{ id: 1, code: "a", name: "A" }, { id: 2, code: "b", name: "B" }]));
+    const rows = await Statements.update(adapter, {
+      type: "update",
+      model: "WriteTarget",
+      table: "write_targets",
+      conditions: [byId(1)],
+      changes: { name: "A2" },
+      returning: true as const,
+    });
+    expect(rows).toEqual([{ id: 1, code: "a", name: "A2" }]);
+    expect(
+      await Statements.update(adapter, {
+        type: "update",
+        model: "WriteTarget",
+        table: "write_targets",
+        conditions: [],
+        changes: { name: "same" },
+      }),
+    ).toBe(2);
+  });
+
+  test("on conflict: do nothing skips, do update writes the listed columns from the new row", async () => {
+    await Statements.insert(adapter, targets([{ id: 1, code: "a", name: "A" }]));
+    expect(
+      await Statements.insert(
+        adapter,
+        targets([{ code: "a", name: "dup" }, { code: "b", name: "B" }], {
+          onConflict: { target: ["code"], action: "nothing" },
+        }),
+      ),
+    ).toBe(1);
+    const updated = await Statements.insert(
+      adapter,
+      targets([{ code: "a", name: "A2" }], {
+        returning: true as const,
+        onConflict: { target: ["code"], action: { update: ["name"] } },
+      }),
+    );
+    expect(updated).toEqual([{ id: 1, code: "a", name: "A2" }]);
+  });
+
+  test("a unique violation surfaces as the adapter's UniqueViolation reason", async () => {
+    await Statements.insert(adapter, targets([{ code: "a", name: "A" }]));
+    await expect(Statements.insert(adapter, targets([{ code: "a", name: "again" }]))).rejects.toMatchObject({
+      _tag: "SqlError",
+      reason: { _tag: "UniqueViolation" },
+    });
+  });
+
+  describe("the verbs on a unique index", () => {
+    class WriteTarget extends Model.define("WriteTarget", "write_targets", {
+      id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+      code: Column.String,
+      name: Column.String,
+    }).base() {}
+
+    test("upsert inserts, then updates by the declared target", async () => {
+      const created = await WriteTarget.on(adapter).upsert({ code: "a", name: "A" }, { conflict: (c) => [c.code] });
+      expect(typeof created.id).toBe("number");
+      const updated = await WriteTarget.on(adapter).upsert({ code: "a", name: "A2" }, { conflict: (c) => [c.code] });
+      expect(updated.id).toBe(created.id);
+      expect(updated.name).toBe("A2");
+      expect(await WriteTarget.on(adapter).count()).toBe(1);
+    });
+
+    test("findOrCreateBy finds, creates, and concurrent calls settle on one row", async () => {
+      const first = await WriteTarget.on(adapter).findOrCreateBy({ code: "k" }, { name: "K" });
+      const again = await WriteTarget.on(adapter).findOrCreateBy({ code: "k" }, { name: "other" });
+      expect(again.id).toBe(first.id);
+      expect(again.name).toBe("K");
+      const racers = await Promise.all(
+        [1, 2, 3].map((n) => WriteTarget.on(adapter).findOrCreateBy({ code: "race" }, { name: `r${n}` })),
+      );
+      expect(new Set(racers.map((row) => row.id)).size).toBe(1);
+      expect(await WriteTarget.on(adapter).where({ code: "race" }).count()).toBe(1);
+    });
+  });
+
+  describe("a nested create end to end", () => {
+    class NestParent extends Model.define("NestParent", "nest_parents", {
+      id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+      name: Column.String,
+    }).base() {
+      children = Association.hasMany(NestChild, { inverse: (n) => n.parent });
+    }
+    class NestChild extends Model.define("NestChild", "nest_children", {
+      id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+      parentId: Column.Int32.pipe(Column.foreignKey(() => NestParent)),
+      code: Column.String,
+    }).base() {
+      // the inverse names the key column the parent's hasMany injects
+      // (`parentId`, not the owner-name convention `nestParentId`)
+      parent = Association.belongsTo(NestParent);
+    }
+    beforeAll(async () => {
+      await sql`create table nest_parents (id serial primary key, name text not null)`.execute(db);
+      await sql`create table nest_children (
+        id serial primary key,
+        parent_id integer not null references nest_parents(id),
+        code text not null unique
+      )`.execute(db);
+    });
+
+    test("the parent, then the children with the key injected, loaded on the way back", async () => {
+      const parent = await NestParent.on(adapter).create({ name: "p", children: [{ code: "a" }, { code: "b" }] });
+      expect(parent.children.map((child) => [child.parentId, child.code])).toEqual([
+        [parent.id, "a"],
+        [parent.id, "b"],
+      ]);
+      expect(await NestChild.on(adapter).where({ parentId: parent.id }).count()).toBe(2);
+    });
+
+    test("a child failing on its unique index rolls the parent back", async () => {
+      const before = await NestParent.on(adapter).count();
+      await expect(NestParent.on(adapter).create({ name: "dup", children: [{ code: "x" }, { code: "x" }] })).rejects.toMatchObject({
+        _tag: "SqlError",
+        reason: { _tag: "UniqueViolation" },
+      });
+      expect(await NestParent.on(adapter).count()).toBe(before);
+    });
+  });
+
+  describe("the MySQL emulation, at the statement level", () => {
+    const captured: string[] = [];
+    let mysql: KyselyAdapter<any, "mysql">;
+    beforeAll(() => {
+      mysql = new KyselyAdapter(
+        new Kysely({ dialect: capturingDialect(pgliteDialect(client), captured) }),
+        { dialect: "mysql" },
+      );
+    });
+
+    test("insert returning is one insert per row and a select by the row's id, never RETURNING", async () => {
+      captured.length = 0;
+      const rows = await Statements.insert(
+        mysql,
+        targets([{ id: 7, code: "a", name: "A" }, { id: 8, code: "b", name: "B" }], { returning: true as const }),
+      );
+      expect(rows.map((row) => row["id"])).toEqual([7, 8]);
+      expect(captured.filter((text) => /^insert/i.test(text))).toHaveLength(2);
+      expect(captured.filter((text) => /^select/i.test(text))).toHaveLength(2);
+      expect(captured.join("\n")).not.toMatch(/returning/i);
+    });
+
+    test("update returning is the update then a select by the id arm, and refuses without one", async () => {
+      await Statements.insert(mysql, targets([{ id: 7, code: "a", name: "A" }]));
+      captured.length = 0;
+      const rows = await Statements.update(mysql, {
+        type: "update",
+        model: "WriteTarget",
+        table: "write_targets",
+        conditions: [byId(7), { operand: { column: "name" }, op: "eq", value: "A" }],
+        changes: { name: "A2" },
+        returning: true as const,
+      });
+      expect(rows).toEqual([{ id: 7, code: "a", name: "A2" }]);
+      expect(captured.map((text) => text.split(" ")[0]!.toLowerCase())).toEqual(["update", "select"]);
+      expect(captured[1]).toMatch(/where "id" = /);
+      await expect(
+        Statements.update(mysql, {
+          type: "update",
+          model: "WriteTarget",
+          table: "write_targets",
+          conditions: [{ operand: { column: "name" }, op: "eq", value: "A2" }],
+          changes: { name: "A3" },
+          returning: true as const,
+        }),
+      ).rejects.toThrow(/id/);
+    });
+
+    test("update returning hands back no row when the update matched none, like RETURNING does", async () => {
+      await Statements.insert(mysql, targets([{ id: 7, code: "a", name: "A" }]));
+      const rows = await Statements.update(mysql, {
+        type: "update",
+        model: "WriteTarget",
+        table: "write_targets",
+        // the lock-version shape: the id arm matches, the version arm does not
+        conditions: [byId(7), { operand: { column: "name" }, op: "eq", value: "stale" }],
+        changes: { name: "A2" },
+        returning: true as const,
+      });
+      expect(rows).toEqual([]);
+    });
+
+    test("do nothing with returning never points LAST_INSERT_ID at the existing row", async () => {
+      captured.length = 0;
+      await Statements.insert(
+        mysql,
+        targets([{ code: "a", name: "A" }], { returning: true as const, onConflict: { action: "nothing" } }),
+      ).then(
+        () => {},
+        () => {},
+      );
+      expect(captured.at(-1)).toMatch(/on duplicate key update "id" = "id"/i);
+      expect(captured.at(-1)).not.toMatch(/last_insert_id/i);
+    });
+
+    test("conflicts lower to ON DUPLICATE KEY UPDATE, the no-op form for do nothing, never INSERT IGNORE", async () => {
+      captured.length = 0;
+      // PGlite cannot run MySQL's clause; the emitted text is the pin
+      await Statements.insert(
+        mysql,
+        targets([{ code: "a", name: "A" }], { onConflict: { action: "nothing" } }),
+      ).then(
+        () => {},
+        () => {},
+      );
+      expect(captured.at(-1)).toMatch(/on duplicate key update "id" = "id"/i);
+      expect(captured.at(-1)).not.toMatch(/ignore/i);
+      captured.length = 0;
+      await Statements.insert(
+        mysql,
+        targets([{ code: "a", name: "A" }], { onConflict: { action: { update: ["name"] } } }),
+      ).then(
+        () => {},
+        () => {},
+      );
+      expect(captured.at(-1)).toMatch(/on duplicate key update "name" = values\("name"\)/i);
+    });
   });
 });

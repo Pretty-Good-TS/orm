@@ -107,6 +107,7 @@ describe("Adapter.Base.transaction", () => {
     failRollback: Error | undefined;
     select = async () => [];
     count = async () => 0;
+    insert = async () => 0;
     update = async () => 0;
     delete = async () => 0;
     classifyError(error: unknown) {
@@ -194,7 +195,6 @@ describe("the transaction guard", () => {
 describe("terminals as EffectPromise", () => {
   afterEach(() => {
     Orm.configure({ adapter: undefined });
-    User.adapter = undefined;
   });
 
   test("yield* on a terminal under a provided adapter", async () => {
@@ -399,13 +399,13 @@ describe("gate 2 regressions", () => {
   class Author extends Model.define("GateAuthor", "gate_authors", {
     id: Column.Int32,
   }).base() {
-    books = Association.hasMany(codeSplit(Book));
+    books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
   }
   class Book extends Model.define("GateBook", "gate_books", {
     id: Column.Int32,
     authorId: Column.Int32,
   }).base() {
-    author = Association.belongsTo(codeSplit(Author), { inverse: (a) => a.books });
+    author = Association.belongsTo(codeSplit(Author));
   }
   const library = () =>
     new FakeAdapter({
@@ -436,13 +436,13 @@ describe("gate 2 regressions", () => {
     class Writer extends Model.define("GateWriter", "gate_authors", {
       id: Column.Int32,
     }).base() {
-      books = Association.hasMany(codeSplit(Novel));
+      books = Association.hasMany(codeSplit(Novel), { inverse: (n) => n.author });
     }
     class Novel extends Model.define("GateNovel", "gate_books", {
       id: Column.Int32,
       authorId: Column.Int32,
     }).base() {
-      author = Association.belongsTo(codeSplit(Writer), { inverse: (a) => a.books });
+      author = Association.belongsTo(codeSplit(Writer));
     }
     const local = library();
     const author = (await Writer.on(local).find(1))!;

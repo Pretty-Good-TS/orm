@@ -35,7 +35,7 @@ export const SoftDelete = Model.concern("SoftDelete", {
 // no column requirements at all
 export const Taggable = Model.concern("Taggable").members((Base) =>
   class extends Base {
-    taggings = Association.hasMany(Tagging, { as: (t) => t.taggable });
+    taggings = Association.hasMany(Tagging, { inverse: (t) => t.taggable });
   },
 );
 
@@ -157,7 +157,7 @@ compiled against real src with repo flags:
 ## What concern associations can and cannot be
 
 - **The natural citizens are `as`-routed associations** — `hasMany/hasOne
-  (X, { as: (x) => x.member })` against a polymorphic belongsTo on the
+  (X, { inverse: (x) => x.member })` against a polymorphic belongsTo on the
   target, the exact Rails pattern (`belongs_to :taggable, polymorphic:
   true`). The target enumerates its host classes in ONE place (its targets
   array), which the type system needs anyway.
@@ -220,9 +220,14 @@ compiled against real src with repo flags:
     would be stringly at the instantiation site. Possible later via
     mapped-key requirements over a literal key param, at that cost.
 - **Write hooks** (touch timestamps, soft-delete intercepting deletes)
-  belong to the writes design (gaps #1); the concern chain gets a `.hooks`
-  step then. The authoring shape is chosen so that lands as one more chain
-  step, not a rework.
+  shipped with [writes.md](../implemented/writes.md) §6 (2026-10-22) as
+  ordinary instance methods discovered by reserved name (`validate`,
+  `beforeCreate`, `beforeUpdate`, `beforeDelete`, `afterCreate`,
+  `afterUpdate`, `afterDelete`), so a concern contributes them through
+  its `.members` class expression like any body member; the `.hooks`
+  chain step this document reserved is not needed and is not built.
+  Timestamps are columns (`Column.createdAt`/`Column.updatedAt`), which a
+  concern contributes as columns.
 
 ## Invariants to preserve (acceptance gates)
 

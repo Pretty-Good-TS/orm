@@ -137,20 +137,22 @@ describe("a key component that is not JSON is refused by name", () => {
       ],
     });
     // Before wire-form keys, both instances interned as empty objects and
-    // shared one bucket silently.
+    // shared one bucket silently. The declaration decodes text into a Rule
+    // but cannot encode one back, so the key's own column refuses it, by
+    // the key's name.
     await expect(Job.on(adapter).groupBy((j) => j.rule).all()).rejects.toThrow(
-      /groupBy key "rule": a Rule instance reached the wire unencoded/,
+      /groupBy key "rule": the value does not encode through its column/,
     );
   });
 
   test("a Date handed to a lookup on a column with no codec", async () => {
-    // A temporal column's codec refuses a Date at encode on its own; a
-    // text column encodes by identity, so the wire check is what catches
-    // it, naming the key.
+    // Every column runs its full schema encode at the door, so a text
+    // column refuses a Date as "expected string" and the lookup names the
+    // key it was refused at.
     const groups = await Event.on(seeded()).groupBy((e) => e.label).all();
     expect(() => groups.get(new Date(0) as never)).toThrow(
-      /groupBy key "label": a Date instance reached the wire unencoded/,
+      /groupBy key "label": the value does not encode through its column: Expected string/,
     );
-    expect(() => groups.has(new Date(0) as never)).toThrow(/unencoded/);
+    expect(() => groups.has(new Date(0) as never)).toThrow(/does not encode/);
   });
 });

@@ -24,50 +24,61 @@ Summary of the big four, in the order they block real usage:
 
 | # | Gap | Fit |
 |---|---|---|
-| 1 | Writes: create/save/update/destroy, dirty tracking | core |
+| 1 | ~~Writes: create/update/delete, nested payloads, upserts~~ shipped 2026-10-22 ([writes.md](implemented/writes.md)) | core |
 | 2 | Migrations / schema tooling | core (likely delegated) |
 | 3 | Query projection & aggregation | core/natural |
-| 4 | Lifecycle hooks & validations | natural, needs a design stance |
+| 4 | ~~Lifecycle hooks & validations~~ shipped 2026-10-22 (hooks as body methods, encode-on-write) | natural |
 
 ---
 
 ## 1. Writes and the persistence lifecycle
 
-The single largest gap: **the ORM cannot INSERT anything.** The IR has
-`Select`/`Update`/`Delete` only; `updateAll`/`deleteAll` are the sole write
-paths, and they are bulk, criteria-driven, and return counts. Everything
-below is table stakes in all six comparison ORMs.
+*Update 2026-10-22: BUILT ([writes.md](implemented/writes.md)). The
+Insert IR, `create` (one or many, on models, relations and handles),
+`record.update` and `record.delete` (records stay immutable: `update`
+returns a new record), nested payloads (records, inline inserts,
+`Target.changes`), `insertAll` with `onConflict: "skip"`, `upsert` and
+`upsertAll` with conflict targets as a dialect capability,
+`findOrCreateBy`, app-side generation (`Column.generate`, the `.generate`
+chain step, `createdAt`/`updatedAt`), hooks as body methods, presence,
+`Column.lockVersion`, and `Orm.ValidationFailed`/`Orm.StaleRecord`. What
+remains below is marked.*
 
-- **`create` / `insert` (single + bulk)** — needs a `Query.Insert` IR node,
-  adapter support, RETURNING/last-insert-id handling to materialize the
-  created record, and DB-default awareness (columns the database fills).
-  *Fit: core.* The IR extension is mechanical; the interesting decision is
-  what `create` returns (a materialized record ⇒ RETURNING must be modeled
-  per adapter).
-- **`save` on records, with dirty tracking** — new-vs-persisted state,
-  changed-attribute tracking (`user.email = x; user.save()` issuing a
-  partial UPDATE), `changes`/`isDirty`. Records today are decode-once
-  snapshots with no persistence state. *Fit: core; touches `materialize`
-  and record identity.*
-- **`record.update(attrs)` / `record.destroy()`** — single-record verbs
-  (AR, Prisma delegate `update`/`delete` by id). Trivial once Insert/dirty
-  state exist; destroy needs association `dependent` semantics eventually.
-- **`upsert` / `ON CONFLICT`** — Prisma `upsert`, AR `upsert_all`, Drizzle
-  `onConflictDoUpdate`. Needs conflict-target modeling in the IR.
-- **`findOrCreateBy` / `firstOrCreate`** — sugar over the above, plus the
-  race-condition story (rescue unique violation and retry) which requires
-  a typed error taxonomy (§7).
-- **Association writes** — `user.paymentMethods.create({...})`,
-  `post.comments << comment`, assigning `belongsTo` (setting the FK — and
-  for polymorphic, the type/ref per storage layout), nested attributes /
-  Prisma nested writes. *Fit: natural after single-record writes; the
-  polymorphic ref-writing logic already exists in `Polymorphic.refValue`.*
-- **Timestamps** — automatic `created_at`/`updated_at` maintenance, `touch`.
-  Everyone has it. *Fit: natural (write-path concern).*
-- **Locking** — optimistic (`lock_version` compare-and-swap) and pessimistic
-  (`SELECT ... FOR UPDATE`, an IR flag adapters may honor). *Fit: natural.*
-- **Counter caches** — AR `counter_cache`; our fixtures literally have a
-  `chargesCount` column maintained by nothing. *Fit: natural after hooks.*
+The single largest gap was: **the ORM could not INSERT anything.** The
+IR had `Select`/`Update`/`Delete` only; `updateAll`/`deleteAll` were the
+sole write paths, bulk, criteria-driven, returning counts.
+
+- ~~**`create` / `insert` (single + bulk)**~~ — shipped: `Query.Insert`,
+  `returning` (emulated on MySQL), `create` materializes the returned
+  row, database-generated columns declared with `Column.generated`.
+- **`save` on records, with dirty tracking** — a NON-GOAL now: records
+  are immutable values (columns readonly, no persistence state), and
+  `record.update(changes)` with an explicit change set is the one way to
+  change a row ([writes.md](implemented/writes.md) §1). There is nothing
+  to track.
+- ~~**`record.update(attrs)` / `record.destroy()`**~~ — shipped as
+  `update` (a new record back) and `delete`. Association `dependent`
+  semantics (destroy/nullify/restrict) remain open.
+- ~~**`upsert` / `ON CONFLICT`**~~ — shipped; conflict targets are a
+  typed dialect capability (Postgres and SQLite take one and default to
+  the primary key, MySQL refuses it at the type level).
+- ~~**`findOrCreateBy` / `firstOrCreate`**~~ — shipped as select,
+  insert-skip, select; built on `onConflict`, never on catching a unique
+  violation.
+- ~~**Association writes**~~ — shipped: nested payloads (a record points,
+  a plain object inserts, `Target.changes` patches), `handle.create` on
+  hasMany handles and unloaded hasOne handles. A hasMany on `update` is
+  deliberately not a slot (`handle.create` appends, `handle.updateAll`
+  patches); through members are never slots.
+- ~~**Timestamps**~~ — shipped as `Column.createdAt`/`Column.updatedAt`
+  over Effect's `Clock`; an explicit `touch` is `record.update({
+  updatedAt: now })` (an empty update is a no-op, never a touch).
+- **Locking** — optimistic shipped (`Column.lockVersion`: compare-and-swap
+  on `update` and `delete`, `Orm.StaleRecord` on a mismatch); pessimistic
+  (`SELECT ... FOR UPDATE`, an IR flag adapters may honor) remains open.
+- **Counter caches** — no built-in; hooks and `.generate` now give an
+  app the means (an `afterCreate` on the child updating the parent in
+  the same transaction). *Fit: a concern, once concerns ship.*
 
 ## 2. Association shapes
 
@@ -285,22 +296,23 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 
 ## 5. Validations and lifecycle hooks
 
-- **Validations** — AR/Sequelize/MikroORM validate on save (presence,
-  uniqueness, format, custom); Prisma pushes this to the schema layer. We
-  validate **on read** (effect Schema decode) and not at all on write —
-  because there is no write path. When writes land, the natural stance:
-  effect Schema already carries per-column constraints and transforms, so
-  encode-on-write through the same schema gives symmetrical validation
-  for free; uniqueness stays a DB constraint surfaced through the error
-  taxonomy rather than a pre-write SELECT.
-- **Hooks/callbacks** — AR callbacks, Sequelize hooks, TypeORM
-  subscribers, Prisma client extensions/middleware, MikroORM event
-  subscribers. We have zero interception points: nothing observes a query
-  being built, executed, or a record being materialized. *Fit: natural at
-  two clean seams (adapter-call middleware; materialization hook), tension
-  if modeled as AR-style model callbacks (before_save mutating state is
-  the classic complexity source — a deliberate design stance is needed on
-  whether we want them at all).*
+- ~~**Validations**~~ — shipped 2026-10-22 as the stance predicted:
+  every write encodes through the column schemas, so a failing value is
+  `Orm.ValidationFailed { model, issues }` in the error channel (the
+  Standard Schema issue shape, paths prefixed with the slot key for
+  nested rows), symmetric with decode on read; a `validate` hook raises
+  the same error for model-level rules; uniqueness stays a database
+  constraint surfaced as the adapter's `UniqueViolation` reason.
+- ~~**Hooks/callbacks**~~ — shipped 2026-10-22 with the stance settled
+  ([writes.md](implemented/writes.md) §6): hooks are ordinary instance
+  methods discovered by reserved name (`validate`, `beforeCreate`,
+  `beforeUpdate`, `beforeDelete`, `afterCreate`, `afterUpdate`,
+  `afterDelete`), running inside the write's transaction with real
+  `this`, free E and R. Before-hooks never mutate in place: they return a
+  typed PATCH that merges over the payload, and the record returned is
+  narrowed by what the patch can do. Query-side interception is the
+  adapter plugin seam ([plugins.md](implemented/plugins.md)), already
+  shipped; a materialization hook remains unbuilt.
 
 ## 6. Record/instance conveniences
 
@@ -335,7 +347,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   2026-07-06: the plugin mechanism itself is designed —
   [concerns.md](designing/concerns.md) (requirement-checked columns, scopes,
   members) — but not implemented.*
-- **`readonly` records / freezing**, **`dup`/`clone`** semantics.
+- ~~**`readonly` records / freezing**~~ — records are immutable values
+  since 2026-10-17 (`include` returns a new record) and columns are
+  readonly at the type level since 2026-10-22 (`update` returns a new
+  record). **`dup`/`clone`** semantics remain open (a copy is
+  `Model.create({ ...record })` minus the generated columns by hand).
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
   and untested as a public path, and two of its seams are silently wrong
@@ -384,10 +400,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   `QueryFailed` and `DecodeFailed`. No `RecordNotFound` and no
   `findOrFail`: `Effect.filterOrFail` is the Effect form, `undefined`
   checks the promise form.*
-- **Multiple databases / replicas** — per-model `adapter` override and
-  `.on(adapter)` cover manual routing well (arguably cleaner than AR
-  `connects_to`), but there is no automatic read/write splitting, role
-  switching, or shard selection.
+- **Multiple databases / replicas** — `.on(adapter)` covers manual routing
+  well (arguably cleaner than AR `connects_to`); the mutable per-model
+  override was deleted 2026-10-18 and its declared form, a per-model
+  adapter service, is a recorded follow-up ([effect.md](implemented/effect.md)
+  "Follow-ups"). No automatic read/write splitting, role switching, or
+  shard selection.
 - **Query caching** — AR per-request query cache, prepared-statement
   caches (adapter concern, but nothing coordinates it).
 - **Live queries** — the `Adapter.subscribe` capability exists and is
@@ -444,8 +462,8 @@ they don't get "fixed":
 
 ## Suggested order of attack
 
-1. **Writes** (§1: Insert IR → create → dirty save/update/destroy →
-   timestamps → upsert) — unblocks real applications and most of §5/§6.
+1. ~~**Writes** (§1)~~ — shipped 2026-10-22 ([writes.md](implemented/writes.md)),
+   with §5 (validations and hooks) in the same slice.
 2. **Projection + aggregation** (§4) — the query features users will hit
    first; natural IR extensions. (`through` associations and association
    `exists` filters, formerly here, shipped 2026-07-06; aggregation

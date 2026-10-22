@@ -13,7 +13,7 @@ import { Charge, PaymentMethod, User } from "../helpers/models.js";
 
 class Tagged extends Model.define("Tagged", "tagged", {
   id: Column.Int32,
-  ...Column.PolymorphicRef.columns("subject", () => [User, PaymentMethod]),
+  ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod]),
   visibility: Column.Literal("public", "private"),
 }).base() {
   subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
@@ -83,6 +83,7 @@ describe("narrowing follows the columns", () => {
   });
 
   test("a narrowed record is still a plain record", async () => {
+    // a parameter takes a record in any preload state
     const wantsUser = (user: Model.RecordType<User>) => user;
     const admin = (await User.admins().first())!;
     wantsUser(admin);

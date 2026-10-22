@@ -17,11 +17,11 @@ export class User extends Model.define("User", "users", {
     byEmail: (q) => (email: string) => q.where({ email }),
   })
   .base() {
-  paymentMethods = Association.hasMany(PaymentMethod);
-  profile = Association.hasOne(Profile);
-  notes = Association.hasMany(Note, { as: (n) => n.subject });
-  pinnedNote = Association.hasOne(Note, { as: (n) => n.subject });
-  memberships = Association.hasMany(Membership);
+  paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user });
+  profile = Association.hasOne(Profile, { inverse: (p) => p.user });
+  notes = Association.hasMany(Note, { inverse: (n) => n.subject });
+  pinnedNote = Association.hasOne(Note, { inverse: (n) => n.subject });
+  memberships = Association.hasMany(Membership, { inverse: (m) => m.user });
   // through paths are always explicit: the hop model and its two doors
   // (belongsTo members), in walking order — owner side first
   organizations = Association.hasMany(Organization, {
@@ -44,8 +44,8 @@ export class User extends Model.define("User", "users", {
 }
 
 export class Profile extends Model.define("Profile", "profiles", {
-  id: Column.Int32,
-  userId: Column.Int32.pipe(Column.tag(() => User)),
+  id: Column.Int32.pipe(Column.generated),
+  userId: Column.Int32.pipe(Column.foreignKey(() => User)),
   bio: Column.Nullable(Column.String),
 })
   .scope({
@@ -53,15 +53,15 @@ export class Profile extends Model.define("Profile", "profiles", {
     bioless: (q) => q.where({ bio: null }),
   })
   .base() {
-  user = Association.belongsTo(User, { inverse: (u) => u.profile });
+  user = Association.belongsTo(User);
 }
 
 export class PaymentMethod extends Model.define(
   "PaymentMethod",
   "payment_methods",
   {
-    id: Column.Int32,
-    userId: Column.Int32.pipe(Column.tag(() => User)),
+    id: Column.Int32.pipe(Column.generated),
+    userId: Column.Int32.pipe(Column.foreignKey(() => User)),
     kind: Column.Literal("card", "bank"),
     status: Column.Literal("ok", "expired"),
     chargesCount: Column.Int32,
@@ -76,24 +76,22 @@ export class PaymentMethod extends Model.define(
     busy: (q) => q.where((pm) => pm.chargesCount.gt(5)),
   })
   .base() {
-  user = Association.belongsTo(User, { inverse: (u) => u.paymentMethods });
-  charges = Association.hasMany(Charge);
-  notes = Association.hasMany(Note, { as: (n) => n.subject });
+  user = Association.belongsTo(User);
+  charges = Association.hasMany(Charge, { inverse: (c) => c.paymentMethod });
+  notes = Association.hasMany(Note, { inverse: (n) => n.subject });
 }
 
 export class Charge extends Model.define("Charge", "charges", {
-  id: Column.Int32,
-  paymentMethodId: Column.Int32.pipe(Column.tag(() => PaymentMethod)),
+  id: Column.Int32.pipe(Column.generated),
+  paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => PaymentMethod)),
   amount: Column.Int32,
 }).base() {
-  paymentMethod = Association.belongsTo(PaymentMethod, {
-    inverse: (pm) => pm.charges,
-  });
+  paymentMethod = Association.belongsTo(PaymentMethod);
 }
 
 export class Note extends Model.define("Note", "notes", {
-  id: Column.Int32,
-  ...Column.PolymorphicRef.columns.nullable("subject", () => [User, PaymentMethod]),
+  id: Column.Int32.pipe(Column.generated),
+  ...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod]),
   body: Column.String,
 })
   .scope({
@@ -104,7 +102,7 @@ export class Note extends Model.define("Note", "notes", {
 }
 
 export class Organization extends Model.define("Organization", "organizations", {
-  id: Column.Int32,
+  id: Column.Int32.pipe(Column.generated),
   name: Column.String,
   plan: Column.Literal("free", "pro"),
 })
@@ -113,7 +111,7 @@ export class Organization extends Model.define("Organization", "organizations", 
     byPlan: (q) => (plan: "free" | "pro") => q.where({ plan }),
   })
   .base() {
-  memberships = Association.hasMany(Membership);
+  memberships = Association.hasMany(Membership, { inverse: (m) => m.organization });
   // the reverse direction: same hop model, doors in the other walking order
   members = Association.hasMany(User, {
     through: Association.via(Membership, (m) => [m.organization, m.user]),
@@ -121,23 +119,21 @@ export class Organization extends Model.define("Organization", "organizations", 
 }
 
 export class Membership extends Model.define("Membership", "memberships", {
-  id: Column.Int32,
-  userId: Column.Int32.pipe(Column.tag(() => User)),
-  organizationId: Column.Int32.pipe(Column.tag(() => Organization)),
+  id: Column.Int32.pipe(Column.generated),
+  userId: Column.Int32.pipe(Column.foreignKey(() => User)),
+  organizationId: Column.Int32.pipe(Column.foreignKey(() => Organization)),
   role: Column.Literal("owner", "member"),
 })
   .scope({
     owners: (q) => q.where({ role: "owner" }),
   })
   .base() {
-  user = Association.belongsTo(User, { inverse: (u) => u.memberships });
-  organization = Association.belongsTo(Organization, {
-    inverse: (o) => o.memberships,
-  });
+  user = Association.belongsTo(User);
+  organization = Association.belongsTo(Organization);
 }
 
 export class Feature extends Model.define("Feature", "features", {
-  id: Column.Int32,
+  id: Column.Int32.pipe(Column.generated),
   name: Column.String,
   beta: Column.Boolean,
 })
@@ -150,9 +146,9 @@ export class OrganizationFeature extends Model.define(
   "OrganizationFeature",
   "organization_features",
   {
-    id: Column.Int32,
-    organizationId: Column.Int32.pipe(Column.tag(() => Organization)),
-    featureId: Column.Int32.pipe(Column.tag(() => Feature)),
+    id: Column.Int32.pipe(Column.generated),
+    organizationId: Column.Int32.pipe(Column.foreignKey(() => Organization)),
+    featureId: Column.Int32.pipe(Column.foreignKey(() => Feature)),
   },
 ).base() {
   organization = Association.belongsTo(Organization);

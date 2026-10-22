@@ -81,12 +81,12 @@ class Tag extends Model.define("Tag", "tags", {
   id: Column.Int32,
   name: Column.String,
 }).base() {
-  items = Association.hasMany(Item);
+  items = Association.hasMany(Item, { inverse: (i) => i.tag });
 }
 
 class Item extends Model.define("Item", "items", {
   id: Column.Int32,
-  tagId: Column.Nullable(Column.Int32.pipe(Column.tag(() => Tag))),
+  tagId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Tag))),
   label: Column.String,
 }).base() {
   tag = Association.belongsTo(Tag);
@@ -308,14 +308,18 @@ describe("lower-includes: polymorphic belongsTo", () => {
     expect(badges[2]!.subject).toBeUndefined();
   });
 
-  test("a bigint id through the json layout is restored before the lookup", async () => {
+  test("a json-layout table with a bigint target and an int target restores each id by its target's kind", async () => {
     const log: Query.Select[] = [];
     const adapter = polyLowered([recorder(log), lowerIncludes()]);
-    const badge = (await BigBadge.on(adapter).includes({ subject: {} }).find(1))!;
-    expect(badge.subject).toBeInstanceOf(Ledger);
-    expect(badge.subject!.id).toBe(9007199254740993n);
-    expect(log[1]!.conditions).toEqual([
-      { operand: { column: "id" }, op: "in", value: [9007199254740993n] },
+    const [gold, silver] = await BigBadge.on(adapter).includes({ subject: {} }).find(1, 2);
+    expect(gold!.subject).toBeInstanceOf(Ledger);
+    expect(gold!.subject!.id).toBe(9007199254740993n);
+    expect(silver!.subject).toBeInstanceOf(Owner);
+    expect(silver!.subject!.id).toBe(1);
+    // one lookup per target, each keyed by the id the target's own kind restored
+    expect(log.slice(1).map((q) => [q.table, q.conditions])).toEqual([
+      ["ledgers", [{ operand: { column: "id" }, op: "in", value: [9007199254740993n] }]],
+      ["owners", [{ operand: { column: "id" }, op: "in", value: [1] }]],
     ]);
   });
 

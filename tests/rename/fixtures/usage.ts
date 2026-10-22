@@ -31,6 +31,13 @@ export const serialize = (
 
 export const polymorphicInclude = () => Book.includes({ owner: {} }).all();
 
+// The stored reference read off the unloaded handle: the member is a
+// property access, `ref` the handle's own reader.
+export const coverReference = async () => {
+  const book = (await Book.first())!;
+  return book.cover.ref;
+};
+
 // A through include: the key is the association member, same as any branch.
 export const throughInclude = () => Book.includes({ tags: {} }).all();
 

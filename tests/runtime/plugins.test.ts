@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
+import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
+import { forwardScopes } from "../../src/plugins/forward-scopes.js";
+import { lowerCompositeComparisons } from "../../src/plugins/lower-composite-comparisons.js";
+import { lowerIncludes } from "../../src/plugins/lower-includes.js";
+import { lowerProjection } from "../../src/plugins/lower-projection.js";
+import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
+import { lowerScopes } from "../../src/plugins/lower-scopes.js";
+import { pglite, translateDriverDates } from "../../src/plugins/translate-driver-dates.js";
+import Statements from "../helpers/statements.js";
 import Adapter from "../../src/query/Adapter.js";
 import Orm from "../../src/Orm.js";
 import Condition from "../../src/model/Condition.js";
@@ -127,6 +136,31 @@ describe("adapter plugins", () => {
     expect(rows.map((u) => u.id)).toEqual([1, 2]);
   });
 
+  test("every shipped plugin passes an insert request through untouched", async () => {
+    const stacked = new FakeAdapter(seed(), {
+      plugins: [
+        lowerIncludes(),
+        lowerProjection(),
+        lowerScalarAggregates(),
+        lowerUncorrelatedSubqueries(),
+        lowerCompositeComparisons(),
+        flattenScopes(),
+        forwardScopes(),
+        lowerScopes({ models: [User] }),
+        translateDriverDates({ models: [User], ...pglite }),
+      ],
+    });
+    const query: Query.Insert = {
+      type: "insert",
+      model: "Feature",
+      table: "features",
+      rows: [{ name: "flags", beta: false }],
+      returning: true,
+    };
+    expect(await Statements.insert(stacked, query)).toEqual([{ id: 4, name: "flags", beta: false }]);
+    expect(stacked.calls).toEqual([{ method: "insert", query }]);
+  });
+
   test("a plugin may short-circuit: `next` never runs, the adapter never sees the statement", async () => {
     const empty: Adapter.Plugin = {
       name: "always-empty",
@@ -164,6 +198,9 @@ class RestishAdapter extends Adapter.Base<string> {
   }
   count(query: Query.Select) {
     return this.fake.count(query);
+  }
+  insert(query: Query.Insert) {
+    return this.fake.insert(query);
   }
   update(query: Query.Update) {
     return this.fake.update(query);

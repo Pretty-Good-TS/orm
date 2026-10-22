@@ -352,7 +352,7 @@ describe("through associations", () => {
     class Team extends Model.define("Team", "teams", {
       id: Column.Int32,
     }).base() {
-      rosters = Association.hasMany(Roster);
+      rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
       players = Association.hasMany(Player, {
         // wrong: the exit door targets Team, not Player
         through: Association.via(Roster, ((r: any) => [
@@ -376,7 +376,7 @@ describe("through associations", () => {
       teamId: Column.Int32,
       playerId: Column.Int32,
     }).base() {
-      team = Association.belongsTo(Team, { inverse: (t) => t.rosters });
+      team = Association.belongsTo(Team);
       player = Association.belongsTo(Player);
     }
     void Roster;

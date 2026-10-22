@@ -9,6 +9,6 @@ export default class Tagging extends Model.define("Tagging", "taggings", {
   bookId: Column.Int32,
   tagId: Column.Int32,
 }).base() {
-  book = Association.belongsTo(Book, { inverse: (b) => b.taggings });
-  tag = Association.belongsTo(Tag, { inverse: (t) => t.taggings });
+  book = Association.belongsTo(Book);
+  tag = Association.belongsTo(Tag);
 }

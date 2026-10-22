@@ -37,7 +37,9 @@ import {
   type ResolvedTree,
 } from "./Record.js";
 import type { ColumnsMatch } from "./Naming.js";
+import type Payload from "./Payload.js";
 import Reflect_ from "./Reflect.js";
+import Write from "./Write.js";
 import Scope from "./Scope.js";
 
 // The Relation is the only query builder; statics on the model class are thin
@@ -148,7 +150,11 @@ export const native = <T extends Adapter.NativeTables<Orm.DefaultAdapter>>(
   table: T,
   predicate: Adapter.NativeOf<Orm.DefaultAdapter, T>,
 ): NativeWhereExpr<T> =>
-  ({ native: predicate, table, [nativeBrand]: true }) as unknown as NativeWhereExpr<T>;
+  ({
+    native: predicate,
+    table,
+    [nativeBrand]: true,
+  }) as unknown as NativeWhereExpr<T>;
 
 /** Native predicates execute in the scope of ONE table; this walks freshly
  * added conditions and refuses one declared for a table other than the one
@@ -220,23 +226,20 @@ export type Criteria<Inst> = {
 
 /** The criteria-door identity-tag check, intersected onto the inferred
  * criteria (`C & Criteria<Inst> & ValidTags<Inst, C>`): a value that
- * carries a tag (Column.tag, define's `${Model}.id`) must share one with
+ * carries a tag (Column.foreignKey, define's `${Model}.id`) must share one with
  * the column it filters, so `where({ userId: someOtherModel.id })` is
  * refused at the key. Untagged values always pass. `Criteria` already
  * widened the value type, so the guard needs the source type, which only
  * the inferred `C` still holds. */
 export type ValidTags<Inst, C> = {
   [K in keyof C]: K extends keyof Inst
-    ? TagsAgree<
-        Inst[K],
-        C[K] extends readonly (infer E)[] ? E : C[K]
-      >
+    ? TagsAgree<Inst[K], C[K] extends readonly (infer E)[] ? E : C[K]>
     : unknown;
 };
 
 // ---- the include door's link walk (annotations.md "Conflicts") ----------
 
-type IsAny<T> = 0 extends 1 & T ? true : false;
+type IsAny<T> = Adapter.IsAny<T>;
 
 /** This level's slot keys that name an existing member of the record, as
  * message strings carrying the path. Shallow: one level only. */
@@ -259,11 +262,12 @@ type AnnotationValueOf<E> = E extends AnnotationEntry<infer T> ? T : never;
 
 /** The refusal at one level: a TypeError the literal cannot satisfy when
  * this level collides, else `unknown`. `any` short-circuits. */
-type RefuseLevel<Inst, Tree, Path extends string> = IsAny<Tree> extends true
-  ? unknown
-  : [RootCollisions<Inst, Tree, Path>] extends [never]
+type RefuseLevel<Inst, Tree, Path extends string> =
+  IsAny<Tree> extends true
     ? unknown
-    : Orm.TypeError<RootCollisions<Inst, Tree, Path>>;
+    : [RootCollisions<Inst, Tree, Path>] extends [never]
+      ? unknown
+      : Orm.TypeError<RootCollisions<Inst, Tree, Path>>;
 
 /** The walk into association branches. A mapped OBJECT, so each branch is
  * evaluated only when compared (never eagerly per overload candidate), and
@@ -276,19 +280,30 @@ type RefuseLevel<Inst, Tree, Path extends string> = IsAny<Tree> extends true
  * not reach the second element through the union's rest arm; the mapped
  * form keeps it, probed 2026-10-14). */
 type LinkNested<Inst, Tree, Path extends string> = {
-  readonly [K in keyof Tree & keyof Inst as {} extends Pick<Tree, K> ? never : K]: [
-    Association.Target<Inst[K]>,
-  ] extends [never]
+  readonly [K in keyof Tree & keyof Inst as {} extends Pick<Tree, K>
+    ? never
+    : K]: [Association.Target<Inst[K]>] extends [never]
     ? unknown
     : LinkIn<
         Association.Target<Inst[K]>,
-        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" } ? true : false,
+        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" }
+          ? true
+          : false,
         Tree[K],
         `${Path}${K & string}.`
       >;
 };
-type LinkIn<TI, Plural extends boolean, V, Path extends string> = V extends readonly unknown[]
-  ? { readonly [J in keyof V]: V[J] & SingleIncludeValue<TI, Plural> & LinkAt<TI, V[J], Path> }
+type LinkIn<
+  TI,
+  Plural extends boolean,
+  V,
+  Path extends string,
+> = V extends readonly unknown[]
+  ? {
+      readonly [J in keyof V]: V[J] &
+        SingleIncludeValue<TI, Plural> &
+        LinkAt<TI, V[J], Path>;
+    }
   : LinkAt<TI, V, Path>;
 /** A scoped value (`Model.scoped(expr, children)`, a bare expression) is
  * refused at its own level but NOT descended from here: its children are
@@ -335,37 +350,65 @@ export type RefusePick<Inst, R> = {
 
 /** Left fold of the runtime reduce (the Preload.spec MergeAll shape), so
  * the declared type IS the merge the value performs. */
-export type FoldIncludes<Trees extends readonly unknown[]> = Trees extends readonly [infer H]
-  ? H
-  : Trees extends readonly [infer H, infer H2, ...infer Rest]
-    ? FoldIncludes<[MergeIncludes<H, H2>, ...Rest]>
-    : {};
+export type FoldIncludes<Trees extends readonly unknown[]> =
+  Trees extends readonly [infer H]
+    ? H
+    : Trees extends readonly [infer H, infer H2, ...infer Rest]
+      ? FoldIncludes<[MergeIncludes<H, H2>, ...Rest]>
+      : {};
 
 /** The include door's array parameter: a tuple mapped element-wise onto a
  * plain tree, never a union of tree and array (the union loses rename
  * linking for array elements; annotations.md "The include door"). */
 export type IncludeTrees<Inst, Trees extends readonly unknown[]> = {
-  readonly [K in keyof Trees]: Trees[K] & Includes<Inst> & LinkIncludes<Inst, Trees[K]>;
+  readonly [K in keyof Trees]: Trees[K] &
+    Includes<Inst> &
+    LinkIncludes<Inst, Trees[K]>;
 };
 
+/** The subset rule: a value passes a tagged column when every identity
+ * the value MAY be is one the column carries. A value's tags come in two
+ * shapes (Column.ts): the keys of a union-keyed brand, the list form of
+ * `Column.foreignKey` (`Column.ListedTags`, the value is ONE of them), and
+ * a brand per key, a stacked tag such as a shared primary key `id:
+ * Int32.pipe(foreignKey(() => Import))` (`Column.StackedTags`, the value
+ * is EVERY one of them). One stacked tag among the column's tags passes
+ * the value; otherwise every listed tag must be among them. `user.id`
+ * (tag `User.id`) fits a column tagged `User.id | Team.id`; that column's
+ * value, which may be a `Team.id`, does not fit `User.find` or a `User.id`
+ * column; a union of values claims each member's tag. An untagged value
+ * makes no claim and always passes; a single tag against a single tag
+ * reads as before. */
 type TagsAgree<V, W> = [Column.TagOf<V>] extends [never]
   ? unknown
   : [Column.TagOf<W>] extends [never]
     ? unknown
-    : [Extract<Column.TagOf<W>, Column.TagOf<V>>] extends [never]
-      ? {
-          "this value carries a different identity tag (Column.tag)": {
-            column: Column.TagOf<V>;
-            value: Column.TagOf<W>;
-          };
-        }
+    : [Extract<Column.StackedTags<W>, Column.TagOf<V>>] extends [never]
+      ? [Column.ListedTags<W>] extends [never]
+        ? TagsDisagree<V, W>
+        : [Exclude<Column.ListedTags<W>, Column.TagOf<V>>] extends [never]
+          ? unknown
+          : TagsDisagree<V, W>
       : unknown;
+type TagsDisagree<V, W> = {
+  "this value carries a different identity tag (Column.foreignKey)": {
+    column: Column.TagOf<V>;
+    value: Column.TagOf<W>;
+  };
+};
+
+/** The `find` door's identity-tag check: the argument's tags against the
+ * `id` column's, by the subset rule. Intersected onto the inferred
+ * argument type like `ValidTags`, so a wrong tag is refused at the call. */
+export type ValidId<Inst, V> = "id" extends keyof Inst ? TagsAgree<Inst["id" & keyof Inst], V> : unknown;
 
 // Automatic narrowing only from criteria equality/`in`, and only where the
 // column type is a union of literals — that cutoff is the soundness line: DB
 // string equality (collations) doesn't match TS equality; literal unions do.
 // Identity tags strip first: a tagged number is not a literal union.
-type IsLiteralUnion<T> = [Column.Untagged<T>] extends [string | number | boolean]
+type IsLiteralUnion<T> = [Column.Untagged<T>] extends [
+  string | number | boolean,
+]
   ? string extends Column.Untagged<T>
     ? false
     : number extends Column.Untagged<T>
@@ -445,8 +488,14 @@ declare const jsonGateSym: unique symbol;
 // nothing else, carries no column symbol (every pick floor refuses it
 // with its own message), and the classifiers refuse it as a comparison
 // value. A runtime symbol too: whereRefs marks the ref with it.
-const polymorphicRefSym: unique symbol = Symbol("orm.ref.polymorphicRef") as never;
-type IsPolymorphicRef<V> = [NonNullable<V>] extends [Brand.Brand<"orm/polymorphicRef">] ? true : false;
+const polymorphicRefSym: unique symbol = Symbol(
+  "orm.ref.polymorphicRef",
+) as never;
+type IsPolymorphicRef<V> = [NonNullable<V>] extends [
+  Brand.Brand<"orm/polymorphicRef">,
+]
+  ? true
+  : false;
 
 // Present on a DERIVED ref (`at`): a column ref whose operand is a
 // derivation over a column rather than the column itself. Accepted by
@@ -475,7 +524,9 @@ export type DerivedRef<
   Opaque extends boolean = false,
   Kind = Column.KindOf<V>,
 > = {
-  readonly [refValue]?: (value: Column.Untagged<V | null>) => Column.Untagged<V | null>;
+  readonly [refValue]?: (
+    value: Column.Untagged<V | null>,
+  ) => Column.Untagged<V | null>;
   // Widened to `any` where a derived ref is matched by base type (the
   // numeric and ordered pick floors), as ColumnRef's is in RefOf.
   readonly [refKind]?: Kind;
@@ -483,7 +534,9 @@ export type DerivedRef<
 } & (Root extends "scalar"
   ? {
       readonly [scalarSym]: Query.Scalar;
-      readonly [scalarValue]?: (value: Column.Untagged<V | null>) => Column.Untagged<V | null>;
+      readonly [scalarValue]?: (
+        value: Column.Untagged<V | null>,
+      ) => Column.Untagged<V | null>;
     }
   : { readonly [scalarSym]?: never }) &
   RefOperators<V | null, Opaque, Kind>;
@@ -506,7 +559,9 @@ export type RootOf<R> = 0 extends 1 & R
     : "column";
 
 export type SomeDerivedRef = { readonly [derivedSym]: true };
-export type SomeOrderableDerivedRef = SomeDerivedRef & { readonly [unorderableSym]?: never };
+export type SomeOrderableDerivedRef = SomeDerivedRef & {
+  readonly [unorderableSym]?: never;
+};
 
 // The refusal a gated equality method RETURNS instead of a where
 // expression (Orm.TypeError, the ecosystem shape): the mistake reads where
@@ -514,9 +569,8 @@ export type SomeOrderableDerivedRef = SomeDerivedRef & { readonly [unorderableSy
 // programs land here too, by design: the capability is read off the
 // registered adapter, and an app that has not registered its adapter type
 // has not said what its database can do.
-type JsonEqualityRefused = Orm.TypeError<
-  "The registered adapter does not support json equality. Register your adapter type in the Registry, or declare canonicalJson: true on a dialect that stores json as text"
->;
+type JsonEqualityRefused =
+  Orm.TypeError<"The registered adapter does not support json equality. Register your adapter type in the Registry, or declare canonicalJson: true on a dialect that stores json as text">;
 
 /** A column reference of the same base value type, for correlated
  * comparisons (`pm.kind.eq(u.preferredKind)`) — nullability may differ on
@@ -529,7 +583,9 @@ export type RefOf<V> =
 // Comparison VALUE arguments take the untagged type, like criteria values.
 /** A where expression, opaque when the ref it came from is (a derived
  * ref over a definition without `evaluate`). */
-type Where<Opaque extends boolean> = Opaque extends true ? WhereExpr & OpaqueWhereExpr : WhereExpr;
+type Where<Opaque extends boolean> = Opaque extends true
+  ? WhereExpr & OpaqueWhereExpr
+  : WhereExpr;
 
 type Comparable<V, Opaque extends boolean = false> = {
   gt(value: Column.Untagged<V> | RefOf<V>): Where<Opaque>;
@@ -548,7 +604,9 @@ type Comparable<V, Opaque extends boolean = false> = {
 // (the matcher would have nothing to compare by). A derived ref passes its
 // own kind, since its value type is the leaf's plain type.
 type ComparableKind = Exclude<Column.Kind, "json" | "boolean" | "duration">;
-type HasSortKey<V> = [NonNullable<V>] extends [Brand.Brand<"orm/sortKey">] ? true : false;
+type HasSortKey<V> = [NonNullable<V>] extends [Brand.Brand<"orm/sortKey">]
+  ? true
+  : false;
 export type IsComparable<V, Kind = Column.KindOf<V>> = [Kind] extends [never]
   ? NonNullable<V> extends number | string
     ? true
@@ -592,34 +650,59 @@ type GatedEquality<V> = {
 /** The ref a path yields: the leaf's decoded type (the value member: an
  * optional or nullable field's absence is the ref's own null), kinded by
  * its encoded JSON primitive; a subtree is refused by type. */
-type PathRef<N, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = N extends Schema.Top
+type PathRef<
+  N,
+  Opaque extends boolean,
+  Root extends "column" | "scalar" = "column",
+> = N extends Schema.Top
   ? JsonShape.Leaf<N> extends "subtree"
     ? Orm.TypeError<"This path yields a json value; extracting a subtree is not supported yet, name a scalar field">
     : JsonShape.Leaf<N> extends "text" | "float64" | "boolean"
-      ? DerivedRef<Exclude<N["Type"], null | undefined>, Root, Opaque, JsonShape.Leaf<N>>
+      ? DerivedRef<
+          Exclude<N["Type"], null | undefined>,
+          Root,
+          Opaque,
+          JsonShape.Leaf<N>
+        >
       : Orm.TypeError<"The schema says nothing scalar at this path">
   : Orm.TypeError<"The schema says nothing scalar at this path">;
 
 /** `Root` is `"column"` on an own json column and `"scalar"` on one reached
  * through a singular association path, where the derivation is pushed
  * inside the path's scalar select. */
-type TypedAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = {
+type TypedAt<
+  S extends Schema.Top,
+  Opaque extends boolean,
+  Root extends "column" | "scalar" = "column",
+> = {
   /** A path into the json value, picked on a keys-only proxy typed from
    * the schema: `d.data.at((f) => f.meta.points)`. The leaf's operators
    * live on the ref this returns, never on the proxy. */
-  at<N>(pick: (fields: JsonPath.Root<S>) => JsonPath.Token<N> | undefined): PathRef<N, Opaque, Root>;
+  at<N>(
+    pick: (fields: JsonPath.Root<S>) => JsonPath.Token<N> | undefined,
+  ): PathRef<N, Opaque, Root>;
 };
 
 /** A freeform column: any path, read as text. */
-type FreeformAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar" = "column"> = {
+type FreeformAt<
+  S extends Schema.Top,
+  Opaque extends boolean,
+  Root extends "column" | "scalar" = "column",
+> = {
   at(
     pick: (fields: JsonPath.Root<S>) => JsonPath.AnyToken | undefined,
   ): DerivedRef<string, Root, Opaque, "text">;
 };
 
 /** The `at` door by schema shape, for both roots. */
-type JsonAt<S extends Schema.Top, Opaque extends boolean, Root extends "column" | "scalar"> =
-  JsonShape.IsFreeform<S> extends true ? FreeformAt<S, Opaque, Root> : TypedAt<S, Opaque, Root>;
+type JsonAt<
+  S extends Schema.Top,
+  Opaque extends boolean,
+  Root extends "column" | "scalar",
+> =
+  JsonShape.IsFreeform<S> extends true
+    ? FreeformAt<S, Opaque, Root>
+    : TypedAt<S, Opaque, Root>;
 
 type JsonPredicates<S extends Schema.Top, Opaque extends boolean = false> = {
   /** jsonb `@>`: the column contains the needle (json.md grain 2's quirk
@@ -656,26 +739,42 @@ export type ColumnRef<V, K = unknown, Kind = Column.KindOf<V>> = {
  * `DerivedRef`: equality (gated for json), comparison by kind family,
  * `like` on text, the json predicates on a json value, the null tests on
  * a nullable value, and the order gate marker. */
-type RefOperators<V, Opaque extends boolean = false, Kind = Column.KindOf<V>> = IsPolymorphicRef<V> extends true
-  ? { readonly [polymorphicRefSym]: true; readonly [unorderableSym]: true } &
-      (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {})
-  : ((IsJson<V> extends true
-  ? // A json column: equality by value when the dialect has it, never
-    // `like`, and a comparison only under a declared sort key.
-    (CanCompareJson extends true ? Equality<V, Opaque> : GatedEquality<V>) &
-      JsonPredicates<Column.JsonSchemaOf<V>, Opaque> & { readonly [jsonRefSym]: true } &
-      (HasSortKey<V> extends true
-        ? Comparable<NonNullable<V>, Opaque>
-        : { readonly [unorderableSym]: true })
-  : Equality<V, Opaque> &
-      (IsComparable<V, Kind> extends true ? Comparable<NonNullable<V>, Opaque> : {}) &
-      // `like` follows the decoded type being a string: a custom column
-      // whose decoded value is text (an Email) is text on both sides; one
-      // whose decoded value is not (an RRule) never sees it.
-      (NonNullable<V> extends string ? { like(pattern: string | RefOf<string>): Where<Opaque> } : {}) &
-      // Order gate: a value with no order carries the marker `order` rejects.
-      (IsOrderable<V, Kind> extends true ? {} : { readonly [unorderableSym]: true })) &
-  (null extends V ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> } : {}));
+type RefOperators<V, Opaque extends boolean = false, Kind = Column.KindOf<V>> =
+  IsPolymorphicRef<V> extends true
+    ? {
+        readonly [polymorphicRefSym]: true;
+        readonly [unorderableSym]: true;
+      } & (null extends V
+        ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> }
+        : {})
+    : (IsJson<V> extends true
+        ? // A json column: equality by value when the dialect has it, never
+          // `like`, and a comparison only under a declared sort key.
+          (CanCompareJson extends true
+            ? Equality<V, Opaque>
+            : GatedEquality<V>) &
+            JsonPredicates<Column.JsonSchemaOf<V>, Opaque> & {
+              readonly [jsonRefSym]: true;
+            } & (HasSortKey<V> extends true
+              ? Comparable<NonNullable<V>, Opaque>
+              : { readonly [unorderableSym]: true })
+        : Equality<V, Opaque> &
+            (IsComparable<V, Kind> extends true
+              ? Comparable<NonNullable<V>, Opaque>
+              : {}) &
+            // `like` follows the decoded type being a string: a custom column
+            // whose decoded value is text (an Email) is text on both sides; one
+            // whose decoded value is not (an RRule) never sees it.
+            (NonNullable<V> extends string
+              ? { like(pattern: string | RefOf<string>): Where<Opaque> }
+              : {}) &
+            // Order gate: a value with no order carries the marker `order` rejects.
+            (IsOrderable<V, Kind> extends true
+              ? {}
+              : { readonly [unorderableSym]: true })) &
+        (null extends V
+          ? { isNull(): Where<Opaque>; isNotNull(): Where<Opaque> }
+          : {});
 
 /** What a group/aggregate pick must return: any OWN-column ref
  * (contravariant floor of every ColumnRef — do not use ColumnRef<any>,
@@ -756,18 +855,19 @@ export type NumericRef = (
  * shape its schema has) and never a scalar. A structural floor with one
  * anchor, so V infers from either ref family (a union of the two aliases
  * gives inference two candidates and it falls back to the constraint). */
-export type OrderedColumnRef<V, Kind = unknown> = IsComparable<V, Kind> extends true
-  ? {
-      readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
-      // The kind anchor: V infers untagged through refValue (the brand is
-      // gone by the time the gate reads it), so the kind comes from the
-      // ref's own phantom, the way an application reads it.
-      readonly [refKind]?: Kind;
-      readonly [scalarSym]?: never;
-      readonly [jsonRefSym]?: never;
-      eq(value: never): unknown;
-    }
-  : never;
+export type OrderedColumnRef<V, Kind = unknown> =
+  IsComparable<V, Kind> extends true
+    ? {
+        readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
+        // The kind anchor: V infers untagged through refValue (the brand is
+        // gone by the time the gate reads it), so the kind comes from the
+        // ref's own phantom, the way an application reads it.
+        readonly [refKind]?: Kind;
+        readonly [scalarSym]?: never;
+        readonly [jsonRefSym]?: never;
+        eq(value: never): unknown;
+      }
+    : never;
 
 // Invariance phantom for ScalarRef's value type (the refValue trick).
 declare const scalarValue: unique symbol;
@@ -794,34 +894,56 @@ export type ScalarRef<T> = {
   readonly [scalarValue]?: (value: Column.Untagged<T>) => Column.Untagged<T>;
   readonly [refKind]?: Column.KindOf<T>;
 } & (IsPolymorphicRef<T> extends true
-  ? { readonly [polymorphicRefSym]: true; readonly [unorderableSym]: true } &
-      (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {})
-  : ((IsJson<T> extends true
-  ? // A json column reached through a singular path: gated like an own
-    // column, with a comparison under a declared sort key (a value, never
-    // a ref: the key reads paths off the value).
-    (CanCompareJson extends true ? Equality<NonNullable<T>> : GatedEquality<NonNullable<T>>) & {
-      readonly [jsonRefSym]: true;
-    } & JsonAt<Column.JsonSchemaOf<T>, false, "scalar"> &
-    (HasSortKey<T> extends true
-      ? {
-          gt(value: Column.Untagged<NonNullable<T>>): WhereExpr;
-          gte(value: Column.Untagged<NonNullable<T>>): WhereExpr;
-          lt(value: Column.Untagged<NonNullable<T>>): WhereExpr;
-          lte(value: Column.Untagged<NonNullable<T>>): WhereExpr;
-        }
-      : { readonly [unorderableSym]: true })
-  : Equality<NonNullable<T>> &
-      (IsComparable<T> extends true
-        ? {
-            gt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-            gte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-            lt(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-            lte(value: Column.Untagged<NonNullable<T>> | RefOf<NonNullable<T>>): WhereExpr;
-          }
-        : {}) &
-      (IsOrderable<T> extends true ? {} : { readonly [unorderableSym]: true })) &
-  (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {})));
+  ? {
+      readonly [polymorphicRefSym]: true;
+      readonly [unorderableSym]: true;
+    } & (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {})
+  : (IsJson<T> extends true
+      ? // A json column reached through a singular path: gated like an own
+        // column, with a comparison under a declared sort key (a value, never
+        // a ref: the key reads paths off the value).
+        (CanCompareJson extends true
+          ? Equality<NonNullable<T>>
+          : GatedEquality<NonNullable<T>>) & {
+          readonly [jsonRefSym]: true;
+        } & JsonAt<Column.JsonSchemaOf<T>, false, "scalar"> &
+          (HasSortKey<T> extends true
+            ? {
+                gt(value: Column.Untagged<NonNullable<T>>): WhereExpr;
+                gte(value: Column.Untagged<NonNullable<T>>): WhereExpr;
+                lt(value: Column.Untagged<NonNullable<T>>): WhereExpr;
+                lte(value: Column.Untagged<NonNullable<T>>): WhereExpr;
+              }
+            : { readonly [unorderableSym]: true })
+      : Equality<NonNullable<T>> &
+          (IsComparable<T> extends true
+            ? {
+                gt(
+                  value:
+                    | Column.Untagged<NonNullable<T>>
+                    | RefOf<NonNullable<T>>,
+                ): WhereExpr;
+                gte(
+                  value:
+                    | Column.Untagged<NonNullable<T>>
+                    | RefOf<NonNullable<T>>,
+                ): WhereExpr;
+                lt(
+                  value:
+                    | Column.Untagged<NonNullable<T>>
+                    | RefOf<NonNullable<T>>,
+                ): WhereExpr;
+                lte(
+                  value:
+                    | Column.Untagged<NonNullable<T>>
+                    | RefOf<NonNullable<T>>,
+                ): WhereExpr;
+              }
+            : {}) &
+          (IsOrderable<T> extends true
+            ? {}
+            : { readonly [unorderableSym]: true })) &
+      (null extends T ? { isNull(): WhereExpr; isNotNull(): WhereExpr } : {}));
 
 /** Association members in the expression builder: existence filters.
  * `some(...)` — at least one associated row exists, optionally matching a
@@ -842,7 +964,8 @@ export type ScalarRef<T> = {
  * (degrade-to-loose; the runtime probe still degrades serving). */
 type ExprWhere<E> = WhereExpr &
   (Scope.ExprOpaque<E> extends true ? OpaqueWhereExpr : {});
-type BuildWhere<R> = WhereExpr & (R extends OpaqueWhereExpr ? OpaqueWhereExpr : {});
+type BuildWhere<R> = WhereExpr &
+  (R extends OpaqueWhereExpr ? OpaqueWhereExpr : {});
 
 export type ExistsRef<TI> = {
   some<E extends Scope.ExprFor<TI>>(filter: E): ExprWhere<E>;
@@ -906,9 +1029,9 @@ type PluralAssociation = {
 export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
   ? {}
   : {
-      [K in keyof TI as IsColumnValue<TI[K]> extends true ? K : never]: ScalarRef<
-        NonNullable<TI[K]> | null
-      >;
+      [K in keyof TI as IsColumnValue<TI[K]> extends true
+        ? K
+        : never]: ScalarRef<NonNullable<TI[K]> | null>;
     } & {
       [K in keyof TI as [Association.Target<TI[K]>] extends [never]
         ? never
@@ -922,7 +1045,8 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
  * a path. */
 type AssociationWhereRef<V> = V extends PluralAssociation
   ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
-  : ExistsRef<Association.Target<V>> & PathRefs<Association.Target<V>, readonly []>;
+  : ExistsRef<Association.Target<V>> &
+      PathRefs<Association.Target<V>, readonly []>;
 
 /** The expression-builder callback parameter: a homomorphic column-ref
  * projection (property accesses, never strings — they rename), plus
@@ -930,10 +1054,9 @@ type AssociationWhereRef<V> = V extends PluralAssociation
  * association members (polymorphic members span several tables and are
  * excluded — filter per target model). */
 export type WhereRefs<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: ColumnRef<
-    Inst[K],
-    K
-  >;
+  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
+    ? K
+    : never]: ColumnRef<Inst[K], K>;
 } & {
   [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
     ? never
@@ -952,14 +1075,12 @@ export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
  * same trust as executing the relation itself (`.all()`); the seam check
  * (`ColumnsMatch`) guards the filter surfaces (`adapter.filter`,
  * `relation.filter`/`.filterAs`). */
-export type RelationQuery<A, T extends string> = Adapter.QueryEntry<
-  A,
-  T
-> extends {
-  readonly relation: infer Q;
-}
-  ? Q
-  : Adapter.QueryEntry<A, T>;
+export type RelationQuery<A, T extends string> =
+  Adapter.QueryEntry<A, T> extends {
+    readonly relation: infer Q;
+  }
+    ? Q
+    : Adapter.QueryEntry<A, T>;
 
 /** `relation.filter` / `relation.filterAs`: the adapter's composed-predicate
  * types from its `queryTypes` map (`filter` / `filterAs` entries). Error
@@ -969,34 +1090,28 @@ export type RelationQuery<A, T extends string> = Adapter.QueryEntry<
  * adapter publishes the table's read row type on the entry (`row`) and the
  * model's columns are compared against it in snake space, mirroring the
  * check `adapter.filter` applies at its argument. */
-export type RelationFilter<A, T extends string, Inst> = Adapter.QueryEntry<
-  A,
-  T
-> extends {
-  readonly filter: infer F;
-}
-  ? ColumnsChecked<A, T, Inst, F>
-  : Adapter.QueryEntry<A, T>;
+export type RelationFilter<A, T extends string, Inst> =
+  Adapter.QueryEntry<A, T> extends {
+    readonly filter: infer F;
+  }
+    ? ColumnsChecked<A, T, Inst, F>
+    : Adapter.QueryEntry<A, T>;
 
-export type RelationFilterAs<A, T extends string, Inst> = Adapter.QueryEntry<
-  A,
-  T
-> extends {
-  readonly filterAs: infer F;
-}
-  ? ColumnsChecked<A, T, Inst, F>
-  : Adapter.QueryEntry<A, T>;
+export type RelationFilterAs<A, T extends string, Inst> =
+  Adapter.QueryEntry<A, T> extends {
+    readonly filterAs: infer F;
+  }
+    ? ColumnsChecked<A, T, Inst, F>
+    : Adapter.QueryEntry<A, T>;
 
-type ColumnsChecked<A, T extends string, Inst, F> = Adapter.QueryEntry<
-  A,
-  T
-> extends {
-  readonly row: infer Row;
-}
-  ? unknown extends ColumnsMatch<DeclaredColumns<Inst>, Row>
-    ? F
-    : ColumnsMatch<DeclaredColumns<Inst>, Row>
-  : F;
+type ColumnsChecked<A, T extends string, Inst, F> =
+  Adapter.QueryEntry<A, T> extends {
+    readonly row: infer Row;
+  }
+    ? unknown extends ColumnsMatch<DeclaredColumns<Inst>, Row>
+      ? F
+      : ColumnsMatch<DeclaredColumns<Inst>, Row>
+    : F;
 
 // =========================== the Relation ================================
 
@@ -1067,13 +1182,8 @@ type RefValueOf<R> = R extends {
   : never;
 type RefNameOf<R> = R extends { readonly [refName]?: infer K } ? K : never;
 
-type UnionToIntersection<U> = (
-  U extends unknown ? (member: U) => void : never
-) extends (member: infer I) => void
-  ? I
-  : never;
 type LastOf<U> =
-  UnionToIntersection<U extends unknown ? () => U : never> extends () => infer L
+  Column.UnionToIntersection<U extends unknown ? () => U : never> extends () => infer L
     ? L
     : never;
 
@@ -1084,11 +1194,12 @@ type NarrowByKey<Inst, K, V> = { [P in K & keyof Inst]: V };
 // overlay, keyed by the partition instead of a `where`. The same soundness
 // cutoff applies (IsLiteralUnion): non-literal keys collapse to one uniform
 // pair, no narrowing.
-type BareEntries<Inst, I, N, V, K> = IsLiteralUnion<V> extends true
-  ? V extends unknown
-    ? [V, Result<Inst, I, N & NarrowByKey<Inst, K, V>>[]]
-    : never
-  : [V, Result<Inst, I, N>[]];
+type BareEntries<Inst, I, N, V, K> =
+  IsLiteralUnion<V> extends true
+    ? V extends unknown
+      ? [V, Result<Inst, I, N & NarrowByKey<Inst, K, V>>[]]
+      : never
+    : [V, Result<Inst, I, N>[]];
 
 type TupleEntries<
   Inst,
@@ -1117,9 +1228,9 @@ type TupleEntries<
 // Object picks distribute one alias at a time (LastOf peels the key union);
 // each literal component contributes its alias to the KEY and its column
 // name (from the ref) to the NARROW.
-type ObjectEntries<Inst, I, N, O, KeyAcc = {}, NAcc = {}> = [
-  keyof O,
-] extends [never]
+type ObjectEntries<Inst, I, N, O, KeyAcc = {}, NAcc = {}> = [keyof O] extends [
+  never,
+]
   ? [{ [P in keyof KeyAcc]: KeyAcc[P] }, Result<Inst, I, N & NAcc>[]]
   : LastOf<keyof O> extends infer A extends keyof O
     ? RefValueOf<O[A]> extends infer V
@@ -1170,7 +1281,10 @@ export type AggValues<A> = {
  * group rows via the `group` statement; the record verbs are absent because
  * a group row is not a record. */
 export interface GroupedRelation<Inst, I, N, R> {
-  all(): Orm.EffectPromise<RecordTuple.Map<BucketEntries<Inst, I, N, R>>, Orm.ReadError>;
+  all(): Orm.EffectPromise<
+    RecordTuple.Map<BucketEntries<Inst, I, N, R>>,
+    Orm.ReadError
+  >;
   aggregate<A extends { readonly [alias: string]: AggRef<any> }>(
     build: (g: AggRefs<Inst>) => A,
   ): AggregatedRelation<Inst, GroupKeyOf<R>, AggValues<A>>;
@@ -1179,7 +1293,9 @@ export interface GroupedRelation<Inst, I, N, R> {
 /** The collapsed world: aggregates only. `having` belongs here (never to
  * the bucket form) and chains; entries AND together. */
 export interface AggregatedRelation<Inst, K, V> {
-  having(build: (g: AggRefs<Inst>) => HavingExpr): AggregatedRelation<Inst, K, V>;
+  having(
+    build: (g: AggRefs<Inst>) => HavingExpr,
+  ): AggregatedRelation<Inst, K, V>;
   all(): Orm.EffectPromise<RecordTuple.Map<[K, V]>, Orm.ReadError>;
 }
 
@@ -1301,7 +1417,13 @@ export interface ProjectedRelation<Inst, N, R> {
   all(): Orm.EffectPromise<ProjectedRow<N, R>[], Orm.ReadError>;
 }
 
-interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends string> {
+interface RelationBase<
+  Inst,
+  Scopes extends Scope.AnyScopes,
+  I,
+  N,
+  T extends string,
+> {
   /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. Marks
    * the relation OPAQUE (`Scope.OpaqueN` rides `N`), so a scope with this
@@ -1387,11 +1509,18 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * `db.selectFrom("users as u").where(User.admins().filterAs("u"))`
    * qualifies the conditions with `u` instead of the table. */
   readonly filterAs: RelationFilterAs<Orm.DefaultAdapter, T, Inst>;
-  find(id: IdOf<Inst>): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
-  find(...ids: readonly IdOf<Inst>[]): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
+  find<V extends IdOf<Inst>>(
+    id: V & ValidId<Inst, V>,
+  ): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
+  find<V extends IdOf<Inst>>(
+    ...ids: readonly (V & ValidId<Inst, V>)[]
+  ): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
   findBy<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
-  ): Orm.EffectPromise<Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined, Orm.ReadError>;
+  ): Orm.EffectPromise<
+    Result<Inst, I, N & CriteriaNarrow<Inst, C>> | undefined,
+    Orm.ReadError
+  >;
   first(): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
   first(count: number): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
   last(): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
@@ -1403,8 +1532,12 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * (`count()` alone stays a plain number), and NULL data never
    * contributes. `sum`/`avg` picks are constrained numeric; `min`/`max`
    * return values from the column's own domain. */
-  sum(pick: (refs: WhereRefs<Inst>) => NumericRef): Orm.EffectPromise<number | null, Orm.ReadError>;
-  avg(pick: (refs: WhereRefs<Inst>) => NumericRef): Orm.EffectPromise<number | null, Orm.ReadError>;
+  sum(
+    pick: (refs: WhereRefs<Inst>) => NumericRef,
+  ): Orm.EffectPromise<number | null, Orm.ReadError>;
+  avg(
+    pick: (refs: WhereRefs<Inst>) => NumericRef,
+  ): Orm.EffectPromise<number | null, Orm.ReadError>;
   min<V, Kind>(
     pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V, Kind>,
   ): Orm.EffectPromise<Column.Untagged<NonNullable<V>> | null, Orm.ReadError>;
@@ -1436,11 +1569,224 @@ interface RelationBase<Inst, Scopes extends Scope.AnyScopes, I, N, T extends str
    * unchanged). */
   ids(): Orm.EffectPromise<IdValue<Inst, N>[], Orm.ReadError>;
   exists(): Orm.EffectPromise<boolean, Orm.Failure>;
-  /** Write paths ignore `N`: the filter constrains reads, not writes. */
-  updateAll<const C extends Partial<ColumnValues<Inst>>>(
-    changes: C & Partial<ColumnValues<Inst>> & ValidTags<Inst, C>,
-  ): Orm.EffectPromise<number, Orm.WriteError>;
-  deleteAll(): Orm.EffectPromise<number, Orm.WriteError>;
+  /** Bulk update: a count back, no hooks; `onUpdate` generators join the
+   * changes, and a row-aware one refuses the call unless its column is
+   * supplied (writes.md §2). `N` does not constrain the changes: the
+   * filter constrains reads, not writes. */
+  updateAll<const C extends Payload.Changes<Inst>>(
+    changes: C &
+      Payload.Changes<Inst> &
+      ValidTags<Inst, C> &
+      Payload.BulkGenerators<Inst, C> &
+      Payload.OnlyColumns<Inst, C>,
+  ): Orm.EffectPromise<
+    number,
+    Payload.BulkError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  deleteAll(): Orm.EffectPromise<number, Orm.Failure>;
+  /** Inserts one row with this relation's equalities as defaults
+   * (writes.md §2): the narrowing `N` makes those columns optional and
+   * types them, every `eq` arm at the top-level AND (and-groups included,
+   * or-groups never) fills a column the payload leaves out, an explicit
+   * value wins. Returns the record the database holds, narrowed by the
+   * payload and by `N`. */
+  create<const C extends Payload.Values<Inst, N>>(
+    values: C &
+      Payload.Values<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.Only<C, keyof Payload.Values<Inst, N>> &
+      Payload.RequiredReferences<Inst, C> &
+      Payload.NoDoubleReference<Inst, C> &
+      Payload.NestedReferences<Inst, C>,
+  ): Orm.EffectPromise<
+    RecordType<
+      Inst,
+      Payload.IncludesOf<Inst, C>,
+      Payload.Narrowed<Inst, C, N, Payload.PatchOf<Inst, "create">>,
+      "exact"
+    >,
+    Payload.CreateError<Inst> | Payload.NestedError<Inst, C>,
+    Payload.CreateRequirements<Inst> | Payload.NestedRequirements<Inst, C>
+  >;
+  create<const C extends Payload.Values<Inst, N>>(
+    values: readonly (C &
+      Payload.Values<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.Only<C, keyof Payload.Values<Inst, N>> &
+      Payload.RequiredReferences<Inst, C> &
+      Payload.NoDoubleReference<Inst, C> &
+      Payload.NestedReferences<Inst, C>)[],
+  ): Orm.EffectPromise<
+    RecordType<
+      Inst,
+      Payload.IncludesOf<Inst, C>,
+      Payload.Narrowed<Inst, C, N, Payload.PatchOf<Inst, "create">>,
+      "exact"
+    >[],
+    Payload.CreateError<Inst> | Payload.NestedError<Inst, C>,
+    Payload.CreateRequirements<Inst> | Payload.NestedRequirements<Inst, C>
+  >;
+  /** Bulk insert with the relation's equalities as defaults: a count
+   * back, no hooks, generation per row; `{ onConflict: "skip" }` leaves
+   * rows already present alone (writes.md §2). */
+  insertAll<const C extends Payload.RowValues<Inst, N>>(
+    rows: readonly (C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C>)[],
+    options?: Payload.InsertAllOptions,
+  ): Orm.EffectPromise<
+    number,
+    Payload.BulkError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  /** Insert-or-update (writes.md §2): `conflict` picks the target columns
+   * (the primary key when omitted, where the dialect names targets, so
+   * the payload must then carry the id), `update` picks which supplied
+   * columns the conflict branch writes (default: every supplied column
+   * except the target, insert-only generated and immutable ones;
+   * `onUpdate` generators always join). No hooks; the row comes back
+   * through `returning`, typed as declared and never narrowed by the
+   * payload: on the conflict branch only the update set is written, so
+   * the row the database holds is not knowable from the literal. Three
+   * overloads by the options' shape (none, update only, with a conflict
+   * target); the pick checks ride the return type as type-level refusals
+   * (Payload.UpsertResult). The payload is `RowValues` (columns only, no
+   * slots), as on every slot-less door. */
+  upsert<const C extends Payload.RowValues<Inst, N>>(
+    values: C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C> &
+      Payload.IdRequired<C>,
+  ): Orm.EffectPromise<
+    RecordType<
+      Inst,
+      {},
+      Payload.UpsertNarrowed<Inst, C, N, Payload.NoPick, Payload.NoPick>,
+      "exact"
+    >,
+    Payload.UpsertError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  upsert<
+    const C extends Payload.RowValues<Inst, N>,
+    U extends Payload.Picks | Payload.NoPick,
+  >(
+    values: C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C> &
+      Payload.IdRequired<C>,
+    options: Payload.UpdateOnlyOptions<Inst, U>,
+  ): Payload.UpsertResult<
+    Inst,
+    C,
+    Payload.NoPick,
+    U,
+    RecordType<
+      Inst,
+      {},
+      Payload.UpsertNarrowed<Inst, C, N, Payload.NoPick, U>,
+      "exact"
+    >,
+    Payload.UpsertError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  upsert<
+    const C extends Payload.RowValues<Inst, N>,
+    T extends Payload.Picks | Payload.NoPick,
+    U extends Payload.Picks | Payload.NoPick = Payload.NoPick,
+  >(
+    values: C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C>,
+    options: Payload.ConflictOptions<Inst, T, U>,
+  ): Payload.UpsertResult<
+    Inst,
+    C,
+    T,
+    U,
+    RecordType<Inst, {}, Payload.UpsertNarrowed<Inst, C, N, T, U>, "exact">,
+    Payload.UpsertError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  /** The bulk form of `upsert`: a count back, same options. */
+  upsertAll<const C extends Payload.RowValues<Inst, N>>(
+    rows: readonly (C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C>)[] &
+      Payload.IdRequired<C>,
+  ): Orm.EffectPromise<
+    number,
+    Payload.BulkError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  upsertAll<
+    const C extends Payload.RowValues<Inst, N>,
+    U extends Payload.Picks | Payload.NoPick,
+  >(
+    rows: readonly (C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C>)[] &
+      Payload.IdRequired<C>,
+    options: Payload.UpdateOnlyOptions<Inst, U>,
+  ): Payload.UpsertResult<
+    Inst,
+    C,
+    Payload.NoPick,
+    U,
+    number,
+    Payload.BulkError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  upsertAll<
+    const C extends Payload.RowValues<Inst, N>,
+    T extends Payload.Picks | Payload.NoPick,
+    U extends Payload.Picks | Payload.NoPick = Payload.NoPick,
+  >(
+    rows: readonly (C &
+      Payload.RowValues<Inst, N> &
+      ValidTags<Inst, C> &
+      Payload.OnlyColumns<Inst, C> &
+      Payload.BulkGenerators<Inst, C>)[],
+    options: Payload.ConflictOptions<Inst, T, U>,
+  ): Payload.UpsertResult<
+    Inst,
+    C,
+    T,
+    U,
+    number,
+    Payload.BulkError<Inst>,
+    Payload.UpsertRequirements<Inst>
+  >;
+  findOrCreateBy<
+    const K extends Payload.FindCriteria<Inst>,
+    const X extends Partial<Payload.RowValues<Inst, N>> = {},
+  >(
+    criteria: K &
+      Payload.FindCriteria<Inst> &
+      ValidTags<Inst, K> &
+      Payload.OnlyColumns<Inst, K> &
+      Payload.Covers<Inst, N, K, X>,
+    extra?: X &
+      Partial<Payload.RowValues<Inst, N>> &
+      ValidTags<Inst, X> &
+      Payload.OnlyColumns<Inst, X>,
+  ): Orm.EffectPromise<
+    RecordType<Inst, {}, Payload.Narrowed<Inst, K, N>, "exact">,
+    Payload.CreateError<Inst>,
+    Payload.CreateRequirements<Inst>
+  >;
 }
 
 export type Relation<
@@ -1450,9 +1796,7 @@ export type Relation<
   N = {},
   T extends string = string,
 > = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
-  [K in keyof Scopes]: (
-    ...args: Scope.Params<Scopes[K]>
-  ) => Relation<
+  [K in keyof Scopes]: (...args: Scope.Params<Scopes[K]>) => Relation<
     Inst,
     Scopes,
     I,
@@ -1744,7 +2088,13 @@ const existsRef = (
             `association's path has not resolved yet — await any query ` +
             `touching the association once, then filter.`,
         );
-      const hops = Reflect_.throughHops(model, key, association, hopClasses, target);
+      const hops = Reflect_.throughHops(
+        model,
+        key,
+        association,
+        hopClasses,
+        target,
+      );
       if (correlated) {
         // Every hop becomes an exists level. The inner filter's outer refs
         // skip every hop and name the owner's table directly, and each
@@ -1832,7 +2182,12 @@ const existsRef = (
       }
       return { operand: { column: "id" }, op: "in", subquery };
     }
-    const routing = Reflect_.asRouting(model, key, association, target);
+    const routing = Reflect_.polymorphicRouting(
+      model,
+      key,
+      association,
+      target,
+    );
     if (routing?.via)
       throw new Error(
         `"${key}".${verb} on ${ownerName}: this association rides a ` +
@@ -1885,7 +2240,9 @@ const existsRef = (
       ? {
           or: [
             {
-              operand: { column: Reflect_.belongsToForeignKey(model, key, association) },
+              operand: {
+                column: Reflect_.belongsToForeignKey(model, key, association),
+              },
               op: "isNull",
               value: null,
             },
@@ -1924,7 +2281,7 @@ const existsRef = (
 /** One level of a scalar's chain. `thisColumn`/`prevColumn` encode the
  * equality linking this level to the PREVIOUS one (closer to the root):
  * `this.thisColumn = previous.prevColumn`. `extra` carries conditions on
- * this level's own table (`as`-routing type filters). */
+ * this level's own table (the polymorphic inverse's type filter). */
 type ScalarLevel = {
   readonly model: string;
   readonly table: string;
@@ -1979,7 +2336,13 @@ const stepLevels = (
           `${ownerName} has not resolved yet — await any query touching ` +
           `the association once, then build the scalar.`,
       );
-    const hops = Reflect_.throughHops(source, key, association, hopClasses, target);
+    const hops = Reflect_.throughHops(
+      source,
+      key,
+      association,
+      hopClasses,
+      target,
+    );
     return [
       ...hops.map((hop, index) => ({
         model: hop.model,
@@ -1997,7 +2360,7 @@ const stepLevels = (
       },
     ];
   }
-  const routing = Reflect_.asRouting(source, key, association, target);
+  const routing = Reflect_.polymorphicRouting(source, key, association, target);
   if (routing?.via)
     throw new Error(
       `${what}: "${key}" on ${ownerName} rides a single-column polymorphic ` +
@@ -2012,7 +2375,8 @@ const stepLevels = (
         routing?.foreignKey ??
         Reflect_.hasForeignKey(source, key, association, target),
       prevColumn: "id",
-      extra: routing?.typeCondition === undefined ? [] : [routing.typeCondition],
+      extra:
+        routing?.typeCondition === undefined ? [] : [routing.typeCondition],
     },
   ];
 };
@@ -2148,7 +2512,8 @@ const scalarRef = (
   const selectColumn =
     "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
   const schema =
-    "operand" in select && (!("agg" in select) || select.agg === "min" || select.agg === "max")
+    "operand" in select &&
+    (!("agg" in select) || select.agg === "min" || select.agg === "max")
       ? selectColumn !== undefined
         ? targetColumns[selectColumn]
         : "derived" in select.operand
@@ -2244,7 +2609,9 @@ const pluralAggregates = (
     );
     assertNoShadow(scope, levels, what);
     // stepLevels validated the target; through targets resolve the same way.
-    const target = Association.syncTarget(last.association as Association.Targeted)!;
+    const target = Association.syncTarget(
+      last.association as Association.Targeted,
+    )!;
     const inner = existsFilterConditions(target, filter, scope);
     return scalarRef(
       scope,
@@ -2260,7 +2627,9 @@ const pluralAggregates = (
         `"${path}".${verb}(...) on ${owner} takes a column pick, got ` +
           `${JSON.stringify(pick)}.`,
       );
-    const target = Association.syncTarget(last.association as Association.Targeted);
+    const target = Association.syncTarget(
+      last.association as Association.Targeted,
+    );
     if (!target)
       throw new Error(
         `"${path}".${verb}(...) on ${owner}: the code-split target has not ` +
@@ -2268,7 +2637,12 @@ const pluralAggregates = (
           `then build the scalar.`,
       );
     const picked = (pick as (refs: any) => any)(whereRefs(target));
-    return aggregablePick(target, picked, `"${path}".${verb}(...) on ${owner}`, verb);
+    return aggregablePick(
+      target,
+      picked,
+      `"${path}".${verb}(...) on ${owner}`,
+      verb,
+    );
   };
   const aggregate = (
     verb: Exclude<Query.Aggregate.Verb, "count">,
@@ -2278,11 +2652,16 @@ const pluralAggregates = (
     return { agg: verb, operand, kind: Query.Aggregate.kindOf(verb, kind) };
   };
   return {
-    count: (filter?: unknown) => ref("count", { agg: "count", kind: "int64" }, filter),
-    sum: (pick: unknown, filter?: unknown) => ref("sum", aggregate("sum", pick), filter),
-    avg: (pick: unknown, filter?: unknown) => ref("avg", aggregate("avg", pick), filter),
-    min: (pick: unknown, filter?: unknown) => ref("min", aggregate("min", pick), filter),
-    max: (pick: unknown, filter?: unknown) => ref("max", aggregate("max", pick), filter),
+    count: (filter?: unknown) =>
+      ref("count", { agg: "count", kind: "int64" }, filter),
+    sum: (pick: unknown, filter?: unknown) =>
+      ref("sum", aggregate("sum", pick), filter),
+    avg: (pick: unknown, filter?: unknown) =>
+      ref("avg", aggregate("avg", pick), filter),
+    min: (pick: unknown, filter?: unknown) =>
+      ref("min", aggregate("min", pick), filter),
+    max: (pick: unknown, filter?: unknown) =>
+      ref("max", aggregate("max", pick), filter),
   };
 };
 
@@ -2350,7 +2729,9 @@ const pathRef = (
                 operand: () => ({
                   scalar: {
                     ...node,
-                    select: { operand: orderedOperand(target, prop, column, what) },
+                    select: {
+                      operand: orderedOperand(target, prop, column, what),
+                    },
                   },
                 }),
                 what,
@@ -2359,7 +2740,8 @@ const pathRef = (
         // A sort-keyed column through a path: every path operand is
         // pushed inside the select the same way.
         const schema = Reflect_.of(target).columns[prop];
-        const sortKey = schema === undefined ? undefined : Column.info(schema).sortKey;
+        const sortKey =
+          schema === undefined ? undefined : Column.info(schema).sortKey;
         const sorted =
           sortKey === undefined || schema === undefined
             ? undefined
@@ -2380,7 +2762,11 @@ const pathRef = (
         if (schema !== undefined && Column.info(schema).kind === "json")
           return {
             ...ref,
-            ...jsonAtFor(`at on "${prop}" of ${Reflect_.of(target).name} through "${path}" on ${owner}`, ref, schema),
+            ...jsonAtFor(
+              `at on "${prop}" of ${Reflect_.of(target).name} through "${path}" on ${owner}`,
+              ref,
+              schema,
+            ),
           };
         return ref;
       },
@@ -2432,7 +2818,11 @@ const orderedOperand = (
  * the literal, and reconstructing the row's value is a different query
  * shape; the honest answer is a refusal (custom-columns.md applies the
  * same rule to path sort keys). */
-const refuseDeclaredAggregate = (model: any, prop: string, verb: string): void => {
+const refuseDeclaredAggregate = (
+  model: any,
+  prop: string,
+  verb: string,
+): void => {
   if (verb !== "min" && verb !== "max") return;
   if (declaredOrder(model, prop) !== undefined)
     throw new Error(
@@ -2469,18 +2859,35 @@ const sortKeyChannel = (
   what: string,
   column: string,
   schema: Column.Any,
-  paths: readonly { readonly path: readonly (string | number)[]; readonly output: Column.Any }[],
-  wrap: (operand: Query.LocalOperand) => Query.StatementOperand = (operand) => operand,
+  paths: readonly {
+    readonly path: readonly (string | number)[];
+    readonly output: Column.Any;
+  }[],
+  wrap: (operand: Query.LocalOperand) => Query.StatementOperand = (operand) =>
+    operand,
 ): SortKeyChannel => {
   const operands = paths.map((p) =>
-    wrap(Derived.node(Derived.at, { path: p.path }, { column }, "json", p.output, what)),
+    wrap(
+      Derived.node(
+        Derived.at,
+        { path: p.path },
+        { column },
+        "json",
+        p.output,
+        what,
+      ),
+    ),
   );
   const row = (value: unknown): readonly unknown[] => {
     if (isRefShaped(value))
-      throw new Error(`${what}: comparing a sort-keyed column against another column isn't supported; compare against a value.`);
+      throw new Error(
+        `${what}: comparing a sort-keyed column against another column isn't supported; compare against a value.`,
+      );
     const text = Column.encode(schema, value);
     if (text === null || text === undefined) return paths.map(() => null);
-    return paths.map((p) => Derived.at.evaluate!(text, { path: p.path }, p.output) ?? null);
+    return paths.map(
+      (p) => Derived.at.evaluate!(text, { path: p.path }, p.output) ?? null,
+    );
   };
   return { operands, row, what };
 };
@@ -2574,7 +2981,10 @@ const whereRefs = (model: any, parent?: RefScope): any => {
         }
         const column = Reflect_.snakeCase(prop);
         const schema = Reflect_.of(model).columns[prop];
-        if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
+        if (
+          schema !== undefined &&
+          Column.info(schema).polymorphicRef !== undefined
+        )
           return polymorphicRefRef(prop, schema, { column }, token);
         const declared = declaredOrder(model, prop);
         const what = `"${prop}" on ${Reflect_.of(model).name}`;
@@ -2587,13 +2997,19 @@ const whereRefs = (model: any, parent?: RefScope): any => {
                 what,
                 prop,
               };
-        const operators = operatorsFor({ column }, schema, outerRef, positional);
+        const operators = operatorsFor(
+          { column },
+          schema,
+          outerRef,
+          positional,
+        );
         const base = {
           [columnSym]: column,
           [propSym]: prop,
           [scopeSym]: token,
           ...(positional === undefined ? {} : { [positionalSym]: positional }),
-          [refKindSym]: schema === undefined ? undefined : Column.info(schema).kind,
+          [refKindSym]:
+            schema === undefined ? undefined : Column.info(schema).kind,
           [refSchemaSym]: schema,
           [outerRefSym]: outerRef,
           ...operators,
@@ -2602,7 +3018,8 @@ const whereRefs = (model: any, parent?: RefScope): any => {
           schema !== undefined && Column.info(schema).kind === "json"
             ? jsonPredicatesFor(model, prop, base, schema)
             : {};
-        const sortKey = schema === undefined ? undefined : Column.info(schema).sortKey;
+        const sortKey =
+          schema === undefined ? undefined : Column.info(schema).sortKey;
         const sorted =
           sortKey === undefined || schema === undefined
             ? {}
@@ -2613,7 +3030,9 @@ const whereRefs = (model: any, parent?: RefScope): any => {
   );
 };
 
-type OuterRef = (value: unknown) => { outerColumn: string; outerTable: string } | undefined;
+type OuterRef = (
+  value: unknown,
+) => { outerColumn: string; outerTable: string } | undefined;
 
 /** A declaration-ordered column's facts for its operators: the literal
  * list (the value side lowers to its index at the door) and a thunk for
@@ -2648,7 +3067,10 @@ const positionIndex = (positional: Positional, value: unknown): number => {
 // twin waits for a case that needs it.
 
 /** A component: any ref `order` accepts. */
-export type CompositeComponent = SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef;
+export type CompositeComponent =
+  | SomeOrderableRef
+  | SomeOrderableDerivedRef
+  | SomeOrderableScalarRef;
 type ComponentValue<R> = R extends { readonly [scalarSym]: Query.Scalar }
   ? R extends { readonly [scalarValue]?: (value: infer T) => unknown }
     ? T
@@ -2656,7 +3078,9 @@ type ComponentValue<R> = R extends { readonly [scalarSym]: Query.Scalar }
   : R extends { readonly [refValue]?: (value: infer T) => unknown }
     ? T
     : never;
-type RowOf<Refs extends readonly unknown[]> = { readonly [I in keyof Refs]: ComponentValue<Refs[I]> };
+type RowOf<Refs extends readonly unknown[]> = {
+  readonly [I in keyof Refs]: ComponentValue<Refs[I]>;
+};
 
 export type Composite<Refs extends readonly unknown[]> = {
   eq(row: RowOf<Refs>): WhereExpr;
@@ -2682,10 +3106,13 @@ type Component = {
  * of its value into the row's wire forms. */
 const componentOf = (ref: unknown, index: number): Component => {
   const where = `Condition.composite: component ${index + 1}`;
-  if (ref === null || typeof ref !== "object") throw new Error(`${where} is not a ref.`);
+  if (ref === null || typeof ref !== "object")
+    throw new Error(`${where} is not a ref.`);
   const refuseRef = (value: unknown) => {
     if (isRefShaped(value))
-      throw new Error(`${where}: a ref on the right of a composite is not supported; compare against values.`);
+      throw new Error(
+        `${where}: a ref on the right of a composite is not supported; compare against values.`,
+      );
   };
   // A sort-keyed json column (own or through a path) expands to its path
   // operands, so it sits before the positional and column branches.
@@ -2709,21 +3136,33 @@ const componentOf = (ref: unknown, index: number): Component => {
     return [Column.encode(schema, value)];
   };
   if (operandSym in ref)
-    return { operands: [(ref as { [operandSym]: Query.StatementOperand })[operandSym]], values };
+    return {
+      operands: [(ref as { [operandSym]: Query.StatementOperand })[operandSym]],
+      values,
+    };
   if (scalarSym in ref)
-    return { operands: [{ scalar: (ref as { [scalarSym]: Query.Scalar })[scalarSym] }], values };
+    return {
+      operands: [{ scalar: (ref as { [scalarSym]: Query.Scalar })[scalarSym] }],
+      values,
+    };
   if (!(columnSym in ref)) throw new Error(`${where} is not a ref.`);
   if ((ref as { [refKindSym]?: Column.Kind })[refKindSym] === "json")
     throw new Error(
       `${where}: a json column has no order; declare Column.sortKey on it or pick a path with at().`,
     );
-  return { operands: [{ column: (ref as { [columnSym]: string })[columnSym] }], values };
+  return {
+    operands: [{ column: (ref as { [columnSym]: string })[columnSym] }],
+    values,
+  };
 };
 
-export const composite = <const Refs extends readonly [CompositeComponent, ...CompositeComponent[]]>(
+export const composite = <
+  const Refs extends readonly [CompositeComponent, ...CompositeComponent[]],
+>(
   ...refs: Refs
 ): Composite<Refs> => {
-  if (refs.length === 0) throw new Error(`Condition.composite needs at least one component.`);
+  if (refs.length === 0)
+    throw new Error(`Condition.composite needs at least one component.`);
   const components = refs.map((ref, index) => componentOf(ref, index));
   const operands = components.flatMap((component) => component.operands);
   const row = (values: unknown): readonly unknown[] => {
@@ -2748,7 +3187,11 @@ export const composite = <const Refs extends readonly [CompositeComponent, ...Co
     in: (rows: readonly unknown[]): WhereExpr =>
       (rows.length === 0
         ? { operand: operands[0]!, op: "in", value: [] }
-        : { composite: operands, op: "in", value: rows.map(row) }) as unknown as WhereExpr,
+        : {
+            composite: operands,
+            op: "in",
+            value: rows.map(row),
+          }) as unknown as WhereExpr,
   } as Composite<Refs>;
 };
 
@@ -2756,7 +3199,8 @@ export const composite = <const Refs extends readonly [CompositeComponent, ...Co
  * (comparisons live on the derived ref's own methods). */
 const derivedValueRefusal = (value: object): string => {
   const operand = (value as any)[operandSym] as Query.StatementOperand;
-  const name = "derived" in operand ? operand.derived.name : "a scalar's derivation";
+  const name =
+    "derived" in operand ? operand.derived.name : "a scalar's derivation";
   return `A derived ref (${name}) cannot be a comparison value; compare it on its own methods.`;
 };
 
@@ -2798,7 +3242,14 @@ export const applyDerivation = (
       operand = build({ scalar: node });
       scalar = node;
     } else {
-      const inner = Derived.node(definition, args, node.select.operand, kind, outputColumn, what);
+      const inner = Derived.node(
+        definition,
+        args,
+        node.select.operand,
+        kind,
+        outputColumn,
+        what,
+      );
       scalar = { ...node, select: { operand: inner } };
       operand = { scalar };
     }
@@ -2839,7 +3290,10 @@ const operatorsFor = (
       return {
         operand,
         op,
-        value: op === "in" && Array.isArray(value) ? value.map(encode) : encode(value),
+        value:
+          op === "in" && Array.isArray(value)
+            ? value.map(encode)
+            : encode(value),
       };
     };
   const byPosition =
@@ -2850,7 +3304,11 @@ const operatorsFor = (
           `${positional!.what}: comparing a declaration-ordered column against ` +
             `another column isn't supported; compare against a literal.`,
         );
-      return { operand: positional!.operand(), op, value: positionIndex(positional!, value) };
+      return {
+        operand: positional!.operand(),
+        op,
+        value: positionIndex(positional!, value),
+      };
     };
   const compare = positional === undefined ? op : byPosition;
   return {
@@ -2900,7 +3358,9 @@ const polymorphicRefRef = (
   [refKindSym]: Column.info(schema).kind,
   [polymorphicRefSym]: true,
   isNull: (): Query.Condition => ({ operand, op: "isNull", value: null }),
-  isNotNull: (): Query.Condition => ({ not: { operand, op: "isNull", value: null } }),
+  isNotNull: (): Query.Condition => ({
+    not: { operand, op: "isNull", value: null },
+  }),
 });
 
 /** The json sugar on a json column ref (json.md grain 2): `at`, a derived
@@ -2922,12 +3382,15 @@ const jsonAtFor = (what: string, base: object, schema: Column.Any) => ({
           `supported yet, name a scalar field.`,
       );
     if (field === undefined)
-      throw new Error(`${what}: the schema says nothing about path "${shown}".`);
+      throw new Error(
+        `${what}: the schema says nothing about path "${shown}".`,
+      );
     // The derivation's output is the leaf itself, given the wire kind its
     // encoded side is and the leaf's own encode, so a comparison value
     // encodes through the codec at the door and a result decodes back
     // through it. A freeform path reads as text.
-    const output = field === "freeform" ? Column.String : Column.jsonPathOutput(field);
+    const output =
+      field === "freeform" ? Column.String : Column.jsonPathOutput(field);
     return applyDerivation(Derived.at, output, base, { path }, what);
   },
 });
@@ -2948,7 +3411,9 @@ const jsonPredicatesFor = (
     contains: (needle: unknown) => {
       const encode = Column.info(schema).encodeSubset;
       if (encode === undefined)
-        throw new Error(`contains on "${prop}" of ${owner}: not a json column.`);
+        throw new Error(
+          `contains on "${prop}" of ${owner}: not a json column.`,
+        );
       return Json.contains({ column, value: encode(needle) });
     },
     has: (key: string) => Json.has({ column, key }),
@@ -2972,7 +3437,10 @@ const criteriaConditions = (
     .map(([prop, value]) => {
       const column = Reflect_.snakeCase(prop);
       const schema = Reflect_.of(model).columns[prop];
-      if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
+      if (
+        schema !== undefined &&
+        Column.info(schema).polymorphicRef !== undefined
+      )
         throw new Error(
           `"${prop}" on ${Reflect_.of(model).name} is a polymorphic reference column; read or ` +
             `filter it through its association member, or test it with isNull().`,
@@ -2981,7 +3449,11 @@ const criteriaConditions = (
       if (value === null) return { operand, op: "isNull", value: null };
       const json = schema !== undefined && Column.info(schema).kind === "json";
       if (Array.isArray(value) && !json)
-        return { operand, op: "in", value: value.map((v) => Column.encode(schema, v)) };
+        return {
+          operand,
+          op: "in",
+          value: value.map((v) => Column.encode(schema, v)),
+        };
       return { operand, op: "eq", value: Column.encode(schema, value) };
     });
 
@@ -3044,7 +3516,9 @@ export const resolveAggregatePick = (
   verb: string,
 ): AggregablePick => {
   if (typeof pick !== "function")
-    throw new Error(`${what} takes a column pick, got ${JSON.stringify(pick)}.`);
+    throw new Error(
+      `${what} takes a column pick, got ${JSON.stringify(pick)}.`,
+    );
   const picked = (pick as (refs: any) => any)(whereRefs(target));
   return aggregablePick(target, picked, what, verb);
 };
@@ -3071,7 +3545,12 @@ export const aggregablePick = (
   agg: string = what,
 ): AggregablePick => {
   const name = Reflect_.of(model).name;
-  if (ref !== null && typeof ref === "object" && operandSym in ref && !(scalarSym in ref)) {
+  if (
+    ref !== null &&
+    typeof ref === "object" &&
+    operandSym in ref &&
+    !(scalarSym in ref)
+  ) {
     const schema = (ref as any)[refSchemaSym] as Column.Any;
     return {
       operand: (ref as any)[operandSym] as Query.LocalOperand,
@@ -3104,7 +3583,10 @@ export const aggregateKind = (
   prop: string,
 ): Column.Kind | undefined => {
   const schema = Reflect_.of(model).columns[prop];
-  return Query.Aggregate.kindOf(agg, schema === undefined ? undefined : Column.info(schema).kind);
+  return Query.Aggregate.kindOf(
+    agg,
+    schema === undefined ? undefined : Column.info(schema).kind,
+  );
 };
 
 /** The serving identity of one aggregate demand: verb, column, and the
@@ -3182,7 +3664,9 @@ const mergeValues = (previous: any, next: any): any => {
       scopedChildren(previous),
       scopedChildren(next),
     );
-    return hasDemands(children) ? { [Scope.scopedKey]: expr, ...children } : expr;
+    return hasDemands(children)
+      ? { [Scope.scopedKey]: expr, ...children }
+      : expr;
   }
   if (previousScoped || nextScoped) {
     // Full-set + scoped: the full set serves every subset, so keep the
@@ -3238,7 +3722,10 @@ export const normalizeIncludeValue = (value: unknown): unknown => {
 /** The two overloads of every include door meet here: an array argument
  * is the list, a tree is a list of one. The fold is left to right. An
  * empty array is refused, the `normalizeIncludeValue` precedent. */
-export const includeTreesOf = (model: any, argument: unknown): readonly unknown[] => {
+export const includeTreesOf = (
+  model: any,
+  argument: unknown,
+): readonly unknown[] => {
   if (!Array.isArray(argument)) return [argument];
   if (argument.length === 0)
     throw new Error(
@@ -3249,7 +3736,11 @@ export const includeTreesOf = (model: any, argument: unknown): readonly unknown[
 
 /** One include-door argument folded onto an already-merged tree, left to
  * right: what `includes` and `record.include` both do. */
-export const foldIncludeArgument = (model: any, base: unknown, argument: unknown): unknown =>
+export const foldIncludeArgument = (
+  model: any,
+  base: unknown,
+  argument: unknown,
+): unknown =>
   includeTreesOf(model, argument).reduce<unknown>(
     (merged, tree) => mergeIncludes(merged, tree),
     base,
@@ -3497,10 +3988,15 @@ const resolveAggregates = (
 // Module-load promises (`resolveTarget`, `resolveHops`, `polymorphicTargets`)
 // stay memoized promises consumed through `Effect.promise`: an import
 // failure is a defect.
-export const resolveIncludes: (model: any, includes: unknown) => Effect.Effect<ResolvedTree> =
-  Effect.fn("orm.Relation.resolveIncludes")(function* (model: any, includes: unknown) {
+export const resolveIncludes: (
+  model: any,
+  includes: unknown,
+) => Effect.Effect<ResolvedTree> = Effect.fn("orm.Relation.resolveIncludes")(
+  function* (model: any, includes: unknown) {
     const meta = Reflect_.of(model);
-    const entries = Object.entries((includes ?? {}) as { [key: string]: unknown });
+    const entries = Object.entries(
+      (includes ?? {}) as { [key: string]: unknown },
+    );
     const resolved = yield* Effect.forEach(
       entries,
       ([key, rawValue]) => resolveEntry(model, meta, key, rawValue),
@@ -3515,13 +4011,20 @@ export const resolveIncludes: (model: any, includes: unknown) => Effect.Effect<R
     // The annotation slot: the picks run HERE, at include time, against the
     // model of the resolving position (the root, or the association's target
     // one level down), never at spec creation (annotations.md).
-    const specs = (includes as any)?.[annotationsKey] as readonly AnnotationSpec[] | undefined;
+    const specs = (includes as any)?.[annotationsKey] as
+      | readonly AnnotationSpec[]
+      | undefined;
     if (specs !== undefined && specs.length > 0) {
-      tree[annotationsKey] = resolveAnnotationSpecs(model, specs, `includes on model ${meta.name}`);
+      tree[annotationsKey] = resolveAnnotationSpecs(
+        model,
+        specs,
+        `includes on model ${meta.name}`,
+      );
       tree[specsKey] = specs;
     }
     return tree as ResolvedTree;
-  });
+  },
+);
 
 /** One include entry resolved to its tree node. A throw here is a defect:
  * every refusal below is deterministic per (program, models). */
@@ -3561,7 +4064,9 @@ const resolveEntry = (
             `annotations are per-model, and this branch spans ` +
             `${meta.name}'s declared targets.`,
         );
-      const targets = yield* Effect.promise(() => Reflect_.polymorphicTargets(model, key, association));
+      const targets = yield* Effect.promise(() =>
+        Reflect_.polymorphicTargets(model, key, association),
+      );
       const targetsByType = new Map(
         targets.map((cls) => [Reflect_.of(cls).name, cls]),
       );
@@ -3583,17 +4088,19 @@ const resolveEntry = (
       return [
         key,
         {
-        association,
-        target: undefined,
-        targetsByType,
-        dnf: null,
-        children: {},
-        node,
-        raw,
+          association,
+          target: undefined,
+          targetsByType,
+          dnf: null,
+          children: {},
+          node,
+          raw,
         },
       ] as const;
     }
-    const target = yield* Effect.promise(() => Association.resolveTarget(association));
+    const target = yield* Effect.promise(() =>
+      Association.resolveTarget(association),
+    );
     if (
       aggEntries.length > 0 &&
       association.kind !== "hasMany" &&
@@ -3613,12 +4120,12 @@ const resolveEntry = (
       return [
         key,
         {
-        association,
-        target,
-        dnf: null,
-        children: {},
-        raw,
-        aggregates,
+          association,
+          target,
+          dnf: null,
+          children: {},
+          raw,
+          aggregates,
         },
       ] as const;
     }
@@ -3651,7 +4158,9 @@ const resolveEntry = (
       // row, and a scoped include could then read null while the lazy path
       // (which scans all join rows) finds a match — extraction to a
       // singular value happens in the preload store, walking `path`.
-      const hopClasses = yield* Effect.promise(() => Association.resolveHops(association));
+      const hopClasses = yield* Effect.promise(() =>
+        Association.resolveHops(association),
+      );
       const hops = Reflect_.throughHops(
         model,
         key,
@@ -3676,7 +4185,9 @@ const resolveEntry = (
       for (let index = hops.length - 2; index >= 0; index -= 1) {
         const hop = hops[index]!;
         const next = hops[index + 1]!;
-        const middle = yield* Effect.promise(() => Association.resolveTarget(hop.outMember));
+        const middle = yield* Effect.promise(() =>
+          Association.resolveTarget(hop.outMember),
+        );
         const middleMeta = Reflect_.of(middle);
         // The shared-node class's rows carry the next hop's join rows under
         // the join TABLE's name (there may be no member to borrow a name
@@ -3717,26 +4228,26 @@ const resolveEntry = (
       return [
         key,
         {
-        association,
-        target,
-        dnf,
-        children,
-        node,
-        raw,
-        through: { path },
-        ...(aggregates === undefined ? {} : { aggregates }),
+          association,
+          target,
+          dnf,
+          children,
+          node,
+          raw,
+          through: { path },
+          ...(aggregates === undefined ? {} : { aggregates }),
         },
       ] as const;
     }
-    // An `as`-declared association rides through a polymorphic member on the
-    // target. Under the two-column layout the type filter is an ordinary
+    // A has side whose named inverse is a polymorphic member rides through
+    // it. Under the two-column layout the type filter is an ordinary
     // condition; under a single-column layout the node carries `via` and
     // adapters batch by computed refs. Scopes, children, and serving behave
     // like any single-target branch either way.
     const routing =
       association.kind === "belongsTo"
         ? undefined
-        : Reflect_.asRouting(model, key, association, target);
+        : Reflect_.polymorphicRouting(model, key, association, target);
     const node: Query.IncludeNode = {
       key,
       kind: association.kind,
@@ -3745,36 +4256,44 @@ const resolveEntry = (
       foreignKey:
         association.kind === "belongsTo"
           ? Reflect_.belongsToForeignKey(model, key, association)
-          : routing?.foreignKey ??
-            Reflect_.hasForeignKey(model, key, association, target),
+          : (routing?.foreignKey ??
+            Reflect_.hasForeignKey(model, key, association, target)),
       scope: expr === null ? null : Scope.toScopeExpr(expr),
       conditions: [
         ...(scopeCondition === undefined ? [] : [scopeCondition]),
-        ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+        ...(routing?.typeCondition === undefined
+          ? []
+          : [routing.typeCondition]),
       ],
       children: includeNodesOf(children),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
       ...nodeAnnotations(children),
     };
     return [
-        key,
-        {
-      association,
-      target,
-      dnf,
-      children,
-      node,
-      raw,
-      ...(aggregates === undefined ? {} : { aggregates }),
-    },
+      key,
+      {
+        association,
+        target,
+        dnf,
+        children,
+        node,
+        raw,
+        ...(aggregates === undefined ? {} : { aggregates }),
+      },
     ] as const;
   });
 
 /** The nested annotation list of a resolved child tree, as the IR field. */
-const nodeAnnotations = (children: ResolvedTree): { readonly annotations?: Query.Annotations } =>
+const nodeAnnotations = (
+  children: ResolvedTree,
+): { readonly annotations?: Query.Annotations } =>
   (children[annotationsKey]?.length ?? 0) === 0
     ? {}
-    : { annotations: { entries: children[annotationsKey]!.map((entry) => entry.value) } };
+    : {
+        annotations: {
+          entries: children[annotationsKey]!.map((entry) => entry.value),
+        },
+      };
 
 // --------------------------- aggregation runtime -------------------------
 
@@ -3786,7 +4305,10 @@ const havingSym = Symbol("orm.having");
  * and min/max results come from the column's domain, so they get the
  * column's codec (never the whole-row decode; only this value was
  * fetched). */
-const columnDecoder = (model: any, prop: string): ((value: unknown) => unknown) => {
+const columnDecoder = (
+  model: any,
+  prop: string,
+): ((value: unknown) => unknown) => {
   const schema = Reflect_.of(model).columns[prop];
   if (!schema)
     throw new Error(
@@ -3808,7 +4330,8 @@ export const decodeAggregate = (
   prop: string | undefined,
   raw: unknown,
 ): unknown => {
-  if (agg.agg === "count") return Column.decode(Column.ofKind("int64"), raw ?? 0);
+  if (agg.agg === "count")
+    return Column.decode(Column.ofKind("int64"), raw ?? 0);
   if (raw === null || raw === undefined) return null;
   if (agg.agg === "sum" || agg.agg === "avg")
     // No declared kind (a numeric column, older IR): no cast was emitted,
@@ -3844,10 +4367,18 @@ type ResolvedGroupPick = {
 /** Classifies a groupBy pick's runtime shape. The shape is a client-side
  * reshape concern only — the IR carries the ordered key operands and
  * nothing else. */
-const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPick => {
+const resolveGroupPick = (
+  model: any,
+  pick: (refs: any) => any,
+): ResolvedGroupPick => {
   const picked = pick(whereRefs(model));
   const entry = (ref: any, alias: string | undefined) => {
-    if (ref !== null && typeof ref === "object" && operandSym in ref && !(scalarSym in ref)) {
+    if (
+      ref !== null &&
+      typeof ref === "object" &&
+      operandSym in ref &&
+      !(scalarSym in ref)
+    ) {
       const output = ref[refSchemaSym] as Column.Any;
       return {
         alias,
@@ -3879,11 +4410,16 @@ const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPi
         `groupBy on model ${Reflect_.of(model).name}: an empty tuple pick ` +
           `groups nothing — pick at least one column.`,
       );
-    return { shape: "tuple", entries: picked.map((ref) => entry(ref, undefined)) };
+    return {
+      shape: "tuple",
+      entries: picked.map((ref) => entry(ref, undefined)),
+    };
   }
   if (columnSym in picked || operandSym in picked)
     return { shape: "bare", entries: [entry(picked, undefined)] };
-  const entries = Object.entries(picked).map(([alias, ref]) => entry(ref, alias));
+  const entries = Object.entries(picked).map(([alias, ref]) =>
+    entry(ref, alias),
+  );
   if (entries.length === 0)
     throw new Error(
       `groupBy on model ${Reflect_.of(model).name}: an empty object pick ` +
@@ -3896,7 +4432,10 @@ const resolveGroupPick = (model: any, pick: (refs: any) => any): ResolvedGroupPi
  * pick's entries. The container interns it (RecordTuple.Map resolves plain
  * shapes through RecordTuple.deep), so this never touches record-tuple
  * directly. */
-const groupKeyOf = (pick: ResolvedGroupPick, values: readonly unknown[]): unknown => {
+const groupKeyOf = (
+  pick: ResolvedGroupPick,
+  values: readonly unknown[],
+): unknown => {
   if (pick.shape === "bare") return values[0];
   if (pick.shape === "tuple") return [...values];
   return Object.fromEntries(pick.entries.map((e, i) => [e.alias!, values[i]]));
@@ -3910,12 +4449,21 @@ const aggRefsFor = (model: any) => {
   const refs = whereRefs(model);
   const make = (
     agg: Query.GroupAggregate["agg"],
-    picked?: { operand: Query.LocalOperand; kind: Column.Kind | undefined; prop?: string; schema?: Column.Any },
+    picked?: {
+      operand: Query.LocalOperand;
+      kind: Column.Kind | undefined;
+      prop?: string;
+      schema?: Column.Any;
+    },
   ) => {
     const spec: Query.GroupAggregate =
       picked === undefined
         ? { agg, kind: "int64" }
-        : { agg, operand: picked.operand, kind: Query.Aggregate.kindOf(agg, picked.kind) };
+        : {
+            agg,
+            operand: picked.operand,
+            kind: Query.Aggregate.kindOf(agg, picked.kind),
+          };
     const prop = picked?.prop;
     // min/max compare in the column's domain: encode at the door like any
     // condition value. count/sum/avg are numeric already.
@@ -3945,7 +4493,9 @@ const aggRefsFor = (model: any) => {
   };
   const pickColumn = (pick: unknown, verb: string) => {
     if (typeof pick !== "function")
-      throw new Error(`${verb} takes a column pick, got ${JSON.stringify(pick)}.`);
+      throw new Error(
+        `${verb} takes a column pick, got ${JSON.stringify(pick)}.`,
+      );
     const ref = (pick as (refs: any) => any)(refs);
     return aggregablePick(model, ref, verb);
   };
@@ -3979,7 +4529,9 @@ const modelByName = (root: any, name: string): any => {
     if (Reflect_.of(cls).name === name) return cls;
     for (const association of Reflect_.of(cls).associations.values()) {
       if (association.kind === "polymorphicBelongsTo") continue;
-      const target = Association.syncTarget(association as Association.Targeted);
+      const target = Association.syncTarget(
+        association as Association.Targeted,
+      );
       if (target && !seen.has(target)) {
         seen.add(target);
         queue.push(target);
@@ -4009,14 +4561,23 @@ const propForColumn = (model: any, column: string): string => {
  * `Query.Scalar`: `count` fixed integer, `sum`/`avg` fixed numeric,
  * `min`/`max` and singular-path columns through the TERMINAL model's column
  * codec (`| null`: NULL means empty set / no row on some hop). */
-const decodeScalar = (root: any, scalar: Query.Scalar, raw: unknown): unknown => {
+const decodeScalar = (
+  root: any,
+  scalar: Query.Scalar,
+  raw: unknown,
+): unknown => {
   const select = scalar.select;
   const column =
     "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
   if ("agg" in select) {
     // count/sum/avg decode through their declared kind; min/max over a
     // derivation through its output column (decodeAggregate's own branch).
-    if (select.agg === "count" || select.agg === "sum" || select.agg === "avg" || column === undefined)
+    if (
+      select.agg === "count" ||
+      select.agg === "sum" ||
+      select.agg === "avg" ||
+      column === undefined
+    )
       return decodeAggregate(root, select, undefined, raw);
     const target = modelByName(root, scalar.model);
     return decodeAggregate(target, select, propForColumn(target, column), raw);
@@ -4024,7 +4585,9 @@ const decodeScalar = (root: any, scalar: Query.Scalar, raw: unknown): unknown =>
   if (raw === null || raw === undefined) return null;
   if (column === undefined) {
     // A derived singular select: the value is the output column's.
-    const output = Derived.outputOf((select.operand as { derived: object }).derived);
+    const output = Derived.outputOf(
+      (select.operand as { derived: object }).derived,
+    );
     return output === undefined ? raw : Column.decode(output, raw);
   }
   const target = modelByName(root, scalar.model);
@@ -4045,11 +4608,19 @@ type ResolvedProjectionEntry = {
  * singular select (or min/max over a derivation) by its output. */
 const scalarSchema = (root: any, scalar: Query.Scalar): Column.Any => {
   const select = scalar.select;
-  const column = "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
-  if ("agg" in select && (select.agg === "count" || select.agg === "sum" || select.agg === "avg"))
-    return Column.ofKind(select.kind ?? (select.agg === "count" ? "int64" : "float64"));
+  const column =
+    "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
+  if (
+    "agg" in select &&
+    (select.agg === "count" || select.agg === "sum" || select.agg === "avg")
+  )
+    return Column.ofKind(
+      select.kind ?? (select.agg === "count" ? "int64" : "float64"),
+    );
   if (column === undefined) {
-    const output = Derived.outputOf((select.operand as { derived: object }).derived);
+    const output = Derived.outputOf(
+      (select.operand as { derived: object }).derived,
+    );
     return output ?? Column.ofKind("text");
   }
   const target = modelByName(root, scalar.model);
@@ -4072,7 +4643,8 @@ const resolveProjectionEntry = (
     return {
       key,
       value: (ref as any)[operandSym] as Query.StatementOperand,
-      decode: (raw) => (raw === null || raw === undefined ? null : Column.decode(output, raw)),
+      decode: (raw) =>
+        raw === null || raw === undefined ? null : Column.decode(output, raw),
       schema: output,
     };
   }
@@ -4109,7 +4681,9 @@ const RESERVED_RECORD_MEMBERS = new Set(["include", "toJSON"]);
 
 /** An object pick is a plain object of refs: never a bare ref of any root
  * (column, scalar, derived), never an array. */
-const isObjectPick = (picked: unknown): picked is { readonly [key: string]: unknown } =>
+const isObjectPick = (
+  picked: unknown,
+): picked is { readonly [key: string]: unknown } =>
   picked !== null &&
   typeof picked === "object" &&
   !Array.isArray(picked) &&
@@ -4161,16 +4735,27 @@ export const resolveAnnotationSpecs = (
   const instance = new model();
   for (const spec of specs) {
     if (typeof spec.pick !== "function")
-      throw new Error(`${what} takes a pick callback ((m) => ({ key: m.column, ... })).`);
+      throw new Error(
+        `${what} takes a pick callback ((m) => ({ key: m.column, ... })).`,
+      );
     const picked = spec.pick(whereRefs(model));
     if (!isObjectPick(picked))
-      throw new Error(`${what} takes an object pick ((m) => ({ key: m.column, ... })).`);
+      throw new Error(
+        `${what} takes an object pick ((m) => ({ key: m.column, ... })).`,
+      );
     const keys = Object.keys(picked);
     if (keys.length === 0)
-      throw new Error(`${what}: an empty pick annotates nothing; pick at least one entry.`);
+      throw new Error(
+        `${what}: an empty pick annotates nothing; pick at least one entry.`,
+      );
     for (const key of keys) {
       assertNoMemberCollision(model, key, what, instance);
-      const entry = resolveProjectionEntry(model, key, picked[key], `${what}, entry "${key}",`);
+      const entry = resolveProjectionEntry(
+        model,
+        key,
+        picked[key],
+        `${what}, entry "${key}",`,
+      );
       // Map insertion order is first-definition order; delete first so a
       // replaced key takes the LATER position, matching the type-level
       // object-spread fold.
@@ -4191,26 +4776,34 @@ export const resolveAnnotationSpecs = (
 
 /** The synchronous resolution, for surfaces built outside any fiber (a
  * native `query` anchor, a composed `filter`): explicit `.on(adapter)`, then
- * the per-model override, then the configured default. */
+ * the configured default. */
 const resolveAdapter = (state: State): Adapter =>
-  state.adapter ?? state.model.adapter ?? Orm.adapter();
+  state.adapter ?? Orm.adapter();
 
 /** The same order for execution, with the service as the last step
- * (effect.md §5): explicit `.on(adapter)`, then the per-model override, then
- * `Orm.Adapter`. The service is read as an Option so an unconfigured
- * promise-edge run dies with the configure hint instead of Effect's generic
- * missing-service defect. */
-export const executor = (state: State): Effect.Effect<Adapter, never, Orm.Adapter> => {
-  const bound = state.adapter ?? state.model.adapter;
-  return bound !== undefined ? Effect.succeed(bound) : (Orm.requireAdapter as Effect.Effect<Adapter, never, Orm.Adapter>);
-};
+ * (effect.md §5): explicit `.on(adapter)`, then `Orm.Adapter`. Nothing
+ * else routes: a model bound to another database is a declaration for a
+ * service of its own (effect.md §11), never state on the class. The
+ * service is read as an Option so an unconfigured promise-edge run dies
+ * with the configure hint instead of Effect's generic missing-service
+ * defect. */
+export const executor = (
+  state: State,
+): Effect.Effect<Adapter, never, Orm.Adapter> =>
+  state.adapter !== undefined
+    ? Effect.succeed(state.adapter)
+    : (Orm.requireAdapter as Effect.Effect<Adapter, never, Orm.Adapter>);
 
 /** One annotation alias off a raw row. A missing alias is the forbidden
  * failure class (annotations.md): an adapter that does not understand the
  * field must throw, never return rows without the aliases, since an absent
  * alias would decode as a wrong value. The decode side backstops that
  * contract by name. */
-export const annotationValue = (row: Adapter.Row, index: number, what: string): unknown => {
+export const annotationValue = (
+  row: Adapter.Row,
+  index: number,
+  what: string,
+): unknown => {
   const alias = `$a:${index}`;
   if (!(alias in row))
     throw new Error(
@@ -4265,7 +4858,10 @@ const runAll = Effect.fn("orm.Relation.runAll")(function* (
 ) {
   const adapter = yield* executor(state);
   const tree = yield* resolveIncludes(state.model, state.includes);
-  const rows = yield* Execute.select(adapter, buildSelect(state, tree, overrides));
+  const rows = yield* Execute.select(
+    adapter,
+    buildSelect(state, tree, overrides),
+  );
   // One memo for the whole result: a child row the adapter attached under
   // several root rows becomes one record under all of them.
   const memo: MaterializeMemo = new WeakMap();
@@ -4313,7 +4909,10 @@ const projectedRows = Effect.fn("orm.Relation.projectedRows")(function* (
   distinct: boolean,
 ) {
   const adapter = yield* executor(pstate);
-  return yield* Execute.select(adapter, projectedQuery(pstate, entries, distinct));
+  return yield* Execute.select(
+    adapter,
+    projectedQuery(pstate, entries, distinct),
+  );
 });
 
 const groupQuery = (
@@ -4343,7 +4942,10 @@ const wholeAggregate = Effect.fn("orm.Relation.aggregate")(function* (
   prop: string | undefined,
 ) {
   const adapter = yield* executor(state);
-  const rows = yield* Execute.group(adapter, groupQuery(state, [], { value: spec }, []));
+  const rows = yield* Execute.group(
+    adapter,
+    groupQuery(state, [], { value: spec }, []),
+  );
   return yield* Failure.decoding(Reflect_.of(state.model).name, () =>
     decodeAggregate(state.model, spec, prop, rows[0]?.["value"]),
   );
@@ -4360,7 +4962,8 @@ export const create = (model: any, seed?: Partial<State>): any => {
     includes: {},
     ...seed,
   };
-  const chain = (delta: Partial<State>) => create(model, { ...state, ...delta });
+  const chain = (delta: Partial<State>) =>
+    create(model, { ...state, ...delta });
   // `filter`/`filterAs` are pure (they compile conditions; nothing executes),
   // but compiling is adapter-specific — demand the capability like `query`.
   const composeAdapter = (): Adapter => {
@@ -4393,15 +4996,29 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // a path) by the positional operand; then a derived ref, a scalar, a
     // bare column.
     if (picked !== null && typeof picked === "object" && sortKeySym in picked)
-      return (picked[sortKeySym] as SortKeyChannel).operands.map((operand) => ({ operand, direction, ...placement }));
-    if (picked !== null && typeof picked === "object" && positionalSym in picked)
-      return [{ operand: picked[positionalSym].operand(), direction, ...placement }];
+      return (picked[sortKeySym] as SortKeyChannel).operands.map((operand) => ({
+        operand,
+        direction,
+        ...placement,
+      }));
+    if (
+      picked !== null &&
+      typeof picked === "object" &&
+      positionalSym in picked
+    )
+      return [
+        { operand: picked[positionalSym].operand(), direction, ...placement },
+      ];
     if (picked !== null && typeof picked === "object" && operandSym in picked)
       return [{ operand: picked[operandSym], direction, ...placement }];
     if (picked !== null && typeof picked === "object" && scalarSym in picked)
-      return [{ operand: { scalar: picked[scalarSym] }, direction, ...placement }];
+      return [
+        { operand: { scalar: picked[scalarSym] }, direction, ...placement },
+      ];
     if (picked !== null && typeof picked === "object" && columnSym in picked)
-      return [{ operand: { column: picked[columnSym] }, direction, ...placement }];
+      return [
+        { operand: { column: picked[columnSym] }, direction, ...placement },
+      ];
     throw new Error(
       `order on model ${Reflect_.of(model).name} picks a column ref or an ` +
         `association scalar (an aggregate over a plural member, or a ` +
@@ -4423,7 +5040,10 @@ export const create = (model: any, seed?: Partial<State>): any => {
       projected(
         {
           ...pstate,
-          conditions: [...pstate.conditions, ...whereConditions(model, argument)],
+          conditions: [
+            ...pstate.conditions,
+            ...whereConditions(model, argument),
+          ],
         },
         entries,
         distinct,
@@ -4436,12 +5056,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
       projected(
         {
           ...pstate,
-          order: [...pstate.order, ...orderEntriesOf(pick, direction, options?.nulls)],
+          order: [
+            ...pstate.order,
+            ...orderEntriesOf(pick, direction, options?.nulls),
+          ],
         },
         entries,
         distinct,
       ),
-    limit: (count: number) => projected({ ...pstate, limit: count }, entries, distinct),
+    limit: (count: number) =>
+      projected({ ...pstate, limit: count }, entries, distinct),
     offset: (count: number) =>
       projected({ ...pstate, offset: count }, entries, distinct),
     distinct: () => projected(pstate, entries, true),
@@ -4508,7 +5132,11 @@ export const create = (model: any, seed?: Partial<State>): any => {
                 pick.entries.map((e) =>
                   e.prop === undefined
                     ? e.decode(
-                        annotationValue(state.row, derivedIndex++, `groupBy on model ${meta.name}`),
+                        annotationValue(
+                          state.row,
+                          derivedIndex++,
+                          `groupBy on model ${meta.name}`,
+                        ),
                       )
                     : record[e.prop],
                 ),
@@ -4524,7 +5152,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // are typed data, reshaped into the same structurally-keyed container.
     aggregate: (build: (g: any) => any) => {
       if (typeof build !== "function")
-        throw new Error(`aggregate takes a builder callback ((g) => ({ ... })).`);
+        throw new Error(
+          `aggregate takes a builder callback ((g) => ({ ... })).`,
+        );
       const spec = build(aggRefsFor(model));
       const aggregates: { [alias: string]: Query.GroupAggregate } = {};
       const aggProps: { [alias: string]: string | undefined } = {};
@@ -4585,7 +5215,12 @@ export const create = (model: any, seed?: Partial<State>): any => {
                   );
                   const value: { [alias: string]: unknown } = {};
                   for (const [alias, aggSpec] of Object.entries(aggregates))
-                    value[alias] = decodeAggregate(model, aggSpec, aggProps[alias], row[alias]);
+                    value[alias] = decodeAggregate(
+                      model,
+                      aggSpec,
+                      aggProps[alias],
+                      row[alias],
+                    );
                   map.set(key, value);
                 }
                 return map;
@@ -4629,7 +5264,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
       }),
     narrow: () => relation,
     includes: (argument: unknown) =>
-      chain({ includes: foldIncludeArgument(model, state.includes, argument) as any }),
+      chain({
+        includes: foldIncludeArgument(model, state.includes, argument) as any,
+      }),
     // The verb normalizes to a root spec: one mechanism (annotations.md).
     annotate: (pick: unknown, options?: { readonly enumerable?: boolean }) =>
       relation.includes({ [annotationsKey]: [{ pick, options }] }),
@@ -4639,7 +5276,10 @@ export const create = (model: any, seed?: Partial<State>): any => {
       options?: { readonly nulls?: "first" | "last" },
     ) =>
       chain({
-        order: [...state.order, ...orderEntriesOf(pick, direction, options?.nulls)],
+        order: [
+          ...state.order,
+          ...orderEntriesOf(pick, direction, options?.nulls),
+        ],
       }),
     limit: (count: number) => chain({ limit: count }),
     offset: (count: number) => chain({ offset: count }),
@@ -4703,7 +5343,8 @@ export const create = (model: any, seed?: Partial<State>): any => {
     avg: (pick: unknown) => aggregateVerb("avg", pick),
     min: (pick: unknown) => aggregateVerb("min", pick),
     max: (pick: unknown) => aggregateVerb("max", pick),
-    groupBy: (pick: (refs: any) => any) => grouped(resolveGroupPick(model, pick)),
+    groupBy: (pick: (refs: any) => any) =>
+      grouped(resolveGroupPick(model, pick)),
     // The world switch (projection.md): plain typed rows. The relation's
     // accumulated includes deliberately do NOT travel — projected queries
     // have no includes by construction.
@@ -4751,30 +5392,45 @@ export const create = (model: any, seed?: Partial<State>): any => {
     exists: () =>
       EffectPromise.make(() =>
         Effect.flatMap(executor(state), (adapter) =>
-          Execute.select(adapter, buildSelect(state, {}, { order: [], limit: 1 })),
+          Execute.select(
+            adapter,
+            buildSelect(state, {}, { order: [], limit: 1 }),
+          ),
         ).pipe(Effect.map((rows) => rows.length > 0)),
       ),
-    // The statement is built synchronously (encoding at the door is builder
-    // work, and a bad value should throw at the call); only the round trip
-    // is deferred.
-    updateAll: (changes: { [prop: string]: unknown }) => {
-      const query: Query.Update = {
-        type: "update",
-        model: Reflect_.of(model).name,
-        table: Reflect_.of(model).table,
-        conditions: state.conditions,
-        // Wire form at the door, like condition values.
-        changes: Object.fromEntries(
-          Object.entries(changes).map(([prop, value]) => [
-            Reflect_.snakeCase(prop),
-            Column.encode(Reflect_.of(model).columns[prop], value),
-          ]),
-        ),
-      };
-      return EffectPromise.make(() =>
-        Effect.flatMap(executor(state), (adapter) => Execute.update(adapter, query)),
-      );
-    },
+    // The write verbs run through Write.ts (writes.md): encoding inside
+    // the effect, generation, the relation's equalities as defaults.
+    create: (values: unknown) =>
+      EffectPromise.make(() =>
+        Array.isArray(values)
+          ? Write.createMany(model, values, state)
+          : Write.create(
+              model,
+              values as { readonly [prop: string]: unknown },
+              state,
+            ),
+      ),
+    insertAll: (
+      rows: readonly { readonly [prop: string]: unknown }[],
+      options?: { onConflict?: "skip" },
+    ) => EffectPromise.make(() => Write.insertAll(model, rows, options, state)),
+    upsert: (
+      values: { readonly [prop: string]: unknown },
+      options?: Write.UpsertOptions,
+    ) => EffectPromise.make(() => Write.upsert(model, values, options, state)),
+    upsertAll: (
+      rows: readonly { readonly [prop: string]: unknown }[],
+      options?: Write.UpsertOptions,
+    ) => EffectPromise.make(() => Write.upsertAll(model, rows, options, state)),
+    findOrCreateBy: (
+      criteria: { readonly [prop: string]: unknown },
+      extra?: { readonly [prop: string]: unknown },
+    ) =>
+      EffectPromise.make(() =>
+        Write.findOrCreateBy(model, criteria, extra, state),
+      ),
+    updateAll: (changes: { [prop: string]: unknown }) =>
+      EffectPromise.make(() => Write.updateAll(model, changes, state)),
     deleteAll: () => {
       const query: Query.Delete = {
         type: "delete",
@@ -4783,7 +5439,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
         conditions: state.conditions,
       };
       return EffectPromise.make(() =>
-        Effect.flatMap(executor(state), (adapter) => Execute.delete_(adapter, query)),
+        Effect.flatMap(executor(state), (adapter) =>
+          Execute.delete_(adapter, query),
+        ),
       );
     },
   };
@@ -4800,7 +5458,10 @@ export const create = (model: any, seed?: Partial<State>): any => {
       const result = typeof applied === "function" ? applied(...args) : applied;
       const conditions = scopeBodyConditions(model, name, state, result);
       return chain({
-        conditions: [...state.conditions, scopeGroup(model, name, args, conditions)],
+        conditions: [
+          ...state.conditions,
+          scopeGroup(model, name, args, conditions),
+        ],
       });
     };
 

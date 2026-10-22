@@ -3,14 +3,22 @@
 Status: IMPLEMENTED, built 2026-10-17 from the plan at
 docs/superpowers/plans/2026-10-17-immutable-records.md; the "As built"
 section at the end is the record. Dated 2026-10-16, decisions closed
-2026-10-17. Companion to [include-execution.md](include-execution.md):
+2026-10-17. Amended 2026-10-22 by [writes.md](writes.md) §1: columns are
+`readonly` on `RecordType` now that `record.update(changes)` exists (it
+returns a new record built from the row the database returned), so the
+runtime-writes rationale for `include.keepColumns` recorded below is
+retired. The surface stays, for what it still does: it keeps the
+receiver's column values and their narrowing and skips the refetch,
+and values can no longer differ from what the record was materialized
+with. The tests that wrote columns at runtime to prove the carve-out
+were rewritten without runtime writes. Companion to [include-execution.md](include-execution.md):
 that plan shares one child row object across the parents that reference
 it; this one lets that sharing reach the records a caller holds, which is
 only safe once a record's loadedness can no longer change under a
 reference.
 
 Examples use the test cast (tests/helpers/models.ts): `User` with
-`paymentMethods = hasMany(PaymentMethod)`, `profile = hasOne(Profile)`,
+`paymentMethods = hasMany(PaymentMethod, { inverse: (p) => p.user })`, `profile = hasOne(Profile, { inverse: (p) => p.user })`,
 and an `admins` scope declared with `narrows: true`; `Charge` with
 `paymentMethod = belongsTo(PaymentMethod)`; `Note` with a polymorphic
 `subject` on the columns layout; charges 1 and 2 reference payment method
@@ -240,14 +248,13 @@ carry it: the `Column.PolymorphicRef.columns` spread and
 single-column presets (`delimited`, `json`) are text and json columns,
 never literal unions, so they are never in N and need nothing.
 
-A discriminator hand-written as a plain `Column.Literal(...)` (bound by
-convention or by `columns: { type, id }` pickers, a supported layout) has
-no phantom, so the type level cannot drop it. For that model
-`include.keepColumns` refuses at runtime by name, before the round trip,
-pointing at `Column.PolymorphicRef.discriminator`: the runtime can tell
-(`Reflect_.polymorphicRef` names the column; the column's info carries no
-discriminator marker) and refusing is the only way to keep the type
-honest. The plain `include` is unaffected.
+A discriminator hand-written as a plain `Column.Literal(...)` has no
+phantom, so the type level could not drop it; until 2026-10-23 such a
+model was refused under `include.keepColumns` at runtime. Since then
+(docs/superpowers/plans/2026-10-23-foreign-key-list.md, decision 4) a
+polymorphic member's type column must be the discriminator preset,
+refused by name at reflection otherwise, so every discriminator carries
+the phantom and `keepColumns` has nothing to special-case.
 
 ### Record sharing per row object
 
@@ -356,11 +363,9 @@ New runtime tests (tests/runtime/immutable-records.test.ts):
   carried over. The polymorphic twin on `Note`: change the
   `subject_type`/`subject_id` pair, then `include.keepColumns({ subject: {} })`;
   the discriminator columns and the served class follow the database.
-- The hand-written discriminator refusal: a model whose type column is a
-  plain `Column.Literal` (the polymorphic-layouts fixture at
-  tests/runtime/polymorphic-layouts.test.ts near line 241 is the shape)
-  rejects `include.keepColumns` by name before any statement
-  (`adapter.calls` empty); plain `include` on the same record works.
+- The hand-written discriminator refusal (retired 2026-10-23: a plain
+  `Column.Literal` type column is refused at reflection now, so the
+  `keepColumns` refusal and its test are gone).
 - Annotations and aggregates refresh on both surfaces.
 - Sharing: `Charge.includes({ paymentMethod: {} })` yields one
   PaymentMethod instance for charges 1 and 2 (`toBe`), a different one for
@@ -452,8 +457,8 @@ never guesses):
 - **Narrowing follows the columns.** Kept columns keep the receiver's
   query narrowing; refetched columns lose it. This is why the record
   type carries N from now on, and why discriminator columns get a
-  type-level phantom and hand-written ones are refused under
-  `keepColumns`.
+  type-level phantom (and, since 2026-10-23, why a polymorphic type
+  column must be the preset that carries it).
 - **No program-level or adapter-level default.** Two drafts had one (a
   Registry setting, then an adapter declaration); both were dropped once
   the variant became a named surface, since a default would need a third
@@ -503,11 +508,10 @@ baseline), `pnpm typecheck` clean.
   merged tree. Under `keepColumns` it copies `record[prop]` for every
   property whose database column is not in `Reflect_.routingColumns(cls)`
   (plain belongsTo foreign keys, picked or conventional, and the columns a
-  polymorphic reference reads). A model with an entry in
-  `Reflect_.handWrittenDiscriminators(cls)` (a columns-layout member whose
-  type column carries no `polymorphicTargets` thunk) is refused under
-  `keepColumns` by name, right after the id check and before any statement,
-  whatever the spec names. `storePreload` and `storeAnnotations` are
+  polymorphic reference reads). The refusal of a model with a hand-written
+  discriminator under `keepColumns` (`Reflect_.handWrittenDiscriminators`)
+  was deleted 2026-10-23 with the presets made mandatory at reflection.
+  `storePreload` and `storeAnnotations` are
   construction-only: the cache deletes are gone and
   `RecordState.rawAnnotations` is readonly, set in the state literal.
 - **The memo.** `MaterializeMemo = WeakMap<Adapter.Row, unknown>` is a

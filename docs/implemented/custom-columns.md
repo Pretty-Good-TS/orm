@@ -209,7 +209,7 @@ expires: Column.Nullable(Rule).pipe(Column.meta({ label: "Recurrence" })),
   over a stored shape.
 - **Nullability is the wrapper's job.** `Column.Nullable(Rule)` behaves as
   it does for any column; null never reaches `decode` or `encode`.
-- **Piped metadata composes unchanged**: `Column.tag`, `Column.dbType`,
+- **Piped metadata composes unchanged**: `Column.foreignKey`, `Column.dbType`,
   `Column.meta`, `Column.generated` all pipe onto the result.
 
 ### Targets that are not classes
@@ -221,7 +221,7 @@ not the stored value.
 
 ```ts
 email: Column.String.check(Schema.isPattern(/@/)),          // validated, still a string
-userId: Column.Int64.number.pipe(Column.tag("User.id")),   // nominal, still a number
+userId: Column.Int64.number.pipe(Column.foreignKey("User.id")),   // nominal, still a number
 ```
 
 | Stored as | Read as | Why a class would be wrong |

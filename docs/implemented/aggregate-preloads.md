@@ -115,10 +115,12 @@ merge-produced, never authored.
 **3. Served shape: the bare value.** A served verb returns `T` itself
 (`number` for a count); an unserved one returns the dual value,
 `Orm.EffectPromise<T, Orm.ReadError, never>` (await it, or `yield*` it).
-Awaiting is the *same expression* in both states (surface-never-flips),
-and the type of a verb on a record whose preload state is unknown is the
-union `T | Orm.EffectPromise<T, ...>`, under which a served record stays a
-subtype of a bare one; `Association.load` lifts the union for `yield*`.
+Awaiting is the *same expression* in both states (surface-never-flips).
+On the accepting record form (`Preload.Resolved`, a parameter taking a
+record at or above a demand) a verb the demand does not serve is the
+union `T | Orm.EffectPromise<T, ...>`, under which a served record stays
+assignable, and `Association.load` lifts it for `yield*`; on a query
+result the verb is precisely one or the other (effect.md §3).
 (As designed 2026-07-10 the served shape was a nominal box,
 `Aggregate.Loaded<T> extends Promise<T> { value: T }`, with `.value` as
 the type-gated sync door, because a primitive cannot intersect with a

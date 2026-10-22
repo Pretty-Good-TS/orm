@@ -1,0 +1,15 @@
+{
+  // The conflict-target capability, NEGATIVE half: a MySQL registration has
+  // no `conflictTargets` (ON DUPLICATE KEY UPDATE fires on any unique key),
+  // so the `conflict` option of upsert and upsertAll must be refused at
+  // compile time while `update` stays. The positive half (postgres) is in
+  // the main suite, tests/types/writes.test-d.ts. Compiled by
+  // tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "exclude": [],
+  "include": ["."]
+}

@@ -23,7 +23,7 @@ shouldn't own it.
 | `attachIncludes` + `select` (the include walk: id dedup, distinct-fk batching, polymorphic ref parsing, `via` join values, grouping) | 160 | SHARED, DONE: the `lower-includes` plugin (kysely's copy deleted 2026-10-17) |
 | native-anchor machinery (`queryTypes` phantom, `query`, `filter`/`filterAs`, their types) | 180 | OPT-IN — only adapters exposing a native surface pay it |
 | `compile` + `withConditions` + `compileScalar` | 130 | dialect's own; the walk skeleton is shareable |
-| `group`/`count`/`update`/`delete`/`transaction` | 140 | dialect's own, plus IR fine print (see the kit) |
+| `group`/`count`/`insert`/`update`/`delete`/`transaction` | 200 | dialect's own, plus IR fine print (see the kit); `insert` since 2026-10-22 with `returning` (emulated on MySQL: insert per row then select by the insert id, update then select by the id arm) and `onConflict` (Postgres/SQLite `ON CONFLICT`, MySQL `ON DUPLICATE KEY UPDATE` and the `id = id` no-op) |
 | `qualify` + `aliasOuterRefs` | 67 | SHARED — pure IR→IR, zero kysely imports |
 | `encodeValue`/`isJsonObject` | 20 | SHARED — house parity semantics |
 
@@ -72,7 +72,8 @@ shouldn't own it.
    value for kysely-shaped adapters (the expression builder already
    composes), high for raw-SQL strings or a vendor query DSL.
 5. **The minimal adapter, named and scaffolded.** Flat
-   `select`/`count`/`update`/`delete` emission, a `capabilities`
+   `select`/`count`/`insert`/`update`/`delete` emission (with `returning`
+   honored or emulated, since core never gates it), a `capabilities`
    literal, `lower-includes` in the default plugin set — and NOTHING else: no native
    anchor (sheds ~180 lines and the `nativeConditions` flag), cures
    mounted as plugins rather than implemented
@@ -106,7 +107,9 @@ shouldn't own it.
 ## What stays the adapter's
 
 Dialect emission leaves: the operator map, subquery/exists/scalar
-shapes, `group`/`having` re-emission, the bounded-count emission.
+shapes, `group`/`having` re-emission, the bounded-count emission, the
+`returning` emulation and the conflict-clause lowering (the
+`conflictTargets` capability is the dialect's own declaration).
 Transactions. The native anchor and its typing — if the adapter
 chooses to offer one, that sophistication is the feature, not
 overhead.

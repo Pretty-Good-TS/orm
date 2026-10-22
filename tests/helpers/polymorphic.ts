@@ -10,21 +10,21 @@ export class Owner extends Model.define("Owner", "owners", {
   id: Column.Int32,
   name: Column.String,
 }).base() {
-  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
-  badges = Association.hasMany(Badge, { as: (b) => b.subject });
+  stickers = Association.hasMany(Sticker, { inverse: (s) => s.subject });
+  badges = Association.hasMany(Badge, { inverse: (b) => b.subject });
 }
 
 export class Widget extends Model.define("Widget", "widgets", {
   id: Column.String, // string ids: the delimited layout must not numify these
   label: Column.String,
 }).base() {
-  stickers = Association.hasMany(Sticker, { as: (s) => s.subject });
-  badges = Association.hasMany(Badge, { as: (b) => b.subject });
+  stickers = Association.hasMany(Sticker, { inverse: (s) => s.subject });
+  badges = Association.hasMany(Badge, { inverse: (b) => b.subject });
 }
 
 export class Sticker extends Model.define("Sticker", "stickers", {
   id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+  subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner, Widget])),
   label: Column.String,
 })
   .scope({ starred: (q) => q.where((s) => s.label.like("%*%")) })
@@ -34,7 +34,7 @@ export class Sticker extends Model.define("Sticker", "stickers", {
 
 export class Badge extends Model.define("Badge", "badges", {
   id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
+  subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [Owner, Widget])),
   label: Column.String,
 }).base() {
   subject = Association.belongsTo.polymorphic([Owner, Widget]);
@@ -44,12 +44,12 @@ export class Ledger extends Model.define("Ledger", "ledgers", {
   id: Column.Int64.bigint,
   name: Column.String,
 }).base() {
-  badges = Association.hasMany(BigBadge, { as: (b) => b.subject });
+  badges = Association.hasMany(BigBadge, { inverse: (b) => b.subject });
 }
 
 export class BigBadge extends Model.define("BigBadge", "big_badges", {
   id: Column.Int32,
-  subjectRef: Column.Nullable(Column.PolymorphicRef.json()),
+  subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [Ledger, Owner])),
   label: Column.String,
 }).base() {
   subject = Association.belongsTo.polymorphic([Ledger, Owner]);

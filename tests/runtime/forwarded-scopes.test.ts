@@ -24,12 +24,6 @@ import { PaymentMethod, User, seed } from "../helpers/models.js";
 // model's paymentMethodId is tagged "PaymentMethod.id", which the fk-tag
 // check would (rightly) refuse against a twin owner, so the twins borrow
 // through their own untagged definition.
-class TwinCharge extends Model.define("TwinCharge", "charges", {
-  id: Column.Int32,
-  paymentMethodId: Column.Int32,
-  amount: Column.Int32,
-}).base() {}
-
 const wireColumns = {
   id: Column.Int32,
   userId: Column.Int32,
@@ -65,7 +59,9 @@ class WirePM extends Model.define("WirePM", "payment_methods", wireColumns)
       ),
     clientOnly: (q) => q.where({ kind: "card" }),
   })
-  .base() {}
+  .base() {
+  user = Association.belongsTo(WireUser);
+}
 
 // ...and the backend edge's, same model NAME, its own semantics.
 class BackendPM extends Model.define("WirePM", "payment_methods", wireColumns)
@@ -85,20 +81,22 @@ class BackendPM extends Model.define("WirePM", "payment_methods", wireColumns)
     byKind: (q) => (kind: "card" | "bank") => q.where({ kind }),
     tricky: (q) => (_marker: unknown) => q.where({ status: "ok" }),
   })
-  .base() {}
+  .base() {
+  user = Association.belongsTo(BackendUser);
+}
 
 class WireUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  methods = Association.hasMany(WirePM, { foreignKey: (pm) => pm.userId });
+  methods = Association.hasMany(WirePM, { inverse: (pm) => pm.user });
 }
 
 class BackendUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  methods = Association.hasMany(BackendPM, { foreignKey: (pm) => pm.userId });
+  methods = Association.hasMany(BackendPM, { inverse: (pm) => pm.user });
 }
 
 /** The two-edge rig: a backend FakeAdapter mounting lower-scopes (plus a
@@ -109,11 +107,11 @@ const makeEdges = (options?: {
   backendModels?: readonly { readonly modelName: string }[];
   mountLowerScopes?: boolean;
 }) => {
-  const seen: Adapter.Request[] = [];
+  const seen: Exclude<Adapter.Request, { readonly kind: "insert" }>[] = [];
   const recorder: Adapter.Plugin = {
     name: "recorder",
     execute: Adapter.middleware((request, next) => {
-      seen.push(request);
+      if (request.kind !== "insert") seen.push(request);
       return next(request);
     }),
   };
@@ -131,6 +129,7 @@ const makeEdges = (options?: {
     select: (q) => Statements.select(backend, hop(q)),
     count: (q) => Statements.count(backend, hop(q)),
     group: (q) => Statements.group(backend, hop(q)),
+    insert: (q) => Statements.insert(backend, hop(q)),
     update: (q) => Statements.update(backend, hop(q)),
     delete: (q) => Statements.delete_(backend, hop(q)),
     classifyError: (error) => backend.classifyError(error),
@@ -155,7 +154,7 @@ describe("the conditions-only contract", () => {
 
   class Bad extends Model.define("Bad", "payment_methods", {
     id: Column.Int32,
-    userId: Column.Int32,
+    userId: Column.Int32.pipe(Column.foreignKey(() => BadOwner)),
     kind: Column.Literal("card", "bank"),
   })
     // Every body here is refused at runtime; the `any` annotations are the
@@ -171,7 +170,14 @@ describe("the conditions-only contract", () => {
       rebuilt: (_q: any) => PaymentMethod.where({ kind: "card" }),
       terminal: (q: any) => q.all(),
     })
-    .base() {}
+    .base() {
+    owner = Association.belongsTo(BadOwner, { foreignKey: () => this.userId });
+  }
+  class BadOwner extends Model.define("BadOwner", "users", {
+    id: Column.Int32,
+  }).base() {
+    bads = Association.hasMany(Bad, { inverse: (b) => b.owner });
+  }
 
   test("a body that moves anything but conditions is refused at first application", () => {
     const bad = Bad.on(adapter) as any;
@@ -198,11 +204,6 @@ describe("the conditions-only contract", () => {
   });
 
   test("the contract holds in scope-expression positions too (one mechanism)", async () => {
-    class BadOwner extends Model.define("BadOwner", "users", {
-      id: Column.Int32,
-    }).base() {
-      bads = Association.hasMany(Bad, { foreignKey: (b) => b.userId });
-    }
     await expect(
       BadOwner.on(adapter)
         .includes({ bads: (Bad as any).scopes.limited })
@@ -275,9 +276,14 @@ describe("group emission and the annex", () => {
         busyish: (q) => q.where((pm: any) => pm.charges.count().gte(2)),
       })
       .base() {
-      charges = Association.hasMany(TwinCharge, {
-        foreignKey: (c) => c.paymentMethodId,
-      });
+      charges = Association.hasMany(CarrierCharge, { inverse: (c) => c.carrier });
+    }
+    class CarrierCharge extends Model.define("TwinCharge", "charges", {
+      id: Column.Int32,
+      paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => Carrier)),
+      amount: Column.Int32,
+    }).base() {
+      carrier = Association.belongsTo(Carrier, { foreignKey: () => this.paymentMethodId });
     }
     // native has no in-memory plan anywhere: refused up front
     await expect(Carrier.on(adapter).heavy().all()).rejects.toThrow(
@@ -607,9 +613,14 @@ describe("flatten-scopes", () => {
           q.where((pm: any) => pm.charges.some((c: any) => c.amount.gt(1000))),
       })
       .base() {
-      charges = Association.hasMany(TwinCharge, {
-        foreignKey: (c) => c.paymentMethodId,
-      });
+      charges = Association.hasMany(FSCharge, { inverse: (c) => c.fs });
+    }
+    class FSCharge extends Model.define("TwinCharge", "charges", {
+      id: Column.Int32,
+      paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => FS)),
+      amount: Column.Int32,
+    }).base() {
+      fs = Association.belongsTo(FS, { foreignKey: () => this.paymentMethodId });
     }
     // without flatten: the lowered `in []` sits INSIDE the group — the fast
     // path misses it; correctness is unaffected (the matcher selects nothing)

@@ -98,13 +98,13 @@ describe("existence filters", () => {
       id: Column.Int32,
       vip: Column.Boolean,
     }).base() {
-      docs = Association.hasMany(Doc);
+      docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
     }
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32,
       ownerId: Column.Nullable(Column.Int32),
     }).base() {
-      owner = Association.belongsTo(Owner, { inverse: (o) => o.docs });
+      owner = Association.belongsTo(Owner);
     }
     const fake = new FakeAdapter({
       owners: [
@@ -212,11 +212,11 @@ describe("existence filters", () => {
     class Photo extends Model.define("Photo", "photos", {
       id: Column.Int32,
     }).base() {
-      stamps = Association.hasMany(Stamp, { as: (s) => s.subject });
+      stamps = Association.hasMany(Stamp, { inverse: (s) => s.subject });
     }
     class Stamp extends Model.define("Stamp", "stamps", {
       id: Column.Int32,
-      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited()),
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Photo])),
     }).base() {
       subject = Association.belongsTo.polymorphic([Photo]);
     }
@@ -276,7 +276,7 @@ describe("existence filters", () => {
     class Mall extends Model.define("Mall", "malls", {
       id: Column.Int32,
     }).base() {
-      shops = Association.hasMany(Shop);
+      shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
     }
     class Shop extends Model.define("Shop", "shops", {
       id: Column.Int32,
@@ -290,14 +290,14 @@ describe("existence filters", () => {
         stocked: (q) => q.where((s: any) => s.items.some()),
       })
       .base() {
-      mall = Association.belongsTo(Mall, { inverse: (m) => m.shops });
-      items = Association.hasMany(Item);
+      mall = Association.belongsTo(Mall);
+      items = Association.hasMany(Item, { inverse: (i) => i.shop });
     }
     class Item extends Model.define("Item", "items", {
       id: Column.Int32,
       shopId: Column.Int32,
     }).base() {
-      shop = Association.belongsTo(Shop, { inverse: (s) => s.items });
+      shop = Association.belongsTo(Shop);
     }
     void Item;
     const tables = () => ({

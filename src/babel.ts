@@ -24,10 +24,12 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // same-named methods on other libraries' objects are never touched.
 //
 // Two more sites name classes inside `Model.define`'s columns object, as
-// THUNKS (renamable-references.md): `Column.tag(() => User)` and the
-// targets of `Column.PolymorphicRef.columns(name, () => [Model.self, User])`
-// (through its `nullable`/`id(...)` modifiers) and
-// `Column.PolymorphicRef.discriminator(() => [User])`. The thunk stays and
+// THUNKS (renamable-references.md): `Column.foreignKey(() => User)` and the
+// targets of `Column.PolymorphicRef.columns(names, () => [Model.self, User])`
+// (through its `nullable`/`id(...)` modifiers),
+// `Column.PolymorphicRef.discriminator(() => [User])` and the single-column
+// presets `Column.PolymorphicRef.delimited(() => [User])` (through its
+// `delimiter(...)` modifier) and `.json(() => [User])`. The thunk stays and
 // each class reference inside it becomes the dynamic import; `Model.self`
 // is not a class import and is left alone. `Association.belongsTo.polymorphic([A, B])`
 // splits each element like the plain doors do.
@@ -104,7 +106,7 @@ export default function ormAssociationCodeSplit(
       CallExpression(path, state) {
         // The callee as a chain of names from its root identifier, through
         // member accesses and intermediate calls: `Association.hasMany`,
-        // `Association.belongsTo.polymorphic`, `Column.tag`,
+        // `Association.belongsTo.polymorphic`, `Column.foreignKey`,
         // `Column.PolymorphicRef.columns.nullable.id(...)`.
         const chainOf = (node: t.Node): string[] | undefined => {
           if (t.isIdentifier(node)) return [node.name];
@@ -118,7 +120,7 @@ export default function ormAssociationCodeSplit(
         const chain = chainOf(path.node.callee);
         if (chain === undefined || chain.length < 2) return;
         // Receiver gate: the chain's root is an import from this ORM; a
-        // namespace import contributes one extra step (`Orm.Column.tag`).
+        // namespace import contributes one extra step (`Orm.Column.foreignKey`).
         const rootBinding = path.scope.getBinding(chain[0]!)?.path;
         const rootSource = importSourceOf(rootBinding);
         if (rootSource === undefined || !modules.has(rootSource)) return;
@@ -202,8 +204,8 @@ export default function ormAssociationCodeSplit(
           );
           state.ormRewrote!.add(found.localName);
         };
-        // A class reference INSIDE an authored thunk (`Column.tag(() => User)`,
-        // `columns(name, () => [Model.self, User])`): the thunk stays, the
+        // A class reference INSIDE an authored thunk (`Column.foreignKey(() => User)`,
+        // `columns(names, () => [Model.self, User])`): the thunk stays, the
         // reference becomes the dynamic import. `Model.self` is not a class
         // import and is left alone, as is anything local.
         const rewriteInsideThunk = (thunk: NodePath<any> | undefined) => {
@@ -236,11 +238,18 @@ export default function ormAssociationCodeSplit(
           const argument = args[0];
           if (argument?.isArrayExpression())
             for (const element of argument.get("elements")) rewriteTarget(element);
-        } else if (names.length === 1 && last === "tag") rewriteInsideThunk(args[0]);
+        } else if (names.length === 1 && last === "foreignKey") rewriteInsideThunk(args[0]);
         else if (names[0] === "PolymorphicRef" && names[1] === "columns" && args.length === 2)
           rewriteInsideThunk(args[1]);
         else if (names.length === 2 && names[0] === "PolymorphicRef" && last === "discriminator")
           rewriteInsideThunk(args[0]);
+        // The single-column presets take the targets thunk as their one
+        // argument; `delimited.delimiter("|")(thunk)` is the same chain
+        // with the modifier's own call (a string argument) in between,
+        // which the thunk check leaves alone.
+        else if (names.length === 2 && names[0] === "PolymorphicRef" && last === "json")
+          rewriteInsideThunk(args[0]);
+        else if (names[0] === "PolymorphicRef" && names[1] === "delimited") rewriteInsideThunk(args[0]);
       },
     },
   };

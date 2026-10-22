@@ -79,7 +79,7 @@ namespace Polymorphic {
 
   /** The stored value referencing (type, id) under a SINGLE-COLUMN layout,
    * in WIRE form: delimited text, or canonical json text (the json column
-   * rule, json.md), which is what an `as` has-side matches against. */
+   * rule, json.md), which is what a has side riding a polymorphic inverse matches against. */
   export const refValue = (
     ref: Extract<Query.PolymorphicRef, { column: string }>,
     type: string,

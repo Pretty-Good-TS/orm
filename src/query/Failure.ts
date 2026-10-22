@@ -1,10 +1,13 @@
 import { Effect, Schema } from "effect";
+import * as SchemaIssue from "effect/SchemaIssue";
 
 /**
- * Core's two errors (effect.md §4). Everything else in E is the adapter's
- * own failure type, read through the Registry (`Adapter.FailureOf`). Both
- * are Schema classes so they cross the HTTP adapter wire like the IR, and
- * YieldableError, so `yield* new DecodeFailed(...)` fails the effect.
+ * Core's four errors (effect.md §4, writes.md §8): `QueryFailed`,
+ * `DecodeFailed`, `ValidationFailed` and `StaleRecord`. Everything else in
+ * E is the adapter's own failure type, read through the Registry
+ * (`Adapter.FailureOf`). All are Schema classes so they cross the HTTP
+ * adapter wire like the IR, and YieldableError, so `yield* new
+ * DecodeFailed(...)` fails the effect.
  */
 namespace Failure {
   /** What `classifyError` returns on the structural `Adapter` interface:
@@ -96,17 +99,43 @@ namespace Failure {
     }
   }
 
+  /** A required association member found no row (writes.md §7): a
+   * belongsTo or polymorphic reference whose non-null key points at a row
+   * that is gone, or a `hasOne.required` with no child. `id` is the key
+   * value the lookup used: the foreign key, the polymorphic id, or the
+   * owner's own id for a has side. */
+  class MissingRequiredAssociation_ extends Schema.TaggedError<MissingRequiredAssociation_>()(
+    "MissingRequiredAssociation",
+    {
+      model: Schema.String,
+      /** The association member on the model. */
+      key: Schema.String,
+      id: Schema.Unknown,
+    },
+  ) {
+    override get message(): string {
+      return (
+        `Required association "${this.key}" on ${this.model} found no row ` +
+        `(key ${JSON.stringify(this.id)}): the member is declared present, ` +
+        `and the referenced row is missing.`
+      );
+    }
+  }
+
   /** A row failed its column Schema on the way in, or holds a polymorphic
    * reference the program cannot resolve (`DecodeFailed.UnknownPolymorphicType`,
-   * `DecodeFailed.MalformedPolymorphicRef`, `DecodeFailed.UnreadablePolymorphicId`,
-   * the structured causes; a schema failure is the defect arm). Held in E
-   * because the database can drift under a correct program. */
+   * `DecodeFailed.MalformedPolymorphicRef`, `DecodeFailed.UnreadablePolymorphicId`),
+   * or a required association member found no row
+   * (`DecodeFailed.MissingRequiredAssociation`); the structured causes. A
+   * schema failure is the defect arm. Held in E because the database can
+   * drift under a correct program. */
   export class DecodeFailed extends Schema.TaggedError<DecodeFailed>()("DecodeFailed", {
     model: Schema.String,
     cause: Schema.Union([
       UnknownPolymorphicType_,
       MalformedPolymorphicRef_,
       UnreadablePolymorphicId_,
+      MissingRequiredAssociation_,
       Schema.Defect(),
     ]),
   }) {
@@ -127,7 +156,66 @@ namespace Failure {
     export type MalformedPolymorphicRef = MalformedPolymorphicRef_;
     export const UnreadablePolymorphicId = UnreadablePolymorphicId_;
     export type UnreadablePolymorphicId = UnreadablePolymorphicId_;
+    export const MissingRequiredAssociation = MissingRequiredAssociation_;
+    export type MissingRequiredAssociation = MissingRequiredAssociation_;
   }
+
+  /** One validation issue: where in the payload, and what was wrong. The
+   * Standard Schema shape, so a form layer renders every validation
+   * failure in a program the same way. */
+  const Issue = Schema.Struct({
+    path: Schema.Array(Schema.Union([Schema.String, Schema.Number])),
+    message: Schema.String,
+  });
+
+  /** A payload failed its column schemas' encode direction at the door,
+   * or a model's `validate` hook refused it (writes.md §8). Raised in E
+   * by every write verb, bulk included. */
+  export class ValidationFailed extends Schema.TaggedError<ValidationFailed>()("ValidationFailed", {
+    model: Schema.String,
+    issues: Schema.Array(Issue),
+  }) {
+    override get message(): string {
+      return (
+        `${this.model} failed validation: ` +
+        this.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ")
+      );
+    }
+  }
+
+  /** A `record.update` or `record.delete` whose statement affected no row
+   * (the row is gone, or `Column.lockVersion` no longer matches), or a
+   * nested `changes` with no referent (`member` names it) or whose
+   * polymorphic class differs from the stored type (writes.md §8). */
+  export class StaleRecord extends Schema.TaggedError<StaleRecord>()("StaleRecord", {
+    model: Schema.String,
+    id: Schema.Unknown,
+    member: Schema.optional(Schema.String),
+  }) {
+    override get message(): string {
+      return this.member === undefined
+        ? `${this.model} ${JSON.stringify(this.id)} is stale: the row is gone, or its lock version changed.`
+        : `${this.model} ${JSON.stringify(this.id)}: the association "${this.member}" reaches no row to change.`;
+    }
+  }
+
+  const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
+
+  /** A `SchemaError`'s issues flattened to the `ValidationFailed` shape,
+   * each path prefixed with `under` (the payload key the value sat at). */
+  export const issuesOf = (
+    error: Schema.SchemaError,
+    under: readonly (string | number)[] = [],
+  ): readonly { readonly path: readonly (string | number)[]; readonly message: string }[] =>
+    formatIssues(error.issue).issues.map((issue) => ({
+      path: [...under, ...(issue.path ?? []).map(pathStep)],
+      message: issue.message,
+    }));
+  // A Standard Schema path step is a property key or a `{ key }` segment.
+  const pathStep = (step: PropertyKey | { readonly key: PropertyKey }): string | number => {
+    const key = typeof step === "object" ? step.key : step;
+    return typeof key === "symbol" ? String(key) : key;
+  };
 
   /** The model a thrown `SchemaError` belongs to, stamped at the decode
    * site: a root decode recurses into nested include rows of other models,

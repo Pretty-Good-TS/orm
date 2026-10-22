@@ -10,7 +10,7 @@ describe("typed preloads", () => {
   test("associations are Promises by default; includes() resolves them", async () => {
     const bare = await User.relation().first();
     expectTypeOf(bare!.paymentMethods).resolves.toEqualTypeOf<
-      Model.RecordType<PaymentMethod>[]
+      Model.RecordType.Strict<PaymentMethod>[]
     >();
     // @ts-expect-error — not loaded: no synchronous access
     void bare!.paymentMethods[0];
@@ -67,7 +67,7 @@ describe("typed preloads", () => {
   test("belongsTo includes are non-optional; hasOne includes are optional", async () => {
     const charge = await Charge.includes({ paymentMethod: {} }).first();
     expectTypeOf(charge!.paymentMethod.id).toEqualTypeOf<
-      Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"orm/generated"> & Brand.Brand<"PaymentMethod.id"> & Brand.Brand<"orm/prop:id">
     >();
     const user = await User.includes({ profile: {} }).first();
     expectTypeOf(user!.profile).toMatchTypeOf<
@@ -97,18 +97,23 @@ describe("typed preloads", () => {
     class Shelf extends Model.define("Shelf", "shelves", {
       id: Column.Int32,
     }).base() {
-      items = Association.hasMany(Item);
-      label = Association.hasOne(Label);
+      items = Association.hasMany(Item, { inverse: (i) => i.shelf });
+      label = Association.hasOne(Label, { inverse: (l) => l.shelf });
     }
     class Item extends Model.define("Item", "items", {
       id: Column.Int32,
     }).base() {
-      shelf = Association.belongsTo(Shelf, { inverse: (s) => s.items });
-      label = Association.hasOne(Label);
+      shelf = Association.belongsTo(Shelf);
+      label = Association.hasOne(Label, { inverse: (l) => l.item });
     }
     class Label extends Model.define("Label", "labels", {
       id: Column.Int32,
-    }).base() {}
+      shelfId: Column.Int32,
+      itemId: Column.Int32,
+    }).base() {
+      shelf = Association.belongsTo(Shelf);
+      item = Association.belongsTo(Item);
+    }
 
     type Deep = Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
     const wantsDeep = (shelf: Deep): void => void shelf;
@@ -126,7 +131,7 @@ describe("typed preloads", () => {
     // loaded members are synchronous; the scope-call surface is just empty
     const shelf = (await Shelf.includes({ items: { label: {} } }).first())!;
     expectTypeOf(shelf.items[0]!.id).toEqualTypeOf<
-      Column.Branded<number, "int32"> & Brand.Brand<"Item.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"Item.id"> & Brand.Brand<"orm/prop:id">
     >();
     // @ts-expect-error — no scopes exist on the target
     void shelf.items.anything();
@@ -136,20 +141,18 @@ describe("typed preloads", () => {
     class Bookable extends Model.define("Bookable", "bookables", {
       id: Column.Int32,
     }).base() {
-      bookings = Association.hasMany(Booking);
+      bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
     }
     class Booking extends Model.define("Booking", "bookings", {
       id: Column.Int32,
     }).base() {
-      bookable = Association.belongsTo(Bookable, {
-        inverse: (b) => b.bookings,
-      });
+      bookable = Association.belongsTo(Bookable);
     }
     const booking = await Booking.includes({
       bookable: { bookings: { bookable: { bookings: { bookable: {} } } } },
     }).first();
     expectTypeOf(
       booking!.bookable.bookings[0]!.bookable.bookings[0]!.bookable.id,
-    ).toEqualTypeOf<Column.Branded<number, "int32"> & Brand.Brand<"Bookable.id">>();
+    ).toEqualTypeOf<Column.Branded<number, "int32"> & Brand.Brand<"Bookable.id"> & Brand.Brand<"orm/prop:id">>();
   });
 });

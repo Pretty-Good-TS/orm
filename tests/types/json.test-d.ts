@@ -223,9 +223,11 @@ describe("at through a singular association path", () => {
     jobId: Column.Int32,
     data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
     blob: Column.Json(Schema.Json),
-  }).base() {}
+  }).base() {
+    job = Association.belongsTo(PathJob);
+  }
   class PathJob extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
-    detail = Association.hasOne(PathDetail, { foreignKey: (d) => d.jobId });
+    detail = Association.hasOne(PathDetail, { inverse: (d) => d.job });
   }
   test("the leaf is a scalar-rooted derived ref with the leaf's operators and kind", () => {
     void PathJob.where((j) => {

@@ -2,6 +2,7 @@
   "name": "@repo/orm",
   "version": "0.0.0",
   "type": "module",
+  "packageManager": "pnpm@12.3.4",
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
@@ -81,10 +82,12 @@
     "@electric-sql/pglite": "^0.5.4",
     "@types/node": "^26.1.0",
     "@typescript/native-preview": "7.0.0-dev.20260704.1",
+    "eslint": "^10.13.0",
     "kysely": "^0.29.2",
     "record-tuple": "^3.1.1",
     "tsdown": "^0.20.1",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.71.2",
     "vitest": "^4.1.9"
   }
 }

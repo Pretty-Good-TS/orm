@@ -279,7 +279,7 @@ describe("applying a definition: scalars", () => {
     }).base() {}
     class OrderedCharge extends Model.define("OrderedCharge", "charges", {
       id: Column.Int32,
-      paymentMethodId: Column.Int32.pipe(Column.tag(() => OrderedPaymentMethod)),
+      paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => OrderedPaymentMethod)),
       amount: Column.Int32,
     }).base() {
       paymentMethod = Association.belongsTo(OrderedPaymentMethod);

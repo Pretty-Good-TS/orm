@@ -231,9 +231,10 @@ describe("Column.Json metadata", () => {
     expect(Column.info(Free).tags).toBeUndefined();
     expect(Column.info(Column.Nullable(Free).pipe(Column.jsonNullAsNull)).jsonNull).toBe("asNull");
     expect(Column.info(Column.Nullable(Free)).jsonNull).toBeUndefined();
-    // An identity tag beside the brand still reports only the tag.
-    class Thing extends Model.define("Thing", "things", { id: Column.Int32 }).base() {}
-    expect(Column.info(Free.pipe(Column.tag(() => Thing))).tags).toEqual(["Thing.id"]);
+    // An identity tag beside the brand still reports only the tag (the
+    // runtime side of a tag; a json column cannot be a foreign key, since
+    // no model's id is a json column).
+    expect(Column.info(Column.withTag(Free, "Thing.id")).tags).toEqual(["Thing.id"]);
   });
 
   test("json has no order", () => {
@@ -761,9 +762,11 @@ describe("at through a singular association path", () => {
     jobId: Column.Int32,
     data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
     blob: Column.Json(Schema.Json),
-  }).base() {}
+  }).base() {
+    job = Association.belongsTo(Job);
+  }
   class Job extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
-    detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
+    detail = Association.hasOne(Detail, { inverse: (d) => d.job });
   }
   const jobs = () =>
     new FakeAdapter(
@@ -1077,15 +1080,17 @@ describe("contains and has on the json column ref", () => {
 
   test("contains serves a derived preload subset in memory (the definition carries matches)", async () => {
     class Owner extends Model.define("ContainsOwner", "owners", { id: Column.Int32 }).base() {
-      docs = Association.hasMany(TaggedDoc);
+      docs = Association.hasMany(TaggedDoc, { inverse: (d) => d.owner });
     }
     class TaggedDoc extends Model.define("TaggedDoc", "docs", {
       id: Column.Int32,
-      containsOwnerId: Column.Int32,
+      containsOwnerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       data: Column.Json(Schema.Struct({ tags: Schema.Array(Schema.String) })),
     })
       .scope({ tagged: (q) => q.where((d) => d.data.contains({ tags: ["a"] })) })
-      .base() {}
+      .base() {
+      owner = Association.belongsTo(Owner, { foreignKey: () => this.containsOwnerId });
+    }
     const a = new FakeAdapter(
       {
         owners: [{ id: 1 }],

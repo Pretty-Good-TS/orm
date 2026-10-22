@@ -7,5 +7,5 @@ export default class BookableTemplate extends Model.define(
   "bookable_templates",
   {}
 ).base() {
-  bookables = Association.hasMany(Bookable);
+  bookables = Association.hasMany(Bookable, { inverse: (b) => b.template });
 }

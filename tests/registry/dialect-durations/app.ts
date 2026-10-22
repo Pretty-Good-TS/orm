@@ -23,14 +23,17 @@ declare module "../../../src/index.js" {
 
 class Detail extends Model.define("Detail", "details", {
   id: Column.Int32,
+  jobId: Column.Int32,
   span: Column.Duration,
-}).base() {}
+}).base() {
+  job = Association.belongsTo(Job);
+}
 
 class Job extends Model.define("Job", "jobs", {
   id: Column.Int32,
   ran: Column.Duration,
 }).base() {
-  detail = Association.hasOne(Detail);
+  detail = Association.hasOne(Detail, { inverse: (d) => d.job });
 }
 
 declare const d: Temporal.Duration;

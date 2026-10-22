@@ -143,9 +143,11 @@ describe("Column.sortKey", () => {
   });
 
   test("through a singular path: order and comparison push each path inside the scalar", async () => {
-    class Detail extends Model.define("Detail", "details", { id: Column.Int32, jobId: Column.Int32, version: Release }).base() {}
+    class Detail extends Model.define("Detail", "details", { id: Column.Int32, jobId: Column.Int32, version: Release }).base() {
+      job = Association.belongsTo(Job);
+    }
     class Job extends Model.define("Job", "jobs", { id: Column.Int32 }).base() {
-      detail = Association.hasOne(Detail, { foreignKey: (d) => d.jobId });
+      detail = Association.hasOne(Detail, { inverse: (d) => d.job });
     }
     const a = new FakeAdapter(
       {

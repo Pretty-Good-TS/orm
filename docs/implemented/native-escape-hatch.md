@@ -572,7 +572,7 @@ which is preserved as written):
    conditions } }` — uncorrelated by design (composes with `filterAs`
    aliasing untouched; Postgres plans it as a hashed semi-join).
    Delivers association-exists filters (`u.paymentMethods.some(...)`,
-   `.none()`) with routing reused from handles (hasForeignKey/asRouting/
+   `.none()`) with routing reused from handles (hasForeignKey/polymorphicRouting/
    through hops). First core-emitted condition needing `supports()`.
 3. **This escape hatch**: `Condition.native` BUILT 2026-07-07; `Model.sql`
    DECLINED; custom conditions designed and BUILT 2026-07-10 (section

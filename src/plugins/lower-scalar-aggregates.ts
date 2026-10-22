@@ -519,7 +519,7 @@ const annotationsPlan = async (
 /** What a statement carries in scalar positions, decided synchronously so
  * an untouched statement hands the dual value straight back (the hop
  * stays on the calling fiber). */
-const carriage = (request: Adapter.Request) => {
+const carriage = (request: Exclude<Adapter.Request, { readonly kind: "insert" }>) => {
   const query = request.query;
   const select = request.kind === "select" ? request.query : undefined;
   const conditionsCarry = hasScalar(query.conditions);
@@ -545,13 +545,15 @@ const execute = (
   next: Adapter.Next,
   context: Adapter.Context,
 ): Adapter.Outcome<unknown> => {
+  // An insert carries no scalar position: nothing to decorrelate.
+  if (request.kind === "insert") return next(request);
   const carried = carriage(request);
   if (!carried.any) return next(request);
   return lower(request, next, context, carried);
 };
 
 const lower = async (
-  request: Adapter.Request,
+  request: Exclude<Adapter.Request, { readonly kind: "insert" }>,
   next: Adapter.Next,
   context: Adapter.Context,
   carried: ReturnType<typeof carriage>,

@@ -14,14 +14,19 @@
   and the flatten/forward/lower-scopes plugin trio), derived-values (the
   operand tree: `at`, `among`, derived scalars and projection), json
   (`Column.Json` with a plain schema as its authority, the `at`/`contains`/
-  `has` predicates, `toJSON` and `Model.Serialized`), effect (the
+  `has` predicates, `toJSON` and `Model.Serialized`), driver-dates (the
+  column vocabulary with generic kinds and tags, Date out of core, and the
+  translate-driver-dates plugin), effect (the
   Effect-first execution seam: every terminal an `Orm.EffectPromise`,
   adapter-typed failures, the adapter as a service, transactions over
   `begin`), immutable-records (`include` returns a new record,
   `include.keepColumns` keeps the receiver's columns and their narrowing,
   records shared per row object within one load), include-execution (the
   reference include plan as the `lower-includes` plugin every SQL adapter
-  mounts; the collapse ladder is an exploration).
+  mounts; the collapse ladder is an exploration), writes (the persistence
+  lifecycle: `create`/`update`/`delete` on immutable records, nested
+  payloads, `insertAll`/`upsert`/`findOrCreateBy`, generation, hooks as
+  body methods, presence, `ValidationFailed` and `StaleRecord`).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -32,9 +37,8 @@
     built 2026-10-14.
 - **[designing/](designing/)** — designs awaiting build (concerns,
   typed capabilities, the eslint plugin,
-  the plugin matcher, driver dates, narrowed where-refs, and adapter
-  authoring). Implementation-ready or
-  close; not started.
+  the plugin matcher, narrowed where-refs, and adapter authoring).
+  Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations, the include collapse ladder). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.

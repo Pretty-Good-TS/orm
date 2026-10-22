@@ -1,5 +1,4 @@
-import { Schema } from "effect";
-import type * as Brand from "effect/Brand";
+import { type Effect, Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
@@ -39,13 +38,17 @@ import type {
   SomeOrderableScalarRef,
   SomeDerivedRef,
   SomeScalarRef,
+  ValidId,
   ValidTags,
   WhereBuild,
   WhereRefs,
 } from "./Relation.js";
+import Payload_ from "./Payload.js";
+import type Payload from "./Payload.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
 import Serialize from "./Serialize.js";
+import Write from "./Write.js";
 
 // `Model.define(name, table, columns).scope({...}).base()` in the heritage
 // clause. Statics see the DERIVED class (associations, methods) only through
@@ -83,14 +86,12 @@ export type ModelStatics<
    * that passes is kept whole, associations and all; the else branch drops
    * it. Runtime is the inherited prototype-chain check. */
   [Symbol.hasInstance](value: unknown): value is Column.Props<Columns>;
-  /** Per-model adapter override (after explicit `.on`, before the default). */
-  adapter: Adapter | undefined;
   /** The adapter's NATIVE query surface anchored at this model's table (for
    * the kysely adapter: select/insert/update/delete builders) — the escape
    * hatch for queries the IR doesn't speak. Typed through the registered
-   * adapter ([[Registry]]); resolves like queries do (per-model override,
-   * then the default). Resolution is AMBIENT: inside `Orm.transaction`, use
-   * `tx.query(User)` instead, or the statement escapes the transaction. */
+   * adapter ([[Registry]]); resolves to the configured default. Resolution
+   * is AMBIENT: inside `Orm.transaction`, use `tx.query(User)` instead, or
+   * the statement escapes the transaction. */
   readonly query: Adapter.QueryOf<Orm.DefaultAdapter, Table>;
   /** Qualified column references in MODEL space (`User.cols.chargesCount`
    * evaluates to `"users.charges_count"`, typed as that literal): the
@@ -171,13 +172,13 @@ export type ModelStatics<
     this: This,
     count: number,
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
-  find<This extends Class>(
+  find<This extends Class, V extends IdOf<InstanceType<This>>>(
     this: This,
-    id: IdOf<InstanceType<This>>,
+    id: V & ValidId<InstanceType<This>, V>,
   ): Orm.EffectPromise<RecordType<InstanceType<This>> | undefined, Orm.ReadError>;
-  find<This extends Class>(
+  find<This extends Class, V extends IdOf<InstanceType<This>>>(
     this: This,
-    ...ids: readonly IdOf<InstanceType<This>>[]
+    ...ids: readonly (V & ValidId<InstanceType<This>, V>)[]
   ): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
   findBy<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
@@ -232,11 +233,178 @@ export type ModelStatics<
   ): Orm.EffectPromise<ProjectedValue<{}, E>[], Orm.ReadError>;
   ids<This extends Class>(this: This): Orm.EffectPromise<IdValue<InstanceType<This>, {}>[], Orm.ReadError>;
   exists(): Orm.EffectPromise<boolean, Orm.Failure>;
-  updateAll<This extends Class, const C extends Partial<ColumnValues<InstanceType<This>>>>(
+  updateAll<This extends Class, const C extends Payload.Changes<InstanceType<This>>>(
     this: This,
-    changes: C & Partial<ColumnValues<InstanceType<This>>> & ValidTags<InstanceType<This>, C>,
-  ): Orm.EffectPromise<number, Orm.WriteError>;
-  deleteAll(): Orm.EffectPromise<number, Orm.WriteError>;
+    changes: C &
+      Payload.Changes<InstanceType<This>> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C>,
+  ): Orm.EffectPromise<
+    number,
+    Payload.BulkError<InstanceType<This>>,
+    Payload.UpsertRequirements<InstanceType<This>>
+  >;
+  deleteAll(): Orm.EffectPromise<number, Orm.Failure>;
+  /** Inserts one row and returns the record the database holds, loaded
+   * as far as the payload built (writes.md §2). Payload literals narrow
+   * the result's columns. */
+  create<This extends Class, const C extends Payload.Values<InstanceType<This>>>(
+    this: This,
+    values: C &
+      Payload.Values<InstanceType<This>> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.Only<C, keyof Payload.Values<InstanceType<This>>> &
+      Payload.RequiredReferences<InstanceType<This>, C> &
+      Payload.NoDoubleReference<InstanceType<This>, C> &
+      Payload.NestedReferences<InstanceType<This>, C>,
+  ): Orm.EffectPromise<
+    RecordType<
+      InstanceType<This>,
+      Payload.IncludesOf<InstanceType<This>, C>,
+      Payload.Narrowed<InstanceType<This>, C, {}, Payload.PatchOf<InstanceType<This>, "create">>,
+      "exact"
+    >,
+    Payload.CreateError<InstanceType<This>> | Payload.NestedError<InstanceType<This>, C>,
+    Payload.CreateRequirements<InstanceType<This>> | Payload.NestedRequirements<InstanceType<This>, C>
+  >;
+  /** The array form: one statement, every row, the records back in order. */
+  create<This extends Class, const C extends Payload.Values<InstanceType<This>>>(
+    this: This,
+    values: readonly (C &
+      Payload.Values<InstanceType<This>> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.Only<C, keyof Payload.Values<InstanceType<This>>> &
+      Payload.RequiredReferences<InstanceType<This>, C> &
+      Payload.NoDoubleReference<InstanceType<This>, C> &
+      Payload.NestedReferences<InstanceType<This>, C>)[],
+  ): Orm.EffectPromise<
+    RecordType<
+      InstanceType<This>,
+      Payload.IncludesOf<InstanceType<This>, C>,
+      Payload.Narrowed<InstanceType<This>, C, {}, Payload.PatchOf<InstanceType<This>, "create">>,
+      "exact"
+    >[],
+    Payload.CreateError<InstanceType<This>> | Payload.NestedError<InstanceType<This>, C>,
+    Payload.CreateRequirements<InstanceType<This>> | Payload.NestedRequirements<InstanceType<This>, C>
+  >;
+  /** The inline insert that names its class (writes.md §3): the spelling
+   * a polymorphic slot needs, optional elsewhere. The object comes back
+   * branded and otherwise as given. */
+  values<This extends Class, const V extends Payload.Values<InstanceType<This>>>(
+    this: This,
+    values: V &
+      Payload.Values<InstanceType<This>> &
+      ValidTags<InstanceType<This>, V> &
+      Payload.Only<V, keyof Payload.Values<InstanceType<This>>> &
+      Payload.NoDoubleReference<InstanceType<This>, V> &
+      Payload.NestedReferences<InstanceType<This>, V>,
+  ): V & Payload.Marked<This, "values">;
+  /** The patch for the one row an association reaches (writes.md §3):
+   * `update` only, singular members only. */
+  changes<This extends Class, const V extends Payload.Changes<InstanceType<This>>>(
+    this: This,
+    changes: V &
+      Payload.Changes<InstanceType<This>> &
+      ValidTags<InstanceType<This>, V> &
+      Payload.Only<V, keyof Payload.Changes<InstanceType<This>>> &
+      Payload.NoDoubleReference<InstanceType<This>, V> &
+      Payload.NestedReferences<InstanceType<This>, V>,
+  ): V & Payload.Marked<This, "changes">;
+  /** Bulk insert: a count back, no hooks, generation per row;
+   * `{ onConflict: "skip" }` leaves rows already present alone
+   * (writes.md §2). */
+  insertAll<This extends Class, const C extends Payload.RowValues<InstanceType<This>>>(
+    this: This,
+    rows: readonly (C & Payload.RowValues<InstanceType<This>> & ValidTags<InstanceType<This>, C> & Payload.OnlyColumns<InstanceType<This>, C>)[],
+    options?: Payload.InsertAllOptions,
+  ): Orm.EffectPromise<
+    number,
+    Payload.BulkError<InstanceType<This>>,
+    Payload.UpsertRequirements<InstanceType<This>>
+  >;
+  upsert<This extends Class, const C extends Payload.RowValues<InstanceType<This>, {}>>(
+    this: This,
+    values: C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C> & Payload.IdRequired<C>,
+  ): Orm.EffectPromise<RecordType<InstanceType<This>, {}, Payload.UpsertNarrowed<InstanceType<This>, C, {}, Payload.NoPick, Payload.NoPick>, "exact">, Payload.UpsertError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  upsert<This extends Class, const C extends Payload.RowValues<InstanceType<This>, {}>, U extends Payload.Picks | Payload.NoPick>(
+    this: This,
+    values: C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C> & Payload.IdRequired<C>,
+    options: Payload.UpdateOnlyOptions<InstanceType<This>, U>,
+  ): Payload.UpsertResult<InstanceType<This>, C, Payload.NoPick, U, RecordType<InstanceType<This>, {}, Payload.UpsertNarrowed<InstanceType<This>, C, {}, Payload.NoPick, U>, "exact">, Payload.UpsertError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  upsert<
+    This extends Class,
+    const C extends Payload.RowValues<InstanceType<This>, {}>,
+    T extends Payload.Picks | Payload.NoPick,
+    U extends Payload.Picks | Payload.NoPick = Payload.NoPick,
+  >(
+    this: This,
+    values: C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C>,
+    options: Payload.ConflictOptions<InstanceType<This>, T, U>,
+  ): Payload.UpsertResult<InstanceType<This>, C, T, U, RecordType<InstanceType<This>, {}, Payload.UpsertNarrowed<InstanceType<This>, C, {}, T, U>, "exact">, Payload.UpsertError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  upsertAll<This extends Class, const C extends Payload.RowValues<InstanceType<This>, {}>>(
+    this: This,
+    rows: readonly (C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C>)[] & Payload.IdRequired<C>,
+  ): Orm.EffectPromise<number, Payload.BulkError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  upsertAll<This extends Class, const C extends Payload.RowValues<InstanceType<This>, {}>, U extends Payload.Picks | Payload.NoPick>(
+    this: This,
+    rows: readonly (C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C>)[] & Payload.IdRequired<C>,
+    options: Payload.UpdateOnlyOptions<InstanceType<This>, U>,
+  ): Payload.UpsertResult<InstanceType<This>, C, Payload.NoPick, U, number, Payload.BulkError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  upsertAll<
+    This extends Class,
+    const C extends Payload.RowValues<InstanceType<This>, {}>,
+    T extends Payload.Picks | Payload.NoPick,
+    U extends Payload.Picks | Payload.NoPick = Payload.NoPick,
+  >(
+    this: This,
+    rows: readonly (C &
+      Payload.RowValues<InstanceType<This>, {}> &
+      ValidTags<InstanceType<This>, C> &
+      Payload.OnlyColumns<InstanceType<This>, C> &
+      Payload.BulkGenerators<InstanceType<This>, C>)[],
+    options: Payload.ConflictOptions<InstanceType<This>, T, U>,
+  ): Payload.UpsertResult<InstanceType<This>, C, T, U, number, Payload.BulkError<InstanceType<This>>, Payload.UpsertRequirements<InstanceType<This>>>;
+  findOrCreateBy<
+    This extends Class,
+    const K extends Payload.FindCriteria<InstanceType<This>>,
+    const X extends Partial<Payload.RowValues<InstanceType<This>>> = {},
+  >(
+    this: This,
+    criteria: K &
+      Payload.FindCriteria<InstanceType<This>> &
+      ValidTags<InstanceType<This>, K> &
+      Payload.OnlyColumns<InstanceType<This>, K> &
+      Payload.Covers<InstanceType<This>, {}, K, X>,
+    extra?: X &
+      Partial<Payload.RowValues<InstanceType<This>>> &
+      ValidTags<InstanceType<This>, X> &
+      Payload.OnlyColumns<InstanceType<This>, X>,
+  ): Orm.EffectPromise<
+    RecordType<InstanceType<This>, {}, Payload.Narrowed<InstanceType<This>, K, {}>, "exact">,
+    Payload.CreateError<InstanceType<This>>,
+    Payload.CreateRequirements<InstanceType<This>>
+  >;
 } & {
   [K in keyof Scopes]: <This extends Class>(
     this: This,
@@ -255,7 +423,8 @@ export type ModelClass<
   Table extends string,
   Columns,
   Scopes extends Scope.AnyScopes,
-> = (new () => Column.Props<Columns>) & ModelStatics<Name, Table, Columns, Scopes>;
+> = (new () => Column.Props<Columns> & Payload.HookTypes<Column.Props<Columns>>) &
+  ModelStatics<Name, Table, Columns, Scopes>;
 
 /** Names a scope may not take: it would silently replace a built-in static /
  * relation method (`count` returning a Relation instead of a number), the
@@ -269,10 +438,11 @@ export type ReservedScopeName =
   | "cols"
   | "alias"
   | "scopes"
-  | "adapter"
   | "modelName"
   | "table"
   | "include"
+  | "values"
+  | "changes"
   | "then"
   | "catch"
   | "finally"
@@ -280,6 +450,62 @@ export type ReservedScopeName =
   | "asEffect";
 
 type NoReservedScopes = { readonly [K in ReservedScopeName]?: never };
+
+// ---- the .generate chain step (writes.md §5) --------------------------------
+
+/** What one `.generate` entry returns: the column's decoded type (untagged)
+ * or an Effect of it, with any E and R. */
+type GenerateReturn<C> = C extends Column.Any
+  ? Column.Untagged<C["Type"]> | Effect.Effect<Column.Untagged<C["Type"]>, any, any>
+  : never;
+/** One entry: `(draft, q) => value`, or `Model.generate(fn, options)`. */
+type GenerateEntry<C, Draft, Rel> = ((draft: Draft, q: Rel) => GenerateReturn<C>) & {
+  readonly [Write.generateOptionsKey]?: Write.GenerateOptions;
+};
+/** A block: entries keyed by column name (homomorphic over the columns,
+ * so a key renames with its column); `draft` is the would-be row, `q` the
+ * model's relation with the scopes of EARLIER blocks. */
+type GenerateBlock<Columns, Scopes extends Scope.AnyScopes, Table extends string> = {
+  readonly [K in keyof Columns]?: GenerateEntry<
+    Columns[K],
+    Payload.DraftColumns<Column.Props<Columns>>,
+    Relation_.Relation<Column.Props<Columns>, Scopes, {}, {}, Table>
+  >;
+};
+/** Excess keys refused by name: a key that names no column. */
+type NoExcessKeys<G, Columns> = { readonly [K in Exclude<keyof G, keyof Columns>]: never };
+type EntryEffect<D> = D extends (...args: never[]) => infer Ret
+  ? Extract<Ret, Effect.Effect<any, any, any>>
+  : never;
+// A plain-value entry has no Effect arm: its `EntryEffect` is `never`,
+// which a non-distributive `extends` would match with `unknown` inferred,
+// so the empty case is tested first.
+type EntryE<D> = [EntryEffect<D>] extends [never]
+  ? never
+  : EntryEffect<D> extends Effect.Effect<any, infer E, any>
+    ? E
+    : never;
+type EntryR<D> = [EntryEffect<D>] extends [never]
+  ? never
+  : EntryEffect<D> extends Effect.Effect<any, any, infer R>
+    ? R
+    : never;
+/** The columns type after a `.generate` block: the named columns carry
+ * the `orm/generate` brand and the entry's E and R, exactly as
+ * `Column.generate` would mark them, so `Model.Values` makes them optional
+ * and the E and R readers see them. */
+export type Generated<Columns, G> = {
+  [K in keyof Columns]: K extends keyof G
+    ? Columns[K] extends Column.Any
+      ? Column.Generate<Columns[K], EntryE<G[K]>, EntryR<G[K]>, EntryOnUpdate<G[K]>>
+      : Columns[K]
+    : Columns[K];
+};
+type EntryOnUpdate<D> = D extends {
+  readonly [Write.generateOptionsKey]: { readonly onUpdate: true };
+}
+  ? true
+  : false;
 
 export type Define<
   Name extends string,
@@ -318,6 +544,26 @@ export type Define<
   >(
     scopes: S & NoReservedScopes,
   ): Define<Name, Table, Columns, Scopes & S>;
+  /**
+   * Adds row-aware generators (writes.md §5): `{ slug: (draft) =>
+   * slugify(draft.title) }`, or `Model.generate(fn, { onUpdate: true })`
+   * for the options. Keys are column names, each entry returns the
+   * column's decoded type or an Effect of it, `draft` is the would-be row
+   * (columns `create` may leave out possibly `undefined`), and `q` is the
+   * model's relation typed with the scopes of EARLIER blocks (the
+   * `.scope` rule, so a generator may query without the class naming
+   * itself inside its own heritage). Semantics are `Column.generate`'s:
+   * fill when absent, an explicit value wins, `onUpdate` opt-in. Column
+   * generators run first, then blocks in chain order; a block sees the
+   * draft as the earlier blocks left it. The step marks its columns
+   * `orm/generate`, so `Model.Values` makes them optional and their E and
+   * R reach the write's terminal. Repeatable.
+   */
+  generate<G extends GenerateBlock<Columns, Scopes, Table>>(
+    // the block type rides the argument too (the `where` door's shape), so
+    // the literal's keys are contextually linked to the columns for rename
+    block: G & GenerateBlock<Columns, Scopes, Table> & NoExcessKeys<G, Columns>,
+  ): Define<Name, Table, Generated<Columns, G>, Scopes>;
   base(): ModelClass<Name, Table, Columns, Scopes>;
 };
 
@@ -347,6 +593,12 @@ const relationMethods = [
   "exists",
   "updateAll",
   "deleteAll",
+  // the write verbs (writes.md §2)
+  "create",
+  "insertAll",
+  "upsert",
+  "upsertAll",
+  "findOrCreateBy",
 ] as const;
 
 const reservedScopeNames = new Set<string>([
@@ -358,10 +610,12 @@ const reservedScopeNames = new Set<string>([
   "cols",
   "alias",
   "scopes",
-  "adapter",
   "modelName",
   "table",
   "include",
+  // the branded payload statics (writes.md §3)
+  "values",
+  "changes",
   // the thenable protocol on lazy handles
   "then",
   "catch",
@@ -371,11 +625,30 @@ const reservedScopeNames = new Set<string>([
   "asEffect",
 ]);
 
+/** Names a column may not take: it would shadow a record member (the
+ * write verbs, `include`, `toJSON`), the draft's `patch`, or a hook,
+ * which records discover by name (writes.md §2, §6). */
+export const reservedColumnNames: ReadonlySet<string> = new Set<string>([
+  "update",
+  "delete",
+  "include",
+  "toJSON",
+  "patch",
+  "validate",
+  "beforeCreate",
+  "beforeUpdate",
+  "beforeDelete",
+  "afterCreate",
+  "afterUpdate",
+  "afterDelete",
+]);
+
 const defineChain = (
   name: string,
   table: string,
   columns: { readonly [prop: string]: Column.Any },
   scopes: Scope.AnyScopes,
+  generators: readonly Write.GenerateBlock[] = [],
 ): any => ({
   scope: (next: Scope.AnyScopes) => {
     for (const scopeName of Object.keys(next))
@@ -384,7 +657,22 @@ const defineChain = (
           `Scope "${scopeName}" on model ${name} collides with a built-in ` +
             `relation/static member and would silently replace it; rename the scope.`,
         );
-    return defineChain(name, table, columns, { ...scopes, ...next });
+    return defineChain(name, table, columns, { ...scopes, ...next }, generators);
+  },
+  generate: (block: Write.GenerateBlock) => {
+    for (const [prop, generator] of Object.entries(block)) {
+      if (!(prop in columns))
+        throw new Error(
+          `.generate on model ${name}: "${prop}" is not a declared column of ${name}; ` +
+            `a generator fills a column of the row.`,
+        );
+      if (typeof generator !== "function")
+        throw new Error(
+          `.generate on model ${name}: the entry for "${prop}" is not a function; ` +
+            `an entry is (draft, q) => value, or Model.generate(fn, options).`,
+        );
+    }
+    return defineChain(name, table, columns, scopes, [...generators, block]);
   },
   base: () => {
     // The JSON protocol method (json.md grain 3): what synchronous access
@@ -410,6 +698,7 @@ const defineChain = (
       table,
       columns,
       scopeDefs: scopes,
+      generators,
     } satisfies Reflect_.Definition;
     const columnRefs = (qualifier: string) =>
       Object.fromEntries(
@@ -421,7 +710,6 @@ const defineChain = (
     const statics: any = {
       modelName: name,
       table,
-      adapter: undefined,
       cols: columnRefs(table),
       alias: (alias: string) => ({
         from: `${table} as ${alias}`,
@@ -436,6 +724,20 @@ const defineChain = (
       ),
       on(this: any, adapter: Adapter) {
         return Relation_.create(this, { adapter });
+      },
+      // The branded payload forms (writes.md §3): a copy of the object with
+      // the symbol-keyed mark, which Object.keys and JSON never see.
+      values(this: any, values: object) {
+        return Object.defineProperty({ ...values }, Payload_.payloadMark, {
+          value: { kind: "values", target: this },
+          enumerable: false,
+        });
+      },
+      changes(this: any, changes: object) {
+        return Object.defineProperty({ ...changes }, Payload_.payloadMark, {
+          value: { kind: "changes", target: this },
+          enumerable: false,
+        });
       },
     };
     for (const method of relationMethods)
@@ -452,7 +754,7 @@ const defineChain = (
     // the model is defined, and native builders are single-use values.
     Object.defineProperty(Base, "query", {
       get(this: any) {
-        const adapter: Adapter = this.adapter ?? Orm.adapter();
+        const adapter: Adapter = Orm.adapter();
         if (!adapter.query)
           throw new Error(
             `Model.query on ${name}: the resolved adapter exposes no native ` +
@@ -468,25 +770,31 @@ const defineChain = (
 
 /** define()'s ownership pass over the columns type, mirroring the runtime
  * pass in `define`: the `id` column's type carries `${Name}.id` (see
- * Column.tag), and a column tagged `Column.tag(Model.self)` carries it too
- * (the `orm/self` sentinel stays, excluded from `TagOf` like every `orm/`
- * brand). Applied on the columns type, so `Column.Props` and everything
- * mapped from it inherit the tags with no extra machinery; a redundant
- * manual tag on id intersects with the automatic one, harmless. A
- * `Nullable` column is rebuilt around its member so null survives. */
+ * Column.foreignKey), a column tagged `Column.foreignKey(Model.self)` (alone
+ * or in a list) has the sentinel replaced by it, and every tagged column,
+ * the id included, is stamped with its own property name (`Column.Named`,
+ * the key-name stamp the payload types read to find a picked foreign key
+ * by name, so a belongsTo picking `() => this.id`, a shared primary key,
+ * has a named key). Applied on the columns type, so `Column.Props` and
+ * everything mapped from it inherit the tags with no extra machinery; a
+ * redundant manual tag on id intersects with the automatic one, harmless.
+ * A `Nullable` column is rebuilt around its member so null survives. */
 export type Owned<Name extends string, Columns> = {
   [K in keyof Columns]: K extends "id"
     ? Columns[K] extends Schema.Top
-      ? Schema.brand<Columns[K]["Rebuild"], `${Name}.id`>
+      ? Column.Named<Schema.brand<Columns[K]["Rebuild"], `${Name}.id`>, "id">
       : Columns[K]
-    : OwnSelf<Name, Columns[K]>;
+    : Column.Named<OwnSelf<Name, Columns[K]>, K & string>;
 };
 
+// The self-tagged column rebranded with the model's id tag (`Column.OwnSelf`
+// walks the brands, through `Nullable` here); a discriminator naming
+// Model.self is rewritten below.
 type OwnSelf<Name extends string, C> = C extends Schema.Top
-  ? [NonNullable<C["Type"]>] extends [Brand.Brand<"orm/self">]
+  ? "orm/self" extends Column.BrandKeys<NonNullable<C["Type"]>>
     ? C extends Schema.NullOr<infer I extends Schema.Top>
-      ? Schema.NullOr<Schema.brand<I["Rebuild"], `${Name}.id`>>
-      : Schema.brand<C["Rebuild"], `${Name}.id`>
+      ? Schema.NullOr<Column.OwnSelf<I, `${Name}.id`>>
+      : Column.OwnSelf<C, `${Name}.id`>
     : OwnSelfLiteral<Name, C>
   : C;
 
@@ -505,6 +813,28 @@ type OwnSelfLiteral<Name extends string, C extends Schema.Top> = C extends Schem
     ? C
     : Column.PolymorphicRef.Discriminator<SelfName<Name, Names<C>>>;
 
+/** The value-type rule for a column naming `Model.self` (alone or in a
+ * list, through `Nullable`): `Column.foreignKey` cannot compare it (a
+ * column cannot read its own model's id during its own definition), so
+ * `define` compares it with the `id` column's value type and refuses by
+ * name at the declaration, as the combinator does for a class target. A
+ * model without an `id` column compares nothing. */
+export type SelfIdAgrees<Name extends string, Columns> = "id" extends keyof Columns
+  ? Columns["id"] extends Column.Any
+    ? {
+        readonly [K in keyof Columns as Columns[K] extends Column.Any
+          ? "orm/self" extends Column.BrandKeys<NonNullable<Columns[K]["Type"]>>
+            ? [Column.RefusedFor<Columns[K], Name, NonNullable<Columns["id"]["Type"]>>] extends [never]
+              ? never
+              : K
+            : never
+          : never]: Columns[K] extends Column.Any
+          ? Column.RefusedFor<Columns[K], Name, NonNullable<Columns["id"]["Type"]>>
+          : never;
+      }
+    : unknown
+  : unknown;
+
 export const define = <
   Name extends string,
   Table extends string,
@@ -512,7 +842,7 @@ export const define = <
 >(
   name: Name,
   table: Table,
-  columns: Columns,
+  columns: Columns & SelfIdAgrees<Name, Columns>,
 ): Define<Name, Table, Owned<Name, Columns>, {}> => {
   // The primary-key GATE (the metadata is carried either way — this keeps a
   // declaration the runtime would silently ignore from existing). The
@@ -520,6 +850,12 @@ export const define = <
   // include/anchor contract keys parents and children by the `id` column.
   // Honoring arbitrary (or composite) primary keys is future work; until
   // then, `Column.primaryKey` anywhere else fails at the definition.
+  for (const prop of Object.keys(columns))
+    if (reservedColumnNames.has(prop))
+      throw new Error(
+        `Column "${prop}" on model ${name} collides with a built-in record ` +
+          `member or hook name and would silently shadow it; rename the column.`,
+      );
   const primaryKeys = Object.keys(columns).filter(
     (prop) => Column.info(columns[prop]!).primaryKey,
   );
@@ -536,11 +872,12 @@ export const define = <
         `or drop the Column.primaryKey annotation.`,
     );
   // The ownership pass (Owned): the self sentinel becomes this model's id
-  // tag, then the id schema carries the automatic tag, so introspection
-  // (Column.info(...).tags) agrees with the type.
+  // tag and a tag list learns the owner's name, then the id schema carries
+  // the automatic tag, so introspection (Column.info(...).tags) agrees
+  // with the type.
   const idTag = `${name}.id`;
   const owned: { [prop: string]: Column.Any } = Object.fromEntries(
-    Object.entries(columns).map(([prop, column]) => [prop, Column.ownSelf(column, name)]),
+    Object.entries(columns).map(([prop, column]) => [prop, Column.own(column, name)]),
   );
   // The runtime tag is the `orm/tags` annotation (the type-level brand is
   // the Owned mapped type's; effect 4 keeps a brand off the AST).

@@ -113,6 +113,8 @@ const execute = (
   request: Adapter.Request,
   next: (request: Adapter.Request) => Adapter.Outcome<unknown>,
 ): Adapter.Outcome<unknown> => {
+  // An insert carries no conditions: nothing here to rewrite.
+  if (request.kind === "insert") return next(request);
   if (request.kind === "select" || request.kind === "count") {
     const query = request.query;
     return next({

@@ -23,9 +23,9 @@ describe("scoped preloads (subset semantics)", () => {
     void banks[0];
     // children came along on served paths
     expectTypeOf(cards[0]!.charges[0]!.amount).toEqualTypeOf<Column.Branded<number, "int32">>();
-    // the bare member stays lazy; awaiting the union yields the array
-    expectTypeOf(await user.paymentMethods).toMatchTypeOf<
-      Model.RecordType<PaymentMethod>[]
+    // the bare member stays lazy; awaiting it yields exactly the array
+    expectTypeOf(await user.paymentMethods).toEqualTypeOf<
+      Model.RecordType.Strict<PaymentMethod>[]
     >();
     // @ts-expect-error — full set never loaded: no synchronous access
     void user.paymentMethods[0];
@@ -71,14 +71,17 @@ describe("scoped preloads (subset semantics)", () => {
     // boolean is a union of literals too — a boolean-typed arg is dynamic
     class Flagged extends Model.define("Flagged", "flagged", {
       id: Column.Int32,
+      holderId: Column.Int32,
       on: Column.Boolean,
     })
       .scope({ by: (q) => (on: boolean) => q.where({ on }) })
-      .base() {}
+      .base() {
+      holder = Association.belongsTo(Holder);
+    }
     class Holder extends Model.define("Holder", "holders", {
       id: Column.Int32,
     }).base() {
-      flags = Association.hasMany(Flagged);
+      flags = Association.hasMany(Flagged, { inverse: (f) => f.holder });
     }
     const dynamic: boolean = Math.random() > 0.5;
     const holder = (await Holder.includes({
@@ -144,7 +147,7 @@ describe("scoped preloads (subset semantics)", () => {
     const user = (await User.includes({
       profile: Profile.scopes.withBio,
     }).first())!;
-    const served = user.profile!.withBio();
+    const served = user.profile.withBio();
     expectTypeOf(served).toMatchTypeOf<
       { bio: string | null } | undefined
     >();

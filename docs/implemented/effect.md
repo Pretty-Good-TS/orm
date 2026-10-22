@@ -134,30 +134,50 @@ be yieldable, but then the surface would flip with preload state, which
 `Record.ts` enforces against in four places.
 
 **The rule:** a loaded association is the plain value, an unloaded one is
-an `EffectPromise`, and the honest type of a record that was not
-preloaded is the union.
+an `EffectPromise`, and a record type says which it means by what it is
+for. A query result is exact: every member its include tree does not
+serve is the dual, precisely, so hover, `await` and `yield*` all read one
+type. It is inferred and never spelled by hand. The type you write, at
+every parameter that takes a record "with at least this loaded", is
+`Model.RecordType<Inst, I>` (and `Preload.Resolved<typeof spec>`, the same
+type derived from a spec): the accepting form, where every member the
+demand does not serve is the union, under which a more-loaded record is
+assignable by union membership. (Revised 2026-10-18, names settled
+2026-10-20: the first build put the union on the exact type too, which
+paid a subtyping concern that only parameter positions have on every
+hover and every `yield*`; the hand-written name is the accepting one
+because that is the only one anybody writes.)
 
 ```ts
 LoadedMany<R>  = R[]                                   // a Proxy over the array for chains/query/verbs, no then
 Lazy<R>        = Orm.EffectPromise<R[], ReadError, never> & Chains
-// property type on a less-preloaded record:
-R[] | Lazy<R>
+// Model.RecordType.Strict<Inst, I>: what a query returns (exactly I loaded, inferred):
+//   unloaded member Lazy<R>, loaded member R[]
+// Model.RecordType<Inst, I> = Preload.Resolved<typeof Model, I>: what a parameter
+//   accepts (at least I): unserved member R[] | Lazy<R>, served member R[]
 ```
 
-Subtyping holds by union membership. `await` is uniform in both states
-(awaiting a non-thenable returns it). `yield*` is uniform on the lazy
-state and a compile error on the loaded one, which is the consistency we
-want: the same program means the same thing in both views. Singular
-associations follow the same rule with `R | undefined`.
+`await` is uniform in both states and both forms (awaiting a non-thenable
+returns it). `yield*` works on an exact unloaded member directly and is a
+compile error on a loaded one, which is the consistency we want: the same
+program means the same thing in both views. Singular associations follow
+the same rule with `R | undefined`. Internally one mode parameter
+(`Loadedness`) rides the record module's `RecordType` and every handle
+type under it, so nested records agree with their root; the exact form is
+the module's default, named `Model.RecordType.Strict` (2026-10-20), and
+the plain `Model.RecordType` is the `"atLeast"` instantiation. Annotating
+a query result with the plain type widens it, as annotations do; annotate
+with `Strict`, leave the annotation off, or lift with `Association.load`.
 
 Consequences, each carried through:
 
-- **Effect code over a maybe-loaded value lifts with `Association.load`.**
+- **Effect code over the accepting form lifts with `Association.load`.**
   `yield*` does not typecheck on the union, so one helper ships beside
   the association vocabulary:
 
   ```ts
   Association.load<T, E, R>(value: T | Orm.EffectPromise<T, E, R>): Effect.Effect<T, E, R>
+  // inside a function taking Model.RecordType<User>:
   // yield* Association.load(user.posts)       // R[] either way
   // yield* Association.load(user.profile)     // R | undefined either way
   // yield* Association.load(user.posts.count())  // T either way (§ next bullet)
@@ -165,9 +185,9 @@ Consequences, each carried through:
 
   It is `Effect.isEffect(value) ? value : Effect.succeed(value)`, returns
   a plain Effect (never an `EffectPromise`; promise code just awaits),
-  and is generic over the value, so it serves served aggregates too.
-  `Array.isArray` still narrows the plural union for code that wants the
-  branch.
+  and is generic over the value, so it serves served aggregates too. On
+  an exact record it is never needed. `Array.isArray` still narrows the
+  plural union for code that wants the branch.
 - **`Aggregate.Loaded<T>` dissolves.** The box existed because a
   primitive cannot intersect with a Promise. A served `posts.count()` is
   now `T`; an unserved one is `EffectPromise<T, ReadError, never>`. The
@@ -190,7 +210,8 @@ Consequences, each carried through:
   on homomorphic mapped types and the narrowing overlay (since
   immutable-records.md, `RecordType`'s own third parameter). A union in
   the property position should distribute cleanly; that is a probe, not
-  an assumption.
+  an assumption. (Probed: it does, in both the first build's union form
+  and the mode-threaded form of 2026-10-18.)
 
 ## 4. Errors
 
@@ -215,15 +236,21 @@ core reads it off the registered adapter:
 ```ts
 namespace Adapter {
   export const failureType = Symbol("orm.adapter.failureType");
-  export type FailureOf<A> = A extends { readonly [failureType]?: infer F } ? F : Orm.QueryFailed;
+  // a required declare member on the adapter (nothing at runtime), matched
+  // structurally; `any` is answered the undeclared way (§14)
+  export type FailureOf<A> = IsAny<A> extends true
+    ? Orm.QueryFailed
+    : A extends { readonly [failureType]: infer F } ? F : Orm.QueryFailed;
 }
 namespace Orm {
   export type Failure    = Adapter.FailureOf<DefaultAdapter>;
   export type ReadError  = Failure | DecodeFailed;
-  export type WriteError = Failure;
+  // one wide alias for hand-written annotations (writes.md §8, 2026-10-22);
+  // every verb's terminal stays precise by inference
+  export type WriteError = Failure | DecodeFailed | ValidationFailed | StaleRecord;
 }
 // all/first/find/count/aggregates/pluck/include → EffectPromise<X, ReadError>
-// updateAll/deleteAll (and future insert/save)   → EffectPromise<X, WriteError>
+// create/update/delete/updateAll/deleteAll/upsert → EffectPromise<X, a precise subset of WriteError, plus the model's hook and generator E>
 ```
 
 `classifyError(error: unknown): F` is a required member of the Adapter
@@ -241,9 +268,10 @@ into, the same type-over-approximation as `.on(other)` keeping the
 registered type (§5). Plugins contributing failure types is a later
 slice on the typed-capabilities channel.
 
-**Core owns two errors only**, both `Schema.TaggedError` (wire-codable
-for the HTTP adapter story, and `YieldableError`, so `yield* new
-DecodeFailed(...)` fails the effect directly):
+**Core owns four errors**, all `Schema.TaggedError` (wire-codable for
+the HTTP adapter story, and `YieldableError`, so `yield* new
+DecodeFailed(...)` fails the effect directly). Two came with reads, two
+with writes (2026-10-22, [writes.md](writes.md) §8):
 
 - `Orm.QueryFailed { cause }`: the failure type when no adapter is
   registered, and what an adapter with no finer classification
@@ -269,7 +297,20 @@ DecodeFailed(...)` fails the effect directly):
   the drift causes into `DecodeFailed`, passes a `DecodeFailed` the
   decode threw itself through, and rethrows anything else as a defect.
   Held in E because the database can drift under a correct program and
-  an HTTP adapter's far side makes it genuinely runtime.
+  an HTTP adapter's far side makes it genuinely runtime. Writes added a
+  fourth cause, `Orm.DecodeFailed.MissingRequiredAssociation { model,
+  key, id }`: a required member (a belongsTo over a non-nullable key, an
+  `Association.hasOne.required`) that finds no row.
+- `Orm.ValidationFailed { model, issues }`: a payload failing its column
+  schemas' encode direction at a write door (the issues in the Standard
+  Schema shape, a nested row's paths prefixed with its slot key), or
+  raised by a model's `validate` hook. One shape for every validation
+  failure a form layer renders.
+- `Orm.StaleRecord { model, id, member? }`: a `record.update` or
+  `record.delete` whose statement affected no row (the row is gone, or
+  `Column.lockVersion` moved), or a nested `changes` with no referent
+  (`member` names it) or a polymorphic `changes` whose class differs from
+  the stored type.
 
 **The kysely adapter declares `effect/sql/SqlError` verbatim.** The
 eleven-reason union (`ConnectionError`, `AuthenticationError`,
@@ -322,25 +363,27 @@ against the registration. Surfaces that read types from the registry
 rather than from a value (`relation.query`, `relation.filter`,
 `Condition.native` via `Adapter.QueryOf` / `NativeOf`) are untouched.
 
-Resolution order is preserved with R as the last step: explicit
-`.on(adapter)`, then the per-model override, then the service. One
-helper in the execution module:
+Resolution order, with R as the last step: explicit `.on(adapter)`, then
+the service. One helper in the execution module:
 
 ```ts
 const executor = (state: State): Effect.Effect<Adapter, never, Orm.Adapter> =>
-  state.adapter ?? state.model.adapter
-    ? Effect.succeed(state.adapter ?? state.model.adapter)
-    : Effect.flatMap(Effect.serviceOption(Orm.Adapter), Option.match({
-        onNone: () => Effect.die(noAdapterConfigured()),   // today's message, now at consumption
-        onSome: Effect.succeed,
-      }));
+  state.adapter !== undefined
+    ? Effect.succeed(state.adapter)
+    : Orm.requireAdapter;   // serviceOption, dying with today's configure hint
 ```
+
+Nothing else routes. The mutable per-model override (`SomeModel.adapter =
+other`, assignment on the class) that used to sit between the two was
+deleted 2026-10-18: it was undeclared state the type system could not
+see, and the one routing decision that escaped a transaction silently in
+both forms. A model that lives on another database is a declaration about
+the model, which is a service of its own (§11), not a runtime mutation.
 
 The requirement appears in R unconditionally: an `EffectPromise` built
 from an `.on()` chain still types as requiring `Orm.Adapter` though it
-never reads it. Tracking override state in the type would need a new
-Relation parameter with no consumer; recorded as an accepted
-over-approximation.
+never reads it. Tracking that in the type would need a new Relation
+parameter with no consumer; recorded as an accepted over-approximation.
 
 **The promise edge is one function.** `run` builds its context from
 `Orm.config.adapter` when configured and provides nothing otherwise, with
@@ -602,6 +645,23 @@ Not building:
   channel (tuple-typed contributions folded into `FailureOf`).
 - **R from adapter method signatures**, if an Effect-native adapter needs
   the caller's fiber context.
+- **From the writes slice (2026-10-22).** Association `dependent`
+  semantics on `delete`; a `.hooks` step for concerns (hooks are body
+  members, so a concern's `.members` class expression already carries
+  them); the exactly-one-of reference check folded over the ELEMENTS of a
+  nested slot (today the runtime refuses with `ValidationFailed`); a
+  pessimistic lock flag on the IR.
+- **A declared per-model adapter service.** The replacement for the
+  deleted assignment override (§5): a model declares, at define time, the
+  `Context.Service` it reads from, and the executor resolves `.on()`, then
+  that service, then `Orm.Adapter`. The requirement then shows in R, an
+  Effect program must provide it, the promise edge provides it through
+  `Orm.configure({ context })`, and `Orm.transaction` provides
+  `Orm.Adapter` only, so a model on another database is visibly outside
+  the transaction with no silent escape. Its native surface (`Model.query`,
+  `relation.filter`) would want the declared service's shape instead of
+  the registered default's, which is a Registry-level change scoped with
+  it.
 
 ## 12. Sequencing and verification
 
@@ -676,20 +736,27 @@ clean.
   share. Tests that run raw statements use a test-only thenable view
   (`tests/helpers/statements.ts`); the library yields `Execute.*`
   directly.
-- **Aggregate verbs on a maybe-served record type as the union.** A
-  served verb returns the bare value; an unserved one the dual; a verb on
-  a record whose preload state is unknown types as
-  `V | Orm.EffectPromise<V, ReadError, never>` (`MaybeLazy<V>`), for the
-  same reason association members do (§3): with a bare `Lazy<V>` a served
-  record stopped being a subtype of a bare one and the loadedness lattice
-  failed. `yield* Association.load(user.posts.count())` is the Effect
-  form, as §3 already wrote.
-- **Awaiting a maybe-loaded member.** The awaited type of a bare member is
-  `(loaded & phantoms) | plain`, which matches the plain value but is not
-  identical to it; two type pins moved from identity to match. The serves
-  phantom distributed cleanly over the union property type (no overlay
-  wrap was needed), and chained sub-handles (`ManySubHandle`,
-  `OneSubHandle`) carry the same union.
+- **Exact and accepting record types (revised 2026-10-18).** The first
+  build typed every unserved member and verb of a bare record as the
+  union `V | Lazy<V>`, because with a precise `Lazy<V>` a more-loaded
+  record was no longer assignable to a less-loaded one and the loadedness
+  lattice (preload composition, `Preload.fn`, scoped demands) failed. That
+  put a parameter-position concern on every hover and every `yield*`. The
+  union now lives only on the accepting form. A query result is exact (a
+  bare member is `Lazy<V>`, a bare verb is `Lazy<number>`, awaiting or
+  yielding either gives exactly `V`) and inferred; the hand-written
+  `Model.RecordType<Inst, I>` and `Preload.Resolved<typeof spec>` are the
+  accepting form, `RecordType<Inst, I, {}, "atLeast">` in the record
+  module, used for every parameter that takes a record at or above a
+  demand (2026-10-20: the first cut of this revision had the public name
+  on the exact form, which made "any record of the model" read as
+  `Preload.Resolved<typeof M, {}>`, preloading nothing; the exact form is
+  exposed as `Model.RecordType.Strict`). One `Loadedness`
+  mode parameter rides the module's `RecordType`, the handle branches, the
+  chained sub-handles, the aggregate verb surface and the include door
+  (the new record keeps the receiver's mode); the handle aliases take it
+  required. `MaybeLazy` is gone. `Model.is` narrows to the accepting form:
+  the value's state is unknown at the guard.
 - **Record-level memoization.** Record loads are cached per record and
   chain as `Effect.cached` effects (`state.lazy`), failures included, as
   the stored promise was. Lazy aggregate verbs are cached per record by
@@ -737,5 +804,23 @@ clean.
   suite pins `UniqueViolation`, `ConstraintError` (including a deferred
   constraint failing at commit) and `catchReason`.
 - **Lint.** `@typescript-eslint/no-floating-promises` with
-  `checkThenables: true` is the guard for dropped terminals
-  (eslint-plugin.md).
+  `checkThenables: true` is the guard for dropped terminals; since
+  2026-10-18 it is the repo's own `eslint.config.js` (the one rule, over
+  the type-aware project service), and `pnpm lint` runs it.
+- **The per-model override is gone (2026-10-18).** `SomeModel.adapter =
+  other` was deleted (§5): resolution is `.on(adapter)`, then the service.
+  Its declared successor is a follow-up (§11).
+- **Phantom readers match a required key (2026-10-18).** `FailureOf`,
+  `QueryEntry` and `NativeTables` used to land on the undeclared arm by
+  the weak-type rule (an all-optional pattern that a type sharing no key
+  fails to match), which `any` defeats: a registration typed `any`
+  widened `Orm.Failure` to the structural base with no error. The
+  phantoms are now required `declare` members (`Adapter.Base` declares
+  `failureType` from its third parameter, the kysely adapter declares
+  `queryTypes`), the readers match them structurally, and an explicit
+  `Adapter.IsAny` guard answers `any` the undeclared way (`QueryFailed`,
+  `NoSurface`, `string`). A phantom declared optional (the one shape a
+  required pattern cannot match) is refused by name (2026-10-20): the
+  reader resolves to an `Orm.TypeError` naming the cure, so every
+  terminal's E (or the native anchor) carries the sentence until the
+  declaration is fixed, instead of silently reading as undeclared.

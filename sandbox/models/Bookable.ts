@@ -5,18 +5,19 @@ import Column from "../../src/model/Column.ts";
 import Booking from "./Booking.js";
 import Organization from "./Organization.ts";
 import StaffProfile from "./StaffProfile.ts";
+import BookableTemplate from "./BookableTemplate.js";
 
 class Bookable extends Model.define("Bookable", "bookables", {
   publicId: Column.String,
   startAt: Column.Instant,
   endAt: Column.Instant,
   capacity: Column.Int32,
+  templateId: Column.Int32,
 }).base() {
-  bookings = Association.hasMany(Booking);
-  organization = Association.belongsTo(Organization, {
-    inverse: (o) => o.bookables,
-  });
+  bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
+  organization = Association.belongsTo(Organization);
   staffProfile = Association.belongsTo(StaffProfile);
+  template = Association.belongsTo(BookableTemplate);
 }
 export default Bookable;
 

@@ -29,6 +29,7 @@
   "exclude": [
     "src/utils",
     "tests/registry/dialect-durations",
+    "tests/registry/dialect-upsert",
     "tests/registry/fixture",
     "tests/registry/json-canonical",
     "tests/registry/json-undeclared",

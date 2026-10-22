@@ -20,12 +20,18 @@ class OrderedPaymentMethod extends Model.define(
   "payment_methods",
   {
     id: Column.Int32,
-    userId: Column.Int32,
+    userId: Column.Int32.pipe(Column.foreignKey(() => Holder)),
     kind: Column.Literal("card", "bank").pipe(Column.declarationOrder),
     status: Column.Literal("ok", "expired"),
     chargesCount: Column.Int32,
   },
-).base() {}
+).base() {
+  holder = Association.belongsTo(Holder, { foreignKey: () => this.userId });
+}
+
+class Holder extends Model.define("Holder", "users", { id: Column.Int32 }).base() {
+  methods = Association.hasMany(OrderedPaymentMethod, { inverse: (pm) => pm.holder });
+}
 
 class OrderedNote extends Model.define("OrderedNote", "notes", {
   id: Column.Int32,
@@ -37,7 +43,7 @@ class OrderedNote extends Model.define("OrderedNote", "notes", {
 
 class OrderedCharge extends Model.define("OrderedCharge", "charges", {
   id: Column.Int32,
-  paymentMethodId: Column.Int32.pipe(Column.tag(() => OrderedPaymentMethod)),
+  paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => OrderedPaymentMethod)),
   amount: Column.Int32,
 }).base() {
   paymentMethod = Association.belongsTo(OrderedPaymentMethod);
@@ -110,9 +116,6 @@ describe("Column.declarationOrder", () => {
   });
 
   test("min/max are refused through a plural path and in an aggregate preload too", async () => {
-    class Holder extends Model.define("Holder", "users", { id: Column.Int32 }).base() {
-      methods = Association.hasMany(OrderedPaymentMethod, { foreignKey: (pm) => pm.userId });
-    }
     const fake = new FakeAdapter(seed(), { models: [Holder, OrderedPaymentMethod] });
     expect(() => Holder.on(fake).where((h) => h.methods.min((pm) => pm.kind).gt("card"))).toThrow(
       /min over "kind" is refused: the column declares its order/,

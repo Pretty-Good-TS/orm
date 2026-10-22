@@ -37,14 +37,14 @@ class NativePaymentMethod extends Model.define(
     heavy: (q) => q.where(heavy()),
   })
   .base() {
-  user = Association.belongsTo(NativeUser, { inverse: (u) => u.paymentMethods });
+  user = Association.belongsTo(NativeUser);
 }
 
 class NativeUser extends Model.define("NativeUser", "users", {
   id: Column.Int32,
   email: Column.String,
 }).base() {
-  paymentMethods = Association.hasMany(NativePaymentMethod);
+  paymentMethods = Association.hasMany(NativePaymentMethod, { inverse: (n) => n.user });
 }
 
 describe("forwarded native predicates (refusal surfaces)", () => {

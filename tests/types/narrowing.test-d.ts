@@ -26,7 +26,7 @@ describe("query narrowing", () => {
     expectTypeOf(record!.email).toEqualTypeOf<Column.Branded<string, "text">>();
     const byId = await PaymentMethod.where({ id: 1 }).first();
     expectTypeOf(byId!.id).toEqualTypeOf<
-      Column.Branded<number, "int32"> & Brand.Brand<"PaymentMethod.id">
+      Column.Branded<number, "int32"> & Brand.Brand<"orm/generated"> & Brand.Brand<"PaymentMethod.id"> & Brand.Brand<"orm/prop:id">
     >();
   });
 

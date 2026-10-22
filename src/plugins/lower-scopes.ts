@@ -80,6 +80,7 @@ const nodeHasAnnotationArm = (node: Query.IncludeNode): boolean =>
   (annotationsHaveArm(node.annotations) || node.children.some(nodeHasAnnotationArm));
 
 const requestHasArm = (request: Adapter.Request): boolean => {
+  if (request.kind === "insert") return false; // an insert carries no conditions
   if (hasArm(request.query.conditions)) return true;
   if (request.kind !== "select" && request.kind !== "count") return false;
   return (
@@ -202,6 +203,7 @@ const resolveRequest = (
   models: Models,
   request: Adapter.Request,
 ): Adapter.Request => {
+  if (request.kind === "insert") return request;
   if (request.kind === "select" || request.kind === "count") {
     const query = request.query;
     return {

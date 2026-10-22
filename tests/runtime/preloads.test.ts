@@ -124,16 +124,16 @@ describe("preloads", () => {
       .includes({ profile: Profile.scopes.withBio })
       .find(1);
     adapter.calls = [];
-    expect(withBio!.profile!.withBio()!.bio).toBe("hi");
+    expect(withBio!.profile.withBio()!.bio).toBe("hi");
     expect(adapter.calls).toHaveLength(0);
 
     const bioless = await User.on(adapter)
       .includes({ profile: Profile.scopes.bioless })
       .find(1);
     adapter.calls = [];
-    expect(bioless!.profile!.bioless()).toBeUndefined();
+    expect(bioless!.profile.bioless()).toBeUndefined();
     // a different scope on the same branch is not served — it re-queries
-    const lazy = await bioless!.profile!.withBio();
+    const lazy = await bioless!.profile.withBio();
     expect(lazy!.bio).toBe("hi");
     expect(adapter.calls).toHaveLength(1);
   });
@@ -168,13 +168,13 @@ describe("preloads", () => {
     class Author extends Model.define("Author", "authors", {
       id: Column.Int32,
     }).base() {
-      books = Association.hasMany(codeSplit(Book));
+      books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
     }
     class Book extends Model.define("Book", "books", {
       id: Column.Int32,
       authorId: Column.Int32,
     }).base() {
-      author = Association.belongsTo(codeSplit(Author), { inverse: (a) => a.books });
+      author = Association.belongsTo(codeSplit(Author));
     }
     const local = new FakeAdapter({
       authors: [{ id: 1 }],
@@ -327,11 +327,13 @@ describe("preloads", () => {
         flag: (q) => (v: boolean | null) =>
           v === null ? q.where({ kind: "card" }) : q.where({ kind: "bank" }),
       })
-      .base() {}
+      .base() {
+      crate = Association.belongsTo(Crate);
+    }
     class Crate extends Model.define("Crate", "crates", {
       id: Column.Int32,
     }).base() {
-      boxes = Association.hasMany(Box, { foreignKey: (b) => b.crateId });
+      boxes = Association.hasMany(Box, { inverse: (b) => b.crate });
     }
     const local = new FakeAdapter({
       crates: [{ id: 1 }],
@@ -367,11 +369,13 @@ describe("preloads", () => {
         // the composed-predicate surface on relations)
         slice: (q) => (kind: "a" | "b") => q.where({ kind }),
       })
-      .base() {}
+      .base() {
+      bag = Association.belongsTo(Bag);
+    }
     class Bag extends Model.define("Bag", "shadow_bags", {
       id: Column.Int32,
     }).base() {
-      items = Association.hasMany(Item, { foreignKey: (i) => i.bagId });
+      items = Association.hasMany(Item, { inverse: (i) => i.bag });
     }
     const local = new FakeAdapter({
       shadow_bags: [{ id: 1 }],

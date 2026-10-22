@@ -9,11 +9,14 @@ import Query from "../query/Query.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
 import type Class from "./Class.js";
-import type Column from "./Column.js";
+import Column from "./Column.js";
 import Association from "./Association.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
 import type { Serialized } from "./Serialize.js";
+import type Payload from "./Payload.js";
+import type { ValidTags } from "./Relation.js";
+import Write from "./Write.js";
 // Function-level runtime cycle with Relation.ts (it materializes records; our
 // lazy handles compile scope chains through it). Safe: neither module touches
 // the other's bindings at module-evaluation time.
@@ -58,26 +61,33 @@ type TableOfClass<T> = T extends { readonly table: infer Tb extends string }
  * adapter compiles it inline by `query`'s own contract. The anchor's TYPE
  * speaks only the target's table; the join table rides inside the
  * condition. */
-type HandleQuery<T> = {
+export type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
 
-/** Preloaded plural values are the plain array (effect.md §3). A
- * less-preloaded record types the member as `R[] | Lazy<R[]>`: the honest
- * "may or may not be loaded", under which a more-preloaded record is a
- * subtype by union membership. `await` is uniform; `yield*` is for the
- * lazy arm, and `Association.load` lifts the union. */
+/** Preloaded plural values are the plain array (effect.md §3). */
 export type LoadedMany<R> = R[];
 
 /** An unloaded association or aggregate value: the dual (awaitable and
  * yieldable). Records capture their adapter as a value, so R is `never`. */
 export type Lazy<A> = Orm.EffectPromise<A, Orm.ReadError, never>;
 
-/** A value that may already be served: the served arm is the bare value,
- * the other the dual. The same union as a maybe-loaded association member,
- * for the same reason: a more-preloaded record must stay a subtype of a
- * less-preloaded one. `await` is uniform; `Association.load` lifts it. */
-export type MaybeLazy<A> = A | Lazy<A>;
+/** Which preload state a record type names (effect.md §3). `"exact"` is a
+ * query result: every member the include tree does not serve is the dual,
+ * precisely, so `await` and `yield*` both read one type. `"atLeast"` is
+ * the accepting form (`Preload.Resolved`, the type of a parameter that
+ * takes a record in any state at or above a demand): every member the
+ * demand does not serve is `V | Lazy<V>`, under which a more-loaded record
+ * is assignable by union membership. Only the accepting form ever needs
+ * `Association.load`. The mode rides every handle type below so nested
+ * records agree with their root. */
+export type Loadedness = "exact" | "atLeast";
+
+/** One unloaded position under a mode: the dual over `LazyV` (a singular
+ * handle's lazy value may be missing), or the union with the value `V`. */
+type Unloaded<L extends Loadedness, V, LazyV = V> = L extends "atLeast"
+  ? V | Lazy<LazyV>
+  : Lazy<LazyV>;
 
 /** Children of a scoped include entry (drops the scope-expression key and
  * the type-only target phantom). */
@@ -186,11 +196,20 @@ export type AnnotationsOf<I> = I extends { readonly [annotationsKey]: infer A } 
 /** The record's annotation members: one read-only property per key, typed
  * by the entry's phantom. Homomorphic over the slot so each key's type is
  * the LAST definition's (MergeIncludes folds the slot by spread). */
-export type AnnotationMembers<I> = {
-  readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>
-    ? T
-    : never;
-};
+// Empty pieces resolve to `unknown`, never to `{}`, here and in every
+// handle piece below (the scope-call surfaces, the aggregate builder):
+// TypeScript's recursion limiter counts the stack entries sharing one
+// recursion identity, and every empty object type shares the same one, so
+// a `{}` member at each level of an include chain reaches the limit on
+// three levels (Shelf, Item, Label) and the comparison is assumed related.
+// `unknown` vanishes from the intersection and counts for nothing.
+export type AnnotationMembers<I> = [keyof AnnotationsOf<I>] extends [never]
+  ? unknown
+  : {
+      readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>
+        ? T
+        : never;
+    };
 
 /** One authored aggregate demand (a builder verb's result — see
  * AggregateBuilder): the verb; the picked column's PROPERTY name (`null`
@@ -270,7 +289,9 @@ export type AggregateBuilder<
   Chain extends readonly Scope.AnyExpr[] = readonly [],
 > = BuilderVerbs<T, ChainToExpr<Chain>> &
   (ChainAtCap<Chain> extends true
-    ? {}
+    ? unknown
+    : [keyof ScopesOf<T>] extends [never]
+    ? unknown
     : {
         [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
           ...args: infer P extends readonly unknown[]
@@ -328,7 +349,7 @@ type ServedPickSigs<
   A,
   G,
   Chain extends readonly unknown[],
-> = UnionToIntersection<
+> = Column.UnionToIntersection<
   ServedAggEntries<G, A, Chain> extends infer E
     ? E extends { readonly name: infer K; readonly value: infer V }
       ? {
@@ -343,15 +364,15 @@ type ServedPickSigs<
 /** The lazy aggregate verbs — PluralAggregates' shapes minus the filter
  * argument (handles scope by CHAINING scope calls; a callback filter has no
  * serializable identity, so it could never be served). */
-type LazyAggSigs<TI> = {
-  sum(pick: (refs: WhereRefs<TI>) => NumericRef): MaybeLazy<number | null>;
-  avg(pick: (refs: WhereRefs<TI>) => NumericRef): MaybeLazy<number | null>;
+type LazyAggSigs<TI, L extends Loadedness> = {
+  sum(pick: (refs: WhereRefs<TI>) => NumericRef): Unloaded<L, number | null>;
+  avg(pick: (refs: WhereRefs<TI>) => NumericRef): Unloaded<L, number | null>;
   min<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): MaybeLazy<Column.Untagged<NonNullable<V>> | null>;
+  ): Unloaded<L, Column.Untagged<NonNullable<V>> | null>;
   max<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
-  ): MaybeLazy<Column.Untagged<NonNullable<V>> | null>;
+  ): Unloaded<L, Column.Untagged<NonNullable<V>> | null>;
 };
 
 /** When the chain's RECORDS are loaded, the in-memory fold serves every
@@ -372,13 +393,13 @@ type FoldedAggSigs<TI> = {
  * concretely); the picked verbs are served overloads ahead of the generic
  * form; a record-branch load (ChainServed) flips the generic forms to the
  * bare value — the fold. A served verb is its value (effect.md §3); an
- * unserved one is `MaybeLazy<V>`, the union under which a served record
- * stays a subtype. */
-type AggApi<T extends Class, B, Chain extends readonly unknown[], G> = {
+ * unserved one is the dual, or the union with it on the accepting form
+ * (`Unloaded`). */
+export type AggApi<T extends Class, B, Chain extends readonly unknown[], G, L extends Loadedness> = {
   count(): [ServedAggEntries<G, "count", Chain>] extends [never]
     ? ChainServed<B, Chain> extends true
       ? number
-      : MaybeLazy<number>
+      : Unloaded<L, number>
     : number;
 } & ServedPickSigs<InstanceType<T>, "sum", "sum", G, Chain> &
   ServedPickSigs<InstanceType<T>, "avg", "avg", G, Chain> &
@@ -386,7 +407,7 @@ type AggApi<T extends Class, B, Chain extends readonly unknown[], G> = {
   ServedPickSigs<InstanceType<T>, "max", "max", G, Chain> &
   (ChainServed<B, Chain> extends true
     ? FoldedAggSigs<InstanceType<T>>
-    : LazyAggSigs<InstanceType<T>>);
+    : LazyAggSigs<InstanceType<T>, L>);
 
 // Scope-call surface of an association handle. Keyed off the target class's
 // `scopes` static (homomorphic over it, so scope renames propagate to access
@@ -399,15 +420,20 @@ type ManyScopeCalls<
   Children,
   NAcc,
   G,
+  L extends Loadedness,
+  Owner = never,
+  Assoc = never,
 > = ChainAtCap<Chain> extends true
-  ? {}
+  ? unknown
+  : [keyof ScopesOf<T>] extends [never]
+  ? unknown // no scopes: nothing to offer, and no `{}` member (see AnnotationMembers)
   : {
   [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
     ...args: infer P extends readonly unknown[]
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, G>
+      ) => ManySubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, G, L, Owner, Assoc>
     : never;
 };
 
@@ -418,14 +444,17 @@ type ManySubHandle<
   Children,
   NAcc,
   G,
-> = ManyScopeCalls<T, B, Chain, Children, NAcc, G> &
+  L extends Loadedness,
+  Owner,
+  Assoc,
+> = ManyScopeCalls<T, B, Chain, Children, NAcc, G, L, Owner, Assoc> &
   HandleQuery<T> &
-  AggApi<T, B, Chain, G> &
+  AggApi<T, B, Chain, G, L> &
+  Payload.HandleCreate<T, Owner, NAcc, Assoc> &
+  Payload.HandleBulk<T, Owner, NAcc, Assoc> &
   (ChainServed<B, Chain> extends true
-    ? LoadedMany<RecordType<InstanceType<T>, Children, NAcc>>
-    :
-        | RecordType<InstanceType<T>, {}, NAcc>[]
-        | Lazy<RecordType<InstanceType<T>, {}, NAcc>[]>);
+    ? LoadedMany<RecordType<InstanceType<T>, Children, NAcc, L>>
+    : Unloaded<L, RecordType<InstanceType<T>, {}, NAcc, L>[]>);
 
 type OneScopeCalls<
   T extends Class,
@@ -433,15 +462,18 @@ type OneScopeCalls<
   Chain extends readonly unknown[],
   Children,
   NAcc,
+  L extends Loadedness,
 > = ChainAtCap<Chain> extends true
-  ? {}
+  ? unknown
+  : [keyof ScopesOf<T>] extends [never]
+  ? unknown
   : {
   [S in keyof ScopesOf<T>]: ScopesOf<T>[S] extends (
     ...args: infer P extends readonly unknown[]
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN>
+      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, L>
     : never;
 };
 
@@ -456,20 +488,24 @@ type OneSubHandle<
   Chain extends readonly unknown[],
   Children,
   NAcc,
+  L extends Loadedness,
 > = ChainServed<B, Chain> extends true
   ?
-      | (RecordType<InstanceType<T>, Children, NAcc> &
-          OneScopeCalls<T, B, Chain, Children, NAcc> &
+      | (RecordType<InstanceType<T>, Children, NAcc, L> &
+          OneScopeCalls<T, B, Chain, Children, NAcc, L> &
           HandleQuery<T>)
       | undefined
-  :
-      | ((
-          | RecordType<InstanceType<T>, {}, NAcc>
-          | Lazy<RecordType<InstanceType<T>, {}, NAcc> | undefined>
-        ) &
-          OneScopeCalls<T, B, Chain, Children, NAcc> &
-          HandleQuery<T>)
-      | undefined;
+  : MaybeUnloaded<
+      false,
+      L,
+      Unloaded<
+        L,
+        RecordType<InstanceType<T>, {}, NAcc, L>,
+        RecordType<InstanceType<T>, {}, NAcc, L> | undefined
+      > &
+        OneScopeCalls<T, B, Chain, Children, NAcc, L> &
+        HandleQuery<T>
+    >;
 
 // Loadedness at the record level is decided by this phantom, not by the
 // scope-call surface: relating two handles compares generic call signatures
@@ -482,7 +518,7 @@ type OneSubHandle<
 // recursion limiter gets assumed true and cached, which would silently break
 // the subset-vs-full-set rule.
 export const servesKey = Symbol("orm.record.serves");
-type ServesPhantom<D, X = never> = {
+export type ServesPhantom<D, X = never> = {
   readonly [servesKey]?: (demand: D, exact: X) => void;
 };
 
@@ -497,15 +533,10 @@ type ServesPhantom<D, X = never> = {
 // record-level demand (sound; access sites already type non-literal args as
 // lazy). Branch objects build by intersection, so a duplicated scope name in
 // one and-set intersects to an unsatisfiable entry rather than a union.
-type UnionToIntersection<U> = (
-  U extends unknown ? (member: U) => void : never
-) extends (member: infer I) => void
-  ? I
-  : never;
 type ExactArgs<A extends readonly unknown[]> = Scope.LiteralArgs<A> extends true
   ? (exact: A) => A
   : never;
-type BranchObject<S> = UnionToIntersection<
+type BranchObject<S> = Column.UnionToIntersection<
   S extends readonly (infer E)[]
     ? E extends {
         name: infer N extends PropertyKey;
@@ -571,7 +602,7 @@ type ExactSpace<D> = D extends readonly [infer S extends readonly unknown[]]
 // and the two are kept in step by construction (ServedAggEntries is the
 // point identity below, ChainServed is the fold space below).
 export const aggServesKey = Symbol("orm.record.aggregate-serves");
-type AggServesPhantom<D> = {
+export type AggServesPhantom<D> = {
   readonly [aggServesKey]?: (demand: D) => void;
 };
 
@@ -639,130 +670,174 @@ type AggFoldDerived<Space> = Space extends unknown
 // cannot serve it. Standard record subsumption then allows over-loaded
 // children.
 export const childrenKey = Symbol("orm.record.children");
-type ChildrenPhantom<T extends Class, Children> = {
-  readonly [childrenKey]?: RecordType<InstanceType<T>, Children>;
+export type ChildrenPhantom<T extends Class, Children, L extends Loadedness> = {
+  readonly [childrenKey]?: RecordType<InstanceType<T>, Children, {}, L>;
 };
 
 // The include value normalizes (array values fold to their merge), then
 // splits into its record part and its aggregate entries (RecordPartOfValue
 // / AggsOfValue) before the record-branch fork — an aggregate-only value
 // leaves the records unloaded while the verbs serve.
-export type HasManyHandle<T extends Class, IV> = HasManyValue<
+/** `Owner` is the owning record's instance type and `Assoc` the member's
+ * association type, what the handle's
+ * `create` injects the child's key by (writes.md §2). */
+export type HasManyHandle<T extends Class, IV, L extends Loadedness, Owner = never, Assoc = never> = HasManyValue<
   T,
-  NormalizeValue<IV>
+  NormalizeValue<IV>,
+  L,
+  Owner,
+  Assoc
 >;
-type HasManyValue<T extends Class, IV> = HasManyBranch<
+type HasManyValue<T extends Class, IV, L extends Loadedness, Owner, Assoc> = HasManyBranch<
   T,
   RecordPartOfValue<IV>,
-  AggsOfValue<IV>
+  AggsOfValue<IV>,
+  L,
+  Owner,
+  Assoc
 >;
 
-type HasManyBranch<T extends Class, IV, G> = [IV] extends [never]
-  ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
-      ManyScopeCalls<T, "none", [], {}, {}, G> &
-      AggApi<T, "none", [], G> &
+type HasManyBranch<T extends Class, IV, G, L extends Loadedness, Owner, Assoc> = [IV] extends [never]
+  ? Unloaded<L, RecordType<InstanceType<T>, {}, {}, L>[]> &
+      ManyScopeCalls<T, "none", [], {}, {}, G, L, Owner, Assoc> &
+      AggApi<T, "none", [], G, L> &
       HandleQuery<T> &
+      Payload.HandleCreate<T, Owner, {}, Assoc> &
+      Payload.HandleBulk<T, Owner, {}, Assoc> &
       ServesPhantom<never> &
       AggServesPhantom<AggSpace<"none", G>> &
-      ChildrenPhantom<T, {}>
+      ChildrenPhantom<T, {}, L>
   : IV extends { readonly [Scope.exprBrand]: any }
-    ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
-        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, G> &
-        AggApi<T, Scope.DNF<IV>, [], G> &
+    ? Unloaded<L, RecordType<InstanceType<T>, {}, {}, L>[]> &
+        ManyScopeCalls<T, Scope.DNF<IV>, [], {}, {}, G, L, Owner, Assoc> &
+        AggApi<T, Scope.DNF<IV>, [], G, L> &
         HandleQuery<T> &
+        Payload.HandleCreate<T, Owner, {}, Assoc> &
+      Payload.HandleBulk<T, Owner, {}, Assoc> &
         ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
         AggServesPhantom<AggSpace<Scope.DNF<IV>, G>> &
-        ChildrenPhantom<T, {}>
+        ChildrenPhantom<T, {}, L>
     : IV extends { readonly [Scope.scopedKey]: infer E }
-      ? (RecordType<InstanceType<T>>[] | Lazy<RecordType<InstanceType<T>>[]>) &
-          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, G> &
-          AggApi<T, Scope.DNF<E>, [], G> &
+      ? Unloaded<L, RecordType<InstanceType<T>, {}, {}, L>[]> &
+          ManyScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, G, L, Owner, Assoc> &
+          AggApi<T, Scope.DNF<E>, [], G, L> &
           HandleQuery<T> &
+          Payload.HandleCreate<T, Owner, {}, Assoc> &
+      Payload.HandleBulk<T, Owner, {}, Assoc> &
           ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
           AggServesPhantom<AggSpace<Scope.DNF<E>, G>> &
-          ChildrenPhantom<T, ChildrenOf<IV>>
-      : LoadedMany<RecordType<InstanceType<T>, IV>> &
-          ManyScopeCalls<T, "all", [], IV, {}, G> &
-          AggApi<T, "all", [], G> &
+          ChildrenPhantom<T, ChildrenOf<IV>, L>
+      : LoadedMany<RecordType<InstanceType<T>, IV, {}, L>> &
+          ManyScopeCalls<T, "all", [], IV, {}, G, L, Owner, Assoc> &
+          AggApi<T, "all", [], G, L> &
           HandleQuery<T> &
+          Payload.HandleCreate<T, Owner, {}, Assoc> &
+      Payload.HandleBulk<T, Owner, {}, Assoc> &
           ServesPhantom<unknown> &
           AggServesPhantom<AggSpace<"all", G>> &
-          ChildrenPhantom<T, IV>;
+          ChildrenPhantom<T, IV, L>;
 
-type SingularKind = "hasOne" | "belongsTo";
-type MaybeMissing<Kind extends SingularKind> = Kind extends "hasOne"
-  ? undefined
-  : never;
-
-// hasOne surfaces are `| undefined` in EVERY loadedness state (a lazy handle
-// is never undefined at runtime, but a loaded-and-absent one is, and the
-// loaded member must stay assignable to every laxer demand). belongsTo bare
-// handles are never undefined — the foreign key is the required convention.
-type MaybeHandle<Kind extends SingularKind, H> = Kind extends "hasOne"
-  ? H | undefined
-  : H;
+// Presence (writes.md §7): an optional singular member's absence is the
+// LOAD's result, so it lives inside the lazy value (`Lazy<R | undefined>`)
+// and on a loaded branch as the member itself (`R | undefined`). An
+// unloaded handle on an exact record is never itself undefined; only the
+// accepting form's unloaded arm adds `| undefined`, since a value of that
+// type may be a loaded-and-absent record. A required member (a belongsTo
+// or polymorphic member over non-nullable columns,
+// `Association.hasOne.required`) is the record itself: a load that finds
+// no row fails as decode drift instead.
+type MaybeMissing<Required extends boolean> = Required extends true ? never : undefined;
+/** The loaded arm: absent is `undefined`. */
+type MaybeHandle<Required extends boolean, H> = Required extends true ? H : H | undefined;
+/** The unloaded arms: `undefined` outside the handle only in the accepting
+ * form. */
+type MaybeUnloaded<Required extends boolean, L extends Loadedness, H> = Required extends true
+  ? H
+  : L extends "atLeast"
+    ? H | undefined
+    : H;
 
 // Array values normalize here too (two scoped singular branches OR-merge,
 // exactly as chained includes would).
+/** `Creatable` is the hasOne case (writes.md §2: an unloaded hasOne
+ * handle creates; belongsTo and through handles do not); `Owner` the
+ * owning record's instance type, whose id tag the create injects by. */
 export type SingularHandle<
   T extends Class,
   IV,
-  Kind extends SingularKind,
-> = SingularBranch<T, NormalizeValue<IV>, Kind>;
+  Required extends boolean,
+  L extends Loadedness,
+  Creatable extends boolean = false,
+  Owner = never,
+  Assoc = never,
+> = SingularBranch<T, NormalizeValue<IV>, Required, L, Creatable, Owner, Assoc>;
+// Only the EXACT unloaded form creates: the accepting form (`"atLeast"`)
+// may hold the loaded record, which is the record itself and has no
+// `create`, and a loaded record must stay assignable to it.
+type MaybeCreate<T extends Class, Creatable extends boolean, Owner, L extends Loadedness, Assoc> = Creatable extends true
+  ? L extends "exact"
+    ? Payload.HandleCreate<T, Owner, {}, Assoc>
+    : unknown
+  : unknown;
+
+/** The unloaded singular position: the lazy value may be missing when the
+ * member is optional (`MaybeMissing`); the accepting form adds the loaded
+ * record. */
+type UnloadedOne<T extends Class, Required extends boolean, L extends Loadedness> = Unloaded<
+  L,
+  RecordType<InstanceType<T>, {}, {}, L>,
+  RecordType<InstanceType<T>, {}, {}, L> | MaybeMissing<Required>
+>;
 
 type SingularBranch<
   T extends Class,
   IV,
-  Kind extends SingularKind,
+  Required extends boolean,
+  L extends Loadedness,
+  Creatable extends boolean = false,
+  Owner = never,
+  Assoc = never,
 > = [IV] extends [never]
-  ? MaybeHandle<
-      Kind,
-      (
-        | RecordType<InstanceType<T>>
-        | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
-      ) &
-        OneScopeCalls<T, "none", [], {}, {}> &
+  ? MaybeUnloaded<
+      Required,
+      L,
+      UnloadedOne<T, Required, L> &
+        MaybeCreate<T, Creatable, Owner, L, Assoc> &
+        OneScopeCalls<T, "none", [], {}, {}, L> &
         HandleQuery<T> &
         ServesPhantom<never> &
-        ChildrenPhantom<T, {}>
+        ChildrenPhantom<T, {}, L>
     >
   : IV extends { readonly [Scope.exprBrand]: any }
-    ? MaybeHandle<
-        Kind,
-        (
-          | RecordType<InstanceType<T>>
-          | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
-        ) &
-          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}> &
+    ? MaybeUnloaded<
+        Required,
+        L,
+        UnloadedOne<T, Required, L> &
+          MaybeCreate<T, Creatable, Owner, L, Assoc> &
+          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L> &
           HandleQuery<T> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
-          ChildrenPhantom<T, {}>
+          ChildrenPhantom<T, {}, L>
       >
     : IV extends { readonly [Scope.scopedKey]: infer E }
-      ? MaybeHandle<
-          Kind,
-          (
-            | RecordType<InstanceType<T>>
-            | Lazy<RecordType<InstanceType<T>> | MaybeMissing<Kind>>
-          ) &
-            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}> &
+      ? MaybeUnloaded<
+          Required,
+          L,
+          UnloadedOne<T, Required, L> &
+            MaybeCreate<T, Creatable, Owner, L, Assoc> &
+            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L> &
             HandleQuery<T> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
-            ChildrenPhantom<T, ChildrenOf<IV>>
+            ChildrenPhantom<T, ChildrenOf<IV>, L>
         >
-      : Kind extends "hasOne"
-        ?
-            | (RecordType<InstanceType<T>, IV> &
-                OneScopeCalls<T, "all", [], IV, {}> &
-                HandleQuery<T> &
-                ServesPhantom<unknown> &
-                ChildrenPhantom<T, IV>)
-            | undefined
-        : RecordType<InstanceType<T>, IV> &
-            OneScopeCalls<T, "all", [], IV, {}> &
+      : MaybeHandle<
+          Required,
+          RecordType<InstanceType<T>, IV, {}, L> &
+            OneScopeCalls<T, "all", [], IV, {}, L> &
             HandleQuery<T> &
             ServesPhantom<unknown> &
-            ChildrenPhantom<T, IV>;
+            ChildrenPhantom<T, IV, L>
+        >;
 
 // A polymorphic belongsTo member: the union of the declared targets' record
 // types. No scope-call surface — a scope belongs to exactly one model, and
@@ -770,18 +845,39 @@ type SingularBranch<
 // a loaded value with `instanceof`. Loadedness rides the same serves-phantom
 // as every other handle; demands are whole-branch only ({}), so no children
 // phantom is needed.
-type PolyRecord<T extends Class> = T extends Class
-  ? RecordType<InstanceType<T>>
+type PolyRecord<T extends Class, L extends Loadedness> = T extends Class
+  ? RecordType<InstanceType<T>, {}, {}, L>
   : never;
 // The loaded handle distributes into a TOP-LEVEL union (not a union wrapped
 // in an intersection) so instanceof narrowing can drop constituents — the
 // else branch of `if (x instanceof Post)` must actually shrink.
-type PolyLoaded<T extends Class> = T extends Class
-  ? RecordType<InstanceType<T>> & ServesPhantom<unknown>
+type PolyLoaded<T extends Class, L extends Loadedness> = T extends Class
+  ? RecordType<InstanceType<T>, {}, {}, L> & ServesPhantom<unknown>
   : never;
-export type PolymorphicHandle<T extends Class, IV> = [IV] extends [never]
-  ? (PolyRecord<T> | Lazy<PolyRecord<T>>) & ServesPhantom<never>
-  : PolyLoaded<T>;
+// The unloaded polymorphic handle carries the stored reference as a
+// reader (`ref`, polymorphic-tags design point 4): `{ type, id }` per
+// target, each arm's id that target's id, `undefined` for a null
+// reference, read off the row with no load. A loaded member is the
+// record union itself and has no `ref` (narrow it with `Model.is` or
+// `instanceof`), so under the accepting form only the lazy arm offers it.
+type PolyLazy<T extends Class, L extends Loadedness, Required extends boolean> = Lazy<
+  PolyRecord<T, L> | MaybeMissing<Required>
+> & { readonly ref: Association.Reference<T> | undefined };
+type PolyUnloaded<T extends Class, L extends Loadedness, Required extends boolean> = L extends "atLeast"
+  ? PolyRecord<T, L> | PolyLazy<T, L, Required>
+  : PolyLazy<T, L, Required>;
+// The accepting form adds the loaded record and, for an optional member,
+// its absence outside the phantom intersection (the load's result lives
+// inside the lazy value; a loaded value of that type may be absent), as
+// `MaybeUnloaded` does for the singular handles.
+export type PolymorphicHandle<
+  T extends Class,
+  IV,
+  L extends Loadedness,
+  Required extends boolean,
+> = [IV] extends [never]
+  ? MaybeUnloaded<Required, L, PolyUnloaded<T, L, Required> & ServesPhantom<never>>
+  : PolyLoaded<T, L> | MaybeMissing<Required>;
 
 /** The narrowing `include.keepColumns` keeps (immutable-records.md): every
  * key of N that names a column and is neither a polymorphic discriminator
@@ -812,14 +908,14 @@ export type KeptNarrowing<Inst, N> = {
  * element-union array would normalize to nothing). The result type is the
  * computed merge: scoped branches OR together, so the new record serves
  * both what the receiver served and what was asked. */
-type IncludeSurface<Inst, I, N2> = {
+type IncludeSurface<Inst, I, N2, L extends Loadedness> = {
   <const I2 extends Includes<Inst>>(
     includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
-  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, I2>, N2>, Orm.ReadError, never>;
+  ): Orm.EffectPromise<RecordType<Inst, MergeIncludes<I, I2>, N2, L>, Orm.ReadError, never>;
   <const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
     trees: IncludeTrees<Inst, Trees>,
   ): Orm.EffectPromise<
-    RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>, N2>,
+    RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>, N2, L>,
     Orm.ReadError,
     never
   >;
@@ -838,9 +934,12 @@ type IncludeSurface<Inst, I, N2> = {
  * belongsTo foreign key, a polymorphic reference's columns), which are
  * always the fetched row's so the visible key, the served branch, and a
  * lazy load from the new record agree on the target. Annotations and
- * aggregates are computed values and come from the statement on both. */
-type IncludeDoor<Inst, I, N> = IncludeSurface<Inst, I, {}> & {
-  readonly keepColumns: IncludeSurface<Inst, I, KeptNarrowing<Inst, N>>;
+ * aggregates are computed values and come from the statement on both.
+ * The new record keeps the receiver's loadedness mode: on the accepting
+ * form it is "at least the merged demand", which is what keeps a
+ * more-loaded exact record assignable to the accepting form. */
+type IncludeDoor<Inst, I, N, L extends Loadedness> = IncludeSurface<Inst, I, {}, L> & {
+  readonly keepColumns: IncludeSurface<Inst, I, KeptNarrowing<Inst, N>, L>;
 };
 
 // The record shape a query resolves to: columns and methods pass through,
@@ -848,21 +947,83 @@ type IncludeDoor<Inst, I, N> = IncludeSurface<Inst, I, {}> & {
 // loaded, and a column named by `N` (query narrowing: a scope declared with
 // `narrows`, or criteria on a literal-union column) is intersected with its
 // narrowed type. Homomorphic over Inst (rename invariant); the conditional
-// stays per-member and lazy, never a pre-computed resolved map.
-export type RecordType<Inst, I = {}, N = {}> = {
-  [K in keyof Inst]: Inst[K] extends {
-    readonly [Association.brand]: true;
-    readonly kind: "hasMany";
-    readonly target: () => infer T extends Class;
-  }
-    ? HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
+// stays per-member and lazy, never a pre-computed resolved map. Every
+// member is readonly: records are immutable values (writes.md §1), and
+// `update` returns a new record rather than assigning into this one.
+export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
+  // The template names `I` only as an alias argument: a conditional on
+  // `I[K]` written here is deferred under the include tree `update`
+  // returns (it depends on the change set), and two record types over
+  // equal trees stop being identical (the "Strict is what a query
+  // returns" pin). Alias instantiations compare by their arguments.
+  readonly [K in keyof Inst]: RecordMember<Inst, I, N, L, K>;
+} & {
+  readonly include: IncludeDoor<Inst, I, N, L>;
+  /** The JSON protocol method, typed by the include tree: columns, and
+   * every branch whose bare access is served, recursively (json.md
+   * grain 3). `JSON.stringify(record)` calls it. */
+  toJSON(): Serialized<Inst, I>;
+  /** Writes the changes to this row and returns a NEW record built from
+   * the row the database returned; the receiver stays what it was
+   * (writes.md §1). The new record keeps the loaded branches, annotations
+   * and aggregates except those routed through a changed column, keeps
+   * the narrowing for columns the change did not name, and takes the
+   * change's literal types for those it did; a member named in the
+   * changes comes back loaded as the payload built it (§3). An empty
+   * change set is a no-op returning the receiver. Zero affected rows
+   * (gone, or the lock version moved) is `Orm.StaleRecord`. */
+  update<const C extends Payload.Changes<Inst>>(
+    changes: C &
+      Payload.Changes<Inst> &
+      ValidTags<Inst, C> &
+      Payload.Only<C, keyof Payload.Changes<Inst>> &
+      Payload.NoDoubleReference<Inst, C> &
+      Payload.NestedReferences<Inst, C>,
+  ): Orm.EffectPromise<
+    RecordType<
+      Inst,
+      Payload.UpdatedIncludes<Inst, I, C>,
+      Payload.Narrowed<Inst, C, N, Payload.PatchOf<Inst, "update">>,
+      L
+    >,
+    Payload.UpdateError<Inst> | Payload.NestedError<Inst, C>,
+    Payload.UpdateRequirements<Inst> | Payload.NestedRequirements<Inst, C>
+  >;
+  /** Deletes this row (by id, and the lock version when declared); zero
+   * affected rows is `Orm.StaleRecord`. */
+  delete(): Orm.EffectPromise<void, Payload.DeleteError<Inst>, Payload.DeleteRequirements<Inst>>;
+} & AnnotationMembers<I> &
+  Payload.RecordMark<Inst>;
+
+/** One member of the record type: a branch a WRITE built from its
+ * payload is that record itself (writes.md §3) or the array of what each
+ * element of a plural slot became; otherwise the member by the
+ * association's kind, or the column (narrowed by `N` when named). */
+type RecordMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Payload.SlotMember<
+  K extends keyof I ? I[K] : never,
+  LoadedMember<Inst, I, N, L, K>
+>;
+type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst[K] extends {
+  readonly [Association.brand]: true;
+  readonly kind: "hasMany";
+  readonly target: () => infer T extends Class;
+}
+  ? HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never, L, Inst, Inst[K]>
+  : Inst[K] extends {
+        readonly [Association.brand]: true;
+        readonly kind: "hasOne";
+        readonly target: () => infer T extends Class;
+      }
+    ? SingularHandle<
+        T,
+        K extends keyof I ? NonNullable<I[K]> : never,
+        Association.IsRequired<Inst[K], Inst, K>,
+        L,
+        true,
+        Inst,
+        Inst[K]
+      >
     : Inst[K] extends {
-          readonly [Association.brand]: true;
-          readonly kind: "hasOne";
-          readonly target: () => infer T extends Class;
-        }
-      ? SingularHandle<T, K extends keyof I ? NonNullable<I[K]> : never, "hasOne">
-      : Inst[K] extends {
             readonly [Association.brand]: true;
             readonly kind: "belongsTo";
             readonly target: () => infer T extends Class;
@@ -870,7 +1031,8 @@ export type RecordType<Inst, I = {}, N = {}> = {
         ? SingularHandle<
             T,
             K extends keyof I ? NonNullable<I[K]> : never,
-            "belongsTo"
+            Association.IsRequired<Inst[K], Inst, K>,
+            L
           >
         : Inst[K] extends {
               readonly [Association.brand]: true;
@@ -880,7 +1042,7 @@ export type RecordType<Inst, I = {}, N = {}> = {
           ? // Through handles are the TARGET's surface wholesale — scope
             // calls, serving, and the native anchor (routing pre-applies as
             // an `id IN (join subquery)`; see HandleQuery).
-            HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
+            HasManyHandle<T, K extends keyof I ? NonNullable<I[K]> : never, L>
           : Inst[K] extends {
                 readonly [Association.brand]: true;
                 readonly kind: "hasOneThrough";
@@ -889,24 +1051,23 @@ export type RecordType<Inst, I = {}, N = {}> = {
             ? SingularHandle<
                 T,
                 K extends keyof I ? NonNullable<I[K]> : never,
-                "hasOne"
+                Association.IsRequired<Inst[K], Inst, K>,
+                L
               >
             : Inst[K] extends {
                   readonly [Association.brand]: true;
                   readonly kind: "polymorphicBelongsTo";
                   readonly targets: readonly (() => infer T extends Class)[];
                 }
-              ? PolymorphicHandle<T, K extends keyof I ? NonNullable<I[K]> : never>
+              ? PolymorphicHandle<
+                  T,
+                  K extends keyof I ? NonNullable<I[K]> : never,
+                  L,
+                  Association.IsRequired<Inst[K], Inst, K>
+                >
               : K extends keyof N
                 ? Inst[K] & N[K]
                 : Inst[K];
-} & {
-  readonly include: IncludeDoor<Inst, I, N>;
-  /** The JSON protocol method, typed by the include tree: columns, and
-   * every branch whose bare access is served, recursively (json.md
-   * grain 3). `JSON.stringify(record)` calls it. */
-  toJSON(): Serialized<Inst, I>;
-} & AnnotationMembers<I>;
 
 // Filtering-only `as` remap: association keys survive unchanged, everything
 // else is dropped. Filtering remaps keep rename/navigation; key-RENAMING
@@ -1189,10 +1350,14 @@ export const includeNodesOf = (tree: ResolvedTree): Query.IncludeNode[] =>
     ...(entry.aggregates ?? []).map((aggregate) => aggregate.node),
   ]);
 
-type PreloadBranch = {
+export type PreloadBranch = {
   readonly dnf: Scope.RuntimeDNF | "all";
   readonly target: any;
   readonly children: ResolvedTree;
+  /** A singular branch a WRITE built (writes.md §3): the member is the
+   * record itself, by reference, not a view over it (its type is the
+   * record's own, with no scope-call surface). */
+  readonly bare?: true;
   /** Materialized target records: array for hasMany, record|null otherwise. */
   readonly value: unknown;
 };
@@ -1238,6 +1403,9 @@ export type RecordState = {
    * last hop is a belongsTo node), but its anchor routes by the PARENT's
    * id, so those views stay per parent (the parent's `chains` memo). */
   readonly views: Map<string, Map<string, unknown>>;
+  /** The stored polymorphic references read off the row (`handle.ref`),
+   * per member key: parsed once per record, so two reads are one object. */
+  readonly refs: Map<string, { readonly type: string; readonly id: unknown } | undefined>;
   /** Decoded annotation values by member name (annotations.md), with the
    * resolved entry beside each (the serializer encodes through its
    * schema). */
@@ -1319,6 +1487,7 @@ export const materialize = (
     lazy: new Map(),
     lazyAggregates: new Map(),
     views: new Map(),
+    refs: new Map(),
     annotations: new Map(),
     rawAnnotations: tree[specsKey] ?? [],
   };
@@ -1345,6 +1514,18 @@ export const materialize = (
       get: () => handleFor(record, key, []),
     });
 
+  // The write verbs (writes.md §1): own, non-enumerable, so keys, spread
+  // and the JSON protocol see columns only, like the handles.
+  Object.defineProperty(record, "update", {
+    configurable: true,
+    value: (changes: unknown) =>
+      EffectPromise.make(() => Write.update(record, changes as { readonly [prop: string]: unknown })),
+  });
+  Object.defineProperty(record, "delete", {
+    configurable: true,
+    value: () => EffectPromise.make(() => Write.delete_(record)),
+  });
+
   // The door is built on first access and then replaces this getter, so a
   // record that never calls include pays one closure, as before.
   Object.defineProperty(record, "include", {
@@ -1363,6 +1544,33 @@ export const materialize = (
   });
 
   return record;
+};
+
+/** The record `update` returns inherits the receiver's loaded state
+ * (writes.md §1): every preloaded branch, its raw spec, its aggregates,
+ * and the annotations, except the branches named in `dropped` (those
+ * routed through a changed column). Annotation members are defined on the
+ * new record the way `storeAnnotations` defines them. The new record was
+ * materialized from the returned row with no tree, so its state is
+ * empty before this. */
+export const inheritState = (from: any, to: any, dropped: ReadonlySet<string>): void => {
+  const source = stateOf(from);
+  const target = stateOf(to);
+  for (const [key, branch] of source.preloads) if (!dropped.has(key)) target.preloads.set(key, branch);
+  for (const [key, raw] of source.rawIncludes) if (!dropped.has(key)) target.rawIncludes.set(key, raw);
+  for (const [key, values] of source.aggregates) if (!dropped.has(key)) target.aggregates.set(key, values);
+  for (const [key, stored] of source.annotations) {
+    target.annotations.set(key, stored);
+    const enumerable = stored.entry.enumerable ?? Orm.config.annotations?.enumerable ?? true;
+    Object.defineProperty(
+      to,
+      key,
+      enumerable
+        ? { value: stored.value, enumerable: true, writable: false, configurable: true }
+        : { get: () => target.annotations.get(key)?.value, enumerable: false, configurable: true },
+    );
+  }
+  (target as { rawAnnotations: readonly AnnotationSpec[] }).rawAnnotations = source.rawAnnotations;
 };
 
 /** Construction only (a record's loadedness never changes after
@@ -1528,11 +1736,37 @@ const storePreload = (
         : raw !== null && raw !== undefined
           ? materialize(entry.target, raw as Adapter.Row, state.adapter, entry.children, memo)
           : null;
+  // A required singular member with no row on a PLAIN branch is drift
+  // (writes.md §7); a scoped branch may be absent by its filter.
+  if (value === null && entry.dnf === null && Reflect_.required(state.cls, key, entry.association))
+    throw missingRequired(state.cls, key, entry.association, row);
   state.preloads.set(key, {
     dnf: entry.dnf ?? "all",
     target: entry.target,
     children: entry.children,
     value,
+  });
+};
+
+/** The drift failure for a required member that found no row: the key
+ * value is what the lookup used (the foreign key, the polymorphic id, the
+ * owner's own id for a has side), read from the owner's row. */
+const missingRequired = (
+  cls: any,
+  key: string,
+  association: Association.Any,
+  row: Adapter.Row,
+): Failure.DecodeFailed => {
+  const model = Reflect_.of(cls).name;
+  const id =
+    association.kind === "belongsTo"
+      ? row[Reflect_.belongsToForeignKey(cls, key, association)]
+      : association.kind === "polymorphicBelongsTo"
+        ? Polymorphic.read(Reflect_.polymorphicRef(cls, key, association), row)?.id
+        : row["id"];
+  return new Failure.DecodeFailed({
+    model,
+    cause: new Failure.DecodeFailed.MissingRequiredAssociation({ model, key, id }),
   });
 };
 
@@ -1609,12 +1843,12 @@ const resolveServed = (
       };
 };
 
-/** The target-side conditions a handle denotes — foreign key / `as` routing
- * plus the chained scope calls — shared by lazy loads and the native `.query`
+/** The target-side conditions a handle denotes (foreign key or polymorphic routing
+ * plus the chained scope calls), shared by lazy loads and the native `.query`
  * anchor. The target class must already be resolved. A belongsTo whose
  * foreign key is null denotes NO rows: the anchor cannot short-circuit the
  * way a lazy load does, so it gets an always-false condition (`in []`). */
-const handleConditions = (
+export const handleConditions = (
   record: any,
   key: string,
   association: Exclude<Association.Targeted, Association.Through>,
@@ -1639,7 +1873,7 @@ const handleConditions = (
         `Cannot ${action} "${key}" on ${Reflect_.of(state.cls).name}: the ` +
           `record has no "id" column value.`,
       );
-    const routing = Reflect_.asRouting(state.cls, key, association, target);
+    const routing = Reflect_.polymorphicRouting(state.cls, key, association, target);
     if (routing) conditions.push(...routing.ownerConditions(id));
     else
       conditions.push({
@@ -1664,7 +1898,7 @@ const handleConditions = (
  * must inline it — see handleQuery's capability demand). All hop classes
  * must already be resolved. DISTINCT by target id by construction: `IN`
  * returns each target once, however many join rows point at it. */
-const throughCondition = (
+export const throughCondition = (
   ownerCls: any,
   key: string,
   association: Association.Through,
@@ -1991,6 +2225,14 @@ const manyHandle = (
         // meaning must not flip with preload state.
         if (prop === "query")
           return handleQuery(record, key, association, chain);
+        // `create` on a hasMany handle in every state (writes.md §2): the
+        // array you hold does not grow; the new child is the return value.
+        if (prop === "create" && association.kind === "hasMany")
+          return handleCreate(record, key, association, chain);
+        // the bulk verbs, routed like `create`; the array you hold does
+        // not change either
+        if (typeof prop === "string" && isBulkVerb(prop, association))
+          return handleBulk(record, key, association, chain, prop);
         // The aggregate verbs are RESERVED names (Model.define refuses
         // colliding scope names), so this never shadows a chain.
         if (
@@ -2013,12 +2255,52 @@ const manyHandle = (
     EffectPromise.make(() => lazyLoad(record, key, association, chain)),
     (prop) => {
       if (prop === "query") return handleQuery(record, key, association, chain);
+      if (prop === "create" && association.kind === "hasMany")
+        return handleCreate(record, key, association, chain);
+      if (isBulkVerb(prop, association)) return handleBulk(record, key, association, chain, prop);
       if ((AGGREGATE_VERBS as readonly string[]).includes(prop))
         return aggregateCall(record, key, association, chain, prop as AggregateVerb);
       return chainProp(record, key, association, chain, prop);
     },
   );
 };
+
+/** The bulk verbs a plural handle carries (writes.md §2): `updateAll` and
+ * `deleteAll` on hasMany and through handles, `insertAll` on hasMany
+ * handles only (a through member has no join row to insert). Reserved
+ * names (relation methods), so they never shadow a scope chain. */
+const isBulkVerb = (prop: string, association: Association.Any): prop is "updateAll" | "deleteAll" | "insertAll" =>
+  prop === "updateAll" || prop === "deleteAll"
+    ? association.kind === "hasMany" || association.kind === "hasManyThrough"
+    : prop === "insertAll" && association.kind === "hasMany";
+const handleBulk =
+  (
+    record: any,
+    key: string,
+    association: Association.Any,
+    chain: readonly Scope.RuntimeEntry[],
+    verb: "updateAll" | "deleteAll" | "insertAll",
+  ) =>
+  (...args: unknown[]) =>
+    EffectPromise.make(() =>
+      Write.bulkThrough(
+        record,
+        key,
+        association as Association.HasMany<any> | Association.HasManyThrough<any>,
+        chain,
+        verb,
+        args,
+      ),
+    );
+
+/** `create` on a handle (writes.md §2): the child's values with the
+ * handle's routing (the foreign key, the polymorphic pair, the chain's
+ * equalities) as defaults, run through the target's create pipeline over
+ * the receiver's adapter. */
+const handleCreate =
+  (record: any, key: string, association: Association.HasMany<any> | Association.HasOne<any>, chain: readonly Scope.RuntimeEntry[]) =>
+  (values: unknown) =>
+    EffectPromise.make(() => Write.createThrough(record, key, association, chain, values as { readonly [prop: string]: unknown }));
 
 const oneHandle = (
   record: any,
@@ -2030,6 +2312,7 @@ const oneHandle = (
   if (served.served) {
     const target = served.value;
     if (target === null || target === undefined) return undefined;
+    if (chain.length === 0 && stateOf(record).preloads.get(key)?.bare) return target;
     // One view per (association key, chain) per target record, memoized on
     // the target (RecordState.views) for the kinds whose anchor depends on
     // the parent only through the foreign key, so a shared child is the
@@ -2067,9 +2350,87 @@ const oneHandle = (
     (prop) => {
       if (prop === "query" && association.kind !== "polymorphicBelongsTo")
         return handleQuery(record, key, association, chain);
+      // An unloaded hasOne handle creates (writes.md §2); belongsTo,
+      // polymorphic and through handles do not.
+      if (prop === "create" && association.kind === "hasOne" && chain.length === 0)
+        return handleCreate(record, key, association, chain);
+      if (prop === "ref" && association.kind === "polymorphicBelongsTo")
+        return polymorphicReference(record, key, association);
       return chainProp(record, key, association, chain, prop);
     },
   );
+};
+
+/** The unloaded polymorphic handle's `ref`: the stored reference parsed
+ * off the row and its id as the matched target's id column would hold
+ * it: under the pair layout decoded through the owner's id column (a
+ * Postgres int8 arrives as text, `note.subjectId` decodes it, so does
+ * `ref.id`; that column's value type equals every target's id type, the
+ * value-type rule, so the type reads the target's id), under the
+ * single-column layouts restored through the matched target's id kind,
+ * as the load reads it. No statement runs; parsed once per record and member
+ * (`RecordState.refs`). A malformed ref, an unreadable id or a type no
+ * declared target claims is the same `DecodeFailed` the load raises,
+ * thrown here since a reader has no effect to fail; the type is resolved
+ * through the declared-targets checks the load runs
+ * (`Reflect_.peekPolymorphicTargets`), whose refusals are thrown as they
+ * are. The targets must be known without starting an import (a class, or
+ * a split import that has settled): before that, a non-null reference is
+ * refused by name, the load being the cure; a null one names no target
+ * and reads `undefined` regardless. */
+const polymorphicReference = (
+  record: any,
+  key: string,
+  association: Association.PolymorphicBelongsTo<Class[]>,
+): { readonly type: string; readonly id: unknown } | undefined => {
+  const state = stateOf(record);
+  if (state.refs.has(key)) return state.refs.get(key);
+  const meta = Reflect_.of(state.cls);
+  const model = meta.name;
+  const ref = Reflect_.polymorphicRef(state.cls, key, association);
+  const idProp = ref.layout === "columns" ? meta.propNames.get(ref.idColumn)! : undefined;
+  // a null reference names no target, so it reads before the targets settle
+  const parsed = Failure.decodingSync(model, () => Polymorphic.read(ref, state.row));
+  if (parsed === null) {
+    state.refs.set(key, undefined);
+    return undefined;
+  }
+  const targets = Reflect_.peekPolymorphicTargets(state.cls, key, association);
+  if (targets === undefined)
+    throw new Error(
+      `"${key}" on ${model}: ref was read before the member's split targets settled; ` +
+        `await the member once and read ref after.`,
+    );
+  const reference = Failure.decodingSync(model, () => {
+    const target = targets.find((cls) => Reflect_.of(cls).name === parsed.type);
+    if (target === undefined)
+      throw new Failure.DecodeFailed({
+        model,
+        cause: new Failure.DecodeFailed.UnknownPolymorphicType({
+          model,
+          key,
+          type: parsed.type,
+          declared: targets.map((cls) => Reflect_.of(cls).name),
+        }),
+      });
+    // The id as the TARGET's id column decodes it (its type, writes.md
+    // §15): the pair layout's id column is the owner's, whose value type
+    // the value-type rule makes the target's; a single-column layout
+    // restores the stored text or JSON by the target's id kind, then runs
+    // it through the target's own id column, so a codec id decodes.
+    return {
+      type: parsed.type,
+      id:
+        idProp === undefined
+          ? Column.decode(
+              Reflect_.of(target).columns["id"]!,
+              Polymorphic.targetId(ref, parsed, Reflect_.referenceIdKind(target, ref)),
+            )
+          : Column.decode(meta.columns[idProp]!, parsed.id),
+    };
+  });
+  state.refs.set(key, reference);
+  return reference;
 };
 
 const lazyLoad = (
@@ -2184,6 +2545,15 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
     const records = yield* Failure.decoding(targetMeta.name, () =>
       rows.map((row) => materialize(target, row, state.adapter, {}, memo)),
     );
+    // A required singular member with no row is drift (writes.md §7) on
+    // the plain handle; a scoped sub-handle may be absent by its filter.
+    if (
+      !plural &&
+      records[0] === undefined &&
+      chain.length === 0 &&
+      Reflect_.required(state.cls, key, association)
+    )
+      return yield* Effect.fail(missingRequired(state.cls, key, association, state.row));
     return plural ? records : records[0];
 });
 
@@ -2205,9 +2575,7 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
  * receiver's current values, runtime writes included, except the
  * association-routing columns (`Reflect_.routingColumns`), which stay the
  * fetched row's so the visible key, the served branch, and a lazy load
- * agree on the target. A model whose columns-layout discriminator is a
- * hand-written literal column is refused under `keepColumns` before the
- * round trip: the type level cannot drop that column's narrowing. */
+ * agree on the target. */
 const includeInto = Effect.fn("orm.Record.include")(function* (
   record: any,
   includes: unknown,
@@ -2220,20 +2588,9 @@ const includeInto = Effect.fn("orm.Record.include")(function* (
     throw new Error(
       `Cannot include(...) on a ${meta.name} record with no "id" column value.`,
     );
-  // Both reflection reads happen before the round trip: a refusal (or a
-  // routing column that cannot be resolved) never follows a statement.
-  let routing: ReadonlySet<string> | undefined;
-  if (keepColumns) {
-    const handWritten = Reflect_.handWrittenDiscriminators(state.cls)[0];
-    if (handWritten !== undefined)
-      throw new Error(
-        `Cannot include.keepColumns(...) on ${meta.name}: the discriminator column ` +
-          `"${handWritten.prop}" of "${handWritten.key}" is a hand-written column, which ` +
-          `the type level cannot tell from any other narrowed column; declare it with ` +
-          `Column.PolymorphicRef.discriminator (or the columns spread), or use include(...).`,
-      );
-    routing = Reflect_.routingColumns(state.cls);
-  }
+  // The reflection read happens before the round trip: a routing column
+  // that cannot be resolved never follows a statement.
+  const routing = keepColumns ? Reflect_.routingColumns(state.cls) : undefined;
   const loaded: { [key: string]: unknown; [annotationsKey]?: readonly AnnotationSpec[] } = {};
   for (const [key, raw] of state.rawIncludes) loaded[key] = raw;
   // Annotation specs already loaded ride along, so the merged demand is
