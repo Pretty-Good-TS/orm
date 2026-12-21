@@ -288,6 +288,14 @@ describe("KyselyAdapter.Row and KyselyAdapter.Database", () => {
     expectTypeOf<keyof KyselyAdapter.Database<typeof list>>().toEqualTypeOf<"users" | "tickets">();
   });
 
+  test("models sharing a table merge their columns into the table's row", () => {
+    class Named extends Model.define("Named", "people", { id: Column.Int32, name: Column.String }).base() {}
+    class Roled extends Model.define("Roled", "people", { id: Column.Int32, role: Column.Nullable(Column.String) }).base() {}
+    expectTypeOf<KyselyAdapter.Database<[typeof Named, typeof Roled]>>().toEqualTypeOf<{
+      people: { id: number; name: string; role: string | null };
+    }>();
+  });
+
   test("an adapter over the derived schema passes the model ↔ schema seam", () => {
     const derived = null as unknown as KyselyAdapter<KyselyAdapter.Database<[typeof Gadget]>>;
     void derived.filter(Gadget.where({ status: "ok" }));

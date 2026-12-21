@@ -3301,7 +3301,9 @@ rule and the per-kind wire types. README "Registering the adapter type".
    seam check's own vocabulary, so the derived schema passes the seam;
    `null` added when nullable; a column without a kind is its own value
    type. **`KyselyAdapter.Database<Models, W>`** keys the rows by table
-   over a list (`as const` or a tuple). **`KyselyAdapter.Wire`** overrides
+   over a list (`as const` or a tuple); models sharing a table merge
+   their columns into one row (the final review found the first cut kept
+   only the columns they had in common). **`KyselyAdapter.Wire`** overrides
    the form per kind (`{ int64: string }` for node-postgres).
 2. **Decision taken here, open to the user**: `int64` defaults to the
    seam's `number | bigint | string`, since its form is the driver's; the

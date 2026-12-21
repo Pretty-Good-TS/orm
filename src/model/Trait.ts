@@ -364,7 +364,7 @@ namespace Trait {
       block: G &
         GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
         NoExcessKeys<G, Columns>,
-    ):FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
+    ): FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
     /** Hook blocks, each function taking the parameters third. */
     hooks<
       B extends Payload.HookBlock<

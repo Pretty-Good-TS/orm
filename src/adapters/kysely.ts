@@ -1159,8 +1159,9 @@ export namespace KyselyAdapter {
 
   /**
    * The Kysely schema of a list of models: each model's `Row`, keyed by
-   * its table. Register the adapter over it instead of writing the schema
-   * by hand:
+   * its table. Models sharing a table (single-table inheritance, a
+   * narrower model over the same rows) merge their columns into one row.
+   * Register the adapter over it instead of writing the schema by hand:
    *
    *     const models = [Organization, TaxSettings] as const;
    *     declare module "@pretty-good/orm" {
@@ -1170,6 +1171,14 @@ export namespace KyselyAdapter {
    *     }
    */
   export type Database<Models extends readonly ModelClass[], W extends Wire = {}> = {
-    -readonly [M in Models[number] as M["table"]]: Row<M, W>;
+    -readonly [T in Models[number]["table"]]: Merged<RowsOn<Extract<Models[number], { readonly table: T }>, W>>;
   };
+  // One row per model on the table, intersected: mapping the union of the
+  // models straight to `Row` would keep only the columns all of them have.
+  type RowsOn<M, W extends Wire> = (M extends ModelClass ? (row: Row<M, W>) => void : never) extends (
+    row: infer Rows,
+  ) => void
+    ? Rows
+    : never;
+  type Merged<Rows> = { [K in keyof Rows]: Rows[K] };
 }
