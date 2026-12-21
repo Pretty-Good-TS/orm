@@ -181,7 +181,8 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     designed — [polymorphic-narrowing.md](designing/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
     refs (pair layout only; the single-column refusal stands, now also at
-    `is`), and include trees take per-target entries (every layout).*
+    `is`), and include trees take one entry per model,
+    `Preload.is(Model, value)` (every layout).*
   - **Correlation limits** — outer references reach exactly one level;
     same-builder column-vs-column comparisons have no IR form; and
     self-referential correlation (the outer table reappearing anywhere

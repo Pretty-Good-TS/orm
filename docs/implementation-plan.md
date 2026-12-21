@@ -3242,3 +3242,26 @@ Requested by crux-warden's schedule endpoint. Design only; nothing built.
 4. Six build slices; eight choices for Patrick are listed at the end of
    the record. A type probe (scratch, not committed) checked the
    model-name keys and `Model.is` narrowing of a loaded arm.
+
+## 2026-12-21: Polymorphic narrowing, rulings on choices 1–3
+
+Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+("Rulings"). Design only; nothing built.
+
+1. **Include-tree form**: `Preload.is(Model, value)`, returning the plain
+   keyed object `{ [modelName]: value }`, with the type twin
+   `Preload.Is<M, V>`; several models are an array of entries. The raw
+   keyed form is documented only as the helper's result and the
+   hand-written type form. Public wording: the member's "models", an
+   "entry", an "arm"; not "target".
+2. **A model with no entry loads whole**, accepted on the condition that
+   merging is right: the record now lists the merge tests as a
+   requirement (same model and different models, different children and
+   different scopes, through every merge door, monotone).
+3. **The `outer` condition arm** is accepted, knowing it adds an arm.
+4. A second type probe against a patched scratch copy compiled the
+   helper, the array form, `Preload.spec` merging, `Preload.Resolved`/
+   `Preload.fn` demands, `record.include` and `Model.is` narrowing, and
+   a language-service rename of the class, the member and a child. It
+   showed the helper needs `Preload.spec`'s parameter shape to refuse a
+   wrong child. Choices 4–8 stay open.

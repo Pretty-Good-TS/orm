@@ -142,11 +142,11 @@ Everything else is reuse:
   the discriminator predicate joins the inner conditions of the existing
   exists and scalar shapes. Builds after traits. Update 2026-12-21:
   designed, with the include-tree half, in
-  [polymorphic-narrowing.md](../designing/polymorphic-narrowing.md). One
-  deviation is listed there for a ruling: the type predicate reads the
-  owner's row, so semi-joins carry it beside the subquery (no IR change),
-  and scalars need one new condition arm (an enclosing scope's column
-  compared with a literal).*
+  [polymorphic-narrowing.md](../designing/polymorphic-narrowing.md). The
+  type predicate reads the owner's row, so semi-joins carry it beside the
+  subquery (no IR change), and scalars need one new condition arm (an
+  enclosing scope's column compared with a literal); Patrick accepted the
+  arm on 2026-12-21.*
 
 A scalar's truth varies per outer row, so like `exists` it has **no
 client-side lowering** — the capability **GATES**. It gets its own flag,
