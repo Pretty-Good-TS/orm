@@ -291,8 +291,13 @@ ORM's own vocabulary sits flat; yours sits under `meta`:
 Model.columns(SomeModel);
 // [{ name: "id", column: "id", kind: "int32", primaryKey: true, generated: true },
 //  { name: "kind", column: "kind", kind: "text", default: "a",
-//    meta: { label: "Kind" } }, ...]
+//    meta: { label: "Kind" } },
+//  { name: "retiredAt", column: "retired_at", kind: "instant", nullable: true }, ...]
 ```
+
+`nullable: true` marks a column declared with `Column.Nullable` (it holds
+SQL NULL); a NOT NULL column has no `nullable` key. A schema-drift check
+compares it with `information_schema.columns.is_nullable`.
 
 Note the import shape: everything is a named export —
 `import { Model, Association, Column, Preload, Condition } from "@pretty-good/orm"`.

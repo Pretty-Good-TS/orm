@@ -1932,6 +1932,9 @@ namespace Column {
    * No encoder rides here: `Column.encode` runs a codec column's own
    * encode direction, and a plain column is its wire form. */
   export interface Info {
+    /** The column holds SQL NULL: declared with `Column.Nullable` (what
+     * `Column.isNullable` answers). Absent on a NOT NULL column. */
+    readonly nullable?: true;
     readonly primaryKey?: true;
     readonly generated?: true;
     readonly default?: unknown;
@@ -2227,6 +2230,7 @@ namespace Column {
     const ownAnnotations = nodeAnnotations(ast);
     const merged = { ...memberAnnotations, ...ownAnnotations };
     const out: {
+      nullable?: true;
       primaryKey?: true;
       generated?: true;
       default?: unknown;
@@ -2248,6 +2252,7 @@ namespace Column {
       delimiter?: string;
       polymorphicTargets?: () => readonly unknown[];
     } = {};
+    if (member !== undefined) out.nullable = true;
     if (merged["orm/polymorphicRef"] === "delimited" || merged["orm/polymorphicRef"] === "json")
       out.polymorphicRef = merged["orm/polymorphicRef"];
     if (typeof merged["orm/delimiter"] === "string") out.delimiter = merged["orm/delimiter"];

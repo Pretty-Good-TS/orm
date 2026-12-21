@@ -3270,3 +3270,20 @@ The second consumer item. Record: [traits.md](implemented/traits.md)
    pinned `unknown`), and `Findable` on `Account` in
    `tests/registry/traits.ts`, called from the fixture program under
    both compilers.
+
+## 2026-12-21: `Model.columns` reports nullability
+
+The third consumer item (a gap): its schema-drift test compares each
+model column with `information_schema.columns` and had no way to read
+whether a column is nullable. Record: [gaps.md](gaps.md) §3.
+
+1. **`Column.Info.nullable?: true`**, set by `Column.info` when the
+   column is `Column.Nullable` (the test `Column.isNullable` already
+   made), so `Model.columns` reports it. Absent on a NOT NULL column, as
+   `primaryKey` and `generated` are absent when false.
+2. A `jsonNullAsNull` column reports `nullable` only through its
+   `Column.Nullable` wrapper, which `jsonNullAsNull` requires: a stored
+   json null is not SQL NULL.
+3. Tests: `tests/runtime/columns.test.ts` (`Model.columns` with a
+   nullable column; the `Column.info` expectations over `Nullable`).
+   README "Everything declared is introspectable" shows the key.

@@ -1174,8 +1174,8 @@ namespace Reflect_ {
       };
     });
 
-  /** One column's declarations (Column.Info — kind, primaryKey, tags, the
-   * author's own `meta`) plus where it lives. */
+  /** One column's declarations (Column.Info — kind, nullable, primaryKey,
+   * tags, the author's own `meta`) plus where it lives. */
   export type ColumnInfo = {
     /** Property name on the record. */
     readonly name: string;
@@ -1184,7 +1184,7 @@ namespace Reflect_ {
   } & Column.Info;
 
   /** Enumerate a model's columns for data-driven tooling: `Model.columns(User)`
-   * → `[{ name, column, kind, primaryKey, meta }, ...]` — the ORM's own
+   * → `[{ name, column, kind, nullable, primaryKey, meta }, ...]` — the ORM's own
    * declarations flat, the author's own bag under `meta`. */
   export const columns = (cls: any): ColumnInfo[] => {
     const meta = of(cls);

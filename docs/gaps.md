@@ -133,7 +133,11 @@ decision is made and partially built — column metadata rides effect Schema
 annotations via pipe-able `Column` combinators (`primaryKey`, `generated`,
 `defaultTo`, `dbType`), introspectable through `Model.columns(cls)`. Still
 missing for a generator: table-level declarations (indexes, uniqueness, FK
-constraints, composite keys) and the generator itself.*
+constraints, composite keys) and the generator itself. Update 2026-12-21:
+`Model.columns` (and `Column.info`) report `nullable: true` for a
+`Column.Nullable` column, which a schema-drift check against
+`information_schema` needs beside `kind` (asked for by the first consumer,
+whose test compares both ways).*
 
 - **Column naming overrides** — `Reflect_.snakeCase` is applied
   unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`

@@ -129,8 +129,10 @@ namespace Model {
   export type HookBlock<T extends Payload_.WithPhantom> = Payload_.HookBlock<T>;
 
   /** Enumerate a model's columns for data-driven tooling:
-   * `Model.columns(User)` → `[{ name, column, meta }, ...]` — the property
-   * name, database column name, and declared Column metadata. */
+   * `Model.columns(User)` → `[{ name, column, kind, nullable, meta }, ...]`
+   * — the property name, database column name, and declared Column
+   * metadata (`Column.Info`: `nullable: true` for a `Column.Nullable`
+   * column, absent otherwise). */
   export const columns: typeof Reflect_.columns = Reflect_.columns;
 
   /** Attach a nested include tree to a scoped preload branch. RECORD
