@@ -1,0 +1,817 @@
+import { beforeEach, describe, expect, test } from "vitest";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
+import Reflect_ from "../../src/model/Reflect.js";
+import { stateOf } from "../../src/model/Relation.js";
+import Matcher from "../../src/query/Matcher.js";
+import type Query from "../../src/query/Query.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
+import { lowerIncludes } from "../../src/plugins/lower-includes.js";
+import { Branch, Company, Remark, Template, Version, pickModels, pickSeed } from "../helpers/picks.js";
+
+// A hasOne whose target is a query (docs/implemented/has-one-query-target.md):
+// the member is the first row of that query among the parent's rows, `id`
+// the final tie-break. Every form here runs on the in-memory adapter, whose
+// picks go through the matcher; tests/integration/kysely.test.ts runs the
+// same forms on real SQL and compares.
+
+const fake = (options?: ConstructorParameters<typeof FakeAdapter>[1]) =>
+  new FakeAdapter(pickSeed(), { models: pickModels, ...options });
+
+const byId = <T extends { readonly id: number }>(records: readonly T[]): T[] =>
+  [...records].sort((a, b) => a.id - b.id);
+
+describe("reflection", () => {
+  test("the descriptor says whether its target is a query, and the pick ends in id", () => {
+    const meta = Reflect_.of(Company);
+    const primary = meta.associations.get("primaryBranch")!;
+    const oldest = meta.associations.get("oldestBranch")!;
+    expect(primary.kind === "hasOne" && primary.query).toBe(true);
+    // a declared bare `id` entry is already the tie-break
+    expect(Reflect_.pick(Company, "primaryBranch", primary)).toEqual({
+      conditions: [],
+      order: [{ operand: { column: "id" }, direction: "asc" }],
+    });
+    expect(Reflect_.pick(Company, "oldestBranch", oldest)!.order).toEqual([
+      { operand: { column: "opened" }, direction: "asc" },
+      { operand: { column: "id" }, direction: "asc" },
+    ]);
+    const plain = Reflect_.of(Template).associations.get("plain")!;
+    expect(plain.kind === "hasOne" && plain.query).toBe(false);
+    expect(Reflect_.pick(Template, "plain", plain)).toBeUndefined();
+  });
+
+  test("scope calls, where and several order calls become the pick's conditions and order", () => {
+    const draft = Reflect_.of(Template).associations.get("draftVersion")!;
+    expect(json(Reflect_.pick(Template, "draftVersion", draft))).toEqual({
+      conditions: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
+      order: [
+        { operand: { column: "created_at" }, direction: "desc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+    });
+    const longest = Reflect_.of(Template).associations.get("longest")!;
+    expect(json(Reflect_.pick(Template, "longest", longest))).toEqual({
+      conditions: [{ operand: { column: "body" }, op: "like", value: "long%" }],
+      order: [
+        { operand: { column: "rank" }, direction: "desc", nulls: "last" },
+        { operand: { column: "created_at" }, direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+    });
+    // no order call: the pick is by id
+    const first = Reflect_.of(Template).associations.get("firstDraft")!;
+    expect(Reflect_.pick(Template, "firstDraft", first)!.order).toEqual([
+      { operand: { column: "id" }, direction: "asc" },
+    ]);
+  });
+
+  test("two models that pick from each other reflect once each", () => {
+    let leftBuilt = 0;
+    let rightBuilt = 0;
+    class Left extends Model.define("PickLeft", "pick_lefts", {
+      id: Column.Int32,
+      rightId: Column.Nullable(Column.Int32),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            right = Association.belongsTo(Right);
+            firstRight = Association.hasOne(
+              (leftBuilt++, Right.order((r) => r.id)),
+              { inverse: (r) => r.left },
+            );
+          },
+      )
+      .base() {}
+    class Right extends Model.define("PickRight", "pick_rights", {
+      id: Column.Int32,
+      leftId: Column.Nullable(Column.Int32),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            left = Association.belongsTo(Left);
+            firstLeft = Association.hasOne(
+              (rightBuilt++, Left.order((l) => l.id, "desc")),
+              { inverse: (l) => l.right },
+            );
+          },
+      )
+      .base() {}
+    expect([...Reflect_.of(Left).associations.keys()]).toEqual(["right", "firstRight"]);
+    expect([...Reflect_.of(Right).associations.keys()]).toEqual(["left", "firstLeft"]);
+    expect([leftBuilt, rightBuilt]).toEqual([1, 1]);
+    // the inverse deferred while the other side was mid-reflection is
+    // resolved on first use
+    expect(Reflect_.hasForeignKey(Left, "firstRight", Reflect_.of(Left).associations.get("firstRight") as never, Right)).toBe("left_id");
+  });
+});
+
+describe("records do not rebuild the target", () => {
+  test("the query in the field initializer is built for reflection only, not once per record", async () => {
+    let built = 0;
+    class Hive extends Model.define("PickHive", "pick_hives", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            queen = Association.hasOne(
+              Bee.where((b) => (built++, b.rank.gte(0))).order((b) => b.rank, "desc"),
+              { inverse: (b) => b.hive },
+            );
+          },
+      )
+      .base() {
+      // a relation built in the class BODY is a real one, per record
+      bees = Bee.where({ hiveId: 1 });
+    }
+    class Bee extends Model.define("PickBee", "pick_bees", {
+      id: Column.Int32,
+      hiveId: Column.Int32.pipe(Column.foreignKey(() => Hive)),
+      rank: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            hive = Association.belongsTo(Hive);
+          },
+      )
+      .base() {}
+    const hives = new FakeAdapter(
+      {
+        pick_hives: Array.from({ length: 50 }, (_, index) => ({ id: index + 1 })),
+        pick_bees: [
+          { id: 1, hive_id: 1, rank: 1 },
+          { id: 2, hive_id: 1, rank: 9 },
+        ],
+      },
+      { models: [Hive, Bee] },
+    );
+    const loaded = await Hive.on(hives).order((h) => h.id).includes({ queen: {} }).all();
+    expect(loaded.length).toBe(50);
+    expect(loaded[0]!.queen?.id).toBe(2);
+    expect((await loaded[1]!.include({ queen: {} })).queen).toBeUndefined();
+    // one build, at reflection; 50 records and their includes added none
+    expect(built).toBe(1);
+    // the body's relation is real on every record
+    expect(stateOf(loaded[0]!.bees)?.conditions).toEqual([{ operand: { column: "hive_id" }, op: "eq", value: 1 }]);
+    // and a relation built afterwards, outside any construction, is real
+    expect((await Bee.on(hives).order((b) => b.rank).all()).length).toBe(2);
+  });
+});
+
+describe("target rules, refused by name at first reflection", () => {
+  const owner = (name: string, target: () => unknown) => {
+    class Child extends Model.define(`${name}Child`, "rule_children", {
+      id: Column.Int32,
+      ownerId: Column.Int32,
+      n: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+            siblings = Association.hasMany(Sibling, { inverse: (s) => s.child });
+          },
+      )
+      .base() {}
+    class Sibling extends Model.define(`${name}Sibling`, "rule_siblings", {
+      id: Column.Int32,
+      childId: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            child = Association.belongsTo(Child);
+          },
+      )
+      .base() {}
+    const build = target as unknown as (child: typeof Child) => never;
+    class Owner extends Model.define(name, "rule_owners", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            first = (Association.hasOne as any)(build(Child), { inverse: (c: any) => c.owner });
+          },
+      )
+      .base() {}
+    return Owner;
+  };
+
+  test("a limit", () => {
+    const Owner = owner("RuleLimit", ((Child: any) => Child.order((c: any) => c.n).limit(1)) as never);
+    expect(() => Reflect_.of(Owner)).toThrow(/"first" on RuleLimit: the hasOne target carries a limit/);
+  });
+  test("an offset", () => {
+    const Owner = owner("RuleOffset", ((Child: any) => Child.offset(1)) as never);
+    expect(() => Reflect_.of(Owner)).toThrow(/carries an offset/);
+  });
+  test("includes", () => {
+    const Owner = owner("RuleIncludes", ((Child: any) => Child.includes({ owner: {} })) as never);
+    expect(() => Reflect_.of(Owner)).toThrow(/carries includes or annotations/);
+  });
+  test("an adapter bound with .on", () => {
+    const Owner = owner("RuleOn", ((Child: any) => Child.on(new FakeAdapter({})).order((c: any) => c.n)) as never);
+    expect(() => Reflect_.of(Owner)).toThrow(/bound to an adapter/);
+  });
+  test("an order over an association value", () => {
+    const Owner = owner("RuleScalar", ((Child: any) => Child.order((c: any) => c.siblings.count())) as never);
+    expect(() => Reflect_.of(Owner)).toThrow(/ordered by an association value/);
+  });
+  test("a query on hasMany, belongsTo or via is refused at the declaration", () => {
+    expect(() => (Association.hasMany as any)(Branch.order((b) => b.id), { inverse: (b: any) => b.company })).toThrow(
+      /A query as an association target is Association.hasOne's form/,
+    );
+    expect(() => (Association.belongsTo as any)(Branch.order((b) => b.id))).toThrow(/Association.hasOne's form/);
+    expect(() => (Association.via as any)(Branch.order((b) => b.id), (b: any) => [b.company, b.company])).toThrow(
+      /Association.hasOne's form/,
+    );
+  });
+  test("a query target with through is refused at the declaration", () => {
+    expect(() =>
+      (Association.hasOne as any)(Branch.order((b) => b.id), {
+        through: Association.via(Branch, (b) => [b.company, b.company]),
+      }),
+    ).toThrow(/a query target cannot be combined with through/);
+  });
+});
+
+describe("preload", () => {
+  let adapter: FakeAdapter;
+  beforeEach(() => {
+    adapter = fake();
+  });
+
+  test("each parent gets the first row of its target; a parent with none gets undefined", async () => {
+    const companies = byId(
+      await Company.on(adapter)
+        .includes({ primaryBranch: {}, oldestBranch: {}, newestBranch: {} })
+        .all(),
+    );
+    expect(companies.map((c) => c.primaryBranch?.id)).toEqual([10, 20, undefined]);
+    // company 1's branches 12 and 11 tie on `opened`: the lower id wins
+    expect(companies.map((c) => c.oldestBranch?.id)).toEqual([11, 21, undefined]);
+    expect(companies.map((c) => c.newestBranch?.id)).toEqual([10, 20, undefined]);
+  });
+
+  test("the include node carries the target's conditions and the pick", async () => {
+    await Template.on(adapter).includes({ draftVersion: {} }).all();
+    expect(json(adapter.lastSelect().includes)).toEqual([
+      {
+        key: "draftVersion",
+        kind: "hasOne",
+        model: "Version",
+        table: "versions",
+        foreignKey: "template_id",
+        scope: null,
+        conditions: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
+        children: [],
+        pick: {
+          order: [
+            { operand: { column: "created_at" }, direction: "desc" },
+            { operand: { column: "id" }, direction: "asc" },
+          ],
+        },
+      },
+    ]);
+  });
+
+  test("scope, descending order, tie on the order column, nullable order column, ad hoc where", async () => {
+    const templates = byId(
+      await Template.on(adapter)
+        .includes({ draftVersion: {}, firstDraft: {}, lowestRanked: {}, rankedNullsFirst: {}, longest: {} })
+        .all(),
+    );
+    expect(templates.map((t) => t.draftVersion?.id)).toEqual([4, 5, undefined, undefined]);
+    expect(templates.map((t) => t.firstDraft?.id)).toEqual([2, 5, undefined, undefined]);
+    // Postgres sorts NULL last ascending: template 1 picks rank 2 (version 1)
+    expect(templates.map((t) => t.lowestRanked?.id)).toEqual([1, 5, undefined, 7]);
+    expect(templates.map((t) => t.rankedNullsFirst?.id)).toEqual([2, 5, undefined, 7]);
+    expect(templates.map((t) => t.longest?.id)).toEqual([4, 5, undefined, undefined]);
+  });
+
+  test("NULL placement follows the declared dialect when the entry names none", async () => {
+    const mysql = fake({ dialect: "mysql" });
+    const templates = byId(await Template.on(mysql).includes({ lowestRanked: {} }).all());
+    // MySQL sorts NULL first ascending: template 1 picks version 2
+    expect(templates.map((t) => t.lowestRanked?.id)).toEqual([2, 5, undefined, 7]);
+  });
+
+  test("children load beneath the picked row", async () => {
+    const templates = byId(
+      await Template.on(adapter)
+        .includes({ draftVersion: { remarks: {}, template: {} } })
+        .all(),
+    );
+    expect(templates[0]!.draftVersion!.remarks.map((r) => r.text).sort()).toEqual(["good", "more"]);
+    expect(templates[0]!.draftVersion!.template.name).toBe("Welcome");
+    expect(templates[1]!.draftVersion!.remarks.map((r) => r.id)).toEqual([4]);
+  });
+
+  test("the reference plan sends one statement per node, with Select.pick", async () => {
+    const lowered = fake({ plugins: [lowerIncludes()] });
+    const companies = byId(await Company.on(lowered).includes({ oldestBranch: { rooms: {} } }).all());
+    expect(companies.map((c) => c.oldestBranch?.id)).toEqual([11, 21, undefined]);
+    expect(companies[1]!.oldestBranch!.rooms.length).toBe(3);
+    const statements = lowered.selects();
+    expect(statements.map((s) => s.table)).toEqual(["companies", "branches", "rooms"]);
+    expect(json(statements[1])).toEqual({
+      type: "select",
+      model: "Branch",
+      table: "branches",
+      conditions: [{ operand: { column: "company_id" }, op: "in", value: [1, 2, 3] }],
+      order: [],
+      includes: [],
+      pick: {
+        per: "company_id",
+        order: [
+          { operand: { column: "opened" }, direction: "asc" },
+          { operand: { column: "id" }, direction: "asc" },
+        ],
+      },
+    });
+    // only the picked branches' rooms are asked for
+    expect([...(statements[2]!.conditions[0] as { value: number[] }).value].sort()).toEqual([11, 21]);
+  });
+
+  test("Preload.spec, Preload.fn, record.include and Model.include treat it as any hasOne", async () => {
+    const spec = Preload.spec(Template, { draftVersion: {} });
+    const body = Preload.fn(spec, (t) => t.draftVersion?.body ?? null);
+    const loaded = byId(await Template.on(adapter).includes(spec).all());
+    expect(loaded.map(body)).toEqual(["long b", "long d", null, null]);
+    const bare = byId(await Template.on(adapter).all());
+    const one = await bare[0]!.include({ draftVersion: {} });
+    expect(one.draftVersion?.id).toBe(4);
+    const many = await Template.include(bare, { draftVersion: {} });
+    expect(many.map((t) => t.draftVersion?.id)).toEqual([4, 5, undefined, undefined]);
+  });
+
+  test("a scoped include is refused by name", async () => {
+    await expect(
+      Template.on(adapter)
+        .includes({ draftVersion: Model.scoped(Version.scopes.ranked, {}) } as never)
+        .all(),
+    ).rejects.toThrow(/"draftVersion" on Template is a hasOne whose target is a query: it cannot be included under a scope/);
+  });
+
+  test("a required member with no picked row is decode drift", async () => {
+    class Shelf extends Model.define("PickShelf", "pick_shelves", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            top = Association.hasOne.required(Book.order((b) => b.title), { inverse: (b) => b.shelf });
+          },
+      )
+      .base() {}
+    class Book extends Model.define("PickBook", "pick_books", {
+      id: Column.Int32,
+      shelfId: Column.Int32.pipe(Column.foreignKey(() => Shelf)),
+      title: Column.String,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shelf = Association.belongsTo(Shelf);
+          },
+      )
+      .base() {}
+    const shelves = new FakeAdapter(
+      {
+        pick_shelves: [{ id: 1 }, { id: 2 }],
+        pick_books: [
+          { id: 1, shelf_id: 1, title: "b" },
+          { id: 2, shelf_id: 1, title: "a" },
+        ],
+      },
+      { models: [Shelf, Book] },
+    );
+    const full = await Shelf.on(shelves).where({ id: 1 }).includes({ top: {} }).first();
+    // required: the member is the record itself, never undefined
+    expect(full!.top.title).toBe("a");
+    await expect(Shelf.on(shelves).includes({ top: {} }).all()).rejects.toThrow(/MissingRequiredAssociation|required/i);
+    const empty = (await Shelf.on(shelves).where({ id: 2 }).first())!;
+    await expect(empty.top).rejects.toThrow(/MissingRequiredAssociation|required/i);
+  });
+});
+
+describe("lazy load", () => {
+  test("one ordered select, limit 1, with the target's conditions", async () => {
+    const adapter = fake();
+    const template = (await Template.on(adapter).where({ id: 1 }).first())!;
+    const draft = await template.draftVersion;
+    expect(draft?.id).toBe(4);
+    expect(json(adapter.lastSelect())).toEqual({
+      type: "select",
+      model: "Version",
+      table: "versions",
+      conditions: [
+        { operand: { column: "template_id" }, op: "eq", value: 1 },
+        { and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] },
+      ],
+      order: [
+        { operand: { column: "created_at" }, direction: "desc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      includes: [],
+      limit: 1,
+    });
+    const bare = (await Template.on(adapter).where({ id: 3 }).first())!;
+    expect(await bare.draftVersion).toBeUndefined();
+  });
+
+  test("lazy and preloaded agree for every member and parent", async () => {
+    const adapter = fake();
+    const loaded = byId(
+      await Template.on(adapter)
+        .includes({ draftVersion: {}, firstDraft: {}, lowestRanked: {}, rankedNullsFirst: {}, longest: {} })
+        .all(),
+    );
+    const lazy = byId(await Template.on(adapter).all());
+    for (const [index, template] of lazy.entries()) {
+      expect((await template.draftVersion)?.id).toBe(loaded[index]!.draftVersion?.id);
+      expect((await template.firstDraft)?.id).toBe(loaded[index]!.firstDraft?.id);
+      expect((await template.lowestRanked)?.id).toBe(loaded[index]!.lowestRanked?.id);
+      expect((await template.rankedNullsFirst)?.id).toBe(loaded[index]!.rankedNullsFirst?.id);
+      expect((await template.longest)?.id).toBe(loaded[index]!.longest?.id);
+    }
+  });
+});
+
+describe("where, order and annotations through the member", () => {
+  let adapter: FakeAdapter;
+  beforeEach(() => {
+    adapter = fake();
+  });
+
+  test("a column of the picked row is a scalar with pick", async () => {
+    const templates = await Template.on(adapter)
+      .where((t) => t.draftVersion.body.eq("long b"))
+      .all();
+    expect(templates.map((t) => t.id)).toEqual([1]);
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      {
+        operand: {
+          scalar: {
+            model: "Version",
+            table: "versions",
+            pick: {
+              order: [
+                { operand: { column: "created_at" }, direction: "desc" },
+                { operand: { column: "id" }, direction: "asc" },
+              ],
+            },
+            select: { operand: { column: "body" } },
+            conditions: [
+              { operand: { column: "template_id" }, op: "eq", outerColumn: "id", outerTable: "templates" },
+              { and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] },
+            ],
+          },
+        },
+        op: "eq",
+        value: "long b",
+      },
+    ]);
+  });
+
+  test("many candidate rows are not an error, and the value is the picked row's, not any row's", async () => {
+    // template 1 has a draft with body "short" (version 2), but it is not
+    // the picked draft
+    expect(
+      (await Template.on(adapter).where((t) => t.draftVersion.body.eq("short")).all()).map((t) => t.id),
+    ).toEqual([]);
+    expect(
+      byId(await Company.on(adapter).where((c) => c.oldestBranch.city.eq("Tromso")).all()).map((c) => c.id),
+    ).toEqual([1]);
+    // no picked row: the scalar is NULL
+    expect(
+      byId(await Template.on(adapter).where((t) => t.draftVersion.body.isNull()).all()).map((t) => t.id),
+    ).toEqual([3, 4]);
+  });
+
+  test("order by a column of the picked row", async () => {
+    const companies = await Company.on(adapter)
+      .order((c) => c.newestBranch.opened, "desc", { nulls: "last" })
+      .all();
+    expect(companies.map((c) => c.id)).toEqual([2, 1, 3]);
+  });
+
+  test("annotate and pluck read the picked row", async () => {
+    const annotated = byId(
+      await Template.on(adapter)
+        .annotate((t) => ({ draftBody: t.draftVersion.body }))
+        .all(),
+    );
+    expect(annotated.map((t) => t.draftBody)).toEqual(["long b", "long d", null, null]);
+    expect(await Company.on(adapter).order((c) => c.id).pluck((c) => c.primaryBranch.city)).toEqual([
+      "Bergen",
+      "Lima",
+      null,
+    ]);
+  });
+
+  test("some() and none() with no filter ask whether a candidate row exists", async () => {
+    expect(byId(await Template.on(adapter).where((t) => t.draftVersion.some()).all()).map((t) => t.id)).toEqual([1, 2]);
+    expect(byId(await Template.on(adapter).where((t) => t.draftVersion.none()).all()).map((t) => t.id)).toEqual([3, 4]);
+    // the target's conditions ride the ordinary semi-join
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      {
+        not: {
+          operand: { column: "id" },
+          op: "in",
+          subquery: {
+            model: "Version",
+            table: "versions",
+            select: "template_id",
+            conditions: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
+          },
+        },
+      },
+    ]);
+  });
+
+  test("some(filter) asks whether the PICKED row passes the filter", async () => {
+    // template 1's picked draft is version 4 (rank 5); version 2 (rank NULL)
+    // is a draft too but is not picked
+    const high = await Template.on(adapter)
+      .where((t) => t.draftVersion.some((v) => v.rank.gte(5)))
+      .all();
+    expect(high.map((t) => t.id)).toEqual([1]);
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      {
+        exists: {
+          model: "Version",
+          table: "versions",
+          conditions: [
+            {
+              operand: {
+                scalar: {
+                  model: "Version",
+                  table: "versions",
+                  pick: {
+                    order: [
+                      { operand: { column: "created_at" }, direction: "desc" },
+                      { operand: { column: "id" }, direction: "asc" },
+                    ],
+                  },
+                  select: { operand: { column: "id" } },
+                  conditions: [
+                    { operand: { column: "template_id" }, op: "eq", outerColumn: "id", outerTable: "templates" },
+                    { and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] },
+                  ],
+                },
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: "versions",
+            },
+            { operand: { column: "rank" }, op: "gte", value: 5 },
+          ],
+        },
+      },
+    ]);
+    // a filter only a non-picked candidate passes selects nothing
+    expect(
+      (await Template.on(adapter).where((t) => t.draftVersion.some((v) => v.body.eq("short"))).all()).length,
+    ).toBe(0);
+    // a scope expression as the filter
+    expect(
+      byId(await Template.on(adapter).where((t) => t.draftVersion.some(Version.scopes.ranked)).all()).map((t) => t.id),
+    ).toEqual([1, 2]);
+  });
+
+  test("none(filter) and every(filter) follow from it", async () => {
+    // none: no picked row, or the picked row fails the filter
+    expect(
+      byId(await Template.on(adapter).where((t) => t.draftVersion.none((v) => v.rank.gte(5))).all()).map((t) => t.id),
+    ).toEqual([2, 3, 4]);
+    // every: vacuously true with no picked row
+    expect(
+      byId(await Template.on(adapter).where((t) => t.draftVersion.every((v) => v.rank.gte(5))).all()).map((t) => t.id),
+    ).toEqual([1, 3, 4]);
+  });
+
+  test("a correlated filter compares the picked row with the parent", async () => {
+    // companies whose primary branch has the company's own id + 9 as its id
+    const companies = await Company.on(adapter)
+      .where((c) => c.primaryBranch.some((b) => b.companyId.eq(c.id)))
+      .all();
+    expect(byId(companies).map((c) => c.id)).toEqual([1, 2]);
+  });
+
+  test("a path continues from the picked row: an aggregate beneath it", async () => {
+    // primary branches: 10 (2 rooms), 20 (1 room); oldest: 11 (0), 21 (3)
+    expect(
+      byId(await Company.on(adapter).where((c) => c.primaryBranch.rooms.count().gte(2)).all()).map((c) => c.id),
+    ).toEqual([1]);
+    expect(
+      byId(await Company.on(adapter).where((c) => c.oldestBranch.rooms.count().gte(2)).all()).map((c) => c.id),
+    ).toEqual([2]);
+    expect(
+      byId(await Company.on(adapter).where((c) => c.oldestBranch.rooms.sum((r) => r.seats).eq(3)).all()).map((c) => c.id),
+    ).toEqual([2]);
+    const scalar = (adapter.lastSelect().conditions[0] as { operand: { scalar: Query.Scalar } }).operand.scalar;
+    // the rooms level is tied to the picked branch by id; nothing else
+    expect(json(scalar.conditions)).toEqual([
+      {
+        exists: {
+          model: "Branch",
+          table: "branches",
+          conditions: [
+            { operand: { column: "id" }, op: "eq", outerColumn: "branch_id", outerTable: "rooms" },
+            {
+              operand: {
+                scalar: {
+                  model: "Branch",
+                  table: "branches",
+                  pick: {
+                    order: [
+                      { operand: { column: "opened" }, direction: "asc" },
+                      { operand: { column: "id" }, direction: "asc" },
+                    ],
+                  },
+                  select: { operand: { column: "id" } },
+                  conditions: [
+                    { operand: { column: "company_id" }, op: "eq", outerColumn: "id", outerTable: "companies" },
+                  ],
+                },
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: "branches",
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  test("a path reaches the member through other members", async () => {
+    // remark → version → template → that template's picked draft
+    const remarks = await Remark.on(adapter)
+      .where((r) => r.version.template.draftVersion.body.eq("long b"))
+      .all();
+    // remarks 1, 2 (version 4) and 3 (version 2) all sit under template 1
+    expect(byId(remarks).map((r) => r.id)).toEqual([1, 2, 3]);
+  });
+
+  test("a self-referential path is refused like every shadowing chain", () => {
+    expect(() => Template.where((t) => t.draftVersion.template.name.eq("x"))).toThrow(/shadowed/);
+  });
+
+  test("without rowPicks the query is refused before any round trip", async () => {
+    const limited = fake({ capabilities: { rowPicks: false } });
+    await expect(Template.on(limited).where((t) => t.draftVersion.body.eq("x")).all()).rejects.toThrow(/rowPicks/);
+    await expect(Template.on(limited).includes({ draftVersion: {} }).all()).rejects.toThrow(/rowPicks/);
+    await expect(
+      Template.on(limited).where((t) => t.draftVersion.some((v) => v.rank.gte(1))).all(),
+    ).rejects.toThrow(/rowPicks/);
+    expect(limited.calls.length).toBe(0);
+    // the lazy load is an ordinary ordered select and needs no flag
+    const template = (await Template.on(limited).where({ id: 1 }).first())!;
+    expect((await template.draftVersion)?.id).toBe(4);
+    // a plain hasOne is not a pick
+    await Template.on(limited).includes({ plain: {} }).all();
+  });
+});
+
+describe("what the member does not offer", () => {
+  let adapter: FakeAdapter;
+  beforeEach(() => {
+    adapter = fake();
+  });
+
+  test("create on the handle", async () => {
+    const template = (await Template.on(adapter).where({ id: 1 }).first())!;
+    expect(() => (template.draftVersion as any).create({ body: "x" })).toThrow(
+      /"draftVersion" on Template is a hasOne whose target is a query: it takes no create/,
+    );
+  });
+
+  test("a nested write slot", async () => {
+    await expect(
+      (Template.on(adapter) as any).create({ name: "New", draftVersion: { body: "x", createdAt: Temporal.Now.instant() } }),
+    ).rejects.toThrow(/"draftVersion" on Template is a hasOne whose target is a query: it is not a payload slot/);
+  });
+
+  test("a scope call on the member, loaded or not", async () => {
+    const lazy = (await Template.on(adapter).where({ id: 1 }).first())!;
+    expect(() => (lazy.draftVersion as any).ranked()).toThrow(/it takes no scope call \("ranked"\)/);
+    const loaded = (await Template.on(adapter).where({ id: 1 }).includes({ draftVersion: {} }).first())!;
+    expect(() => (loaded.draftVersion as any).ranked()).toThrow(/it takes no scope call \("ranked"\)/);
+  });
+
+  test("the native anchor", async () => {
+    const template = (await Template.on(adapter).where({ id: 1 }).first())!;
+    expect(() => (template.draftVersion as any).query).toThrow(/no native \.query anchor|no native query surface/);
+  });
+});
+
+describe("the code-split form", () => {
+  test("the transform's { query } wrapper resolves to the same member", async () => {
+    let imports = 0;
+    class Den extends Model.define("PickDen", "pick_dens", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            cub = (Association.hasOne as any)(
+              {
+                query: () => {
+                  imports += 1;
+                  return Promise.resolve(Cub.order((c) => c.age, "desc"));
+                },
+              },
+              { inverse: (c: any) => c.den },
+            ) as Association.HasOne<typeof Cub, "den", false, true>;
+          },
+      )
+      .base() {}
+    class Cub extends Model.define("PickCub", "pick_cubs", {
+      id: Column.Int32,
+      denId: Column.Int32.pipe(Column.foreignKey(() => Den)),
+      age: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            den = Association.belongsTo(Den);
+          },
+      )
+      .base() {}
+    const dens = new FakeAdapter(
+      {
+        pick_dens: [{ id: 1 }],
+        pick_cubs: [
+          { id: 1, den_id: 1, age: 2 },
+          { id: 2, den_id: 1, age: 7 },
+        ],
+      },
+      { models: [Den, Cub] },
+    );
+    // known to be a query target before the import settles
+    const association = Reflect_.of(Den).associations.get("cub")!;
+    expect(association.kind === "hasOne" && association.query).toBe(true);
+    expect(imports).toBe(0);
+    expect(() => Den.where((d) => d.cub.age.eq(7))).toThrow(/code-split target has not resolved yet/);
+    const loaded = (await Den.on(dens).includes({ cub: {} }).first())!;
+    expect(loaded.cub?.id).toBe(2);
+    expect(imports).toBe(1);
+    const lazy = (await Den.on(dens).first())!;
+    expect((await lazy.cub)?.id).toBe(2);
+    expect((await Den.on(dens).where((d) => d.cub.age.eq(7)).all()).length).toBe(1);
+    expect(imports).toBe(1);
+  });
+});
+
+describe("the matcher", () => {
+  test("sorted orders like ORDER BY: entries in priority, direction, NULL placement, stable ties", () => {
+    const rows = [
+      { id: 1, n: 2, s: "b" },
+      { id: 2, n: null, s: "a" },
+      { id: 3, n: 2, s: "a" },
+      { id: 4, n: 1, s: "z" },
+    ];
+    const order = (entries: readonly Query.OrderEntry[], dialect?: "postgres" | "mysql" | "sqlite") =>
+      Matcher.create({ dialect })
+        .sorted(rows, entries)
+        .map((row) => row.id);
+    expect(order([{ operand: { column: "n" }, direction: "asc" }])).toEqual([4, 1, 3, 2]);
+    expect(order([{ operand: { column: "n" }, direction: "desc" }])).toEqual([2, 1, 3, 4]);
+    expect(order([{ operand: { column: "n" }, direction: "asc" }], "mysql")).toEqual([2, 4, 1, 3]);
+    expect(order([{ operand: { column: "n" }, direction: "desc" }], "sqlite")).toEqual([1, 3, 4, 2]);
+    expect(order([{ operand: { column: "n" }, direction: "asc", nulls: "first" }])).toEqual([2, 4, 1, 3]);
+    expect(
+      order([
+        { operand: { column: "n" }, direction: "desc", nulls: "last" },
+        { operand: { column: "s" }, direction: "asc" },
+      ]),
+    ).toEqual([3, 1, 4, 2]);
+    expect(order([])).toEqual([1, 2, 3, 4]);
+  });
+
+  test("a scalar with pick reads its first row; without pick two rows stay a loud error", () => {
+    const seed = pickSeed();
+    const matcher = Matcher.create({ tables: (table) => seed[table] ?? [] });
+    const scalar: Query.Scalar = {
+      model: "Branch",
+      table: "branches",
+      select: { operand: { column: "city" } },
+      conditions: [{ operand: { column: "company_id" }, op: "eq", outerColumn: "id", outerTable: "companies" }],
+    };
+    expect(() => matcher.scalar(scalar, { id: 1 }, "companies")).toThrow(/returned 3 rows/);
+    const picked: Query.Scalar = {
+      ...scalar,
+      pick: {
+        order: [
+          { operand: { column: "opened" }, direction: "desc" },
+          { operand: { column: "id" }, direction: "asc" },
+        ],
+      },
+    };
+    expect(matcher.scalar(picked, { id: 1 }, "companies")).toBe("Bergen");
+    expect(matcher.scalar(picked, { id: 3 }, "companies")).toBeNull();
+    expect(matcher.supports([{ operand: { scalar: picked }, op: "eq", value: "x" }])).toBe(true);
+  });
+});

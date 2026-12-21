@@ -17,6 +17,7 @@ import Failure from "../query/Failure.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
+import { relState } from "./RelationState.js";
 import {
   $state,
   aggKey,
@@ -1432,6 +1433,7 @@ interface RelationBase<
   I,
   N,
   T extends string,
+  Cls = unknown,
 > {
   /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. Marks
@@ -1439,15 +1441,15 @@ interface RelationBase<
    * body loses derived preload serving at the type level too. */
   where(
     expr: NativeWhereExpr<T>,
-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, Cls>;
   /** An OPAQUE custom condition — declared without `matches`, so the
    * matcher cannot evaluate it: marks the relation like `native` does. */
   where(
     expr: CustomWhereExpr & OpaqueWhereExpr,
-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, Cls>;
   /** A custom condition (`Condition.custom`) as a value. Never narrows —
    * its meaning lives in its definition and the adapter's binding. */
-  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T>;
+  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T, Cls>;
   /** The builder form, generic over its RETURN so opacity rides a
    * conditional rather than overload choice: a build returning an opaque
    * expression (a native or opaque custom, possibly through
@@ -1457,10 +1459,10 @@ interface RelationBase<
    * the mark — degrade to TRANSPARENT, never spuriously opaque. */
   where<R extends WhereExpr>(
     build: (refs: WhereRefs<Inst>) => R,
-  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T>;
+  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T, Cls>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
-  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
+  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T, Cls>;
   /** Explicit, subtype-checked narrowing escape hatch (the expression builder
    * never narrows automatically). */
   narrow<N2 extends Partial<ColumnValues<Inst>>>(): Relation<
@@ -1468,18 +1470,19 @@ interface RelationBase<
     Scopes,
     I,
     N & N2,
-    T
+    T,
+    Cls
   >;
   // `const` keeps ARRAY demand values as tuples — a widened element-union
   // array would normalize to nothing at the type level.
   includes<const I2 extends Includes<Inst>>(
     tree: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
-  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T, Cls>;
   /** One array of trees, folded left to right exactly as chained calls
    * fold (annotations.md "The include door"); no variadic form. */
   includes<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
     trees: IncludeTrees<Inst, Trees>,
-  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T, Cls>;
   /** Computed members beside the records, ad hoc: sugar for
    * `includes(Preload.annotate(Self, pick, options))` (annotations.md). The
    * pick surface is projection's; `enumerable` is the member's visibility
@@ -1487,7 +1490,7 @@ interface RelationBase<
   annotate<R extends ProjectionPick>(
     pick: (refs: WhereRefs<Inst>) => R & RefusePick<Inst, R>,
     options?: { readonly enumerable?: boolean },
-  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T, Cls>;
   /** Order by an own column — or by an association scalar (an aggregate
    * over a plural member, a singular path's column): the pick surface is
    * `where`'s refs. Rows with no scalar value (empty set, missing row)
@@ -1498,9 +1501,9 @@ interface RelationBase<
     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
     options?: { readonly nulls?: "first" | "last" },
-  ): Relation<Inst, Scopes, I, N, T>;
-  limit(count: number): Relation<Inst, Scopes, I, N, T>;
-  offset(count: number): Relation<Inst, Scopes, I, N, T>;
+  ): Relation<Inst, Scopes, I, N, T, Cls>;
+  limit(count: number): Relation<Inst, Scopes, I, N, T, Cls>;
+  offset(count: number): Relation<Inst, Scopes, I, N, T, Cls>;
   /** The adapter's native surface with this relation's WHERE pre-applied —
    * `User.admins().query.update.set(...)`. Statement kinds a row filter
    * cannot scope (insert) are absent; includes/order/limit stay behind (add
@@ -1816,16 +1819,18 @@ export type Relation<
   I = {},
   N = {},
   T extends string = string,
-> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
+  Cls = unknown,
+> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T; cls: Cls } } & {
   [K in keyof Scopes]: (...args: Scope.Params<Scopes[K]>) => Relation<
     Inst,
     Scopes,
     I,
     // Composition carries opacity: a body calling an opaque scope is opaque.
     N & Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
-    T
+    T,
+    Cls
   >;
-} & RelationBase<Inst, Scopes, I, N, T>;
+} & RelationBase<Inst, Scopes, I, N, T, Cls>;
 
 // ==================== the filter-shaped scope body =======================
 // forwarded-scopes.md, "the filter-shaped body type": scope bodies receive
@@ -1918,7 +1923,6 @@ export type InstOf<R> = R extends { readonly [relTypes]?: infer P }
 
 // ============================== runtime ==================================
 
-const relState = Symbol("orm.relation.state");
 
 export type State = {
   readonly model: any;
@@ -2219,8 +2223,41 @@ const existsRef = (
     const foreignKey =
       routing?.foreignKey ??
       Reflect_.hasForeignKey(model, key, association, target);
-    const typeConditions =
-      routing?.typeCondition === undefined ? [] : [routing.typeCondition];
+    // A hasOne whose target is a query (has-one-query-target.md). With no
+    // filter the question is whether any candidate row exists, which the
+    // ordinary emission below answers with the target's conditions added.
+    // With a filter the question is whether the PICKED row passes it:
+    // `EXISTS (target WHERE <picked row's id> = target.id AND filter)`,
+    // the picked id being the member's own scalar. That form is correlated
+    // by construction, so the shadow refusal applies whatever the filter
+    // references.
+    const picked = Reflect_.pick(model, key, association);
+    if (picked !== undefined && inner.length > 0) {
+      const what = `"${key}".${verb} on ${ownerName}`;
+      const levels = stepLevels(model, key, association, what);
+      assertNoShadow(scope, levels, what);
+      return {
+        exists: {
+          model: targetMeta.name,
+          table: targetMeta.table,
+          conditions: [
+            {
+              operand: {
+                scalar: buildScalar(scope, levels, { operand: { column: "id" } }, []),
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: targetMeta.table,
+            },
+            ...inner,
+          ],
+        },
+      };
+    }
+    const typeConditions = [
+      ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+      ...(picked?.conditions ?? []),
+    ];
     if (correlated) {
       refuseShadow();
       return {
@@ -2309,6 +2346,11 @@ type ScalarLevel = {
   readonly thisColumn: string;
   readonly prevColumn: string;
   readonly extra: readonly Query.Condition[];
+  /** Present when the step is a hasOne whose target is a query
+   * (has-one-query-target.md): the level stands for ONE row, the first
+   * under this order among the rows `extra` and the link admit. `extra`
+   * already holds the target's conditions. */
+  readonly pick?: { readonly order: readonly Query.PickOrder[] };
 };
 
 /** One association step's levels: a singular/plural step is one level; a
@@ -2388,6 +2430,7 @@ const stepLevels = (
         `layout ("${routing.via.ref.layout}"), whose ref values are ` +
         `computed — not expressible as a scalar subquery over a raw column.`,
     );
+  const picked = Reflect_.pick(source, key, association);
   return [
     {
       model: targetMeta.name,
@@ -2396,8 +2439,11 @@ const stepLevels = (
         routing?.foreignKey ??
         Reflect_.hasForeignKey(source, key, association, target),
       prevColumn: "id",
-      extra:
-        routing?.typeCondition === undefined ? [] : [routing.typeCondition],
+      extra: [
+        ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+        ...(picked?.conditions ?? []),
+      ],
+      ...(picked === undefined ? {} : { pick: { order: picked.order } }),
     },
   ];
 };
@@ -2435,7 +2481,15 @@ const assertNoShadow = (
  * (a) the equality to the level above it (an outer ref one scope out) and
  * (b) — on the innermost level — the root equality, whose ref reaches the
  * owner's table across every enclosing level (synthesized routing; the
- * one-level limit binds user-written refs only). */
+ * one-level limit binds user-written refs only).
+ *
+ * A level with `pick` (a hasOne whose target is a query,
+ * has-one-query-target.md) stands for one row. As the TERMINAL of a
+ * singular read it is the scalar's own `pick` (`ORDER BY … LIMIT 1` over
+ * exactly the conditions built here). Anywhere else its `exists` level is
+ * tied to that one row by id, `<picked row's id> = level.id`, the picked
+ * id being this same function over the levels up to it; that scalar
+ * already walks back to the owner, so the level carries nothing else. */
 const buildScalar = (
   scope: RefScope,
   levels: readonly ScalarLevel[],
@@ -2446,6 +2500,36 @@ const buildScalar = (
   for (let index = 0; index < levels.length - 1; index += 1) {
     const level = levels[index]!;
     const above = levels[index + 1]!;
+    if (level.pick !== undefined) {
+      nested = {
+        exists: {
+          model: level.model,
+          table: level.table,
+          conditions: [
+            {
+              operand: { column: above.prevColumn },
+              op: "eq",
+              outerColumn: above.thisColumn,
+              outerTable: above.table,
+            },
+            {
+              operand: {
+                scalar: buildScalar(
+                  scope,
+                  levels.slice(0, index + 1),
+                  { operand: { column: "id" } },
+                  [],
+                ),
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: level.table,
+            },
+          ],
+        },
+      };
+      continue;
+    }
     const conditions: Query.Condition[] = [
       {
         operand: { column: above.prevColumn },
@@ -2474,6 +2558,7 @@ const buildScalar = (
   return {
     model: terminal.model,
     table: terminal.table,
+    ...(terminal.pick === undefined ? {} : { pick: terminal.pick }),
     select,
     conditions: [
       ...(levels.length === 1
@@ -4269,6 +4354,18 @@ const resolveEntry = (
       association.kind === "belongsTo"
         ? undefined
         : Reflect_.polymorphicRouting(model, key, association, target);
+    // A hasOne whose target is a query (has-one-query-target.md): the node
+    // carries the target's conditions and the pick. A scoped branch has
+    // two readings (the picked row if it is in the scope, or the first row
+    // among those in the scope), so it is refused rather than given one.
+    const picked = Reflect_.pick(model, key, association);
+    if (picked !== undefined && expr !== null)
+      throw new Error(
+        `"${key}" on ${meta.name} is a hasOne whose target is a query: it ` +
+          `cannot be included under a scope (Model.scoped). Include it whole ` +
+          `({ ${key}: {} }), or declare a second member whose target carries ` +
+          `the scope.`,
+      );
     const node: Query.IncludeNode = {
       key,
       kind: association.kind,
@@ -4285,10 +4382,12 @@ const resolveEntry = (
         ...(routing?.typeCondition === undefined
           ? []
           : [routing.typeCondition]),
+        ...(picked?.conditions ?? []),
       ],
       children: includeNodesOf(children),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
       ...nodeAnnotations(children),
+      ...(picked === undefined ? {} : { pick: { order: picked.order } }),
     };
     return [
       key,

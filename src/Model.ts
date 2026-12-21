@@ -247,8 +247,13 @@ namespace Model {
     Scopes extends Scope_.AnyScopes,
     I = {},
     N = {},
-    Table extends string = string
-  > = Relation_.Relation<Inst, Scopes, I, N, Table>;
+    Table extends string = string,
+    /** The model class the relation was built from. A relation that
+     * carries it can be the target of `Association.hasOne`
+     * (has-one-query-target.md); every relation a model class builds
+     * does. */
+    Cls = unknown
+  > = Relation_.Relation<Inst, Scopes, I, N, Table, Cls>;
 
   /** A record of the model with at least `I` loaded, narrowed by `N`: the
    * type of a parameter that takes a record in any preload state at or

@@ -86,6 +86,13 @@ namespace Matcher {
     readonly derivations?: {
       readonly [name: string]: Derived.Evaluator<any>;
     };
+    /**
+     * The dialect whose default NULL placement an in-memory ORDER BY
+     * mirrors (`Adapter.nullsFirst`) when an order entry names none: what
+     * `sorted` and a scalar's `pick` read. Postgres when absent, like the
+     * other defaults.
+     */
+    readonly dialect?: Adapter.Dialect;
   };
 
   export type Instance = {
@@ -130,6 +137,17 @@ namespace Matcher {
      * `operandKind` reads its kind from): what an in-memory adapter hands
      * an operator evaluator as its context. */
     operandColumn(operand: Query.StatementOperand, table?: string): Column.Any | undefined;
+    /** The rows in ORDER BY order, as SQL would return them: each entry
+     * compares in its operand's declared kind (what the comparison
+     * operators use), NULLs take the entry's `nulls` placement or the
+     * dialect's default, and rows equal under every entry keep their input
+     * order. What a scalar's `pick` reads its first row from, and what an
+     * in-memory adapter orders and picks by (has-one-query-target.md). */
+    sorted<R extends { readonly [column: string]: unknown }>(
+      rows: readonly R[],
+      order: readonly Query.OrderEntry[],
+      table?: string,
+    ): R[];
     /** Whether one derived node has an evaluator here (an override by wire
      * name, the definition's own, or core's built-in table). */
     evaluable(node: Query.Derived<unknown>): boolean;
@@ -286,7 +304,9 @@ namespace Matcher {
     const derivations: { [name: string]: Derived.Evaluator<any> } = {};
     let tables: Extension["tables"];
     let columns: Extension["columns"];
+    let dialect: Adapter.Dialect = "postgres";
     for (const extension of extensions) {
+      if (extension?.dialect) dialect = extension.dialect;
       if (extension?.ops) Object.assign(ops, extension.ops);
       if (extension?.conditions?.custom)
         Object.assign(customs, extension.conditions.custom);
@@ -397,6 +417,44 @@ namespace Matcher {
       );
     };
 
+    /** ORDER BY over rows of `table`, each evaluated in its own frame on
+     * top of `stack`. Every row's key is computed once per entry; entries
+     * apply last to first over a stable sort, so the first entry decides
+     * and later ones break its ties. */
+    const sortRows = <R extends Frame["row"]>(
+      rows: readonly R[],
+      order: readonly Query.OrderEntry[],
+      table: string | undefined,
+      stack: readonly Frame[],
+    ): R[] => {
+      let out = [...rows];
+      for (const entry of [...order].reverse()) {
+        const keys = new Map<R, unknown>(
+          out.map((row) => [row, operandValue(entry.operand, [...stack, { table, row }])]),
+        );
+        const kind = operandKind(entry.operand, table);
+        const first =
+          entry.nulls === undefined
+            ? Adapter.nullsFirst(dialect, entry.direction)
+            : entry.nulls === "first";
+        out = [...out].sort((a, b) => {
+          const l = keys.get(a) as any;
+          const r = keys.get(b) as any;
+          const lNull = isNullish(l);
+          const rNull = isNullish(r);
+          if (lNull || rNull) {
+            if (lNull && rNull) return 0;
+            // `first` is about the final order, so the direction does
+            // not flip it.
+            return (lNull ? -1 : 1) * (first ? 1 : -1);
+          }
+          const cmp = Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
+          return entry.direction === "asc" ? cmp : -cmp;
+        });
+      }
+      return out;
+    };
+
     /** One scalar subquery's value for the current stack: probe the
      * scalar's table, keep candidates passing its conditions (hop refs
      * resolve through the pushed frame), fold `select` with SQL semantics —
@@ -423,6 +481,12 @@ namespace Matcher {
           ? operandValue(select.operand, [...stack, { table: scalar.table, row }])
           : undefined;
       if (!("agg" in select)) {
+        // A pick reads the first row under its order (`ORDER BY … LIMIT
+        // 1`); many candidates are normal there.
+        if (scalar.pick !== undefined) {
+          const first = sortRows(matches, scalar.pick.order, scalar.table, stack)[0];
+          return first === undefined ? null : (valueOf(first) ?? null);
+        }
         if (matches.length > 1)
           throw new Error(
             `Scalar subquery over "${scalar.table}" returned ` +
@@ -653,6 +717,7 @@ namespace Matcher {
         scalar: (scalar) =>
           tables !== undefined &&
           (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
+          (scalar.pick?.order ?? []).every((entry) => operandOk(entry.operand)) &&
           scalar.conditions.every(supportsOne),
         derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
       });
@@ -702,6 +767,7 @@ namespace Matcher {
       operand: (operand, row, table) => operandValue(operand, [{ table, row }]),
       operandKind: (operand, table) => operandKind(operand, table),
       operandColumn: (operand, table) => operandColumn(operand, table),
+      sorted: (rows, order, table) => sortRows(rows, order, table, []),
       evaluable: (node) => derivationEvaluator(node) !== undefined,
       supports: (conditions) => conditions.every(supportsOne),
     };

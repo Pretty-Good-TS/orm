@@ -1132,7 +1132,9 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
         K extends keyof I ? NonNullable<I[K]> : never,
         Association.IsRequired<Inst[K], Inst, K>,
         L,
-        true,
+        // a hasOne whose target is a query takes no `create`
+        // (has-one-query-target.md)
+        Inst[K] extends { readonly query: true } ? false : true,
         Inst,
         Inst[K]
       >
@@ -1889,6 +1891,16 @@ const missingRequired = (
   });
 };
 
+/** A hasOne whose target is a query (has-one-query-target.md) takes no
+ * writes, no scope calls and no native anchor: the refusal each of those
+ * doors raises, by name. */
+const queryTargetRefusal = (cls: any, key: string, what: string, instead: string): Error =>
+  new Error(
+    `"${key}" on ${Reflect_.of(cls).name} is a hasOne whose target is a query: ${what}. ${instead}`,
+  );
+const isQueryTarget = (association: Association.Any): boolean =>
+  association.kind === "hasOne" && association.query;
+
 const handleFor = (
   record: any,
   key: string,
@@ -1899,6 +1911,16 @@ const handleFor = (
   const chainKey = Scope.chainKey(chain);
   if (chains.has(chainKey)) return chains.get(chainKey);
   const association = Reflect_.of(state.cls).associations.get(key)!;
+  // Two readings exist for a scope call on such a member (the picked row
+  // if it is in the scope, or the first row among those in the scope), so
+  // it is refused rather than given one.
+  if (chain.length > 0 && isQueryTarget(association))
+    throw queryTargetRefusal(
+      state.cls,
+      key,
+      `it takes no scope call ("${chain[chain.length - 1]!.name}")`,
+      `Declare a second member whose target carries the scope, or filter the loaded record.`,
+    );
   const handle =
     association.kind === "hasMany" || association.kind === "hasManyThrough"
       ? manyHandle(record, key, association, chain)
@@ -2002,6 +2024,9 @@ export const handleConditions = (
         op: "eq",
         value: id,
       });
+    // A query target's own conditions say which of the owner's rows are
+    // candidates (has-one-query-target.md).
+    conditions.push(...(Reflect_.pick(state.cls, key, association)?.conditions ?? []));
   }
   conditions.push(...scopeChainConditions(target, chain));
   return conditions;
@@ -2073,6 +2098,16 @@ const handleQuery = (
   // Callers guard the kind at the proxy layer (poly members fall through to
   // the record); the cast records that guarantee.
   const targeted = association as Association.Targeted;
+  // The anchor's builders carry the member's WHERE, which for a query
+  // target admits every candidate row: an update or delete built on it
+  // would not be confined to the picked row.
+  if (isQueryTarget(association))
+    throw queryTargetRefusal(
+      state.cls,
+      key,
+      "it has no native .query anchor (the anchor's WHERE would cover every candidate row, not the picked one)",
+      "Anchor on the target model, or load the member and write the record.",
+    );
   const target = Association.syncTarget(targeted);
   if (!target)
     throw new Error(
@@ -2472,7 +2507,16 @@ const oneHandle = (
       // An unloaded hasOne handle creates (writes.md §2); belongsTo,
       // polymorphic and through handles do not.
       if (prop === "create" && association.kind === "hasOne" && chain.length === 0)
-        return handleCreate(record, key, association, chain);
+        return association.query
+          ? () => {
+              throw queryTargetRefusal(
+                stateOf(record).cls,
+                key,
+                "it takes no create (a created row is the member only if it also sorts first)",
+                "Create the row through the hasMany over the same table, or on the target model.",
+              );
+            }
+          : handleCreate(record, key, association, chain);
       if (prop === "ref" && association.kind === "polymorphicBelongsTo")
         return polymorphicReference(record, key, association);
       return chainProp(record, key, association, chain, prop);
@@ -2651,12 +2695,15 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
       conditions.push(...scopeChainConditions(target, chain));
     const plural =
       association.kind === "hasMany" || association.kind === "hasManyThrough";
+    // A query-target hasOne is its first row under the target's order
+    // (has-one-query-target.md): an ordinary ordered select, limit 1.
+    const picked = Reflect_.pick(state.cls, key, association);
     const rows = yield* Execute.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
       conditions,
-      order: [],
+      order: picked?.order ?? [],
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });

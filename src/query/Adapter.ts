@@ -167,6 +167,15 @@ interface Adapter {
    * `conflict` at the type level under a MySQL registration (writes.md
    * §2). Dialect-dependent, like `orderableDurations`.
    *
+   * `rowPicks`: the adapter executes a pick (has-one-query-target.md):
+   * `Scalar.pick` (a scalar subquery reading its first row under an
+   * order, `ORDER BY … LIMIT 1`) and `Select.pick` (the first row per
+   * value of a column, a window function), the two forms a hasOne whose
+   * target is a query compiles to. Absent, core refuses a query carrying
+   * either before any round trip. Its own flag, like `scalarSubqueries`:
+   * widening that one would change what a deployed forwarding adapter
+   * claims.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -182,6 +191,7 @@ interface Adapter {
      * Cured by @pretty-good/orm/plugins/lower-composite-comparisons. */
     readonly compositeComparisons?: boolean;
     readonly conflictTargets?: boolean;
+    readonly rowPicks?: boolean;
     readonly jsonEquality: boolean;
   };
   /**

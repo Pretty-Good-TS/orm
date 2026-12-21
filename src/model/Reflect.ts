@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
 import Polymorphic from "../query/Polymorphic.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
@@ -95,8 +95,41 @@ namespace Reflect_ {
   // initializer reads a key, not a value, when reflection calls it.
   let echoDepth = 0;
   export const echoing = (): boolean => echoDepth > 0;
+  // While an `.associations` step's field initializers run for a RECORD
+  // (materialization, a write's draft), what they build is never read:
+  // association members are read off the reflection instance only, and a
+  // record's are replaced by handles. A hasOne whose target is a query
+  // (has-one-query-target.md) builds that query in its initializer, so the
+  // model's query statics answer with an inert value in that window
+  // (`discardedRelation`) instead of building a relation per record. The
+  // window is exactly one step's `super()` call (Define.ts `layerOf`); a
+  // nested construction sets its own and restores this one.
+  let discardingFlag = false;
+  export const discarding = (): boolean => discardingFlag;
+  export const enterStep = (): boolean => {
+    const previous = discardingFlag;
+    discardingFlag = echoDepth === 0;
+    return previous;
+  };
+  export const leaveStep = (previous: boolean): void => {
+    discardingFlag = previous;
+  };
   /** The selectors' argument: every key echoes itself. */
   export const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
+
+  // A model whose reflection is in progress, with its metadata as built
+  // so far: everything but `associations`, which is still being
+  // collected. A field initializer can reflect while its own class is
+  // being reflected: a hasOne whose target is a query
+  // (`Association.hasOne(Branch.order((b) => b.id), ...)`,
+  // has-one-query-target.md) builds the target's relation in the
+  // initializer, which reflects the target, whose checks read this model
+  // back. Answering from here keeps that from instantiating the class a
+  // second time (or without end, when two models pick from each other).
+  const inFlight = new WeakMap<object, Meta>();
+  /** Whether the model is being reflected right now: its association
+   * members are not all known yet, so a check that reads them waits. */
+  export const reflecting = (cls: any): boolean => inFlight.has(cls);
 
   export const of = (cls: any): Meta => {
     const cached = cache.get(cls);
@@ -104,36 +137,14 @@ namespace Reflect_ {
       verifySettled(cls, cached);
       return cached;
     }
+    const flying = inFlight.get(cls);
+    if (flying) return flying;
     const definition: Definition | undefined = cls?.[defMeta];
     if (!definition)
       throw new Error(
         `${cls?.name ?? String(cls)} is not a model class (it has no Model.define(...) metadata).`,
       );
     const associations = new Map<string, Association.Any>();
-    let instance: any;
-    echoDepth += 1;
-    try {
-      instance = new cls();
-    } catch (error) {
-      // Field initializers reference association targets directly; the one
-      // way that dereference can be too early is reflecting at MODULE SCOPE
-      // inside a circular import (the target's binding is still in its TDZ).
-      if (error instanceof ReferenceError)
-        throw new Error(
-          `Reflecting on model ${definition.name} failed while running its ` +
-            `field initializers: ${error.message}. This usually means ` +
-            `module-scope reflection (a top-level query, Model.scopes(...), ` +
-            `a registry) inside a circular import — move that call out of ` +
-            `module scope, or break the import cycle.`,
-          { cause: error },
-        );
-      throw error;
-    } finally {
-      echoDepth -= 1;
-    }
-    for (const [key, value] of Object.entries(instance))
-      if (Association.is(value)) associations.set(key, value);
-    verifyLayers(cls, definition, instance);
     const columnNames = new Map(
       Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
     );
@@ -172,6 +183,12 @@ namespace Reflect_ {
         return out;
       },
     };
+    inFlight.set(cls, meta);
+    try {
+      collect(cls, definition, associations);
+    } finally {
+      inFlight.delete(cls);
+    }
     cache.set(cls, meta);
     // After caching, so the cross-model lookups below can re-enter `of`
     // on mutual topologies without cycling.
@@ -184,6 +201,39 @@ namespace Reflect_ {
       Trait.construct(trait, {}, cls, definition.name);
     }
     return meta;
+  };
+
+  /** Builds the one throwaway instance and reads its association members
+   * into `associations`. */
+  const collect = (cls: any, definition: Definition, associations: Map<string, Association.Any>): void => {
+    let instance: any;
+    // Reflection inside a record's construction is still reflection.
+    const outer = discardingFlag;
+    discardingFlag = false;
+    echoDepth += 1;
+    try {
+      instance = new cls();
+    } catch (error) {
+      // Field initializers reference association targets directly; the one
+      // way that dereference can be too early is reflecting at MODULE SCOPE
+      // inside a circular import (the target's binding is still in its TDZ).
+      if (error instanceof ReferenceError)
+        throw new Error(
+          `Reflecting on model ${definition.name} failed while running its ` +
+            `field initializers: ${error.message}. This usually means ` +
+            `module-scope reflection (a top-level query, Model.scopes(...), ` +
+            `a registry) inside a circular import — move that call out of ` +
+            `module scope, or break the import cycle.`,
+          { cause: error },
+        );
+      throw error;
+    } finally {
+      echoDepth -= 1;
+      discardingFlag = outer;
+    }
+    for (const [key, value] of Object.entries(instance))
+      if (Association.is(value)) associations.set(key, value);
+    verifyLayers(cls, definition, instance);
   };
 
   // Each `.associations` layer's wrapper (Define.ts) records, under
@@ -467,6 +517,13 @@ namespace Reflect_ {
         // member's own, verified when the target reflects.
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
+        // A query target's rules need only the relation, which is known
+        // whenever the target is.
+        pick(cls, key, association);
+        // A target still being reflected has not collected its members
+        // yet (it reflected this model from one of its own initializers):
+        // the routing re-checks the inverse on its first use.
+        if (reflecting(target)) continue;
         inverseMember(cls, key, association, target);
       }
     }
@@ -876,6 +933,64 @@ namespace Reflect_ {
       );
     }
     return kind;
+  };
+
+  // ------------------------- query targets ------------------------------
+
+  /** What a query-target hasOne reads (has-one-query-target.md): the
+   * conditions that say which of the parent's rows are candidates, and the
+   * order that says which candidate is first, ending in `id` ascending. */
+  export type Pick = {
+    readonly conditions: readonly Query.Condition[];
+    readonly order: readonly Query.PickOrder[];
+  };
+  const picks = new WeakMap<Association.Any, Pick>();
+
+  /** A hasOne's pick when its target is a query, undefined when it is a
+   * bare class. The target must be known (a relation written in place, or
+   * a split import that has settled): every caller holds the resolved
+   * target class. The rules are checked here, once per descriptor, and
+   * also at first reflection when the target is known by then:
+   * a `limit`, an `offset`, an include tree, a bound adapter and an order
+   * entry over an association value are each refused by name. */
+  export const pick = (ownerCls: any, key: string, association: Association.Any): Pick | undefined => {
+    if (association.kind !== "hasOne" || !association.query) return undefined;
+    const cached = picks.get(association);
+    if (cached !== undefined) return cached;
+    const query = Association.queryOf(association);
+    const owner = of(ownerCls).name;
+    if (query === undefined)
+      throw new Error(
+        `"${key}" on ${owner}: the association's code-split target has not resolved yet; ` +
+          `await any query touching it once, then use the member.`,
+      );
+    const refuse = (what: string): never => {
+      throw new Error(
+        `"${key}" on ${owner}: the hasOne target ${what}. A hasOne whose target is a query ` +
+          `is the first row of that query for the parent: the target takes scope calls, where ` +
+          `and order, and nothing else.`,
+      );
+    };
+    if (query.limit !== undefined) refuse("carries a limit");
+    if (query.offset !== undefined) refuse("carries an offset");
+    if (globalThis.Reflect.ownKeys(query.includes).length > 0)
+      refuse("carries includes or annotations (load beneath the member through the include tree)");
+    if (query.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
+    const order: Query.PickOrder[] = query.order.map((entry) => {
+      if (Query.Operand.hasScalar(entry.operand))
+        return refuse(
+          "is ordered by an association value (an aggregate or a path through another member); " +
+            "its order reads the target's own columns",
+        );
+      return entry as Query.PickOrder;
+    });
+    // `id` is the final tie-break, so equal candidates are picked the
+    // same way by every executor; a declared bare `id` entry already is.
+    if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
+      order.push({ operand: { column: "id" }, direction: "asc" });
+    const built: Pick = { conditions: query.conditions, order };
+    picks.set(association, built);
+    return built;
   };
 
   /** The member a has side named as its inverse, on the (already resolved)

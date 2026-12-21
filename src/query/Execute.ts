@@ -83,6 +83,23 @@ namespace Execute {
       : "conditions" in node &&
         (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
 
+  /** A pick anywhere (has-one-query-target.md): a scalar leaf carrying
+   * `pick`, at any depth. */
+  const hasPick = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some(
+      (c) =>
+        Query.Condition.operands(c).some((operand) => {
+          const leaf = Query.Operand.leaf(operand);
+          return "scalar" in leaf && leaf.scalar.pick !== undefined;
+        }) || hasPick(nested(c)),
+    );
+
+  const nodeHasPick = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? node.scalar.pick !== undefined || hasPick(node.scalar.conditions)
+      : "conditions" in node &&
+        (node.pick !== undefined || hasPick(node.conditions) || node.children.some(nodeHasPick));
+
   /** Scalars appear in value positions too (order entries, projection
    * entries, annotation entries); each scalar-carrying operand there walks
    * as a pseudo-condition so every walker (exists/native inside a scalar's
@@ -126,6 +143,7 @@ namespace Execute {
     order?: readonly Query.OrderEntry[],
     projection?: Query.Select["projection"],
     annotations?: Query.Annotations,
+    pick?: Query.Select["pick"],
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
@@ -173,6 +191,17 @@ namespace Execute {
           `outer row, so it cannot be split client-side; execute through a ` +
           `capable adapter (the kysely adapter is one), or restructure the ` +
           `query without association scalars.`,
+      );
+    if (
+      capabilities.rowPicks !== true &&
+      (pick !== undefined || hasPick(conditions) || includes?.some(nodeHasPick))
+    )
+      throw new Error(
+        `This query reads the first row of an ordered set (a hasOne whose ` +
+          `target is a query: a scalar subquery with ORDER BY and LIMIT 1, or ` +
+          `the first row per parent in a preload), and neither the adapter ` +
+          `nor a mounted plugin declares the \`rowPicks\` capability. Execute ` +
+          `through a capable adapter (the kysely adapter is one).`,
       );
     if (
       capabilities.compositeComparisons !== true &&
@@ -369,6 +398,7 @@ namespace Execute {
             ? request.query.projection
             : undefined,
           request.kind === "select" ? request.query.annotations : undefined,
+          request.kind === "select" || request.kind === "count" ? request.query.pick : undefined,
         );
       } catch (error) {
         return yield* Effect.die(error);

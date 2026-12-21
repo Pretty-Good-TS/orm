@@ -87,3 +87,15 @@ export const authorLabel = async () => (await Author.first())!.trashLabel();
 export const includeList = async () => Author.include(await Author.all(), { books: { author: {} } });
 export const includeListKept = async () =>
   Author.include.keepColumns(await Author.all(), [{ latestBook: {} }, { books: {} }]);
+
+// A hasOne whose target is a query (has-one-query-target.md): the member in
+// an include literal, a spec, a where path, an order path and an existence
+// filter.
+export const topBooks = () => Author.includes({ topBook: { author: {} } }).all();
+export const topBookSpec = Preload.spec(Author, { topBook: {} });
+export const byTopBook = () =>
+  Author.where((a) => a.topBook.title.eq("x"))
+    .order((a) => a.topBook.rating)
+    .all();
+export const withTopBook = () => Author.where((a) => a.topBook.some((b) => b.rating.gte(4))).all();
+export const lazyTopBook = async () => (await (await Author.first())!.topBook)?.title;

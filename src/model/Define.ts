@@ -9,6 +9,7 @@ import type * as Naming from "./Naming.js";
 import type { Includes, RecordType } from "./Record.js";
 import type * as Record_ from "./Record.js";
 import * as Relation_ from "./Relation.js";
+import { discardedRelation } from "./RelationState.js";
 import type {
   ColumnRef,
   ColumnValues,
@@ -125,26 +126,26 @@ export type ModelStatics<
   on<This extends Class>(
     this: This,
     adapter: Adapter,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   relation<This extends Class>(
     this: This,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   where<This extends Class>(
     this: This,
     expr: NativeWhereExpr<Table>,
-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
   where<This extends Class>(
     this: This,
     expr: CustomWhereExpr & OpaqueWhereExpr,
-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
   where<This extends Class>(
     this: This,
     expr: CustomWhereExpr,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   where<This extends Class, R extends Relation_.WhereExpr>(
     this: This,
     build: (refs: WhereRefs<InstanceType<This>>) => R,
-  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table, This>;
   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
     criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
@@ -153,24 +154,25 @@ export type ModelStatics<
     Scopes,
     {},
     CriteriaNarrow<InstanceType<This>, C>,
-    Table
+    Table,
+    This
   >;
   includes<This extends Class, const I extends Includes<InstanceType<This>>>(
     this: This,
     tree: I & Includes<InstanceType<This>> & LinkIncludes<InstanceType<This>, I>,
-  ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, I, {}, Table, This>;
   includes<
     This extends Class,
     const Trees extends readonly [Includes<InstanceType<This>>, ...Includes<InstanceType<This>>[]],
   >(
     this: This,
     trees: IncludeTrees<InstanceType<This>, Trees>,
-  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table, This>;
   annotate<This extends Class, R extends ProjectionPick>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R & RefusePick<InstanceType<This>, R>,
     options?: { readonly enumerable?: boolean },
-  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table, This>;
   order<This extends Class>(
     this: This,
     pick: (
@@ -178,15 +180,15 @@ export type ModelStatics<
     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
     options?: { readonly nulls?: "first" | "last" },
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   limit<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   offset<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   find<This extends Class, V extends IdOf<InstanceType<This>>>(
     this: This,
     id: V & ValidId<InstanceType<This>, V>,
@@ -433,7 +435,8 @@ export type ModelStatics<
     Scopes,
     {},
     Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
-    Table
+    Table,
+    This
   >;
 };
 
@@ -1236,13 +1239,18 @@ const buildBase = (state: ChainState): any => {
       });
     },
   };
+  // Inside an `.associations` step of a record under construction
+  // (`Reflect_.discarding`) a query is a hasOne target nobody will read:
+  // nothing is built.
   for (const method of relationMethods)
     statics[method] = function (this: any, ...args: unknown[]) {
+      if (Reflect_.discarding()) return discardedRelation;
       const relation = Relation_.create(this);
       return method === "relation" ? relation : relation[method](...args);
     };
   for (const scopeName of Object.keys(scopes))
     statics[scopeName] = function (this: any, ...args: unknown[]) {
+      if (Reflect_.discarding()) return discardedRelation;
       return Relation_.create(this)[scopeName](...args);
     };
   Object.assign(Base, statics);
@@ -1301,7 +1309,13 @@ const buildBase = (state: ChainState): any => {
     Object.defineProperty(next, "name", { value: name });
     class Layer extends next {
       constructor() {
-        super();
+        // the step's field initializers run inside this `super()`
+        const previous = Reflect_.enterStep();
+        try {
+          super();
+        } finally {
+          Reflect_.leaveStep(previous);
+        }
         if (Reflect_.echoing()) Reflect_.snapshot(this);
       }
     }

@@ -34,6 +34,21 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // is not a class import and is left alone. `Association.belongsTo.polymorphic([A, B])`
 // splits each element like the plain doors do.
 
+//
+// `Association.hasOne` also takes a QUERY as its target
+// (has-one-query-target.md): a call chain whose root is an imported model,
+// `Association.hasOne(Branch.order((b) => b.id), { ... })`. The whole chain
+// moves inside the import's continuation, in a wrapper object that tells the
+// runtime the target is a query before the import settles:
+//
+//   Association.hasOne(
+//     { query: () => import("./Branch.js").then((_m) => _m.default.order((b) => b.id)) },
+//     { ... },
+//   );
+//
+// Only the chain's root is replaced; any other imported binding used inside
+// the chain keeps its static import.
+
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
 const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo", "via"]);
@@ -227,13 +242,59 @@ export default function ormAssociationCodeSplit(
           else rewriteReference(body);
         };
 
+        // A hasOne target written as a query: a call chain whose ROOT is an
+        // imported class (`Branch.order(...)`, `Version.drafts().order(...)`,
+        // `Models.Branch.order(...)`). The root becomes the module member
+        // and the chain moves inside the import's continuation.
+        const rewriteQueryTarget = (target: NodePath<any>): boolean => {
+          if (!target.isCallExpression()) return false;
+          let root: NodePath<any> = target;
+          for (;;) {
+            if (root.isCallExpression()) root = root.get("callee") as NodePath<any>;
+            else if (root.isMemberExpression() && importedTargetOf(root.node as t.Node) === undefined)
+              root = root.get("object") as NodePath<any>;
+            else break;
+          }
+          const found = importedTargetOf(root.node as t.Node | null | undefined);
+          if (!found) return false;
+          const module = path.scope.generateUidIdentifier("m");
+          root.replaceWith(
+            t.isValidIdentifier(found.imported, false)
+              ? t.memberExpression(module, t.identifier(found.imported))
+              : t.memberExpression(module, t.stringLiteral(found.imported), true),
+          );
+          target.replaceWith(
+            t.objectExpression([
+              t.objectProperty(
+                t.identifier("query"),
+                t.arrowFunctionExpression(
+                  [],
+                  t.callExpression(
+                    t.memberExpression(
+                      t.callExpression(t.import(), [t.stringLiteral(found.source)]),
+                      t.identifier("then"),
+                    ),
+                    [t.arrowFunctionExpression([t.cloneNode(module)], target.node as t.Expression)],
+                  ),
+                ),
+              ),
+            ]),
+          );
+          state.ormRewrote!.add(found.localName);
+          return true;
+        };
+
         const last = names[names.length - 1]!;
-        if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
+        if (names.length === 2 && names[0] === "hasOne" && last === "required") {
+          // `Association.hasOne.required(Target, ...)` takes hasOne's targets.
+          const argument = args[0];
+          if (argument && !rewriteQueryTarget(argument)) rewriteTarget(argument);
+        } else if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
           const argument = args[0];
           if (!argument) return;
           if (argument.isArrayExpression())
             for (const element of argument.get("elements")) rewriteTarget(element);
-          else rewriteTarget(argument);
+          else if (last !== "hasOne" || !rewriteQueryTarget(argument)) rewriteTarget(argument);
         } else if (names.length === 2 && names[0] === "belongsTo" && last === "polymorphic") {
           const argument = args[0];
           if (argument?.isArrayExpression())

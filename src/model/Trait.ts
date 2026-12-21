@@ -151,17 +151,17 @@ namespace Trait {
    * a generic criteria parameter, a host's own signature is not
    * assignable to the view's. */
   export interface HostQueries<I> {
-    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
+    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
     where<This extends abstract new () => I, R extends Relation_.WhereExpr>(
       this: This,
       build: (refs: Relation_.WhereRefs<I>) => R,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, string>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, string, This>;
     where<This extends abstract new () => I>(
       this: This,
       criteria: Relation_.Criteria<I>,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
-    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
-    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
+    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
+    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
     find<This extends abstract new () => I, V extends Relation_.IdOf<I>>(
       this: This,
       id: V & Relation_.ValidId<I, V>,

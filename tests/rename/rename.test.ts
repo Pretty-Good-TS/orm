@@ -104,6 +104,49 @@ const expectNoSite = (targets: ReturnType<typeof renameTargets>, file: string, s
   ).toBeUndefined();
 };
 
+describe("rename propagation through a hasOne whose target is a query", () => {
+  // has-one-query-target.md: the target is `Book.fiction().order((b) =>
+  // b.rating, "desc")`, written inside Author's association step, in a
+  // file Book imports back.
+  test("target column ↔ the order pick and the criteria key inside the target", () => {
+    const rating = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), "rating: Column.Int32", "rating"));
+    expectSite(rating, fixture("Author.ts"), 'order((b) => b.rating, "desc")', "rating");
+    expectSite(rating, fixture("usage.ts"), ".order((a) => a.topBook.rating)", "rating");
+    expectSite(rating, fixture("usage.ts"), "a.topBook.some((b) => b.rating.gte(4))", "rating");
+    const title = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), "title: Column.String", "title"));
+    expectSite(title, fixture("Author.ts"), ".order((b) => b.title)", "title");
+    expectSite(title, fixture("usage.ts"), "a.topBook.title.eq", "title");
+    expectSite(title, fixture("usage.ts"), ".topBook)?.title", "title");
+    const genre = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), 'genre: Column.Literal("fiction", "nonfiction")', "genre"));
+    expectSite(genre, fixture("Author.ts"), 'Book.where({ genre: "nonfiction" })', "genre");
+  });
+
+  test("target scope ↔ the scope call inside the target", () => {
+    const fiction = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), "fiction: Model.scope(", "fiction"));
+    expectSite(fiction, fixture("Author.ts"), "Book.fiction().order", "fiction");
+    const back = renameTargets(fixture("Author.ts"), positionOf(fixture("Author.ts"), "Book.fiction().order", "fiction"));
+    expectSite(back, fixture("Book.ts"), "fiction: Model.scope(", "fiction");
+  });
+
+  test("the belongsTo on the target ↔ the inverse selector beside a query target", () => {
+    const author = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), "author = Association.belongsTo", "author"));
+    expectSite(author, fixture("Author.ts"), "inverse: (pick) => pick.author", "author");
+    expectSite(author, fixture("usage.ts"), "Author.includes({ topBook: { author: {} } })", "author");
+  });
+
+  test("the member ↔ include literals, specs, where and order paths, the lazy access", () => {
+    const member = renameTargets(fixture("Author.ts"), positionOf(fixture("Author.ts"), "topBook = Association.hasOne", "topBook"));
+    expectSite(member, fixture("usage.ts"), "Author.includes({ topBook: { author: {} } })", "topBook");
+    expectSite(member, fixture("usage.ts"), "Preload.spec(Author, { topBook: {} })", "topBook");
+    expectSite(member, fixture("usage.ts"), "a.topBook.title.eq", "topBook");
+    expectSite(member, fixture("usage.ts"), ".order((a) => a.topBook.rating)", "topBook");
+    expectSite(member, fixture("usage.ts"), "a.topBook.some(", "topBook");
+    expectSite(member, fixture("usage.ts"), "(await Author.first())!.topBook)", "topBook");
+    const back = renameTargets(fixture("usage.ts"), positionOf(fixture("usage.ts"), "Preload.spec(Author, { topBook: {} })", "topBook"));
+    expectSite(back, fixture("Author.ts"), "topBook = Association.hasOne", "topBook");
+  });
+});
+
 describe("rename propagation through traits", () => {
   test("trait scope ↔ host scope calls, Model.scopes refs, scoped preload refs; and back", () => {
     const targets = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "deleted: (q) =>", "deleted"));

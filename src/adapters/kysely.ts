@@ -7,6 +7,7 @@ import type {
   InsertQueryBuilder,
   InsertResult,
   Kysely,
+  RawBuilder,
   Selectable,
   SelectQueryBuilder,
   Sql,
@@ -53,6 +54,10 @@ const bindValue = (value: unknown): unknown => {
  * special-cased there (empty-list guard, IS NULL); the satisfies keeps the
  * map exhaustive, so a new Query.Op fails here instead of at a runtime
  * default. */
+/** The row-number column a `Select.pick` statement numbers its rows
+ * under; never returned. */
+const PICK_COLUMN = "$pick";
+
 const OPERATORS = {
   eq: "=",
   neq: "!=",
@@ -282,6 +287,8 @@ export type DialectCapabilities<
   readonly scalarSubqueries: true;
   readonly orderableDurations: [D] extends ["postgres"] ? true : false;
   readonly compositeComparisons: true;
+  /** Window functions and ordered scalar subqueries, on all three. */
+  readonly rowPicks: true;
   /** Postgres and SQLite name the conflict target (`ON CONFLICT (cols)`);
    * MySQL resolves against any unique key (writes.md §2, §10). */
   readonly conflictTargets: [D] extends ["postgres" | "sqlite"] ? true : false;
@@ -302,6 +309,7 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     scalarSubqueries: true,
     orderableDurations: dialect === "postgres",
     compositeComparisons: true,
+    rowPicks: true,
     conflictTargets: dialect !== "mysql",
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
@@ -773,7 +781,28 @@ export class KyselyAdapter<
         : from.select((eb: ExpressionBuilder<any, any>) =>
             (this.compileOperand(eb, select.operand) as any).as("value")
           );
-    return this.withConditions(selected, scalar.conditions);
+    const filtered = this.withConditions(selected, scalar.conditions);
+    // A pick reads its first row under the order (has-one-query-target.md).
+    return scalar.pick === undefined
+      ? filtered
+      : this.applyOrder(filtered, scalar.pick.order).limit(1);
+  }
+
+  /** One ORDER BY entry list as SQL fragments, for a window's own ORDER BY
+   * (`applyOrder` is the statement-level form, with the same NULL
+   * placement rules). */
+  private orderFragments(order: readonly Query.OrderEntry[]): RawBuilder<unknown>[] {
+    return order.flatMap((entry) => {
+      const compiled = this.compileOperand(expressionBuilder(), entry.operand);
+      const direction = sql.raw(entry.direction);
+      if (entry.nulls === undefined) return [sql`${compiled} ${direction}`];
+      return this.dialect === "mysql"
+        ? [
+            sql`(${compiled} is null) ${sql.raw(entry.nulls === "first" ? "desc" : "asc")}`,
+            sql`${compiled} ${direction}`,
+          ]
+        : [sql`${compiled} ${direction} nulls ${sql.raw(entry.nulls)}`];
+    });
   }
 
   /** ORDER BY over operands. An entry without `nulls` takes the dialect's
@@ -860,6 +889,36 @@ export class KyselyAdapter<
     // compile. `distinct` is SQL DISTINCT. Include trees never reach this
     // method: the lower-includes plugin in the default set turns them into
     // the flat child statements this method runs.
+    const pick = query.pick;
+    if (pick !== undefined) {
+      // First row per group (has-one-query-target.md): the filtered rows
+      // numbered within each value of `per` by the pick's order, in a
+      // derived table named like the table (so the outer clauses read its
+      // columns unchanged), keeping row 1. The numbering column is taken
+      // off the rows before they are returned.
+      if (projection !== undefined)
+        throw new Adapter.Refusal(
+          `KyselyAdapter: a select carrying both \`pick\` and \`projection\` has no compilation here.`,
+        );
+      const numbered = this.withConditions(
+        this.selectRows(query.table, query.annotations).select(
+          sql<number>`row_number() over (partition by ${sql.ref(pick.per)} order by ${sql.join(
+            this.orderFragments(pick.order),
+          )})`.as(PICK_COLUMN),
+        ),
+        query.conditions,
+      );
+      let outer: SelectQueryBuilder<any, any, any> = this.raw
+        .selectFrom(numbered.as(query.table))
+        .selectAll()
+        .where(PICK_COLUMN, "=", 1);
+      outer = this.applyOrder(outer, query.order);
+      if (query.limit !== undefined) outer = outer.limit(query.limit);
+      if (query.offset !== undefined) outer = outer.offset(query.offset);
+      const rows = (await outer.execute()) as { [column: string]: unknown }[];
+      for (const row of rows) delete row[PICK_COLUMN];
+      return rows;
+    }
     let qb: SelectQueryBuilder<any, any, any> =
       projection === undefined
         ? this.selectRows(query.table, query.annotations)
@@ -922,6 +981,8 @@ export class KyselyAdapter<
   }
 
   async count(query: Query.Select, _options?: Adapter.Options): Promise<number> {
+    if (query.pick !== undefined)
+      throw new Adapter.Refusal(`KyselyAdapter: count over a select carrying \`pick\` has no compilation here.`);
     // limit/offset in the IR bound the counted set (count the page, not the
     // table) — that needs a subquery.
     if (query.limit !== undefined || query.offset !== undefined) {

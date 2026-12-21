@@ -3,6 +3,9 @@ import type Class from "./Class.js";
 import type * as Brand from "effect/Brand";
 import type Orm from "../Orm.js";
 import type Column from "./Column.js";
+import type Query from "../query/Query.js";
+import type { relTypes } from "./Relation.js";
+import { isDiscardedRelation, relState } from "./RelationState.js";
 import { isSelf } from "./Self.js";
 
 // Associations are declared as class member initializers. Classes are the one
@@ -194,6 +197,7 @@ namespace Association {
     T extends Class,
     Inv extends PropertyKey = PropertyKey,
     Required extends boolean = boolean,
+    Q extends boolean = boolean,
   > = {
     readonly [brand]: true;
     readonly kind: "hasOne";
@@ -203,6 +207,37 @@ namespace Association {
      * sets it; the database cannot express "a child must exist", so the
      * default is optional. */
     readonly required: Required;
+    /** Whether the target was given as a query
+     * (`Association.hasOne(Branch.order((b) => b.id), ...)`,
+     * has-one-query-target.md): the member is then the first row of that
+     * query for the parent, and it takes no writes. False for a bare
+     * model class. Known at the declaration, before a split import
+     * settles. */
+    readonly query: Q;
+  };
+  /** A relation as a `hasOne` target: matched by the phantom every
+   * relation carries, so `T` infers as the model class the relation was
+   * built from and the inverse selector is typed as for a bare class.
+   * `I` is the relation's include tree, which must be empty: what loads
+   * beneath a member is the caller's choice, made in the include tree. */
+  export type QueryTarget<T extends Class, I> = {
+    readonly [relTypes]?: { readonly cls: T; readonly i: I };
+  } & ([keyof I] extends [never]
+    ? unknown
+    : {
+        "a hasOne target takes scope calls, where and order; includes and annotate belong in the include tree that loads the member": I;
+      });
+  /** What a query target contributes once it is known: the relation's
+   * state, as built. `Reflect_.pick` checks it and derives the member's
+   * conditions and order from it. */
+  export type TargetQuery = {
+    readonly model: unknown;
+    readonly adapter: unknown;
+    readonly conditions: readonly Query.Condition[];
+    readonly order: readonly Query.OrderEntry[];
+    readonly limit: number | undefined;
+    readonly offset: number | undefined;
+    readonly includes: object;
   };
   /** `Key` is the value type of the own foreign-key column when a picker
    * named it (stamped with the column's name by `define`, see
@@ -359,10 +394,78 @@ namespace Association {
   // answer without calling a thunk (calling a babel thunk starts the
   // import, a side effect reflection-time checks must not have).
   const staticTarget = Symbol("orm.association.staticTarget");
-  const normalizeTarget = (value: any): (() => Class) =>
-    typeof value === "function" && value.prototype !== undefined
+  const targetQuery = Symbol("orm.association.targetQuery");
+  const relationOf = (value: any): TargetQuery | undefined =>
+    value !== null && (typeof value === "object" || typeof value === "function")
+      ? (value[relState] as TargetQuery | undefined)
+      : undefined;
+  /** The babel transform's emission for a query target:
+   * `{ query: () => import("./X.js").then((m) => m.default.order(...)) }`.
+   * A relation has a `query` member too, so the relation test runs first. */
+  const isSplitQuery = (value: any): value is { readonly query: () => unknown } =>
+    value !== null &&
+    typeof value === "object" &&
+    relationOf(value) === undefined &&
+    typeof value.query === "function";
+  const normalizeTarget = (value: any): (() => Class) => {
+    if (relationOf(value) !== undefined || isSplitQuery(value))
+      throw new Error(
+        "A query as an association target is Association.hasOne's form " +
+          "(Association.hasOne(Target.order(...), { inverse })); hasMany, belongsTo and " +
+          "Association.via take the model class.",
+      );
+    return typeof value === "function" && value.prototype !== undefined
       ? Object.assign(() => value, { [staticTarget]: value })
       : value;
+  };
+  /** `hasOne`'s target: a class or the split thunk as `normalizeTarget`
+   * takes them, or a query (has-one-query-target.md). A relation written
+   * in place yields its model at once and keeps its state on the thunk; the
+   * transform's `{ query }` wrapper yields the model when its import
+   * settles and keeps the state then. Either way the thunk hands back the
+   * model CLASS, so everything that resolves a target is unchanged. */
+  const normalizeHasOneTarget = (
+    value: any,
+  ): { readonly target: () => Class; readonly query: boolean } => {
+    // A record under construction (`Reflect_.discarding`): the descriptor
+    // is never read, and the target was not built.
+    if (isDiscardedRelation(value)) return { target: discardedTarget, query: true };
+    const relation = relationOf(value);
+    if (relation !== undefined) {
+      const model = relation.model as Class;
+      return {
+        target: Object.assign(() => model, { [staticTarget]: model, [targetQuery]: relation }),
+        query: true,
+      };
+    }
+    if (isSplitQuery(value)) {
+      let pending: Promise<Class> | undefined;
+      const thunk: (() => Class) & { [targetQuery]?: TargetQuery } = () =>
+        (pending ??= Promise.resolve(value.query()).then((resolved) => {
+          const state = relationOf(resolved);
+          if (state === undefined)
+            throw new Error(
+              "Association.hasOne: the split query target did not resolve to a relation.",
+            );
+          thunk[targetQuery] = state;
+          return state.model as Class;
+        })) as unknown as Class;
+      return { target: thunk, query: true };
+    }
+    return { target: normalizeTarget(value), query: false };
+  };
+  const discardedTarget = (): Class => {
+    throw new Error(
+      "Association.hasOne: this descriptor was built for a record, not for reflection, and has no target.",
+    );
+  };
+  /** A query-target member's relation state, once the target is known (at
+   * once for a relation written in place, after the import for a split
+   * one); undefined for a member whose target is a bare class. */
+  export const queryOf = (association: Any): TargetQuery | undefined =>
+    association.kind === "hasOne" && association.query
+      ? (association.target as { [targetQuery]?: TargetQuery })[targetQuery]
+      : undefined;
 
   // Normalizes a declared through path to a hop list; the value shape is
   // checked here so an untyped caller passing the retired forms (a bare join
@@ -434,19 +537,37 @@ namespace Association {
   export function hasOne<T extends Class, Inv extends PropertyKey>(
     target: T,
     options: { readonly inverse: InverseSelector<T, Inv> },
-  ): HasOne<T, Inv, false>;
+  ): HasOne<T, Inv, false, false>;
+  /** The target as a query (has-one-query-target.md): the member is the
+   * first row of that query among the rows that belong to the parent.
+   * Scope calls and `where` say which rows are candidates, `order` says
+   * which is first, and `id` ascending is the final tie-break. The
+   * member loads, filters and orders like any hasOne and takes no
+   * writes. */
+  export function hasOne<T extends Class, Inv extends PropertyKey, I>(
+    target: QueryTarget<T, I>,
+    options: { readonly inverse: InverseSelector<T, Inv> },
+  ): HasOne<T, Inv, false, true>;
   export function hasOne(
-    target: Class,
+    target: any,
     options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
-    if (options?.through !== undefined)
+    if (options?.through !== undefined) {
+      if (relationOf(target) !== undefined || isSplitQuery(target))
+        throw new Error(
+          "Association.hasOne: a query target cannot be combined with through; " +
+            "a through member takes the model class.",
+        );
       return { ...through("hasOneThrough", target, options as { through: unknown }), required: false };
+    }
+    const normalized = normalizeHasOneTarget(target);
     return {
       [brand]: true,
       kind: "hasOne",
-      target: normalizeTarget(target),
+      target: normalized.target,
       inverse: resolveInverse(options),
       required: false,
+      query: normalized.query,
     };
   }
 
@@ -464,8 +585,12 @@ namespace Association {
     export function required<T extends Class, Inv extends PropertyKey>(
       target: T,
       options: { readonly inverse: InverseSelector<T, Inv> },
-    ): HasOne<T, Inv, true>;
-    export function required(target: Class, options?: unknown): any {
+    ): HasOne<T, Inv, true, false>;
+    export function required<T extends Class, Inv extends PropertyKey, I>(
+      target: QueryTarget<T, I>,
+      options: { readonly inverse: InverseSelector<T, Inv> },
+    ): HasOne<T, Inv, true, true>;
+    export function required(target: any, options?: unknown): any {
       return { ...(hasOne as any)(target, options), required: true };
     }
   }
@@ -620,6 +745,15 @@ namespace Association {
     let promise = resolved.get(association);
     if (!promise) {
       promise = resolveThunk(association.target).then((cls) => {
+        // The one deferred form of a query target is the transform's
+        // `{ query }` wrapper, which hands back the model; a thunk that
+        // resolves to a relation is not a form the runtime takes.
+        if (relationOf(cls) !== undefined)
+          throw new Error(
+            "An association target resolved to a query. A query target is written in place " +
+              "(Association.hasOne(Target.order(...), { inverse })); the code-splitting transform " +
+              "emits its deferred form.",
+          );
         settled.set(association, cls);
         return cls;
       });

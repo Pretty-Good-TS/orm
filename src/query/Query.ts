@@ -131,6 +131,13 @@ namespace Query {
      * and singular columns decode through this model's column codec). */
     readonly model: string;
     readonly table: string;
+    /** Present when the scalar reads the FIRST row under `order` among
+     * the rows that pass `conditions` (`ORDER BY … LIMIT 1`): a path
+     * through a hasOne whose target is a query (has-one-query-target.md).
+     * More than one row is then normal, not the loud error above; no row
+     * is still NULL. Only beside a singular `select`, never an aggregate.
+     * Gates on `rowPicks`. */
+    readonly pick?: { readonly order: readonly PickOrder[] };
     readonly select:
       | { readonly operand: LocalOperand } // singular paths only
       | { readonly agg: "count"; readonly kind?: Column.Kind } // count(*)
@@ -249,6 +256,17 @@ namespace Query {
       }
     | { readonly not: Condition };
 
+  /** One entry of a pick's order (has-one-query-target.md): a column of the
+   * picked table or a derivation over one, never a scalar, so a pick never
+   * nests a subquery. `nulls` as on `OrderEntry`. The builder always ends
+   * a pick's order with the `id` column ascending, so the first row is
+   * the same row in every executor. */
+  export type PickOrder = {
+    readonly operand: LocalOperand;
+    readonly direction: "asc" | "desc";
+    readonly nulls?: "first" | "last";
+  };
+
   export type OrderEntry = {
     readonly operand: StatementOperand;
     readonly direction: "asc" | "desc";
@@ -323,6 +341,12 @@ namespace Query {
          * `table` that loads these rows), each back under `$a:<index>` on
          * the child rows. Same contract as `Select.annotations`. */
         readonly annotations?: Annotations;
+        /** On a `hasOne` node whose target is a query
+         * (has-one-query-target.md): the node attaches, per parent, the
+         * FIRST row under `order` among the rows that pass `conditions`.
+         * The reference plan sends it as the child statement's
+         * `Select.pick`. Gates on `rowPicks`. */
+        readonly pick?: { readonly order: readonly PickOrder[] };
       }
     | {
         /** Association member name on the parent model (diagnostics; adapters
@@ -399,6 +423,15 @@ namespace Query {
     readonly order: readonly OrderEntry[];
     readonly limit?: number;
     readonly offset?: number;
+    /** First row per group (has-one-query-target.md): of the rows that
+     * pass `conditions`, keep the first under `pick.order` for each
+     * distinct value of the column `per`; `order`, `limit` and
+     * `offset` apply to what is kept. SQL adapters compile it as a
+     * window function (`row_number() OVER (PARTITION BY per ORDER BY
+     * …)`, keeping row 1). Core emits it only from the include plan, for
+     * a query-target hasOne node. Gates on `rowPicks`; an adapter
+     * without it must throw on the field, never return every row. */
+    readonly pick?: { readonly per: string; readonly order: readonly PickOrder[] };
     readonly includes: readonly IncludeNode[];
     /**
      * Projection — the value world (projection.md): plain typed rows instead

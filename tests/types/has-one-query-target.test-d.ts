@@ -1,0 +1,162 @@
+import { describe, expectTypeOf, test } from "vitest";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
+import { Branch, Company, Sheet, Template, Version } from "../helpers/picks.js";
+
+// A hasOne whose target is a query, at the type level
+// (docs/implemented/has-one-query-target.md): the member types as any
+// hasOne everywhere it is read, and its write doors are gone.
+
+describe("the declaration", () => {
+  test("the descriptor records the target class, the inverse, presence and that it is a query", () => {
+    const primary = Association.hasOne(Branch.order((b) => b.id), { inverse: (b) => b.company });
+    expectTypeOf(primary).toEqualTypeOf<Association.HasOne<typeof Branch, "company", false, true>>();
+    const draft = Association.hasOne(Version.drafts().order((v) => v.createdAt, "desc"), {
+      inverse: (v) => v.template,
+    });
+    expectTypeOf(draft).toEqualTypeOf<Association.HasOne<typeof Version, "template", false, true>>();
+    // an ad hoc where, a parameterized scope, several order calls
+    const adHoc = Association.hasOne(
+      Branch.inCity("Oslo")
+        .where((b) => b.opened.gte(2000))
+        .order((b) => b.opened)
+        .order((b) => b.city, "desc", { nulls: "last" }),
+      { inverse: (b) => b.company },
+    );
+    expectTypeOf(adHoc).toEqualTypeOf<Association.HasOne<typeof Branch, "company", false, true>>();
+    const required = Association.hasOne.required(Branch.order((b) => b.id), { inverse: (b) => b.company });
+    expectTypeOf(required).toEqualTypeOf<Association.HasOne<typeof Branch, "company", true, true>>();
+    // a bare class is not a query target
+    const plain = Association.hasOne(Sheet, { inverse: (s) => s.template });
+    expectTypeOf(plain).toEqualTypeOf<Association.HasOne<typeof Sheet, "template", false, false>>();
+  });
+
+  test("the target and the inverse are checked like a bare class's", () => {
+    // @ts-expect-error the inverse must be a belongsTo on the target
+    Association.hasOne(Version.order((v) => v.createdAt), { inverse: (v) => v.body });
+    // @ts-expect-error no such member on the target
+    Association.hasOne(Version.order((v) => v.createdAt), { inverse: (v) => v.nope });
+    // @ts-expect-error unknown column in the order pick
+    Association.hasOne(Version.order((v) => v.nope), { inverse: (v) => v.template });
+    // @ts-expect-error unknown scope
+    Association.hasOne(Version.published(), { inverse: (v) => v.template });
+    // @ts-expect-error unknown criteria key
+    Association.hasOne(Version.where({ nope: 1 }), { inverse: (v) => v.template });
+    // @ts-expect-error an inverse is required
+    Association.hasOne(Version.drafts());
+  });
+
+  test("includes and annotate in the target are compile errors", () => {
+    // @ts-expect-error includes belong in the include tree that loads the member
+    Association.hasOne(Version.includes({ template: {} }).order((v) => v.createdAt), {
+      inverse: (v) => v.template,
+    });
+    // @ts-expect-error annotate too
+    Association.hasOne(Version.drafts().annotate((v) => ({ text: v.body })), {
+      inverse: (v) => v.template,
+    });
+    // @ts-expect-error and on the required form
+    Association.hasOne.required(Version.includes({ remarks: {} }), { inverse: (v) => v.template });
+  });
+
+  test("a query is hasOne's target form only, and not with through", () => {
+    // @ts-expect-error hasMany takes the class
+    Association.hasMany(Branch.order((b) => b.id), { inverse: (b) => b.company });
+    // @ts-expect-error belongsTo takes the class
+    Association.belongsTo(Company.order((c) => c.id));
+    Association.hasOne(Branch.order((b) => b.id), {
+      // @ts-expect-error a query target takes an inverse, not a through path
+      through: Association.via(Branch, (b) => [b.company, b.company]),
+    });
+  });
+});
+
+describe("reading the member", () => {
+  test("loaded: the record or undefined; required: the record", async () => {
+    const company = (await Company.includes({ primaryBranch: {} }).first())!;
+    expectTypeOf(company.primaryBranch?.city).toEqualTypeOf<Column.Branded<string, "text"> | undefined>();
+    // @ts-expect-error optional: may be undefined
+    void company.primaryBranch.city;
+    const template = (await Template.includes({ draftVersion: { template: {}, remarks: {} } }).first())!;
+    expectTypeOf(template.draftVersion!.template.name).toEqualTypeOf<Column.Branded<string, "text">>();
+    expectTypeOf(template.draftVersion!.remarks.map((r) => r.text)).toEqualTypeOf<Column.Branded<string, "text">[]>();
+    // @ts-expect-error not included: lazy
+    void template.firstDraft.body;
+  });
+
+  test("unloaded: a lazy value of the record or undefined", async () => {
+    const template = (await Template.first())!;
+    const draft = await template.draftVersion;
+    expectTypeOf(draft?.body).toEqualTypeOf<Column.Branded<string, "text"> | undefined>();
+    // @ts-expect-error not loaded: the column is not readable synchronously
+    void template.draftVersion.body;
+  });
+
+  test("specs, Preload.fn, record.include and Model.include", async () => {
+    const spec = Preload.spec(Template, { draftVersion: {} });
+    const fn = Preload.fn(spec, (t) => t.draftVersion?.body ?? null);
+    expectTypeOf(fn).returns.toEqualTypeOf<Column.Branded<string, "text"> | null>();
+    const template = (await Template.first())!;
+    const more = await template.include({ longest: {} });
+    expectTypeOf(more.longest?.id).toEqualTypeOf<Version["id"] | undefined>();
+    const many = await Template.include([template], { lowestRanked: {} });
+    void many[0]!.lowestRanked?.rank;
+    // @ts-expect-error not part of the include
+    void many[0]!.longest.rank;
+  });
+});
+
+describe("filtering and ordering through the member", () => {
+  test("columns of the picked row, existence, deeper paths", () => {
+    Template.where((t) => t.draftVersion.body.eq("x")).order((t) => t.draftVersion.createdAt);
+    Template.where((t) => t.draftVersion.some());
+    Template.where((t) => t.draftVersion.some((v) => v.rank.gte(1)));
+    Template.where((t) => t.draftVersion.none(Version.scopes.ranked));
+    Company.where((c) => c.primaryBranch.rooms.count().gte(2));
+    Company.where((c) => c.primaryBranch.some((b) => b.companyId.eq(c.id)));
+    Template.annotate((t) => ({ body: t.draftVersion.body }));
+    // @ts-expect-error no such column on Version
+    Template.where((t) => t.draftVersion.nope.eq("x"));
+    // @ts-expect-error body is text
+    Template.where((t) => t.draftVersion.body.eq(1));
+    // @ts-expect-error a singular member has no aggregates
+    Template.where((t) => t.draftVersion.count().gte(1));
+  });
+});
+
+describe("no writes", () => {
+  test("the unloaded handle has no create; a plain hasOne keeps it", async () => {
+    const template = (await Template.first())!;
+    // @ts-expect-error a query-target member takes no create
+    void template.draftVersion.create;
+    expectTypeOf(template.plain.create).toBeFunction();
+  });
+
+  test("no create slot and no update slot; a plain hasOne keeps both", async () => {
+    const at = Temporal.Now.instant();
+    void Template.create({ name: "n", plain: { title: "t" } });
+    // @ts-expect-error not a payload slot
+    void Template.create({ name: "n", draftVersion: { body: "b", createdAt: at } });
+    const template = (await Template.first())!;
+    void template.update({ plain: { title: "t" } });
+    // @ts-expect-error not a payload slot
+    void template.update({ draftVersion: { body: "b" } });
+    // @ts-expect-error nor for a record
+    void template.update({ draftVersion: (await Version.first())! });
+  });
+
+  test("a required query-target member is not a required slot", () => {
+    class Shelf extends Model.define("TypeShelf", "type_shelves", { id: Column.Int32.pipe(Column.generated) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            first = Association.hasOne.required(Version.order((v) => v.body), { inverse: (v) => v.template });
+          },
+      )
+      .base() {}
+    // nothing to pass for `first`: it takes no slot
+    void Shelf.create({});
+  });
+});

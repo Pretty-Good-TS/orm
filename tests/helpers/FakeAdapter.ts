@@ -77,6 +77,9 @@ export class FakeAdapter implements Adapter {
     readonly correlatedSubqueries: boolean;
     readonly scalarSubqueries: boolean;
     readonly compositeComparisons: boolean;
+    /** Picks (a scalar's and a select's first row) run through the
+     * matcher's `sorted`; `{ rowPicks: false }` exercises core's gate. */
+    readonly rowPicks: boolean;
     /** The fake names conflict targets like Postgres unless told
      * otherwise (`{ conflictTargets: false }` reads like MySQL: any
      * declared unique set conflicts). */
@@ -116,6 +119,7 @@ export class FakeAdapter implements Adapter {
         correlatedSubqueries?: boolean;
         scalarSubqueries?: boolean;
         compositeComparisons?: boolean;
+        rowPicks?: boolean;
         conflictTargets?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
@@ -152,6 +156,7 @@ export class FakeAdapter implements Adapter {
     this.matcher = {
       tables: (table: string) => this.tables[table] ?? [],
       columns,
+      dialect: this.dialect,
       ...options?.matcher,
     };
     this.plugins =
@@ -163,6 +168,7 @@ export class FakeAdapter implements Adapter {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
       scalarSubqueries: options?.capabilities?.scalarSubqueries ?? true,
       compositeComparisons: options?.capabilities?.compositeComparisons ?? true,
+      rowPicks: options?.capabilities?.rowPicks ?? true,
       conflictTargets: options?.capabilities?.conflictTargets ?? true,
       jsonEquality: true,
     };
@@ -195,6 +201,18 @@ export class FakeAdapter implements Adapter {
     let rows = (this.tables[query.table] ?? []).filter((row) =>
       matcher.evaluateAll(query.conditions, row, query.table),
     );
+    // `pick`: of the matching rows, the first under the pick's order for
+    // each value of `per` (NULLs are one group, as PARTITION BY has them).
+    const pick = query.pick;
+    if (pick !== undefined) {
+      const seen = new Set<unknown>();
+      rows = matcher.sorted(rows, pick.order, query.table).filter((row) => {
+        const group = row[pick.per] ?? null;
+        if (seen.has(group)) return false;
+        seen.add(group);
+        return true;
+      });
+    }
     for (const entry of [...query.order].reverse()) {
       // Each row's key is computed ONCE (a scalar leaf is a per-row
       // subquery through the tables hook; a derivation runs its evaluator),
@@ -333,11 +351,16 @@ export class FakeAdapter implements Adapter {
               ? wanted !== undefined && Polymorphic.tryKey(via.ref, child[node.foreignKey]) === wanted
               : child[node.foreignKey] === row["id"],
           );
+          // A query-target hasOne is its first row under the pick's order.
+          const first =
+            node.pick === undefined
+              ? matches[0]
+              : matcher.sorted(matches, node.pick.order, node.table)[0];
           out[node.key] =
             node.kind === "hasMany"
               ? this.attach(annotated(matches), node.children, shared, node.model)
-              : matches[0]
-                ? this.attach(annotated([matches[0]]), node.children, shared, node.model)[0]!
+              : first
+                ? this.attach(annotated([first]), node.children, shared, node.model)[0]!
                 : null;
         }
       }
