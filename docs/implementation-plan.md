@@ -3222,3 +3222,23 @@ bound on Postgres only. The alternatives are a plugin export
 (`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
+
+## 2026-12-21: Polymorphic narrowing, designed
+
+Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md).
+Requested by crux-warden's schedule endpoint. Design only; nothing built.
+
+1. **Refs.** `r.member.is(Target)` returns a belongsTo's ref surface
+   (the 2026-10-27 ruling in joins.md). Semi-joins carry the type
+   predicate beside the subquery at the owner's level, with no IR change.
+   Scalars need one new condition arm, `outer` (an enclosing scope's
+   column compared with a literal), listed for a ruling.
+2. **Include trees.** A polymorphic member's include value takes
+   per-target entries keyed by model name; a target with no entry loads
+   whole. The IR's polymorphic node gains optional per-target `scope`,
+   `conditions`, `children` and `annotations`.
+3. **Layouts.** Refs: pair layout only (the single-column refusal stands).
+   Include entries: every layout.
+4. Six build slices; eight choices for Patrick are listed at the end of
+   the record. A type probe (scratch, not committed) checked the
+   model-name keys and `Model.is` narrowing of a loaded arm.

@@ -42,7 +42,8 @@
     built 2026-10-14.
 - **[designing/](designing/)** — designs awaiting build (typed
   capabilities, the eslint plugin,
-  the plugin matcher, narrowed where-refs, and adapter authoring).
+  the plugin matcher, narrowed where-refs, adapter authoring, and
+  polymorphic narrowing).
   Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations, the include collapse ladder, required

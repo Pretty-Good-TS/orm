@@ -177,7 +177,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   - **Polymorphic members** — multi-target belongsTo is refused
     (existence filters need a single target), and associations riding a
     single-column `Column.PolymorphicRef` preset are refused (ref values
-    are computed — no semi-join over a raw column).
+    are computed — no semi-join over a raw column). *Update 2026-12-21:
+    designed — [polymorphic-narrowing.md](designing/polymorphic-narrowing.md):
+    `r.member.is(Target)` narrows a multi-target member to one target in
+    refs (pair layout only; the single-column refusal stands, now also at
+    `is`), and include trees take per-target entries (every layout).*
   - **Correlation limits** — outer references reach exactly one level;
     same-builder column-vs-column comparisons have no IR form; and
     self-referential correlation (the outer table reappearing anywhere

@@ -140,7 +140,13 @@ Everything else is reuse:
   the one place a dialect capability could later lift them. A class not
   among the member's targets is refused at the argument. No new IR kind:
   the discriminator predicate joins the inner conditions of the existing
-  exists and scalar shapes. Builds after traits.*
+  exists and scalar shapes. Builds after traits. Update 2026-12-21:
+  designed, with the include-tree half, in
+  [polymorphic-narrowing.md](../designing/polymorphic-narrowing.md). One
+  deviation is listed there for a ruling: the type predicate reads the
+  owner's row, so semi-joins carry it beside the subquery (no IR change),
+  and scalars need one new condition arm (an enclosing scope's column
+  compared with a literal).*
 
 A scalar's truth varies per outer row, so like `exists` it has **no
 client-side lowering** — the capability **GATES**. It gets its own flag,
