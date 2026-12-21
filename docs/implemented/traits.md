@@ -910,12 +910,18 @@ the column's, not the trait's: it is in `Declared`, so `...T.columns`
 carries it into the host, which then generates the column itself. The
 collision check counted every generated column of the trait, so such a
 trait collided with itself once the host spread its columns (`.with`
-returned the pending value naming `code`). The trait's own generators
-are now `Trait.OwnGeneratedKeys<T>`, the columns generated in its columns
-and not in `Declared`, which is what its `.generate` steps add; the
-collision check, the composed-trait exclusion and the marks `.with`
-carries onto the host read that. The runtime only ever counted the
-`.generate` blocks. Known leftover, type only: a host that declares the
+returned the pending value naming `code`). A `.generate` step now marks
+its columns `orm/generateBlock` (`Column.IsGenerateBlock`), and `.with`
+carries the mark with a trait's block generators onto the host;
+`.with`'s collision check and the composed-trait exclusion read that
+mark to find the trait's own generators. A first cut read "generated in
+the trait's columns and not in `Declared`", which missed a `.generate`
+entry on a column that also pipes a generator (found by the review). A
+host `.generate` entry on a column that already has a piped generator is
+still refused at compile time (the ruling above). Open, recorded for the
+user: the runtime does not refuse it, and with `{ override: true }` the
+entry never runs, because the column's generator fills the column first.
+Known leftover, type only: a host that declares the
 column itself, without the generator, is still typed as generating it,
 because the host instance is intersected with the trait's instance, whose
 column carries the brand; nothing fills it at runtime.
@@ -948,7 +954,7 @@ types its table as `Adapter.UnknownTable` (`string & {}`, which every
 table name is assignable to and the compiler keeps distinct from
 `string`), and `QueryEntry` gives `unknown` there: every table's surface
 is assignable to it and nothing can be read from it. A model whose table
-is typed `string` keeps the explanatory error; the trait's own view and the default table of `Relation` and `Model.Relation` use the marker too (a first cut typed every
+is typed `string` keeps the explanatory error; the trait's own view and the default table of `Relation`, `FilterRelation` and `Model.Relation` use the marker too (a first cut typed every
 `string` table `unknown`; corrected the same day). Inside a generic
 static, `this.query` and
 `this.relation().query` are `unknown`: a typed native query belongs on

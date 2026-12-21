@@ -1293,7 +1293,10 @@ collide: `.with` returns a pending value whose
 `.override((t) => [t.member, t.scopes.name])` lists what the later trait
 wins, each override compiler-checked. A host scope or generator over a
 trait's is marked `Model.scope(body, { override: true })` or
-`Model.generate(fn, { override: true })`. A trait composes others with
+`Model.generate(fn, { override: true })`. A generator piped on a trait's
+column (`Column.generate`) is stored on the column, so `...T.columns`
+copies it into the host's column; it is not the trait's generator and
+collides with nothing at `.with`. A trait composes others with
 its own `.with`. The design record, with everything the build settled:
 [docs/implemented/traits.md](docs/implemented/traits.md).
 

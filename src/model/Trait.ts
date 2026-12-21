@@ -511,25 +511,28 @@ namespace Trait {
   // The brand readers take a column's VALUE type (`C["Type"]`), as the
   // payload types read them off an instance.
   type ValueOf<C> = C extends Column.Any ? C["Type"] : never;
-  type GeneratedKeys<TraitColumns> = {
-    [K in keyof TraitColumns]-?: Column.IsGenerate<ValueOf<TraitColumns[K]>> extends true ? K : never;
-  }[keyof TraitColumns];
-  /** The columns the trait's own `.generate` steps fill: generated in its
-   * columns and not in its declared ones (`T.columns`). A generator piped
-   * on a required column (`Column.generate`) is the column's: it rides
-   * `...T.columns` into the host, which then generates it itself, and a
-   * host declaring the column without it has none. Counted as the trait's,
-   * it collided with itself once the host spread the columns. */
-  export type OwnGeneratedKeys<T> = Exclude<GeneratedKeys<ColumnsOf<T>>, GeneratedKeys<DeclaredOf<T>>>;
+  /** The columns the trait's own `.generate` steps fill
+   * (`Column.IsGenerateBlock`). A generator piped on a required column
+   * (`Column.generate`) is stored on the column schema, so spreading
+   * `...T.columns` copies it into the host's column; it is not one of the
+   * trait's generators. Counted as one, the trait collided with the
+   * host's copy of its own column. */
+  export type OwnGeneratedKeys<T> = BlockGeneratedKeys<ColumnsOf<T>>;
+  type BlockGeneratedKeys<Columns> = {
+    [K in keyof Columns]-?: Column.IsGenerateBlock<ValueOf<Columns[K]>> extends true ? K : never;
+  }[keyof Columns];
   type Marked<HostColumns, TraitColumns, Own> = {
     [K in keyof HostColumns]: K extends keyof TraitColumns
       ? K extends Own
         ? HostColumns[K] extends Column.Any
-          ? Column.Generate<
-              HostColumns[K],
-              Column.GeneratorOf<ValueOf<TraitColumns[K]>>["e"],
-              Column.GeneratorOf<ValueOf<TraitColumns[K]>>["r"],
-              Column.IsRowUpdateGenerated<ValueOf<TraitColumns[K]>>
+          ? Column.Marked<
+              Column.Generate<
+                HostColumns[K],
+                Column.GeneratorOf<ValueOf<TraitColumns[K]>>["e"],
+                Column.GeneratorOf<ValueOf<TraitColumns[K]>>["r"],
+                Column.IsRowUpdateGenerated<ValueOf<TraitColumns[K]>>
+              >,
+              "orm/generateBlock"
             >
           : HostColumns[K]
         : HostColumns[K]
@@ -566,7 +569,9 @@ namespace Trait {
     keyof ColumnsOf<T> | keyof AbstractOf<T> | keyof Instances<ComposedOf<T>> | BaseInstanceKeys
   >;
   type BaseInstanceKeys = typeof Payload_.hookTypesKey | typeof Record_.keysKey | typeof Record_.hooksKey | "params" | "toJSON";
-  /** The host columns a `.generate` already fills. */
+  /** The host columns that already have a generator: piped on the
+   * column (`Column.generate`) or added by a `.generate` step. A later
+   * generator for one of them is refused (user ruling 2026-10-27). */
   export type GeneratedColumns<Columns> = {
     [K in keyof Columns]-?: Column.IsGenerate<ValueOf<Columns[K]>> extends true ? K : never;
   }[keyof Columns];

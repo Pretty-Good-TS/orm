@@ -591,11 +591,12 @@ type EntryR<D> = [EntryEffect<D>] extends [never]
 /** The columns type after a `.generate` block: the named columns carry
  * the `orm/generate` brand and the entry's E and R, exactly as
  * `Column.generate` would mark them, so `Model.Values` makes them optional
- * and the E and R readers see them. */
+ * and the E and R readers see them, plus `orm/generateBlock`, which the
+ * collision checks read (`Column.IsGenerateBlock`). */
 export type Generated<Columns, G> = {
   [K in keyof Columns]: K extends keyof G
     ? Columns[K] extends Column.Any
-      ? Column.Generate<Columns[K], EntryE<G[K]>, EntryR<G[K]>, EntryOnUpdate<G[K]>>
+      ? Column.Marked<Column.Generate<Columns[K], EntryE<G[K]>, EntryR<G[K]>, EntryOnUpdate<G[K]>>, "orm/generateBlock">
       : Columns[K]
     : Columns[K];
 };

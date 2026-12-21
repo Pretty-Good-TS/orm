@@ -3384,3 +3384,36 @@ Without that, a parameter typed `Model.Relation<User, {}>` refused
 `tests/types/kysely-compose.test-d.ts` ("a model whose table is typed
 string keeps the explanatory error"); the trait-static pins and the
 registry programs still pass.
+
+## 2026-12-21: Generator bookkeeping by `.generate` block (review follow-up)
+
+The review of the trait-column fix found that "generated in the trait's
+columns and not in `Declared`" missed a trait `.generate` entry on a
+column that also pipes a generator, so the types missed a collision the
+runtime reports. Record: [traits.md](implemented/traits.md)
+"Collisions", amended 2026-12-21.
+
+1. **`orm/generateBlock`** (`Column.IsGenerateBlock`): the `.generate`
+   step marks its columns with it, and `.with` carries it with a trait's
+   block generators. `Trait.OwnGeneratedKeys` reads it, so `.with`'s
+   collision check counts exactly the trait's `.generate` entries.
+2. The host side is unchanged: a host `.generate` entry on a column that
+   has any generator, piped or added by a block, is refused at compile
+   time (user ruling 2026-10-27). A first cut of this follow-up made
+   such an entry replace the column's generator at runtime; the second
+   review found it reversed that ruling and lost the entry's E and R,
+   stopped a `Column.updatedAt` refresh and hid the column's value from
+   earlier blocks, so it was withdrawn before commit.
+3. **Open for the user**, pre-existing: the runtime does not refuse such
+   an entry, and with `{ override: true }` it never runs, because the
+   column's generator fills the column first. Options: (A) the runtime
+   refuses it too, and `override` makes the entry replace the column's
+   generator; (B) the entry replaces the column's generator without
+   `override`.
+4. Left, type only: a host declaring the trait's column itself, without
+   the piped generator, is typed as generating it. The cause is
+   `InstanceType<T> & Traits` in `.with`'s result; leaving the trait's
+   column keys out of that intersection (`Omit`) turns the trait's
+   methods into properties, which breaks host overrides (TS2425) and the
+   abstract-requirement checks, so it stays recorded.
+5. Tests: `tests/types/traits.test-d.ts` (the review's two scenarios).
