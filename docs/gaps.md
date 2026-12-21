@@ -257,7 +257,9 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   Django's `ArrayField` is Postgres only; Prisma's scalar lists are not
   available on MySQL or SQLite; TypeORM's `simple-array` stores delimited
   text with no operators. Depends on the Postgres array design record,
-  which does not exist yet. Until built, developers on those databases
+  [array-columns.md](designing/array-columns.md) (designed 2026-12-21,
+  not built), whose section "The emulation ticket stays open" says what
+  an emulating adapter adds. Until built, developers on those databases
   declare `Column.Json` with an array schema. *Fit: natural (a typed
   dialect capability plus a lowering plugin), with the matcher-parity
   obligation per operator; open points are element types JSON cannot
@@ -283,7 +285,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   PGlite and the matcher), json grain 2 (`at`, `contains`, `has`) with
   them; a new operator is now a definition plus a binding
   (`Derivation.define`), with the matcher-parity obligation carried by
-  the definition's `evaluate`.*
+  the definition's `evaluate`. Update 2026-12-21: array-column ops
+  designed for Postgres in [array-columns.md](designing/array-columns.md)
+  (three slices: `Column.Array` with `has`/`contains`/`containedBy`/
+  `overlaps`/`length`/`at` as derivations; element predicates, derived
+  arrays and the `collect` aggregate; grouping by element), behind the
+  `arrayColumns` dialect capability.*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity

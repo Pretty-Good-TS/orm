@@ -3222,3 +3222,35 @@ bound on Postgres only. The alternatives are a plugin export
 (`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
+
+## 2026-12-21: Array columns, designed
+
+Design record: [array-columns.md](designing/array-columns.md), status
+DESIGN, nothing built. Scope decided by Patrick the same day (Postgres
+behind an adapter capability, three slices); crux-warden's schedule
+endpoint needs slice 1.
+
+1. **Slice 1.** `Column.Array(element)` with kinds `` `${ScalarKind}[]` ``,
+   a wire form that is a JS array of element wire forms, a codec reading
+   a parsed array or Postgres array text (`ArrayText`), the binder
+   writing array literal text on Postgres, identity parsers for the
+   temporal array OIDs, and the `arrayColumns` typed dialect capability.
+   `eq`/`neq`/`in` are the existing operand arm; `has`, `contains`,
+   `containedBy`, `overlaps` are boolean derivations compared to `true`
+   (compiled as the bare operand); `length` and zero-based `at` are
+   derivations. No new IR arm.
+2. **Slice 2.** One condition arm (element existence, with `none` and
+   `every` as `not` around it, the association rule), the derivations
+   `append`/`remove`/`concat`, and the aggregate verb `collect` at all
+   three grains (NULLs skipped, `[]` over zero rows, an explicit order
+   always in the IR). Atomic appends wait on computed values in writes;
+   the record lists the five things slice 2 needs from that change.
+3. **Slice 3.** A fan-out group key arm (`{ each, kind }`), compiled as
+   an inner lateral join over `SELECT DISTINCT` of `unnest`; one
+   membership per distinct element per row; the bucket form needs no
+   new IR.
+
+Fifteen choices are listed for Patrick in the record's "Choices for
+Patrick". Every cited Postgres behaviour was probed on PGlite and the
+type surface was probed in a scratch program; neither probe is kept.
+
