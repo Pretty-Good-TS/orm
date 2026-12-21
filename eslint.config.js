@@ -13,7 +13,10 @@ export default defineConfig(
       ".superpowers/**",
       // the vendored playground library, outside the compile surface
       "src/utils/**",
+      // agent configuration, not ORM code
       ".claude/**",
+      ".codex/**",
+      ".agents/**",
     ],
   },
   {
