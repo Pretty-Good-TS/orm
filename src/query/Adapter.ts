@@ -811,7 +811,15 @@ namespace Adapter {
    * over the adapter's GENERIC `query` method cannot work: conditional
    * inference does not instantiate generic signatures — probed). Resolves to
    * an explanatory error type when no adapter type is registered (or it is
-   * registered as `any`), or the adapter declares no native surface. */
+   * registered as `any`), or the adapter declares no native surface.
+   *
+   * The wide `string` table names no table: a view that cannot know its
+   * table (a trait's own view, `Model.Trait.With`) types its relations at
+   * `string`. There the entry is `unknown`, the surface every table's
+   * entry is assignable to and that nothing can be read from, the same
+   * degrade-to-loose `NativeWhereExpr` applies to a `string`-table
+   * context. As the error type a literal table gets, no host's surface
+   * matched it, so no registered model satisfied `Model.Trait.With`. */
   type NoSurface<A> = {
     "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@pretty-good/orm\" { interface Registry { adapter: ... } })": A;
   };
@@ -821,11 +829,13 @@ namespace Adapter {
       ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
       : A extends { readonly [queryTypes]: infer M }
         ? M extends object
-          ? T extends keyof M
-            ? M[T]
-            : {
-                "the registered adapter declares no native query surface for this table": T;
-              }
+          ? string extends T
+            ? unknown
+            : T extends keyof M
+              ? M[T]
+              : {
+                  "the registered adapter declares no native query surface for this table": T;
+                }
           : NoSurface<A>
         : NoSurface<A>;
 

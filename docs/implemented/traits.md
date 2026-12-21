@@ -919,6 +919,24 @@ generic criteria parameter makes the host unassignable). A generic
 static needing `order` is a non-generic static at the trait's view, or
 a scope on the host.
 
+*Amended 2026-12-21 (the first consumer).* The view types its
+table-shaped statics at the `string` table (`Model.query`, and the
+`query`, `filter` and `filterAs` of every relation it returns). Once an
+adapter was registered, `Adapter.QueryEntry` typed `string` like a
+literal table missing from the schema, as an explanatory error type, and
+no host whose table the adapter types has a surface assignable to it:
+every call of a generic static failed with TS2684. The suite missed it
+because its hosts sat on tables absent from the registered
+`TestDatabase`, whose error type does match. `QueryEntry` now types the
+wide `string` table, which names no table, as `unknown`: every table's
+surface is assignable to it and nothing can be read from it, the
+degrade-to-loose a `string`-table context already gets for
+`Condition.native`. Inside a generic static, `this.query` and
+`this.relation().query` are `unknown`: a typed native query belongs on
+the host, which knows its table. Pinned in
+`tests/types/traits.test-d.ts` (a host on `users`) and in the
+registry programs (`Findable` on `Account`, `tests/registry/traits.ts`).
+
 **Composition.** A trait applied twice, directly and through a composing
 trait, is applied once at both levels (`AppliedTraits` tuple on the
 chain, by identity of the class type, never structurally; `applied` set

@@ -3250,3 +3250,23 @@ parameter".
    ..."). Every existing `@ts-expect-error` pin still fires.
 5. Left: `Model.define` inside a generic function still fails at its
    `SelfIdAgrees` check (same cause); not the consumer's case.
+
+## 2026-12-21: Trait statics on hosts of a registered adapter
+
+The second consumer item. Record: [traits.md](implemented/traits.md)
+"Statics and `Model.Trait.With<I>`", amended 2026-12-21.
+
+1. **Defect**: a generic trait static (`this: T extends
+   Model.Trait.With<I>`) failed with TS2684 on every host once a Kysely
+   adapter was registered. The view's table-shaped statics are typed at
+   the `string` table, and `Adapter.QueryEntry` typed `string` as the
+   missing-table error type, which no typed table's surface matches.
+2. **Fix** (`src/query/Adapter.ts`): `QueryEntry` at the wide `string`
+   table is `unknown`. Literal tables are unchanged, the missing-table
+   pin in the fixture program still fires.
+3. **Coverage**: the suite's hosts sat on tables absent from
+   `TestDatabase`, whose error type matched the view's by accident. Now
+   a host on `users` in `tests/types/traits.test-d.ts` (with `this.query`
+   pinned `unknown`), and `Findable` on `Account` in
+   `tests/registry/traits.ts`, called from the fixture program under
+   both compilers.

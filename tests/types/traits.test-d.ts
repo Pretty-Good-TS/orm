@@ -424,6 +424,32 @@ describe("statics and Model.Trait.With", () => {
     expectTypeOf((await Door.one("x"))!.title).toExtend<string>();
     expectTypeOf((await Door.firstOf())!.title).toExtend<string>();
     expectTypeOf((await Door.byId(1))!.title).toExtend<string>();
+    // a host whose table the registered adapter types (tests/helpers/registry.ts
+    // registers KyselyAdapter<TestDatabase>, which has `users`): its `query`
+    // is the table's native surface, which the hosts above, on tables the
+    // schema lacks, never had
+    class Emailed extends Model.trait({ email: Column.String }).base() {
+      static byEmail<T extends Model.Trait.With<Emailed>>(this: T, email: string) {
+        return this.findBy({ email });
+      }
+      // the view names no table, so its native surfaces are `unknown`
+      static native<T extends Model.Trait.With<Emailed>>(this: T) {
+        expectTypeOf(this.query).toBeUnknown();
+        expectTypeOf(this.relation().query).toBeUnknown();
+        // @ts-expect-error nothing can be read from an unknown surface
+        return this.query.selectFrom;
+      }
+    }
+    class Member extends Model.define("Member", "users", {
+      id: Column.Int32.pipe(Column.generated),
+      role: Column.String,
+      ...Emailed.columns,
+    })
+      .with(Emailed)
+      .base() {}
+    const member: Model.Trait.With<Emailed> = Member;
+    void member;
+    expectTypeOf((await Member.byEmail("a@b.c"))!.role).toExtend<string>();
     // a generic write static is unwritable: the payload over a deferred instance is unassignable (spec, "Statics")
     class Writes extends Model.trait({ slug: Column.String }).base() {
       static reset<T extends Model.Trait.With<Writes>>(this: T) {

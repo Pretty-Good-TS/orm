@@ -7,7 +7,7 @@ import {
 } from "../../../src/adapters/kysely.js";
 import { Column, Model, Orm } from "../../../src/index.js";
 import { Note, PaymentMethod, User } from "../../helpers/models.js";
-import { Account } from "../traits.js";
+import { Account, Findable } from "../traits.js";
 
 // The redux-DefaultRootState pattern: an app registers its concrete adapter
 // type once, and everything the library hands back carries it — no generics
@@ -179,6 +179,20 @@ async function traitHandleAnchors() {
   void still;
 }
 void traitHandleAnchors;
+
+// A generic trait static is callable on a host whose table the registered
+// adapter types: `Model.Trait.With` types its relations at the `string`
+// table, where the native surface is `unknown`, so the host's own typed
+// surfaces are assignable to it (before, the `string` table's error type
+// refused every registered host with TS2684).
+const findable: Model.Trait.With<Findable> = Account;
+void findable;
+async function traitStatics() {
+  const account = (await Account.byEmail("a@example.com"))!;
+  const likesCount: number = account.likesCount;
+  void likesCount;
+}
+void traitStatics;
 
 // Composed filters are typed against the registered DB schema.
 void db.selectFrom("users").where(Orm.adapter().filter(User.admins()));

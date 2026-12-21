@@ -137,8 +137,11 @@ namespace Trait {
    * resolve (a by-name refs type over a deferred instance has no known
    * keys), so the view fixes the arguments at the trait's instance and
    * keeps the result at the host's. The rest of the statics are typed
-   * over no columns: a host's column-shaped statics (`cols`, the
-   * `instanceof` predicate) are assignable to the empty shape. */
+   * over no columns and any table: a host's column-shaped statics
+   * (`cols`, the `instanceof` predicate) are assignable to the empty
+   * shape, and its table-shaped ones (`query`, a relation's `query` and
+   * `filter`) to the `string` table, at which the native surface is
+   * `unknown` (`Adapter.QueryEntry`). */
   export type With<I> = (abstract new () => I) &
     HostQueries<I> &
     Omit<ModelStatics<string, string, {}, {}>, "scopes" | keyof HostQueries<any>>;

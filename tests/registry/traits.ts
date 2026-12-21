@@ -21,6 +21,15 @@ export class Popular extends Model.trait({ likesCount: Column.Int32 })
   .scope({ popular: (q) => q.where((r) => r.likesCount.gt(0)) })
   .base() {}
 
+// A trait static returning the host's record (traits.md "Statics"): its
+// generic `this` is `Model.Trait.With<Findable>`, which a host must satisfy
+// under every Registry state, a registered adapter's typed tables included.
+export class Findable extends Model.trait({ email: Column.String }).base() {
+  static byEmail<T extends Model.Trait.With<Findable>>(this: T, email: string) {
+    return this.findBy({ email });
+  }
+}
+
 export class Like extends Model.define("Like", "likes", {
   id: Column.Int32.pipe(Column.generated),
   ...Column.PolymorphicRef.columns({ likerType: "type", likerId: "id" }, () => [Account]),
@@ -40,4 +49,5 @@ export class Account extends Model.define("Account", "accounts", {
 })
   .with(Liker)
   .with(Popular)
+  .with(Findable)
   .base() {}
