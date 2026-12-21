@@ -99,13 +99,27 @@ sole write paths, bulk, criteria-driven, returning counts.
   loads), `readonly`, `strict` FK constraint declarations.
 - ~~`has_one` with a scope and an order (`has_one :primary_branch, -> {
   order(:id) }`)~~ — shipped 2026-12-21 as a `hasOne` whose target is a
-  query ([has-one-query-target.md](implemented/has-one-query-target.md)):
+  relation
+  ([has-one-relation-target.md](implemented/has-one-relation-target.md)):
   the first row per parent in one preload statement, where AR's preload
-  loads every candidate row and keeps the first. Residuals, all recorded
-  there: the same through a `through` path; scope calls on the member
-  and scoped includes of it; a client-side plan for adapters without
-  window functions; a lateral-join or `DISTINCT ON` compilation. An
-  ordered **hasMany** is still absent: preloads carry no order.
+  loads every candidate row and keeps the first. Open, each with its
+  reason in that record's "Not built":
+  - **The same through a path** (`has_one :x, -> { order(...) }, through:
+    :y`). Refused by name. The preload needs the first target row per
+    owner across a join table, and the IR has no join; sorting loaded
+    rows in memory is not faithful for text.
+  - **An ordered or filtered `hasMany`** (`has_many :posts, -> {
+    order(:position) }`). A relation as a `hasMany` target is refused by
+    name. The ordered half needs an `order` on the include node, which
+    reverses the recorded decision that preloads carry no order; the
+    filtered half is what a scope call on the member already gives.
+    *Fit: small (one IR field, one `ORDER BY` on the child statement)
+    once the decision is made.*
+  - **The native `.query` anchor of a first-row member.** MySQL refuses
+    an update whose WHERE reads its own table in a subquery.
+  - **A client-side plan for `Select.first`** (adapters without window
+    functions), and a **lateral-join or `DISTINCT ON`** compilation for
+    parents with very many rows.
 - **Single Table Inheritance / delegated types** — AR STI (`type` column
   dispatching to subclasses), delegated types, Prisma/TypeORM inheritance
   patterns. Our polymorphic machinery covers the *reference* side but not

@@ -710,12 +710,12 @@ namespace Write {
             throw new Error(`"${key}" on ${meta.name}: a through member has no join row to write; it is not a payload slot.`);
           continue;
         }
-        // A hasOne whose target is a query reads the first row of that
-        // query (has-one-query-target.md); a row written through it would
-        // be the member only if it also sorted first.
-        if (association.kind === "hasOne" && association.query)
+        // A hasOne that is the first row of an ordered relation
+        // (has-one-relation-target.md): a row written through it would be
+        // the member only if it also sorted first.
+        if (association.kind === "hasOne" && association.first)
           throw new Error(
-            `"${key}" on ${meta.name} is a hasOne whose target is a query: it is not a payload slot. ` +
+            `"${key}" on ${meta.name} is the first row of an ordered relation: it is not a payload slot. ` +
               `Write the row through the hasMany over the same table, or on the target model.`,
           );
         const target = yield* targetOf(association);

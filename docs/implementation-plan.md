@@ -3223,50 +3223,53 @@ bound on Postgres only. The alternatives are a plugin export
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
 
-## 2026-12-21: A `hasOne` whose target is a query
+## 2026-12-21: A `hasOne` whose target is a relation
 
 The first ORM change crux-warden's backend design asks for that touches
 the IR. Record:
-[has-one-query-target.md](implemented/has-one-query-target.md), written
-and committed before the build, moved to `implemented/` after it.
+[has-one-relation-target.md](implemented/has-one-relation-target.md),
+written and committed before the build, moved to `implemented/` after
+it, and amended the same day after a code review and a design review
+(its "As built" lists what each changed).
 
 1. **Declaration.** `Association.hasOne` and `hasOne.required` take a
-   relation as the target. `Relation` carries its model class as a sixth
-   type parameter (`Cls`), which is what the overload infers the target
-   class from. The descriptor gains `query: boolean`.
-2. **`Reflect_.pick`** reads the relation once the target is known:
-   conditions, and the order with `id` ascending appended. A `limit`, an
-   `offset`, includes, a bound adapter and an order over an association
-   value are refused by name at first reflection. An ad hoc `where` is
-   accepted (the record says why).
-3. **IR.** `Scalar.pick`, `IncludeNode.pick`, `Select.pick`, and the
-   capability flag `rowPicks`, which gates all three before any round
-   trip.
-4. **Emission.** A column through the member is a scalar with `pick`.
-   `some(filter)`, a deeper path and an aggregate beneath the member tie
-   an `exists` level to the picked row by id. The lazy load is an
-   ordinary ordered select with `limit 1`.
-5. **Executors.** `lower-includes` sends the node as one child statement
-   with `Select.pick`; the kysely adapter compiles it as
-   `row_number() OVER (PARTITION BY fk ORDER BY …)` in a derived table
-   and `Scalar.pick` as `ORDER BY … LIMIT 1`. The matcher evaluates
-   `Scalar.pick` and exposes `sorted`; `Matcher.Extension` gains
-   `dialect` for default NULL placement.
-6. **The target is recorded where it is written and built when the
+   relation as the target. `Relation` carries its model class (`Cls`) and
+   whether `order` was called (`O`) as type parameters. The descriptor
+   gains `first: boolean`: true for an ordered relation. A relation with
+   no order is an ordinary hasOne with the relation's conditions.
+2. **The target is recorded where it is written and built when the
    member is used.** Inside a step's initializers, under reflection, a
    model's relation-starting statics return a recording
    (`Reflect_.inStep`, `RelationState.ts`) and its other statics refuse.
-   A record does not run a step's initializers at all. (Amended the same
-   day after two reviews; the first build reflected inside the
-   initializer and kept the built query.)
-7. **Writes.** No create slot, no update slot, no `create` on the handle,
-   in the types and at runtime.
+   A record does not run a step's initializers at all.
+3. **`Reflect_.relationTarget`** replays the recording: conditions, and
+   for an ordered relation the order with `nulls` stated on every entry
+   and `id` ascending appended. A `limit`, an `offset`, includes, a
+   bound adapter and an order over an association value are refused by
+   name.
+4. **IR.** `OrderEntry` is generic over its operand. `Scalar.first`,
+   `IncludeNode.first` and `Select.first` (the last two with an optional
+   `filter` applied after the first row is taken). Capabilities
+   `firstRowSubqueries` and `firstRowPerGroup`.
+5. **Emission.** A column through the member is a scalar with `first`.
+   `some(filter)`, a deeper path and an aggregate beneath the member tie
+   an `exists` level to the first row by id. The lazy load is an
+   ordinary ordered select with `limit 1`. A scope call on the member
+   and a scoped include are "the first row, if it is in the scope".
+6. **Executors.** `lower-includes` sends the node as one child statement
+   with `Select.first`; the kysely adapter compiles it as
+   `row_number() OVER (PARTITION BY fk ORDER BY …)` in a derived table
+   (with `projection` and `count` over it) and `Scalar.first` as
+   `ORDER BY … LIMIT 1`. The matcher evaluates `Scalar.first`, exposes
+   `sorted`, and declines (`supports`) an order over text.
+7. **Writes.** A first-row member has no create slot, no update slot, no
+   `create` and no `.query`, in the types and at runtime.
 8. **Transform.** A call chain rooted at an imported model becomes
-   `{ target: () => import(...).then((m) => m.default), query: (_Model) => _Model.<chain> }`.
-   `hasOne.required` is split now, for a bare class too.
+   `{ target: () => import(...).then((m) => m.default), relation: (_Model) => _Model.<chain> }`.
+   `hasOne.required` is split now, for a model class too.
 9. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
 
-Not built, each recorded as a residual in the design record: a query
-target with `through`; scope calls on the member and scoped includes of
-it; a client-side plan for `Select.pick`; lateral-join or `DISTINCT ON`
-compilation.
+Not built, each in the record's "Not built" and in gaps.md section 2: a
+relation target with `through`; a relation as a `hasMany` target; the
+`.query` anchor of a first-row member; a client-side plan for
+`Select.first`; lateral-join or `DISTINCT ON` compilation.

@@ -133,11 +133,11 @@ namespace Query {
     readonly table: string;
     /** Present when the scalar reads the FIRST row under `order` among
      * the rows that pass `conditions` (`ORDER BY … LIMIT 1`): a path
-     * through a hasOne whose target is a query (has-one-query-target.md).
-     * More than one row is then normal, not the loud error above; no row
-     * is still NULL. Only beside a singular `select`, never an aggregate.
-     * Gates on `rowPicks`. */
-    readonly pick?: { readonly order: readonly PickOrder[] };
+     * through a hasOne whose target is an ordered relation
+     * (has-one-relation-target.md). More than one row is then normal, not
+     * the loud error above; no row is still NULL. Only beside a singular
+     * `select`, never an aggregate. Gates on `firstRowSubqueries`. */
+    readonly first?: { readonly order: readonly OrderEntry<LocalOperand>[] };
     readonly select:
       | { readonly operand: LocalOperand } // singular paths only
       | { readonly agg: "count"; readonly kind?: Column.Kind } // count(*)
@@ -256,19 +256,15 @@ namespace Query {
       }
     | { readonly not: Condition };
 
-  /** One entry of a pick's order (has-one-query-target.md): a column of the
-   * picked table or a derivation over one, never a scalar, so a pick never
-   * nests a subquery. `nulls` as on `OrderEntry`. The builder always ends
-   * a pick's order with the `id` column ascending, so the first row is
-   * the same row in every executor. */
-  export type PickOrder = {
-    readonly operand: LocalOperand;
-    readonly direction: "asc" | "desc";
-    readonly nulls?: "first" | "last";
-  };
-
-  export type OrderEntry = {
-    readonly operand: StatementOperand;
+  /** One ORDER BY entry over operands of leaf `O`: a statement's order
+   * takes any statement operand; the order of a `first`
+   * (has-one-relation-target.md) takes `LocalOperand`, a column of the
+   * table it reads or a derivation over one, so it never nests a
+   * subquery. In a `first` the builder writes `nulls` on every entry and
+   * ends the list with the `id` column, so the first row is the same row
+   * on every dialect and in memory. */
+  export type OrderEntry<O = StatementOperand> = {
+    readonly operand: O;
     readonly direction: "asc" | "desc";
     /** NULL placement. Absent means the declared dialect's default
      * (Postgres: last ascending, first descending; MySQL and SQLite the
@@ -341,12 +337,17 @@ namespace Query {
          * `table` that loads these rows), each back under `$a:<index>` on
          * the child rows. Same contract as `Select.annotations`. */
         readonly annotations?: Annotations;
-        /** On a `hasOne` node whose target is a query
-         * (has-one-query-target.md): the node attaches, per parent, the
-         * FIRST row under `order` among the rows that pass `conditions`.
-         * The reference plan sends it as the child statement's
-         * `Select.pick`. Gates on `rowPicks`. */
-        readonly pick?: { readonly order: readonly PickOrder[] };
+        /** On a `hasOne` node whose target is an ordered relation
+         * (has-one-relation-target.md): the node attaches, per parent, the
+         * FIRST row under `order` among the rows that pass `conditions`,
+         * and only if that row also passes `filter` (a scoped include of
+         * the member: the first row, if it is in the scope). The reference
+         * plan sends it as the child statement's `Select.first`. Gates on
+         * `firstRowPerGroup`. */
+        readonly first?: {
+          readonly order: readonly OrderEntry<LocalOperand>[];
+          readonly filter?: readonly Condition[];
+        };
       }
     | {
         /** Association member name on the parent model (diagnostics; adapters
@@ -423,15 +424,23 @@ namespace Query {
     readonly order: readonly OrderEntry[];
     readonly limit?: number;
     readonly offset?: number;
-    /** First row per group (has-one-query-target.md): of the rows that
-     * pass `conditions`, keep the first under `pick.order` for each
-     * distinct value of the column `per`; `order`, `limit` and
-     * `offset` apply to what is kept. SQL adapters compile it as a
-     * window function (`row_number() OVER (PARTITION BY per ORDER BY
-     * …)`, keeping row 1). Core emits it only from the include plan, for
-     * a query-target hasOne node. Gates on `rowPicks`; an adapter
-     * without it must throw on the field, never return every row. */
-    readonly pick?: { readonly per: string; readonly order: readonly PickOrder[] };
+    /** First row per group (has-one-relation-target.md): of the rows that
+     * pass `conditions`, keep the first under `first.order` for each
+     * distinct value of the column `per`, then drop the kept rows that
+     * fail `first.filter`. Everything else in the statement applies to
+     * what is left, exactly as it would to a table holding only those
+     * rows: `order`, `limit`, `offset`, `annotations`, `projection`
+     * (with `distinct`), and `count` counts them. SQL adapters compile
+     * it as a window function in a derived table (`row_number() OVER
+     * (PARTITION BY per ORDER BY …)`, keeping row 1). Core emits it only
+     * from the include plan, for a hasOne node carrying `first`. Gates
+     * on `firstRowPerGroup`; an adapter without it must throw on the
+     * field, never return every row. */
+    readonly first?: {
+      readonly per: string;
+      readonly order: readonly OrderEntry<LocalOperand>[];
+      readonly filter?: readonly Condition[];
+    };
     readonly includes: readonly IncludeNode[];
     /**
      * Projection — the value world (projection.md): plain typed rows instead

@@ -35,17 +35,17 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // splits each element like the plain doors do.
 
 //
-// `Association.hasOne` also takes a QUERY as its target
-// (has-one-query-target.md): a call chain whose root is an imported model,
+// `Association.hasOne` also takes a RELATION as its target
+// (has-one-relation-target.md): a call chain whose root is an imported model,
 // `Association.hasOne(Branch.order((b) => b.id), { ... })`. The model's
 // import and the chain are emitted apart, in a wrapper object that tells
-// the runtime the target is a query before the import settles, and lets
-// it build the query from the imported model at each use:
+// the runtime the target is a relation before the import settles, and lets
+// it build the relation from the imported model at each use:
 //
 //   Association.hasOne(
 //     {
 //       target: () => import("./Branch.js").then((m) => m.default),
-//       query: (_Branch) => _Branch.order((b) => b.id),
+//       relation: (_Branch) => _Branch.order((b) => b.id),
 //     },
 //     { ... },
 //   );
@@ -53,7 +53,7 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // Only the chain's root is replaced; any other imported binding used inside
 // the chain keeps its static import. The root must be the receiver of a
 // method call: `audited(Profile)`, an imported function called directly, is
-// not a query and is left as written.
+// not a relation and is left as written.
 
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
@@ -248,14 +248,14 @@ export default function ormAssociationCodeSplit(
           else rewriteReference(body);
         };
 
-        // A hasOne target written as a query: a call chain whose ROOT is an
+        // A hasOne target written as a relation: a call chain whose ROOT is an
         // imported class (`Branch.order(...)`, `Version.drafts().order(...)`,
         // `Models.Branch.order(...)`). The root must be the RECEIVER of a
         // method call: an imported function called directly
-        // (`audited(Profile)`) is not a query and is left alone. The model's
+        // (`audited(Profile)`) is not a relation and is left alone. The model's
         // import and the chain are emitted apart, the chain as a function
-        // of the model, so the runtime can build the query at each use.
-        const rewriteQueryTarget = (target: NodePath<any>): boolean => {
+        // of the model, so the runtime can build the relation at each use.
+        const rewriteRelationTarget = (target: NodePath<any>): boolean => {
           if (!target.isCallExpression()) return false;
           let root: NodePath<any> = target;
           let viaMember = false;
@@ -284,7 +284,7 @@ export default function ormAssociationCodeSplit(
                 t.arrowFunctionExpression([], dynamicImportOf(found.source, found.imported)),
               ),
               t.objectProperty(
-                t.identifier("query"),
+                t.identifier("relation"),
                 t.arrowFunctionExpression([model], target.node as t.Expression),
               ),
             ]),
@@ -297,13 +297,13 @@ export default function ormAssociationCodeSplit(
         if (names.length === 2 && names[0] === "hasOne" && last === "required") {
           // `Association.hasOne.required(Target, ...)` takes hasOne's targets.
           const argument = args[0];
-          if (argument && !rewriteQueryTarget(argument)) rewriteTarget(argument);
+          if (argument && !rewriteRelationTarget(argument)) rewriteTarget(argument);
         } else if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
           const argument = args[0];
           if (!argument) return;
           if (argument.isArrayExpression())
             for (const element of argument.get("elements")) rewriteTarget(element);
-          else if (last !== "hasOne" || !rewriteQueryTarget(argument)) rewriteTarget(argument);
+          else if (last !== "hasOne" || !rewriteRelationTarget(argument)) rewriteTarget(argument);
         } else if (names.length === 2 && names[0] === "belongsTo" && last === "polymorphic") {
           const argument = args[0];
           if (argument?.isArrayExpression())

@@ -69,7 +69,7 @@ fork, or TypeScript 6 or later, for the packages that use the ORM.
 | Association code splitting (babel transform) | ✅ working |
 | Polymorphic associations (`belongsTo.polymorphic([...])` + a has-side `inverse`) | ✅ working |
 | Many-to-many / `through` associations (explicit `Association.via` paths, multi-hop) | ✅ working |
-| A `hasOne` that picks one row of many (a query as the target) | ✅ working ([design record](docs/implemented/has-one-query-target.md)) |
+| A `hasOne` that is the first row of many (a relation as the target) | ✅ working ([design record](docs/implemented/has-one-relation-target.md)) |
 | Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
 | Correlated filters (child-vs-parent column comparisons, SQL `EXISTS`) | ✅ working |
 | Writes: `create`/`update`/`delete`, nested payloads, generation, hooks, upserts | ✅ working ([design record](docs/implemented/writes.md)) |
@@ -204,7 +204,7 @@ Types, inverses, and preloads are unaffected; the target class loads when a
 query actually needs it. That emitted thunk is a build artifact, not an
 authored form — the runtime accepts exactly what the transform emits, and
 the typed surface is the direct class; thunks are never hand-written.
-(A `hasOne` target written as a query, `Association.hasOne(Branch.order(...), ...)`,
+(A `hasOne` target written as a relation, `Association.hasOne(Branch.order(...), ...)`,
 is split too: the model's import and the call chain are emitted apart,
 and the chain is applied to the imported model when the member is used.)
 The transform only touches calls whose receiver is one of the ORM's own
@@ -536,11 +536,11 @@ from ActiveRecord:
 `hasOne { through }` is the singular form: the first target reached through
 the path, `| undefined` like any hasOne.
 
-### A `hasOne` that picks one row of many
+### A `hasOne` that is the first row of many
 
-A `hasOne` is the first row of its target for the parent. Given a model
-class, the order is unspecified: use that form when the parent has at
-most one row. To pick one row of many, give a **query** as the target:
+`Association.hasOne` takes a model class, or a **relation** on it. Given a
+model class, the parent is expected to have at most one row. To take one
+row of many, give a relation with an `order`:
 
 ```ts
 primaryBranch = Association.hasOne(Branch.order((b) => b.id), {
@@ -552,12 +552,16 @@ draftVersion = Association.hasOne(
 );
 ```
 
-The query's scope calls and `where` calls say which of the parent's rows
-are candidates. Its `order` calls say which candidate is first. `id`
-ascending is added as the last order entry, so two candidates that tie
-are always picked the same way. A query with no `order` picks by `id`.
+The relation's scope calls and `where` calls say which of the parent's
+rows belong to the member. Its `order` calls make the member the
+**first** of those rows. `id` ascending is added as the last order entry,
+so two rows that tie are always taken the same way. An order entry
+written without a NULL placement puts NULLs last, on every dialect.
 
-The member reads like any `hasOne`:
+A relation with **no** `order` is an ordinary `hasOne` over the rows it
+selects: at most one row is expected, and it takes writes.
+
+A first-row member reads like any `hasOne`:
 
 ```ts
 const organizations = await Organization.includes({ primaryBranch: {} }).all();
@@ -565,35 +569,39 @@ organizations[0].primaryBranch?.city;              // loaded: one statement for 
 
 const draft = await template.draftVersion;         // lazy: one ordered select, limit 1
 
-Template.where((t) => t.draftVersion.body.eq("x")) // the picked row's column
+Template.where((t) => t.draftVersion.body.eq("x")) // the first row's column
   .order((t) => t.draftVersion.createdAt);
-Template.where((t) => t.draftVersion.some((v) => v.rank.gte(5))); // the picked row passes the filter
-Organization.where((o) => o.primaryBranch.rooms.count().gte(2));   // a path continues from the picked row
+Template.where((t) => t.draftVersion.some((v) => v.rank.gte(5))); // the first row passes the filter
+Organization.where((o) => o.primaryBranch.rooms.count().gte(2));   // a path continues from the first row
+
+await template.lowestRanked.drafts();              // the first row, if it is in the scope
 ```
 
 - The preload is one statement per member, whatever the number of
-  parents: a window function numbers each parent's candidates in the
-  query's order and the first is kept. In `where`, `order`, `annotate`
-  and `pluck` the member is a subquery with `ORDER BY … LIMIT 1`.
-- Both forms gate on the `rowPicks` capability (the kysely adapter
-  declares it on every dialect). The lazy load is an ordinary select and
-  needs none.
-- The in-memory matcher picks the same row: it orders by each column's
-  declared kind and places NULLs as the adapter's dialect does.
+  parents: a window function numbers each parent's rows in the
+  relation's order and the first is kept. It gates on the
+  `firstRowPerGroup` capability.
+- In `where`, `order`, `annotate` and `pluck` the member is a subquery
+  with `ORDER BY … LIMIT 1`. It gates on `firstRowSubqueries`. The
+  kysely adapter declares both on every dialect. The lazy load is an
+  ordinary select and needs neither.
+- The in-memory matcher takes the same row, except when the order reads
+  a text column: a database orders text by its collation, so the matcher
+  declines and the query runs on the database.
 - The target takes scope calls, `where` and `order` over its own columns.
   `includes` and `annotate` there are compile errors; `limit`, `offset`,
   `.on(adapter)` and an order over an association value are refused by
   name at first reflection.
-- The member takes **no writes**: no nested payload slot and no
+- A first-row member takes **no writes**: no nested payload slot and no
   `.create`, in the types and at runtime. A row written through it would
   be the member only if it also sorted first. Write through the
-  `hasMany` over the same table.
-- Not available on such a member: a scope call on it
-  (`template.draftVersion.ranked()`), a scoped include of it, its native
-  `.query` anchor, and `through`. Each is refused by name.
+  `hasMany` over the same table. It has no native `.query` anchor
+  either.
+- A relation target cannot be combined with `through`, and `hasMany`
+  takes the model class.
 
 Design record:
-[docs/implemented/has-one-query-target.md](docs/implemented/has-one-query-target.md).
+[docs/implemented/has-one-relation-target.md](docs/implemented/has-one-relation-target.md).
 
 ## Querying
 
@@ -772,7 +780,7 @@ and `sum`/`avg`/`min`/`max` are NULL (a NULL scalar fails every
 comparison — probe it with `isNull()`); a singular path's value is NULL
 when any hop misses, and **more than one row under a singular path is a
 loud error** everywhere, never an arbitrary pick (a `hasOne` whose target
-is a query is the exception by design: it reads its first row). Through aggregates are
+is an ordered relation is the exception by design: it reads its first row). Through aggregates are
 distinct by target by construction — the aggregate runs over target rows
 reached through `EXISTS`, so join-row fan-out never multiplies. A plural
 member's *columns* stay a type error (which thing's value?), aggregates

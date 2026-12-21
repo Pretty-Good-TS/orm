@@ -509,10 +509,11 @@ namespace Reflect_ {
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
         inverseMember(cls, key, association, target);
-        // A query target is built here once, so a target that breaks the
-        // rules is loud at first reflection. This model is cached by now,
-        // so a target that reads back into it (or into itself) resolves.
-        pick(cls, key, association);
+        // A relation target is built here once, so a target that breaks
+        // the rules is loud at first reflection. This model is cached by
+        // now, so a target that reads back into it (or into itself)
+        // resolves.
+        relationTarget(cls, key, association);
       }
     }
   };
@@ -923,61 +924,70 @@ namespace Reflect_ {
     return kind;
   };
 
-  // ------------------------- query targets ------------------------------
+  // ------------------------- relation targets ---------------------------
 
-  /** What a query-target hasOne reads (has-one-query-target.md): the
-   * conditions that say which of the parent's rows are candidates, and the
-   * order that says which candidate is first, ending in `id` ascending. */
-  export type Pick = {
+  /** What a hasOne whose target is a relation reads
+   * (has-one-relation-target.md): the conditions that say which of the
+   * parent's rows belong to the member, and, when the relation is
+   * ordered, the order that says which of them is first. */
+  export type RelationTarget = {
     readonly conditions: readonly Query.Condition[];
-    readonly order: readonly Query.PickOrder[];
+    /** Present when the relation carries an order: the member is the
+     * first row under it. Every entry states its NULL placement and the
+     * list ends in `id`, so the same row is first on every dialect and
+     * in memory. */
+    readonly first?: { readonly order: readonly Query.OrderEntry<Query.LocalOperand>[] };
   };
 
-  /** A hasOne's pick when its target is a query, undefined when it is a
-   * bare class. The target must be known (a query written in place, or a
+  /** A hasOne's relation target, undefined when its target is a model
+   * class. The target must be known (a relation written in place, or a
    * split import that has settled): every caller holds the resolved
-   * target class. The query is BUILT AT EACH CALL from the member's
-   * recipe (`Association.queryOf`), never kept: a scope body or a `where`
-   * in the target that reads changing state (the clock) is evaluated when
-   * the member is used, as the same scope called on a relation is. The
-   * rules are checked on each build, and once at first reflection when
-   * the target is known by then: a `limit`, an `offset`, an include tree,
-   * a bound adapter and an order entry over an association value are each
-   * refused by name. */
-  export const pick = (ownerCls: any, key: string, association: Association.Any): Pick | undefined => {
-    if (association.kind !== "hasOne" || !association.query) return undefined;
-    const query = Association.queryOf(association);
+   * target class. The relation is BUILT AT EACH CALL from the member's
+   * recipe (`Association.relationOf`), never kept: a scope body or a
+   * `where` in the target that reads changing state (the clock) is
+   * evaluated when the member is used, as the same scope called on a
+   * relation is. The rules are checked on each build, and once at first
+   * reflection when the target is known by then: a `limit`, an `offset`,
+   * an include tree, a bound adapter and an order entry over an
+   * association value are each refused by name.
+   *
+   * The order as the member uses it: an entry with no `nulls` gets
+   * `"last"` (a row with a value is first before a row without one, in
+   * both directions, on every dialect), and `id` ascending is appended
+   * as the tie-break unless some entry already is the bare `id` column
+   * (rows cannot tie beyond `id`, so nothing after it could matter). */
+  export const relationTarget = (ownerCls: any, key: string, association: Association.Any): RelationTarget | undefined => {
+    if (association.kind !== "hasOne" || !association.relation) return undefined;
+    const relation = Association.relationOf(association);
     const owner = of(ownerCls).name;
-    if (query === undefined)
+    if (relation === undefined)
       throw new Error(
         `"${key}" on ${owner}: the association's code-split target has not resolved yet; ` +
           `await any query touching it once, then use the member.`,
       );
     const refuse = (what: string): never => {
       throw new Error(
-        `"${key}" on ${owner}: the hasOne target ${what}. A hasOne whose target is a query ` +
-          `is the first row of that query for the parent: the target takes scope calls, where ` +
-          `and order, and nothing else.`,
+        `"${key}" on ${owner}: the hasOne target ${what}. A relation as a hasOne target ` +
+          `takes scope calls, where and order, and nothing else.`,
       );
     };
-    if (query.limit !== undefined) refuse("carries a limit");
-    if (query.offset !== undefined) refuse("carries an offset");
-    if (globalThis.Reflect.ownKeys(query.includes).length > 0)
+    if (relation.limit !== undefined) refuse("carries a limit");
+    if (relation.offset !== undefined) refuse("carries an offset");
+    if (globalThis.Reflect.ownKeys(relation.includes).length > 0)
       refuse("carries includes or annotations (load beneath the member through the include tree)");
-    if (query.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
-    const order: Query.PickOrder[] = query.order.map((entry) => {
+    if (relation.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
+    if (relation.order.length === 0) return { conditions: relation.conditions };
+    const order: Query.OrderEntry<Query.LocalOperand>[] = relation.order.map((entry) => {
       if (Query.Operand.hasScalar(entry.operand))
         return refuse(
           "is ordered by an association value (an aggregate or a path through another member); " +
             "its order reads the target's own columns",
         );
-      return entry as Query.PickOrder;
+      return { ...(entry as Query.OrderEntry<Query.LocalOperand>), nulls: entry.nulls ?? "last" };
     });
-    // `id` is the final tie-break, so equal candidates are picked the
-    // same way by every executor; a declared bare `id` entry already is.
     if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
-      order.push({ operand: { column: "id" }, direction: "asc" });
-    return { conditions: query.conditions, order };
+      order.push({ operand: { column: "id" }, direction: "asc", nulls: "last" });
+    return { conditions: relation.conditions, first: { order } };
   };
 
   /** The member a has side named as its inverse, on the (already resolved)

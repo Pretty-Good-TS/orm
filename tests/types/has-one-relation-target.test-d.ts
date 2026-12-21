@@ -5,8 +5,8 @@ import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import { Branch, Company, Sheet, Template, Version } from "../helpers/picks.js";
 
-// A hasOne whose target is a query, at the type level
-// (docs/implemented/has-one-query-target.md): the member types as any
+// A hasOne whose target is a relation, at the type level
+// (docs/implemented/has-one-relation-target.md): the member types as any
 // hasOne everywhere it is read, and its write doors are gone.
 
 describe("the declaration", () => {
@@ -28,7 +28,12 @@ describe("the declaration", () => {
     expectTypeOf(adHoc).toEqualTypeOf<Association.HasOne<typeof Branch, "company", false, true>>();
     const required = Association.hasOne.required(Branch.order((b) => b.id), { inverse: (b) => b.company });
     expectTypeOf(required).toEqualTypeOf<Association.HasOne<typeof Branch, "company", true, true>>();
-    // a bare class is not a query target
+    // a relation with no order is an ordinary hasOne: not a first row
+    const unordered = Association.hasOne(Version.drafts(), { inverse: (v) => v.template });
+    expectTypeOf(unordered).toEqualTypeOf<Association.HasOne<typeof Version, "template", false, false>>();
+    const filtered = Association.hasOne.required(Version.where((v) => v.rank.gte(1)), { inverse: (v) => v.template });
+    expectTypeOf(filtered).toEqualTypeOf<Association.HasOne<typeof Version, "template", true, false>>();
+    // a model class is not a relation target
     const plain = Association.hasOne(Sheet, { inverse: (s) => s.template });
     expectTypeOf(plain).toEqualTypeOf<Association.HasOne<typeof Sheet, "template", false, false>>();
   });
@@ -126,10 +131,38 @@ describe("filtering and ordering through the member", () => {
   });
 });
 
-describe("no writes", () => {
+describe("scopes on the member, and the native anchor", () => {
+  test("a scope call and a scoped include are typed as for any hasOne", async () => {
+    const lazy = (await Template.first())!;
+    const ranked = await lazy.lowestRanked.drafts();
+    expectTypeOf(ranked?.id).toEqualTypeOf<Version["id"] | undefined>();
+    const scoped = (await Template.includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) }).first())!;
+    void scoped.lowestRanked.drafts()?.body;
+    // @ts-expect-error no such scope on Version
+    void lazy.lowestRanked.published();
+  });
+
+  test("a first-row member has no .query; an ordinary hasOne and an unordered relation keep it", async () => {
+    const template = (await Template.first())!;
+    expectTypeOf(template.plain.query).not.toBeNever();
+    expectTypeOf(template.savedVersion.query).not.toBeNever();
+    // the anchor's WHERE would cover every row the first is taken from:
+    // the member reads as `never`, so any use of it is an error
+    expectTypeOf(template.draftVersion.query).toBeNever();
+    // @ts-expect-error nothing can be read off it
+    void template.draftVersion.query.select;
+    const loaded = (await Template.includes({ draftVersion: {} }).first())!;
+    expectTypeOf(loaded.draftVersion!.query).toBeNever();
+    // presence survives: the loaded optional member is still possibly undefined
+    // @ts-expect-error optional
+    void loaded.draftVersion.body;
+  });
+});
+
+describe("no writes on a first-row member", () => {
   test("the unloaded handle has no create; a plain hasOne keeps it", async () => {
     const template = (await Template.first())!;
-    // @ts-expect-error a query-target member takes no create
+    // @ts-expect-error a first-row member takes no create
     void template.draftVersion.create;
     expectTypeOf(template.plain.create).toBeFunction();
   });
@@ -141,13 +174,17 @@ describe("no writes", () => {
     void Template.create({ name: "n", draftVersion: { body: "b", createdAt: at } });
     const template = (await Template.first())!;
     void template.update({ plain: { title: "t" } });
+    // an unordered relation is an ordinary hasOne: both slots and create
+    void Template.create({ name: "n", savedVersion: { body: "b", rank: null, savedAt: at, createdAt: at } });
+    void template.update({ savedVersion: (await Version.first())! });
+    expectTypeOf(template.savedVersion.create).toBeFunction();
     // @ts-expect-error not a payload slot
     void template.update({ draftVersion: { body: "b" } });
     // @ts-expect-error nor for a record
     void template.update({ draftVersion: (await Version.first())! });
   });
 
-  test("a required query-target member is not a required slot", () => {
+  test("a required first-row member is not a required slot", () => {
     class Shelf extends Model.define("TypeShelf", "type_shelves", { id: Column.Int32.pipe(Column.generated) })
       .associations(
         (Base) =>

@@ -1,6 +1,6 @@
 /** The key a relation keeps its built-up state under. Its own module so
  * `Association` can recognise a relation handed to `hasOne` as a target
- * (has-one-query-target.md) without importing `Relation`, which imports
+ * (has-one-relation-target.md) without importing `Relation`, which imports
  * `Association`. */
 export const relState: unique symbol = Symbol("orm.relation.state");
 
@@ -21,6 +21,8 @@ export type RecordedCall = readonly [name: string, args: readonly unknown[]];
 export type Recording = {
   /** The model class the chain started on. */
   readonly model: unknown;
+  /** The calls made so far, in order. */
+  readonly calls: readonly RecordedCall[];
   /** Replays the chain into a fresh relation. */
   readonly build: () => unknown;
 };
@@ -38,7 +40,7 @@ export const recordRelation = (
     {
       get: (_target, key) =>
         key === recorded
-          ? ({ model, build: () => replay(calls) } satisfies Recording)
+          ? ({ model, calls, build: () => replay(calls) } satisfies Recording)
           : typeof key === "symbol" || key === "then"
             ? undefined
             : (...args: unknown[]) => recordRelation(model, replay, [...calls, [key, args]]),

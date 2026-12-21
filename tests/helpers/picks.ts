@@ -2,8 +2,8 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 
-// The cast for a hasOne whose target is a query
-// (docs/implemented/has-one-query-target.md): a company with branches (the
+// The cast for a hasOne whose target is a relation
+// (docs/implemented/has-one-relation-target.md): a company with branches (the
 // pick by id, and a pick by a column with ties), a branch with rooms (a
 // path that continues from the picked row), and a template with versions
 // (a scope in the target, a descending order, a nullable order column, an
@@ -72,8 +72,14 @@ export class Template extends Model.define("Template", "templates", {
           Version.drafts().order((v) => v.createdAt, "desc"),
           { inverse: (v) => v.template },
         );
-        // no order call: the pick is by `id`
-        firstDraft = Association.hasOne(Version.drafts(), { inverse: (v) => v.template });
+        firstDraft = Association.hasOne(Version.drafts().order((v) => v.id), {
+          inverse: (v) => v.template,
+        });
+        // a relation with NO order: an ordinary hasOne over the saved rows
+        // (at most one per template in the seed), writes included
+        savedVersion = Association.hasOne(Version.where((v) => v.savedAt.isNotNull()), {
+          inverse: (v) => v.template,
+        });
         // a nullable order column: NULL placement follows the dialect
         lowestRanked = Association.hasOne(Version.order((v) => v.rank), {
           inverse: (v) => v.template,

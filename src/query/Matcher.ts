@@ -86,13 +86,6 @@ namespace Matcher {
     readonly derivations?: {
       readonly [name: string]: Derived.Evaluator<any>;
     };
-    /**
-     * The dialect whose default NULL placement an in-memory ORDER BY
-     * mirrors (`Adapter.nullsFirst`) when an order entry names none: what
-     * `sorted` and a scalar's `pick` read. Postgres when absent, like the
-     * other defaults.
-     */
-    readonly dialect?: Adapter.Dialect;
   };
 
   export type Instance = {
@@ -137,12 +130,15 @@ namespace Matcher {
      * `operandKind` reads its kind from): what an in-memory adapter hands
      * an operator evaluator as its context. */
     operandColumn(operand: Query.StatementOperand, table?: string): Column.Any | undefined;
-    /** The rows in ORDER BY order, as SQL would return them: each entry
-     * compares in its operand's declared kind (what the comparison
-     * operators use), NULLs take the entry's `nulls` placement or the
-     * dialect's default, and rows equal under every entry keep their input
-     * order. What a scalar's `pick` reads its first row from, and what an
-     * in-memory adapter orders and picks by (has-one-query-target.md). */
+    /** The rows in ORDER BY order: each entry compares in its operand's
+     * declared kind (what the comparison operators use), NULLs take the
+     * entry's `nulls` placement (Postgres' default when it names none; a
+     * `first` always names one), and rows equal under every entry keep
+     * their input order. What `Scalar.first` reads its first row from, and
+     * what an in-memory adapter takes first rows by
+     * (has-one-relation-target.md). Text compares by code point here; a
+     * database compares it by its collation. `supports` reports the forms
+     * where that can change the answer. */
     sorted<R extends { readonly [column: string]: unknown }>(
       rows: readonly R[],
       order: readonly Query.OrderEntry[],
@@ -304,9 +300,7 @@ namespace Matcher {
     const derivations: { [name: string]: Derived.Evaluator<any> } = {};
     let tables: Extension["tables"];
     let columns: Extension["columns"];
-    let dialect: Adapter.Dialect = "postgres";
     for (const extension of extensions) {
-      if (extension?.dialect) dialect = extension.dialect;
       if (extension?.ops) Object.assign(ops, extension.ops);
       if (extension?.conditions?.custom)
         Object.assign(customs, extension.conditions.custom);
@@ -435,7 +429,7 @@ namespace Matcher {
         const kind = operandKind(entry.operand, table);
         const first =
           entry.nulls === undefined
-            ? Adapter.nullsFirst(dialect, entry.direction)
+            ? Adapter.nullsFirst("postgres", entry.direction)
             : entry.nulls === "first";
         out = [...out].sort((a, b) => {
           const l = keys.get(a) as any;
@@ -481,10 +475,10 @@ namespace Matcher {
           ? operandValue(select.operand, [...stack, { table: scalar.table, row }])
           : undefined;
       if (!("agg" in select)) {
-        // A pick reads the first row under its order (`ORDER BY … LIMIT
-        // 1`); many candidates are normal there.
-        if (scalar.pick !== undefined) {
-          const first = sortRows(matches, scalar.pick.order, scalar.table, stack)[0];
+        // `first` reads the first row under its order (`ORDER BY … LIMIT
+        // 1`); many rows are normal there.
+        if (scalar.first !== undefined) {
+          const first = sortRows(matches, scalar.first.order, scalar.table, stack)[0];
           return first === undefined ? null : (valueOf(first) ?? null);
         }
         if (matches.length > 1)
@@ -711,13 +705,27 @@ namespace Matcher {
       );
     };
 
+    /** Whether ordering by the operand gives the database's order here.
+     * Not for text: a database orders text by its collation, this matcher
+     * by code point, so a first row taken by a text column may be another
+     * row in memory. `supports` then answers false, and preload serving
+     * runs the query on the database instead (its rule for every form it
+     * cannot evaluate faithfully). A column whose kind is not known is
+     * treated as text. */
+    const faithfulOrder = (operand: Query.Operand<any>, table: string): boolean => {
+      const kind = operandKind(operand, table);
+      return kind !== undefined && kind !== "text";
+    };
+
     const operandOk = (operand: Query.Operand<any>): boolean =>
       Query.Operand.fold<boolean>(operand, {
         column: () => true,
         scalar: (scalar) =>
           tables !== undefined &&
           (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
-          (scalar.pick?.order ?? []).every((entry) => operandOk(entry.operand)) &&
+          (scalar.first?.order ?? []).every(
+            (entry) => operandOk(entry.operand) && faithfulOrder(entry.operand, scalar.table),
+          ) &&
           scalar.conditions.every(supportsOne),
         derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
       });

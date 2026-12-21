@@ -250,10 +250,12 @@ namespace Model {
     Table extends string = string,
     /** The model class the relation was built from. A relation that
      * carries it can be the target of `Association.hasOne`
-     * (has-one-query-target.md); every relation a model class builds
+     * (has-one-relation-target.md); every relation a model class builds
      * does. */
-    Cls = unknown
-  > = Relation_.Relation<Inst, Scopes, I, N, Table, Cls>;
+    Cls = unknown,
+    /** Whether `order` was called on it. */
+    Ordered extends boolean = false
+  > = Relation_.Relation<Inst, Scopes, I, N, Table, Cls, Ordered>;
 
   /** A record of the model with at least `I` loaded, narrowed by `N`: the
    * type of a parameter that takes a record in any preload state at or

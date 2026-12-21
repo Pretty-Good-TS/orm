@@ -32,10 +32,11 @@
   scopes and generators with override hatches, hooks as chain blocks on
   models and traits with `afterCommit`, collisions resolved by a pending
   override, `Model.Trait.With` for generic statics, composition),
-  has-one-query-target (a `hasOne` whose target is a query: the first row
-  of that query per parent, preloaded with a window function, read in
-  `where` and `order` as an ordered scalar, behind the `rowPicks`
-  capability; no writes through it).
+  has-one-relation-target (a `hasOne` whose target is a relation: with
+  an order, the first row of that relation per parent, preloaded with a
+  window function and read in `where` and `order` as an ordered scalar,
+  behind the `firstRowPerGroup` and `firstRowSubqueries` capabilities,
+  with no writes through it; with no order, an ordinary hasOne).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped

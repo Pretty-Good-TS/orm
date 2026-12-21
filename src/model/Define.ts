@@ -180,7 +180,7 @@ export type ModelStatics<
     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
     options?: { readonly nulls?: "first" | "last" },
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This, true>;
   limit<This extends Class>(
     this: This,
     count: number,

@@ -3740,11 +3740,11 @@ describe("write statements on real SQL", () => {
   });
 });
 
-// A hasOne whose target is a query (has-one-query-target.md), on real SQL:
+// A hasOne whose target is a relation (has-one-relation-target.md), on real SQL:
 // every form runs through the kysely adapter and through the in-memory
 // adapter over the same rows, and must select the same rows. The emitted
 // SQL is pinned once per form.
-describe("a hasOne whose target is a query", () => {
+describe("a hasOne whose target is a relation", () => {
   let fake: FakeAdapter;
   const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()) as { [column: string]: unknown }[];
 
@@ -3823,8 +3823,8 @@ describe("a hasOne whose target is a query", () => {
     const statements = await captured((executor) => Company.on(executor).includes({ oldestBranch: {} }).all());
     expect(statements).toEqual([
       'select * from "companies"',
-      'select * from (select *, row_number() over (partition by "company_id" order by "opened" asc, "id" asc) as "$pick" ' +
-        'from "branches" where "company_id" in ($1, $2, $3)) as "branches" where "$pick" = $4',
+      'select * from (select *, row_number() over (partition by "company_id" order by "opened" asc nulls last, "id" asc nulls last) as "$first" ' +
+        'from "branches" where "company_id" in ($1, $2, $3)) as "branches" where "$first" = $4',
     ]);
   });
 
@@ -3833,7 +3833,15 @@ describe("a hasOne whose target is a query", () => {
       (
         await Template.on(executor)
           .order((t) => t.id)
-          .includes({ draftVersion: { remarks: {} }, firstDraft: {}, lowestRanked: {}, rankedNullsFirst: {}, longest: {}, plain: {} })
+          .includes({
+            draftVersion: { remarks: {} },
+            firstDraft: {},
+            lowestRanked: {},
+            rankedNullsFirst: {},
+            longest: {},
+            plain: {},
+            savedVersion: {},
+          })
           .all()
       ).map((t) => [
         t.draftVersion?.id ?? null,
@@ -3843,22 +3851,24 @@ describe("a hasOne whose target is a query", () => {
         t.rankedNullsFirst?.id ?? null,
         t.longest?.id ?? null,
         t.plain?.id ?? null,
+        // a relation with no order: an ordinary hasOne over the saved rows
+        t.savedVersion?.id ?? null,
       ]),
     );
     expect(picked).toEqual([
-      [4, 2, 2, 1, 2, 4, 1],
-      [5, 1, 5, 5, 5, 5, null],
-      [null, null, null, null, null, null, null],
-      [null, null, null, 7, 7, null, null],
+      [4, 2, 2, 1, 2, 4, 1, 1],
+      [5, 1, 5, 5, 5, 5, null, null],
+      [null, null, null, null, null, null, null, null],
+      [null, null, null, 7, 7, null, null, 7],
     ]);
     const statements = await captured((executor) => Template.on(executor).includes({ longest: {} }).all());
     expect(statements[1]).toBe(
-      'select * from (select *, row_number() over (partition by "template_id" order by "rank" desc nulls last, "created_at" asc, "id" asc) as "$pick" ' +
-        'from "versions" where ("body" like $1 and "template_id" in ($2, $3, $4, $5))) as "versions" where "$pick" = $6',
+      'select * from (select *, row_number() over (partition by "template_id" order by "rank" desc nulls last, "created_at" asc nulls last, "id" asc nulls last) as "$first" ' +
+        'from "versions" where ("body" like $1 and "template_id" in ($2, $3, $4, $5))) as "versions" where "$first" = $6',
     );
     // the numbering column never reaches the records
     const [template] = await Template.on(adapter).where({ id: 1 }).includes({ longest: {} }).all();
-    expect(Object.keys(template!.longest!)).not.toContain("$pick");
+    expect(Object.keys(template!.longest!)).not.toContain("$first");
   });
 
   test("lazy load agrees with the preload on both executors", async () => {
@@ -3876,7 +3886,7 @@ describe("a hasOne whose target is a query", () => {
       return template.draftVersion;
     });
     expect(statements[1]).toBe(
-      'select * from "versions" where ("template_id" = $1 and "saved_at" is null) order by "created_at" desc, "id" asc limit $2',
+      'select * from "versions" where ("template_id" = $1 and "saved_at" is null) order by "created_at" desc nulls last, "id" asc nulls last limit $2',
     );
   });
 
@@ -3895,7 +3905,7 @@ describe("a hasOne whose target is a query", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where (select "body" as "value" from "versions" where ("template_id" = "templates"."id" and "saved_at" is null) ' +
-        'order by "versions"."created_at" desc, "versions"."id" asc limit $1) = $2',
+        'order by "versions"."created_at" desc nulls last, "versions"."id" asc nulls last limit $1) = $2',
     ]);
   });
 
@@ -3942,7 +3952,7 @@ describe("a hasOne whose target is a query", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where exists (select * from "versions" where ((select "id" as "value" from "versions" ' +
-        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc, "versions"."id" asc limit $1) = "versions"."id" and "rank" >= $2))',
+        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc nulls last, "versions"."id" asc nulls last limit $1) = "versions"."id" and "rank" >= $2))',
     ]);
   });
 
@@ -3995,7 +4005,7 @@ describe("a hasOne whose target is a query", () => {
     expect(statements).toEqual([
       'select * from "companies" where (select count(*)::bigint as "value" from "rooms" where exists (select * from "branches" ' +
         'where ("id" = "rooms"."branch_id" and (select "id" as "value" from "branches" where "company_id" = "companies"."id" ' +
-        'order by "branches"."opened" asc, "branches"."id" asc limit $1) = "branches"."id"))) >= $2',
+        'order by "branches"."opened" asc nulls last, "branches"."id" asc nulls last limit $1) = "branches"."id"))) >= $2',
     ]);
   });
 
@@ -4040,7 +4050,7 @@ describe("a hasOne whose target is a query", () => {
     }
     capturedSql.length = 0;
     await Device.on(capturing).where((d) => d.highest.label.eq("a")).all();
-    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc, "pick_readings"."id" asc limit');
+    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc nulls last, "pick_readings"."id" asc nulls last limit');
   });
 
   test("a polymorphic inverse, declared by a trait: each host picks among its own rows", async () => {
@@ -4072,9 +4082,104 @@ describe("a hasOne whose target is a query", () => {
     capturedSql.length = 0;
     await Folder.on(capturing).includes({ latestMemo: {} }).all();
     expect(capturedSql[1]).toBe(
-      'select * from (select *, row_number() over (partition by "subject_id" order by "id" desc) as "$pick" ' +
-        'from "memos" where ("subject_type" = $1 and "subject_id" in ($2, $3))) as "memos" where "$pick" = $4',
+      'select * from (select *, row_number() over (partition by "subject_id" order by "id" desc nulls last) as "$first" ' +
+        'from "memos" where ("subject_type" = $1 and "subject_id" in ($2, $3))) as "memos" where "$first" = $4',
     );
+  });
+
+  test("a scoped include and a scope call: the first row, if it is in the scope", async () => {
+    for (const executor of [adapter, fake]) {
+      const scoped = await Template.on(executor)
+        .order((t) => t.id)
+        .includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) })
+        .all();
+      expect(scoped.map((t) => t.lowestRanked.drafts()?.id ?? null)).toEqual([null, 5, null, null]);
+      const lazy = await Template.on(executor).order((t) => t.id).all();
+      const ids: (number | null)[] = [];
+      for (const template of lazy) ids.push((await template.lowestRanked.drafts())?.id ?? null);
+      expect(ids).toEqual([null, 5, null, null]);
+    }
+    const statements = await captured(async (executor) => {
+      const [template] = await Template.on(executor)
+        .where({ id: 2 })
+        .includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) })
+        .all();
+      return (await Template.on(executor).where({ id: 2 }).first())!.lowestRanked.drafts().then(() => template);
+    });
+    expect(statements[1]).toBe(
+      'select * from (select *, row_number() over (partition by "template_id" order by "rank" asc nulls last, "id" asc nulls last) as "$first" ' +
+        'from "versions" where "template_id" in ($1)) as "versions" where "$first" = $2 and "saved_at" is null',
+    );
+    expect(statements[3]).toBe(
+      'select * from "versions" where ((select "id" as "value" from "versions" where "template_id" = $1 ' +
+        'order by "versions"."rank" asc nulls last, "versions"."id" asc nulls last limit $2) = "versions"."id" and "saved_at" is null) limit $3',
+    );
+  });
+
+  test("a relation with no order: an ordinary hasOne, where two rows are the loud error on both executors", async () => {
+    for (const executor of [adapter, fake])
+      expect(
+        (await Template.on(executor).where((t) => t.savedVersion.body.eq("plain")).all()).map((t) => t.id),
+      ).toEqual([4]);
+    // a second saved version for template 4: the path now sees two rows,
+    // which is the loud error in SQL and in memory
+    await db
+      .insertInto("versions")
+      .values({ id: 99, template_id: 4, body: "again", rank: null, saved_at: "2026-03-03T00:00:00Z", created_at: "2026-03-03T00:00:00Z" })
+      .execute();
+    try {
+      const memory = new FakeAdapter(
+        { templates: await rows("templates"), versions: await rows("versions") },
+        { models: pickModels },
+      );
+      for (const executor of [adapter, memory])
+        await expect(
+          Template.on(executor).where((t) => t.savedVersion.body.eq("plain")).all(),
+        ).rejects.toThrow(/more than one row|returned 2 rows/);
+    } finally {
+      await db.deleteFrom("versions").where("id", "=", 99).execute();
+    }
+  });
+
+  test("Select.first composes with count, projection, order and limit, as over a table of the first rows", async () => {
+    const first: Query.Select = {
+      type: "select",
+      model: "Version",
+      table: "versions",
+      conditions: [{ operand: { column: "body" }, op: "like", value: "long%" }],
+      order: [{ operand: { column: "id" }, direction: "desc" }],
+      includes: [],
+      first: {
+        per: "template_id",
+        order: [
+          { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
+          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+        ],
+        filter: [{ operand: { column: "rank" }, op: "gte", value: 1 }],
+      },
+    };
+    for (const executor of [adapter, fake]) {
+      // first rows of the "long%" versions: 4 (template 1) and 5 (template 2)
+      expect((await Statements.select(executor, first)).map((row) => row["id"])).toEqual([5, 4]);
+      expect(await Statements.count(executor, first)).toBe(2);
+      expect(await Statements.count(executor, { ...first, limit: 1 })).toBe(1);
+      expect(
+        await Statements.select(executor, {
+          ...first,
+          limit: 1,
+          projection: { entries: [{ key: "body", value: { column: "body" } }] },
+        }),
+      ).toEqual([{ "$p:0": "long d" }]);
+      // the filter applies to the first row only: rank >= 5 keeps version 4 alone
+      expect(
+        (
+          await Statements.select(executor, {
+            ...first,
+            first: { ...first.first!, filter: [{ operand: { column: "rank" }, op: "gte", value: 5 }] },
+          })
+        ).map((row) => row["id"]),
+      ).toEqual([4]);
+    }
   });
 
   test("composed into a hand-written kysely query through relation.filter", async () => {

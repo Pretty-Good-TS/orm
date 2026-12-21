@@ -88,7 +88,7 @@ export const includeList = async () => Author.include(await Author.all(), { book
 export const includeListKept = async () =>
   Author.include.keepColumns(await Author.all(), [{ latestBook: {} }, { books: {} }]);
 
-// A hasOne whose target is a query (has-one-query-target.md): the member in
+// A hasOne whose target is a relation (has-one-relation-target.md): the member in
 // an include literal, a spec, a where path, an order path and an existence
 // filter.
 export const topBooks = () => Author.includes({ topBook: { author: {} } }).all();

@@ -43,9 +43,10 @@ const select = (run: Adapter.Execute, query: Query.Select) => run({ kind: "selec
  * the batching condition, its children as the next level's tree, and its
  * annotations at root level (where the adapter, or lower-projection,
  * handles them as a root list). `scope` is dropped: the IR documents that
- * the equivalent row filter is always in `conditions`. A node with `pick`
- * (a hasOne whose target is a query) asks for the first row per value of
- * its foreign key column, so one statement answers every parent. */
+ * the equivalent row filter is always in `conditions`. A node with `first`
+ * (a hasOne whose target is an ordered relation) asks for the first row
+ * per value of its foreign key column, so one statement answers every
+ * parent. */
 const childStatement = (node: RecordNode, batch: Query.Condition): Query.Select => ({
   type: "select",
   model: node.model,
@@ -54,7 +55,7 @@ const childStatement = (node: RecordNode, batch: Query.Condition): Query.Select 
   order: [],
   includes: node.children,
   ...(node.annotations !== undefined ? { annotations: node.annotations } : {}),
-  ...(node.pick !== undefined ? { pick: { per: node.foreignKey, order: node.pick.order } } : {}),
+  ...(node.first !== undefined ? { first: { per: node.foreignKey, ...node.first } } : {}),
 });
 
 const attachBelongsTo = (run: Adapter.Execute, rows: Row[], node: RecordNode) =>

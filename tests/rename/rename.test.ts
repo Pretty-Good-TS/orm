@@ -104,8 +104,8 @@ const expectNoSite = (targets: ReturnType<typeof renameTargets>, file: string, s
   ).toBeUndefined();
 };
 
-describe("rename propagation through a hasOne whose target is a query", () => {
-  // has-one-query-target.md: the target is `Book.fiction().order((b) =>
+describe("rename propagation through a hasOne whose target is a relation", () => {
+  // has-one-relation-target.md: the target is `Book.fiction().order((b) =>
   // b.rating, "desc")`, written inside Author's association step, in a
   // file Book imports back.
   test("target column ↔ the order pick and the criteria key inside the target", () => {

@@ -65,6 +65,11 @@ export type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
 
+/** A first-row hasOne (has-one-relation-target.md) has no native anchor:
+ * the anchor's WHERE would cover every row the first is taken from. Its
+ * `query` member reads as `never`, so any use of it is a compile error. */
+type Unanchored<H> = H extends undefined ? H : H & { readonly query: never };
+
 /** Preloaded plural values are the plain array (effect.md §3). */
 export type LoadedMany<R> = R[];
 
@@ -1132,12 +1137,16 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
         K extends keyof I ? NonNullable<I[K]> : never,
         Association.IsRequired<Inst[K], Inst, K>,
         L,
-        // a hasOne whose target is a query takes no `create`
-        // (has-one-query-target.md)
-        Inst[K] extends { readonly query: true } ? false : true,
+        // the first row of an ordered relation takes no `create`
+        // (has-one-relation-target.md)
+        Inst[K] extends { readonly first: true } ? false : true,
         Inst,
         Inst[K]
-      >
+      > extends infer H
+      ? Inst[K] extends { readonly first: true }
+        ? Unanchored<H>
+        : H
+      : never
     : Inst[K] extends {
             readonly [Association.brand]: true;
             readonly kind: "belongsTo";
@@ -1891,15 +1900,15 @@ const missingRequired = (
   });
 };
 
-/** A hasOne whose target is a query (has-one-query-target.md) takes no
- * writes, no scope calls and no native anchor: the refusal each of those
- * doors raises, by name. */
-const queryTargetRefusal = (cls: any, key: string, what: string, instead: string): Error =>
+/** A hasOne that is the first row of an ordered relation
+ * (has-one-relation-target.md) takes no writes and has no native anchor:
+ * the refusal each of those doors raises, by name. */
+const firstRowRefusal = (cls: any, key: string, what: string, instead: string): Error =>
   new Error(
-    `"${key}" on ${Reflect_.of(cls).name} is a hasOne whose target is a query: ${what}. ${instead}`,
+    `"${key}" on ${Reflect_.of(cls).name} is the first row of an ordered relation: ${what}. ${instead}`,
   );
-const isQueryTarget = (association: Association.Any): boolean =>
-  association.kind === "hasOne" && association.query;
+const isFirstRow = (association: Association.Any): boolean =>
+  association.kind === "hasOne" && association.first;
 
 const handleFor = (
   record: any,
@@ -1911,16 +1920,6 @@ const handleFor = (
   const chainKey = Scope.chainKey(chain);
   if (chains.has(chainKey)) return chains.get(chainKey);
   const association = Reflect_.of(state.cls).associations.get(key)!;
-  // Two readings exist for a scope call on such a member (the picked row
-  // if it is in the scope, or the first row among those in the scope), so
-  // it is refused rather than given one.
-  if (chain.length > 0 && isQueryTarget(association))
-    throw queryTargetRefusal(
-      state.cls,
-      key,
-      `it takes no scope call ("${chain[chain.length - 1]!.name}")`,
-      `Declare a second member whose target carries the scope, or filter the loaded record.`,
-    );
   const handle =
     association.kind === "hasMany" || association.kind === "hasManyThrough"
       ? manyHandle(record, key, association, chain)
@@ -2024,9 +2023,34 @@ export const handleConditions = (
         op: "eq",
         value: id,
       });
-    // A query target's own conditions say which of the owner's rows are
-    // candidates (has-one-query-target.md).
-    conditions.push(...(Reflect_.pick(state.cls, key, association)?.conditions ?? []));
+    // A relation target's own conditions say which of the owner's rows
+    // belong to the member (has-one-relation-target.md).
+    const related = Reflect_.relationTarget(state.cls, key, association);
+    conditions.push(...(related?.conditions ?? []));
+    // A scope call on a first-row member is "the first row, if it is in
+    // the scope": the scope applies to that one row, not to the rows the
+    // first is taken from. The row is named by id, through the scalar
+    // that reads the first row's id for this owner.
+    if (related?.first !== undefined && chain.length > 0) {
+      const targetMeta = Reflect_.of(target);
+      return [
+        {
+          operand: {
+            scalar: {
+              model: targetMeta.name,
+              table: targetMeta.table,
+              first: related.first,
+              select: { operand: { column: "id" } },
+              conditions,
+            },
+          },
+          op: "eq",
+          outerColumn: "id",
+          outerTable: targetMeta.table,
+        },
+        ...scopeChainConditions(target, chain),
+      ];
+    }
   }
   conditions.push(...scopeChainConditions(target, chain));
   return conditions;
@@ -2098,14 +2122,14 @@ const handleQuery = (
   // Callers guard the kind at the proxy layer (poly members fall through to
   // the record); the cast records that guarantee.
   const targeted = association as Association.Targeted;
-  // The anchor's builders carry the member's WHERE, which for a query
-  // target admits every candidate row: an update or delete built on it
-  // would not be confined to the picked row.
-  if (isQueryTarget(association))
-    throw queryTargetRefusal(
+  // The anchor's builders carry the member's WHERE, which for a first-row
+  // member admits every row the first is taken from: an update or delete
+  // built on it would not be confined to the first row.
+  if (isFirstRow(association))
+    throw firstRowRefusal(
       state.cls,
       key,
-      "it has no native .query anchor (the anchor's WHERE would cover every candidate row, not the picked one)",
+      "it has no native .query anchor (the anchor's WHERE would cover every row the first is taken from)",
       "Anchor on the target model, or load the member and write the record.",
     );
   const target = Association.syncTarget(targeted);
@@ -2507,9 +2531,9 @@ const oneHandle = (
       // An unloaded hasOne handle creates (writes.md §2); belongsTo,
       // polymorphic and through handles do not.
       if (prop === "create" && association.kind === "hasOne" && chain.length === 0)
-        return association.query
+        return association.first
           ? () => {
-              throw queryTargetRefusal(
+              throw firstRowRefusal(
                 stateOf(record).cls,
                 key,
                 "it takes no create (a created row is the member only if it also sorts first)",
@@ -2695,15 +2719,16 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
       conditions.push(...scopeChainConditions(target, chain));
     const plural =
       association.kind === "hasMany" || association.kind === "hasManyThrough";
-    // A query-target hasOne is its first row under the target's order
-    // (has-one-query-target.md): an ordinary ordered select, limit 1.
-    const picked = Reflect_.pick(state.cls, key, association);
+    // A first-row hasOne is its first row under the relation's order
+    // (has-one-relation-target.md): an ordinary ordered select, limit 1.
+    // (Under a scope call the conditions already name that one row.)
+    const first = chain.length === 0 ? Reflect_.relationTarget(state.cls, key, association)?.first : undefined;
     const rows = yield* Execute.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
       conditions,
-      order: picked?.order ?? [],
+      order: first?.order ?? [],
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });
