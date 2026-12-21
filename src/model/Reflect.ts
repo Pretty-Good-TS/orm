@@ -473,7 +473,12 @@ namespace Reflect_ {
       // ref) is refused at reflection, before any query touches it; its
       // target checks run at resolution.
       if (association.kind === "polymorphicBelongsTo") {
-        bindPolymorphic(cls, key, association);
+        const binding = bindPolymorphic(cls, key, association);
+        // The delimited layout's target names, when the targets are known
+        // without an import; split targets are checked at resolution.
+        const targets = Association.peekPolymorphicTargets(association);
+        if (binding.layout === "delimited" && targets !== undefined)
+          checkDelimitedNames(meta.name, key, binding, targets);
         continue;
       }
       if (association.kind === "belongsTo") {
@@ -659,6 +664,37 @@ namespace Reflect_ {
     return binding;
   };
 
+  /** The delimiter a delimited binding uses now: the column's own, else
+   * the configured default, else ":". */
+  const delimiterOf = (binding: Extract<PolymorphicBinding, { layout: "delimited" }>): string =>
+    binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":";
+
+  /** The delimited layout stores `<model name><delimiter><id>` and reads it
+   * back by splitting on the FIRST delimiter (Polymorphic.read), so a
+   * target whose model name contains the delimiter (`Booking::BookableTemplate`
+   * under ":") would be read back as another type. Refused by name, with
+   * the model, the member and the delimiter. The columns and json layouts
+   * store the name whole and accept any name. */
+  const checkDelimitedNames = (
+    ownerName: string,
+    key: string,
+    binding: Extract<PolymorphicBinding, { layout: "delimited" }>,
+    targets: readonly unknown[],
+  ): void => {
+    const delimiter = delimiterOf(binding);
+    for (const target of targets) {
+      const name = (target as { readonly modelName?: unknown }).modelName;
+      if (typeof name === "string" && name.includes(delimiter))
+        throw new Error(
+          `"${key}" on ${ownerName}: the target model "${name}" contains the delimiter ` +
+            `"${delimiter}" of the delimited reference column "${binding.prop}". The column stores ` +
+            `"<model name>${delimiter}<id>" and splits on the first "${delimiter}", so this model's ` +
+            `references would be read back as another type. Declare a delimiter the name does not ` +
+            `contain (Column.PolymorphicRef.delimited.delimiter("|")), or use the columns or json layout.`,
+        );
+    }
+  };
+
   /** The member's storage layout as the IR speaks it, from its binding:
    * database column names, and for the delimited layout the delimiter
    * (the column's own, else the configured default, else ":", read now). */
@@ -682,7 +718,7 @@ namespace Reflect_ {
         return {
           layout: "delimited",
           column: column(binding.prop),
-          delimiter: binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":",
+          delimiter: delimiterOf(binding),
         };
     }
   };
@@ -708,6 +744,7 @@ namespace Reflect_ {
     idTags: readonly string[] | undefined,
   ): void => {
     const meta = of(ownerCls);
+    if (binding.layout === "delimited") checkDelimitedNames(meta.name, key, binding, targets);
     const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
     const column = binding.layout === "columns" ? "discriminator" : "reference";
     const names = declared.map((cls) => of(cls).name);

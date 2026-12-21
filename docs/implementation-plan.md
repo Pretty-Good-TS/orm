@@ -3242,3 +3242,19 @@ for. Record: [column-names.md](implemented/column-names.md).
 5. Tests: `tests/integration/column-names.test.ts` (PGlite and the
    FakeAdapter compared), type pins in
    `tests/types/kysely-compose.test-d.ts`, the rename harness.
+
+## 2026-12-21: Model names containing the delimited layout's delimiter
+
+The second ORM change crux-warden's TypeScript backend design asks for.
+Record: [renamable-references.md](implemented/renamable-references.md),
+"Amendment 2026-12-21".
+
+1. **`checkDelimitedNames`** in `src/model/Reflect.ts` refuses a
+   delimited member whose target's model name contains the delimiter,
+   naming the owner, the member, the target, the delimiter and the column.
+2. It runs at first reflection when the targets are known, and at target
+   resolution for code-split targets. The delimiter lookup is shared with
+   `polymorphicRef` (`delimiterOf`).
+3. The columns and json layouts accept any name; a two-column end-to-end
+   test with `Booking::BookableTemplate` pins it.
+

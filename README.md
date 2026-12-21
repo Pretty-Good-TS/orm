@@ -385,7 +385,11 @@ subject = Association.belongsTo.polymorphic([User, PaymentMethod], { ref: () => 
 
 Single-column layouts bind `<member>Ref` by convention and are atomic,
 no half-null pairs. Delimited refs split on the FIRST delimiter (ids may
-contain it) and carry ids as text; the ORM restores each id to its target's
+contain it), so a target whose model name contains the delimiter (a Rails
+class name such as `Booking::BookableTemplate` under `:`) is refused when
+the owner model is first reflected, or when a code-split target resolves;
+declare another delimiter or use the columns or json layout, which store
+the name whole. Delimited refs carry ids as text; the ORM restores each id to its target's
 native type before comparing, so a numeric-id and a string-id target can
 share one branch. JSON refs keep the id's JSON type and compare
 **semantically** — key order never matters — matching Postgres jsonb `=`;
