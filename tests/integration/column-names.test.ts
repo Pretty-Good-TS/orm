@@ -197,6 +197,25 @@ describe("Column.name: reflection and introspection", () => {
     );
   });
 
+  test("the id column stays \"id\": a stated name on id, or \"id\" stated for another property, is refused at define", () => {
+    expect(
+      () =>
+        class extends Model.define("MovedId", "moved_ids", {
+          id: Column.Int32.pipe(Column.primaryKey, Column.name("user_id")),
+        }).base() {},
+    ).toThrow('Model MovedId states the column name "user_id" for "id", but the runtime currently fixes identity');
+    expect(
+      () =>
+        class extends Model.define("TakenId", "taken_ids", {
+          key: Column.Int32.pipe(Column.name("id")),
+        }).base() {},
+    ).toThrow('Model TakenId states the column name "id" for "key"');
+    // stating "id" on id itself is the rule's own output and allowed
+    expect(Model.columns(
+      class extends Model.define("SameId", "same_ids", { id: Column.Int32.pipe(Column.name("id")) }).base() {},
+    ).map((column) => column.column)).toEqual(["id"]);
+  });
+
   test("an empty name is refused at the pipe", () => {
     expect(() => Column.String.pipe(Column.name("" as "x"))).toThrow(
       "Column.name: the stored column name must be a non-empty string.",

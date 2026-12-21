@@ -1483,6 +1483,23 @@ export const define = <
         `IR's include/anchor contract assumes it). Name the property "id", ` +
         `or drop the Column.primaryKey annotation.`,
     );
+  // The same contract fixes the identity COLUMN to "id" (includes, belongsTo
+  // loads, record dedupe and the MySQL returning emulation address it by
+  // that name), so `Column.name` may not move `id` off it, nor put another
+  // property on it.
+  for (const [prop, column] of Object.entries(columns)) {
+    const stated = Column.info(column).columnName;
+    if (prop === "id" && stated !== undefined && stated !== "id")
+      throw new Error(
+        `Model ${name} states the column name "${stated}" for "id", but the runtime ` +
+          `currently fixes identity to the "id" column. Drop the Column.name on "id".`,
+      );
+    if (prop !== "id" && stated === "id")
+      throw new Error(
+        `Model ${name} states the column name "id" for "${prop}", but the "id" column ` +
+          `is the identity, which only the "id" property may hold.`,
+      );
+  }
   // The ownership pass (Owned): the self sentinel becomes this model's id
   // tag and a tag list learns the owner's name, then the id schema carries
   // the automatic tag, so introspection (Column.info(...).tags) agrees

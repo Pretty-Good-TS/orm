@@ -55,6 +55,12 @@ name.
    (an override equal to another property's snake_case name, or two equal
    overrides) throw at reflection, naming the model, both properties and
    the column.
+   The identity column stays `id` (review of 2026-12-21): includes,
+   belongsTo loads, record dedupe and the MySQL returning emulation
+   address it by that literal name, so `define` refuses a `Column.name`
+   on `id` other than `"id"`, and `"id"` stated for any other property.
+   Honoring a renamed identity column is the same future work as
+   arbitrary primary keys.
 6. **No matcher change.** The IR already speaks column names, and the
    matcher evaluates over rows keyed by column name (`rowOf`,
    `columnsByName`); the override changes which names those are, not how
