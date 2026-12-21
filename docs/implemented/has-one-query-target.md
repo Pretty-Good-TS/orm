@@ -101,7 +101,7 @@ record them, so this one is a compile error.
 | `annotate((t) => ({ body: t.draftVersion.body }))`, `select`, `pluck` | yes |
 | `where((t) => t.draftVersion.some())` / `.none()` | yes: whether a picked row exists |
 | `some(filter)` / `none(filter)` / `every(filter)` | yes: whether the picked row passes the filter |
-| deeper paths: `t.draftVersion.template.name`, `o.primaryBranch.rooms.count()` | yes: they continue from the picked row |
+| deeper paths: `t.draftVersion.remarks.count()`, `o.primaryBranch.rooms.count()`, `remark.version.template.draftVersion.body` | yes: they continue from the picked row. A path that returns to the table it started from (`t.draftVersion.template.name`) is refused, like every such chain |
 | `hasOne.required(query, ...)` | yes: no picked row is decode drift, as for any required member |
 | nested write slot (`Template.create({ draftVersion: {...} })`) | no: compile error, and refused by name |
 | `template.draftVersion.create(...)` | no: compile error, and refused by name |
@@ -125,28 +125,74 @@ every candidate row, not on the picked one.
 
 ### Reflection
 
-`Association.hasOne` accepts three target forms at runtime: a class, a
-relation, and the one form the babel transform emits for a relation (see
-"Code splitting"). The descriptor gains one field, `query: boolean`, true
-for the second and third forms. It is known at the declaration, before
-any import settles.
+`Association.hasOne` accepts a class or a query. The descriptor gains one
+field, `query: boolean`. It is known at the declaration, before any
+import settles.
 
-The relation itself is read when the target is known (at once for a
-relation written in place, after the import for a split one):
-`Reflect_.pick(owner, key, association)` checks the rules above
-and returns the member's conditions and its order with the `id` entry
-appended. It is memoized per descriptor and also runs at first reflection
-when the target is already known, so a refused target is loud before any
-query. `id` is not appended a second time when the last declared entry is
-already the bare `id` column.
+**The query is not built where it is written.** It sits in a field
+initializer of the `.associations` step, and two things follow from
+that:
 
-Evaluating `Branch.order((b) => b.id)` inside `Organization`'s field
-initializer reflects `Branch` while `Organization` is itself being
-reflected. `Reflect_.of` is made re-entrant for that: a model whose
-reflection is in progress answers with its metadata as built so far
-(columns and names complete, associations still being collected), and
-the has-side checks against a target in that state are deferred to the
-next read, as they already are for a split target.
+- the initializer runs while the declaring model is still collecting its
+  members, so building the query there would reflect other models (and
+  the declaring one) before their members are known;
+- `new Model()` would run the initializers again for every record.
+
+Two rules answer both:
+
+1. **A record does not run a step's field initializers.** Association
+   members are read off the reflection instance only; a record's are
+   handles installed by name. So the step's wrapper constructor, when it
+   is not reflecting, builds the layers beneath it directly
+   (`Reflect.construct(lower, [], new.target)`) and returns that object
+   as the instance. This holds for every association, not only this
+   kind: no record allocates a descriptor.
+2. **Under reflection, a model's relation-starting statics** (`relation`,
+   `where`, `order`, `limit`, `offset`, `includes`, `annotate`, `narrow`
+   and every scope) **return a recording** inside a step's initializers:
+   the model and the calls made on it, in order (`Branch`, then
+   `order((b) => b.id)`). `Association.hasOne` keeps the recording in the
+   descriptor. Every other static there (`count`, `find`, `create`,
+   `updateAll`, …) is refused by name: a declaration runs no statement.
+3. When the member is used (an include, a lazy load, a `where` through
+   it), `Reflect_.pick(owner, key, association)` replays the recording
+   into a relation, checks the rules above, and returns the member's
+   conditions and its order with the `id` entry appended. `id` is not
+   appended when a declared entry is already the bare `id` column.
+4. `pick` also runs once at the declaring model's first reflection, after
+   the model's members are collected, so a refused target is loud before
+   any query.
+
+The replay happens at **each use**, and nothing is kept. A scope body or a
+`where` in the target that reads changing state is therefore evaluated
+when the member is used, exactly as the same scope called on a relation
+is. Example: a scope `upcoming` that compares with the current time, in
+`nextSlot = Association.hasOne(Slot.upcoming().order((s) => s.at), ...)`,
+compares with the time of each query, not with the time the model was
+first reflected.
+
+The window is one module-level flag (`Reflect_.inStep`), set around the
+step class's `super()` call in `Define.ts` and restored in a `finally`.
+Construction is synchronous, so no `await` can run while it is set; an
+initializer that throws leaves it as it was; a reflection nested in the
+window sets it aside and restores it. The window exists under reflection
+only, and a trait's instance fields are built for records only, so the
+two never meet.
+
+A code-split target that has not been imported yet cannot be replayed.
+Using the member synchronously then (`Template.where((t) =>
+t.draftVersion.body.eq("x"))` before any query has loaded `Version`) is
+refused by name: "the association's code-split target has not resolved
+yet; await any query touching it once, then use the member". Includes
+and lazy loads await the import themselves. This is the rule every
+code-split association already has for `where` paths.
+
+A **polymorphic inverse** works as for any has side: under the
+two-column layout the owner's type condition sits beside the target's
+conditions, so each owner picks among its own rows (tested with two
+owner models that share an id). A **trait** may declare such a member in
+its own `.associations` step; each host gets the member (tested with a
+trait whose member rides a polymorphic inverse).
 
 ### IR
 
@@ -221,7 +267,7 @@ LIMIT 1
 ```sql
 (SELECT "body" FROM "versions"
  WHERE "template_id" = "templates"."id" AND "saved_at" IS NULL
- ORDER BY "created_at" desc, "id" asc LIMIT 1)
+ ORDER BY "versions"."created_at" desc, "versions"."id" asc LIMIT 1)
 ```
 
 Everything else is built from one scalar, **the picked row's id** (the
@@ -260,26 +306,35 @@ by code point in the matcher, as every existing in-memory ordering does.
 ### Code splitting
 
 The babel transform rewrites an association target that is a bare
-imported identifier today. It gains one rule: a target that is a **call
-chain whose root is an imported model** (`Branch.order(...)`,
-`Version.drafts().order(...)`).
+imported identifier today. It gains one rule: a `hasOne` target that is a
+**call chain whose root is an imported model and the receiver of a method
+call** (`Branch.order(...)`, `Version.drafts().order(...)`,
+`Models.Branch.order(...)`).
 
 ```ts
 // authored
 Association.hasOne(Branch.order((b) => b.id), { inverse: (b) => b.organization })
 // emitted
 Association.hasOne(
-  { query: () => import("./Branch.js").then((_m) => _m.default.order((b) => b.id)) },
+  {
+    target: () => import("./Branch.js").then((m) => m.default),
+    query: (_Branch) => _Branch.order((b) => b.id),
+  },
   { inverse: (b) => b.organization },
 )
 ```
 
 The wrapper object is what lets the runtime know the member is a
 query-target member before the import settles. It is a build artifact,
-not an authored form. The chain is moved as written, so another imported
-binding used inside it (a second model in a `where` callback) stays a
-static import of the declaring file. The continuation's parameter is a
-generated name (`_m`), so it cannot capture a binding the chain reads.
+not an authored form. The model's import and the chain are emitted apart,
+the chain as a function of the model, so the runtime builds the query at
+each use, as it does for the unsplit form. Only the chain's root is
+replaced, by a generated parameter name, so another imported binding used
+inside the chain (a second model in a `where` callback) stays a static
+import of the declaring file and cannot be captured.
+
+An imported function called directly (`Association.hasOne(audited(Profile),
+...)`) is not a query. The transform leaves it as written.
 
 ## Types
 
@@ -304,22 +359,36 @@ From the probe, reviewed:
 Built 2026-12-21, in one pass after this record. What differs from the
 design above, and what the design did not say:
 
-1. **Building the target once, not once per record.** A record is built
-   with `new Model()`, which runs the field initializers again, so
-   `Branch.order((b) => b.id)` ran for every loaded `Organization`:
-   measured at 10 to 16 µs per query-target member per record (63 µs per
-   record for a model with five). Only the reflection instance's
-   descriptors are ever read. So while an `.associations` step's
-   initializers run for a record, a model's query statics answer with an
-   inert value and build nothing (`Reflect_.discarding`, set around the
-   step's `super()` in `Define.ts`; `discardedRelation` in
-   `RelationState.ts`). After the change the same model costs 0.7 µs per
-   record. A relation built in the class body, in a trait's fields, or
-   anywhere outside a step's initializers is unaffected.
-2. **`Reflect_.of` is re-entrant**, as designed: a model being reflected
-   answers with its metadata so far, and a has-side check against a
-   target in that state waits for the routing's first use. Two models
-   that pick from each other reflect once each.
+1. **The target is recorded, not built, where it is written**
+   ("Reflection" above). The first build did it differently and an
+   independent review of the diff (2026-12-21) found three defects in
+   that, all fixed by this design:
+   - The query was built in the initializer, so it reflected other
+     models mid-reflection. `Reflect_.of` was made re-entrant to allow
+     it, answering with half-collected metadata. A target that read an
+     association of a model in that state (`Comment.where((c) =>
+     c.author.active.eq(true))` declared on `Comment`) failed with an
+     unrelated error. The re-entrancy is removed: nothing reflects during
+     construction now.
+   - The built query was kept for the life of the process, so a scope
+     reading the clock was fixed at first reflection.
+   - Records rebuilt the query (10 to 16 µs per member per record, 63 µs
+     per record for a model with five). The first cure answered with an
+     inert value for records; its window also covered the instance
+     fields of a trait applied beneath the step, and it covered every
+     static, so `Other.count()` there returned a value that awaits to
+     nothing. A second review proposed not running the step's
+     initializers for a record at all, which is what is built: probed,
+     it constructs that five-member model in 0.04 µs (0.67 µs with the
+     inert value), write drafts and hooks read no descriptor off the
+     instance (tested), and end-to-end loads are unchanged within
+     measurement noise.
+2. **The scalar's `ORDER BY` is qualified with its table**
+   (`order by "versions"."created_at" desc, "versions"."id" asc`). The
+   subquery selects under the alias `value`, and SQL resolves an
+   unqualified `ORDER BY` name to an output alias first, so a target
+   ordered by a column named `value` sorted by the selected expression.
+   Found by the same review.
 3. **The probe's type parameter was shadowed.** The probe named the new
    `Relation` parameter `C`; the criteria overload of `where` already has
    a type parameter `C`, so a relation built through `where({...})`
@@ -329,8 +398,11 @@ design above, and what the design did not say:
    too. Before this build the transform only looked at `hasOne(...)`,
    so a `hasOne.required(Target)` kept its static import.
 5. **A hand-written thunk that resolves to a relation** is refused when
-   it resolves, by name. The transform's `{ query }` wrapper is the only
-   deferred form.
+   it resolves, by name. The transform's `{ target, query }` wrapper is
+   the only deferred form. The transform rewrites a chain only when its
+   root is the receiver of a method call; the first build also wrapped
+   `audited(Profile)`, an imported function called directly, which then
+   failed at runtime (review finding).
 6. **`Matcher.Extension.dialect`** and **`Matcher.Instance.sorted`** are
    new public surface, as designed. The in-memory test adapter passes its
    dialect and uses `sorted` for both picks.
@@ -340,8 +412,9 @@ design above, and what the design did not say:
    every file this change touches lints clean.
 
 Where it lives: `Association.hasOne` and `Association.queryOf`
-(`src/model/Association.ts`); `Reflect_.pick`, `Reflect_.reflecting`
-(`src/model/Reflect.ts`); `buildScalar`, `stepLevels`, `existsRef` and
+(`src/model/Association.ts`); the recording and the inert value
+(`src/model/RelationState.ts`, `src/model/Define.ts`); `Reflect_.pick`,
+`Reflect_.inStep` (`src/model/Reflect.ts`); `buildScalar`, `stepLevels`, `existsRef` and
 the include node (`src/model/Relation.ts`); the lazy load and the
 refusals (`src/model/Record.ts`, `src/model/Write.ts`); the IR
 (`src/query/Query.ts`); the gate (`src/query/Execute.ts`); the matcher
@@ -385,47 +458,95 @@ model files that import each other).
 
 ## Choices for Patrick
 
-Each item names what was taken, the alternative, and what switching
-costs.
+Each item is a choice that can still be made the other way. It names
+what was built, the alternative, one example of what differs for a
+person using the ORM, and what switching costs.
 
-1. **An ad hoc `where` in the target is accepted.** Alternative: accept
-   only scope calls. Switching means one more check in `Reflect_.pick`
-   (a condition with no scope provenance is refused); it would be a
-   runtime refusal, since the type cannot see it.
-2. **A query target with no `order` call is a pick by `id`.**
-   Alternative: treat it as a plain `hasOne` with conditions, where two
-   candidate rows are an error in `where`/`order`. Switching is a branch
-   in `Reflect_.pick` and in the three emission sites; such a member
-   would also get its write slot back.
-3. **The preload is a window function** (`row_number()` in a derived
-   table), the same SQL on all three dialects. Alternatives: Postgres
-   `DISTINCT ON`, or a lateral join that reads one row per parent
-   through an index. Switching is inside the kysely adapter's handling of
-   `Select.pick`; the IR and core do not change. The window form reads
-   every candidate row of the requested parents; a lateral form would be
-   faster when parents have very many candidates.
-4. **One capability flag, `rowPicks`, covers the scalar form and the
-   select form.** Alternative: two flags. Switching is mechanical, but
-   after a release it changes what adapters have declared.
-5. **Scope calls on the member and scoped includes are refused, not
-   given one of the two readings.** Alternative: build "the picked row,
-   if it is in the scope". Cost: post-pick conditions in `Select.pick`
-   and in the lazy load, and their matcher parity.
-6. **The member's own `.query` anchor is refused.** Alternative: hand out
-   builders filtered to the picked row (`id = <picked id>`). Cost: a
-   scalar inside the anchor's conditions, which the anchor's contract
-   allows.
-7. **A model's query statics build nothing while a record's association
-   step is being constructed** ("As built", item 1). Alternative: leave
-   the statics alone and pay 10 to 16 µs per query-target member per
-   loaded record. Switching back is deleting the two `discarding` checks
-   in `Define.ts`. The risk taken: code in an `.associations` step that
-   builds a relation for another purpose than a hasOne target would get
-   the inert value on records; the step is documented to hold
-   associations only, and reflection refuses any other field there.
-8. **`some(filter)` on the member means "the picked row passes the
-   filter".** Alternative: "some candidate row passes it", which is what
-   the `hasMany` over the same table already says. No switch is
-   proposed; it is listed because the two differ and the first is what a
-   column read through the member (`t.draftVersion.body`) already
-   means.
+1. **An ad hoc `where` in the target.**
+   - Built: accepted. `Association.hasOne(Version.where({ savedAt: null
+     }).order((v) => v.createdAt, "desc"), ...)` works.
+   - Alternative: only scope calls. The same member must then be written
+     `Version.drafts().order(...)`, with `drafts` declared as a scope on
+     `Version`; the `where` form is refused at first reflection (the type
+     cannot see it).
+   - Switching: one check in `Reflect_.pick`.
+2. **A query target with no `order` call.**
+   - Built: it picks by `id`. `firstDraft = Association.hasOne(
+     Version.drafts(), ...)` on a template with three drafts is the draft
+     with the lowest `id`, and takes no writes.
+   - Alternative: treat it as a plain `hasOne` with a condition. The same
+     template then makes `Template.where((t) => t.firstDraft.body.eq("x"))`
+     fail with the "returned 3 rows" error, and the member keeps its
+     write slot.
+   - Switching: a branch in `Reflect_.pick` and in the three emission
+     sites.
+3. **How the preload is compiled.**
+   - Built: a window function, the same SQL on Postgres, MySQL and
+     SQLite. For 100 organizations with 50 branches each, the database
+     numbers all 5,000 branches and returns 100.
+   - Alternative: a lateral join (Postgres, MySQL) or `DISTINCT ON`
+     (Postgres). With an index on `(organization_id, id)` a lateral join
+     reads 100 branches.
+   - Switching: inside the kysely adapter's handling of `Select.pick`;
+     the IR and core do not change.
+4. **One capability flag or two.**
+   - Built: one flag, `rowPicks`, for both the ordered subquery
+     (`where`/`order` through the member) and the window function (the
+     preload).
+   - Alternative: two flags. An adapter author whose database has
+     ordered subqueries but no window functions (MySQL 5.7) could then
+     declare the first only: `where((o) => o.primaryBranch.city.eq("x"))`
+     would run there and `includes({ primaryBranch: {} })` would be
+     refused by name. With one flag such an adapter declares nothing and
+     both are refused.
+   - Switching: mechanical now; after a release it changes what adapters
+     have declared.
+5. **A scope call on the member, and a scoped include of it.**
+   - Built: both refused by name. `template.draftVersion.ranked()` throws.
+   - Alternative: build "the picked row, if it is in the scope":
+     `template.draftVersion.ranked()` is the newest draft when it is
+     ranked, else `undefined`.
+   - Switching: conditions that apply after the pick, in `Select.pick`
+     and in the lazy load, with their matcher behaviour.
+6. **The member's native `.query` anchor.**
+   - Built: refused by name.
+   - Alternative: hand out builders filtered to the picked row, so
+     `organization.primaryBranch.query.update.set({ city: "x" })` updates
+     that one branch.
+   - Switching: one condition (`id = <picked row's id>`) in the anchor.
+7. **When the target query is built.**
+   - Built: at each use of the member, from a recording. A scope in the
+     target that compares with the current time uses the time of each
+     query. Each use costs one replay (about 10 to 16 µs).
+   - Alternative: build once at first reflection and keep it. No replay
+     cost; a clock-reading scope is then fixed at process start, and the
+     docs must say a target may not read changing state.
+   - Switching: memoize in `Reflect_.pick` (a `WeakMap` per descriptor).
+
+## Risks and notes
+
+These need no decision.
+
+- **`some(filter)` on the member means "the picked row passes the
+  filter"**, not "some candidate row passes it". The second is what the
+  `hasMany` over the same table says. It follows from what a column read
+  through the member (`t.draftVersion.body`) means.
+- **A model's relation-starting statics record, and its other statics
+  refuse, inside an `.associations` step's initializers under
+  reflection.** Code there that builds a relation for another purpose
+  than a hasOne target gets a recording. The step is documented to hold
+  associations only, and reflection refuses any other field there, so no
+  supported code is affected. Not verified against third-party code.
+- **A record skips the step class's constructor.** A step class that
+  declared a constructor of its own, or a field that is not an
+  association, would lose it on records. Reflection already refuses a
+  non-association field in a step; a constructor in a step is not
+  refused today.
+- **The window is module-level state.** It is safe because construction
+  is synchronous and the restore is in a `finally` (tested: a throwing
+  initializer, a nested reflection). It would stop being safe if
+  construction ever became asynchronous.
+- **The target's chain is replayed by method name.** A relation method
+  added later that is not chainable (a terminal such as `first`) in a
+  target is refused by `Reflect_.pick`'s rules or fails when replayed, at
+  first reflection.

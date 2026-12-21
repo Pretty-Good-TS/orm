@@ -196,3 +196,64 @@ export const pickSeed = (): { [table: string]: { [column: string]: unknown }[] }
   ],
   sheets: [{ id: 1, template_id: 1, title: "One" }],
 });
+
+// A trait that declares a query-target member over a POLYMORPHIC inverse:
+// each host's newest memo. Folder 1 and Shelf 1 share an id, so only the
+// type condition keeps their memos apart.
+export class Memoed extends Model.trait()
+  .associations(
+    (Base) =>
+      class extends Base {
+        memos = Association.hasMany(Memo, { inverse: (m) => m.subject });
+        latestMemo = Association.hasOne(Memo.order((m) => m.id, "desc"), { inverse: (m) => m.subject });
+        latestStarred = Association.hasOne(Memo.starred().order((m) => m.id, "desc"), {
+          inverse: (m) => m.subject,
+        });
+      },
+  )
+  .base() {}
+
+export class Memo extends Model.define("Memo", "memos", {
+  id: Column.Int32.pipe(Column.generated),
+  ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Folder, Shelf]),
+  text: Column.String,
+  starred: Column.Boolean,
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([Folder, Shelf]);
+      },
+  )
+  .scope({ starred: (q) => q.where({ starred: true }) })
+  .base() {}
+
+export class Folder extends Model.define("Folder", "folders", {
+  id: Column.Int32.pipe(Column.generated),
+  name: Column.String,
+})
+  .with(Memoed)
+  .base() {}
+
+export class Shelf extends Model.define("Shelf", "shelves", {
+  id: Column.Int32.pipe(Column.generated),
+  name: Column.String,
+})
+  .with(Memoed)
+  .base() {}
+
+export const memoModels = [Memo, Folder, Shelf];
+export const memoTables = ["folders", "shelves", "memos"];
+export const memoSeed = (): { [table: string]: { [column: string]: unknown }[] } => ({
+  folders: [
+    { id: 1, name: "Inbox" },
+    { id: 2, name: "Empty" },
+  ],
+  shelves: [{ id: 1, name: "Top" }],
+  memos: [
+    { id: 1, subject_type: "Folder", subject_id: 1, text: "first", starred: true },
+    { id: 2, subject_type: "Shelf", subject_id: 1, text: "shelf memo", starred: false },
+    { id: 3, subject_type: "Folder", subject_id: 1, text: "newest", starred: false },
+    { id: 4, subject_type: "Shelf", subject_id: 1, text: "shelf newest", starred: true },
+  ],
+});

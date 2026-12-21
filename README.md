@@ -205,8 +205,8 @@ query actually needs it. That emitted thunk is a build artifact, not an
 authored form — the runtime accepts exactly what the transform emits, and
 the typed surface is the direct class; thunks are never hand-written.
 (A `hasOne` target written as a query, `Association.hasOne(Branch.order(...), ...)`,
-is split the same way: the whole call chain moves inside the import's
-continuation.)
+is split too: the model's import and the call chain are emitted apart,
+and the chain is applied to the imported model when the member is used.)
 The transform only touches calls whose receiver is one of the ORM's own
 imports — the `Association` binding — (configurable via the plugin's
 `{ modules }` option), so same-named methods on other libraries are never

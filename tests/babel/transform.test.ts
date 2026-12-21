@@ -410,8 +410,8 @@ describe("association code-splitting transform", () => {
   });
 
   // A hasOne whose target is a query (has-one-query-target.md): a call
-  // chain rooted at an imported model moves inside the import's
-  // continuation, in the `{ query }` wrapper the runtime reads.
+  // chain rooted at an imported model becomes the `{ target, query }`
+  // wrapper the runtime reads, the model's import and the chain apart.
   describe("a hasOne target written as a query", () => {
     test("a call on a default import", async () => {
       const out = await transform(`
@@ -423,8 +423,9 @@ describe("association code-splitting transform", () => {
           })
           .base() {}
       `);
-      expect(out).toContain('query: () => import("./Branch.js").then(_m => _m.default.order(b => b.id))');
-      expect(out).toMatch(/Association\.hasOne\(\{\s*query: \(\) => import/);
+      expect(out).toContain('target: () => import("./Branch.js").then(m => m.default)');
+      expect(out).toContain("query: _Branch => _Branch.order(b => b.id)");
+      expect(out).toMatch(/Association\.hasOne\(\{\s*target: \(\) => import/);
       expect(out).toContain("inverse: b => b.organization");
       expect(out).not.toContain('import Branch from "./Branch.js"');
     });
@@ -440,9 +441,8 @@ describe("association code-splitting transform", () => {
           );
         }
       `);
-      expect(out).toContain(
-        'query: () => import("./models.js").then(_m => _m.Version.drafts().order(v => v.createdAt, "desc"))',
-      );
+      expect(out).toContain('target: () => import("./models.js").then(m => m.Version)');
+      expect(out).toContain('query: _Version => _Version.drafts().order(v => v.createdAt, "desc")');
       expect(out).not.toContain('from "./models.js"');
     });
 
@@ -457,9 +457,8 @@ describe("association code-splitting transform", () => {
           );
         }
       `);
-      expect(out).toContain(
-        'query: () => import("./models.js").then(_m => _m.Version.where(v => v.body.like("long%")).order(v => v.rank))',
-      );
+      expect(out).toContain('target: () => import("./models.js").then(m => m.Version)');
+      expect(out).toContain('query: _Version => _Version.where(v => v.body.like("long%")).order(v => v.rank)');
       expect(out).not.toContain("import * as Models");
     });
 
@@ -473,7 +472,7 @@ describe("association code-splitting transform", () => {
           seal = Association.hasOne.required(Seal, { inverse: (s) => s.organization });
         }
       `);
-      expect(out).toContain('query: () => import("./Branch.js").then(_m => _m.default.order(b => b.id))');
+      expect(out).toContain("query: _Branch => _Branch.order(b => b.id)");
       expect(out).toContain('Association.hasOne.required(() => import("./Seal.js").then(m => m.default), {');
       expect(out).not.toContain('import Branch from "./Branch.js"');
       expect(out).not.toContain('import Seal from "./Seal.js"');
@@ -491,24 +490,41 @@ describe("association code-splitting transform", () => {
           count = Version.count();
         }
       `);
-      expect(out).toContain('import("./Version.js").then(_m => _m.default.where(v => v.rank.gte(FLOOR)).order(v => v.rank))');
+      expect(out).toContain("query: _Version => _Version.where(v => v.rank.gte(FLOOR)).order(v => v.rank)");
       expect(out).toContain('import { FLOOR } from "./limits.js"');
       // Version is still referenced outside the target, so its import stays
       expect(out).toContain('import Version from "./Version.js"');
     });
 
-    test("a module binding named like the continuation's parameter is not captured", async () => {
+    test("a module binding named like the chain function's parameter is not captured", async () => {
       const out = await transform(`
         import { Model, Association } from "@pretty-good/orm";
         import Version from "./Version.js";
-        const _m = 3;
+        const _Version = 3;
         class Template extends Model.define("Template", "templates", {}).base() {
-          ranked = Association.hasOne(Version.where((v) => v.rank.gte(_m)).order((v) => v.rank), {
+          ranked = Association.hasOne(Version.where((v) => v.rank.gte(_Version)).order((v) => v.rank), {
             inverse: (v) => v.template,
           });
         }
       `);
-      expect(out).toContain('.then(_m2 => _m2.default.where(v => v.rank.gte(_m)).order(v => v.rank))');
+      expect(out).toContain("query: _Version2 => _Version2.where(v => v.rank.gte(_Version)).order(v => v.rank)");
+    });
+
+    test("an imported function called directly is not a query: left as written", async () => {
+      const out = await transform(`
+        import { Model, Association } from "@pretty-good/orm";
+        import { audited } from "./mixins.js";
+        import Profile from "./Profile.js";
+        class User extends Model.define("User", "users", {}).base() {
+          profile = Association.hasOne(audited(Profile), { inverse: (p) => p.user });
+          other = Association.hasOne(audited(Profile).order((p) => p.id), { inverse: (p) => p.user });
+        }
+      `);
+      expect(out).toContain("Association.hasOne(audited(Profile), {");
+      expect(out).toContain("Association.hasOne(audited(Profile).order(p => p.id), {");
+      expect(out).toContain('import { audited } from "./mixins.js"');
+      expect(out).toContain('import Profile from "./Profile.js"');
+      expect(out).not.toContain("query:");
     });
 
     test("left alone: a chain rooted at a local class, a query on the other doors, another library's hasOne", async () => {

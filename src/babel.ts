@@ -37,17 +37,23 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 //
 // `Association.hasOne` also takes a QUERY as its target
 // (has-one-query-target.md): a call chain whose root is an imported model,
-// `Association.hasOne(Branch.order((b) => b.id), { ... })`. The whole chain
-// moves inside the import's continuation, in a wrapper object that tells the
-// runtime the target is a query before the import settles:
+// `Association.hasOne(Branch.order((b) => b.id), { ... })`. The model's
+// import and the chain are emitted apart, in a wrapper object that tells
+// the runtime the target is a query before the import settles, and lets
+// it build the query from the imported model at each use:
 //
 //   Association.hasOne(
-//     { query: () => import("./Branch.js").then((_m) => _m.default.order((b) => b.id)) },
+//     {
+//       target: () => import("./Branch.js").then((m) => m.default),
+//       query: (_Branch) => _Branch.order((b) => b.id),
+//     },
 //     { ... },
 //   );
 //
 // Only the chain's root is replaced; any other imported binding used inside
-// the chain keeps its static import.
+// the chain keeps its static import. The root must be the receiver of a
+// method call: `audited(Profile)`, an imported function called directly, is
+// not a query and is left as written.
 
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
@@ -244,39 +250,42 @@ export default function ormAssociationCodeSplit(
 
         // A hasOne target written as a query: a call chain whose ROOT is an
         // imported class (`Branch.order(...)`, `Version.drafts().order(...)`,
-        // `Models.Branch.order(...)`). The root becomes the module member
-        // and the chain moves inside the import's continuation.
+        // `Models.Branch.order(...)`). The root must be the RECEIVER of a
+        // method call: an imported function called directly
+        // (`audited(Profile)`) is not a query and is left alone. The model's
+        // import and the chain are emitted apart, the chain as a function
+        // of the model, so the runtime can build the query at each use.
         const rewriteQueryTarget = (target: NodePath<any>): boolean => {
           if (!target.isCallExpression()) return false;
           let root: NodePath<any> = target;
+          let viaMember = false;
           for (;;) {
-            if (root.isCallExpression()) root = root.get("callee") as NodePath<any>;
-            else if (root.isMemberExpression() && importedTargetOf(root.node as t.Node) === undefined)
+            if (root.isCallExpression()) {
+              root = root.get("callee") as NodePath<any>;
+              viaMember = false;
+            } else if (root.isMemberExpression() && importedTargetOf(root.node as t.Node) === undefined) {
               root = root.get("object") as NodePath<any>;
-            else break;
+              viaMember = true;
+            } else break;
           }
+          if (!viaMember) return false;
           const found = importedTargetOf(root.node as t.Node | null | undefined);
           if (!found) return false;
-          const module = path.scope.generateUidIdentifier("m");
-          root.replaceWith(
-            t.isValidIdentifier(found.imported, false)
-              ? t.memberExpression(module, t.identifier(found.imported))
-              : t.memberExpression(module, t.stringLiteral(found.imported), true),
+          const model = path.scope.generateUidIdentifier(
+            t.isValidIdentifier(found.imported, false) && found.imported !== "default"
+              ? found.imported
+              : found.localName,
           );
+          root.replaceWith(t.cloneNode(model));
           target.replaceWith(
             t.objectExpression([
               t.objectProperty(
+                t.identifier("target"),
+                t.arrowFunctionExpression([], dynamicImportOf(found.source, found.imported)),
+              ),
+              t.objectProperty(
                 t.identifier("query"),
-                t.arrowFunctionExpression(
-                  [],
-                  t.callExpression(
-                    t.memberExpression(
-                      t.callExpression(t.import(), [t.stringLiteral(found.source)]),
-                      t.identifier("then"),
-                    ),
-                    [t.arrowFunctionExpression([t.cloneNode(module)], target.node as t.Expression)],
-                  ),
-                ),
+                t.arrowFunctionExpression([model], target.node as t.Expression),
               ),
             ]),
           );

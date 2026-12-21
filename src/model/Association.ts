@@ -5,7 +5,7 @@ import type Orm from "../Orm.js";
 import type Column from "./Column.js";
 import type Query from "../query/Query.js";
 import type { relTypes } from "./Relation.js";
-import { isDiscardedRelation, relState } from "./RelationState.js";
+import { recordingOf, relState } from "./RelationState.js";
 import { isSelf } from "./Self.js";
 
 // Associations are declared as class member initializers. Classes are the one
@@ -394,21 +394,28 @@ namespace Association {
   // answer without calling a thunk (calling a babel thunk starts the
   // import, a side effect reflection-time checks must not have).
   const staticTarget = Symbol("orm.association.staticTarget");
-  const targetQuery = Symbol("orm.association.targetQuery");
+  const targetRecipe = Symbol("orm.association.targetRecipe");
   const relationOf = (value: any): TargetQuery | undefined =>
     value !== null && (typeof value === "object" || typeof value === "function")
       ? (value[relState] as TargetQuery | undefined)
       : undefined;
   /** The babel transform's emission for a query target:
-   * `{ query: () => import("./X.js").then((m) => m.default.order(...)) }`.
-   * A relation has a `query` member too, so the relation test runs first. */
-  const isSplitQuery = (value: any): value is { readonly query: () => unknown } =>
+   * `{ target: () => import("./X.js").then((m) => m.default), query: (X) => X.order(...) }`,
+   * the model's import and the chain as a function of the model. */
+  const isSplitQuery = (
+    value: any,
+  ): value is { readonly target: () => unknown; readonly query: (model: unknown) => unknown } =>
     value !== null &&
     typeof value === "object" &&
     relationOf(value) === undefined &&
+    recordingOf(value) === undefined &&
+    typeof value.target === "function" &&
     typeof value.query === "function";
+  /** Any of the forms a query target arrives in. */
+  const isQuery = (value: any): boolean =>
+    relationOf(value) !== undefined || recordingOf(value) !== undefined || isSplitQuery(value);
   const normalizeTarget = (value: any): (() => Class) => {
-    if (relationOf(value) !== undefined || isSplitQuery(value))
+    if (isQuery(value))
       throw new Error(
         "A query as an association target is Association.hasOne's form " +
           "(Association.hasOne(Target.order(...), { inverse })); hasMany, belongsTo and " +
@@ -418,53 +425,62 @@ namespace Association {
       ? Object.assign(() => value, { [staticTarget]: value })
       : value;
   };
+  const builtQuery = (built: unknown): TargetQuery => {
+    const state = relationOf(built);
+    if (state === undefined)
+      throw new Error("Association.hasOne: the query target did not build a relation.");
+    return state;
+  };
   /** `hasOne`'s target: a class or the split thunk as `normalizeTarget`
-   * takes them, or a query (has-one-query-target.md). A relation written
-   * in place yields its model at once and keeps its state on the thunk; the
-   * transform's `{ query }` wrapper yields the model when its import
-   * settles and keeps the state then. Either way the thunk hands back the
-   * model CLASS, so everything that resolves a target is unchanged. */
+   * takes them, or a query (has-one-query-target.md). The thunk always
+   * hands back the model CLASS, so everything that resolves a target is
+   * unchanged, and it carries a RECIPE that builds the query's relation:
+   * the recorded chain replayed (a query written in the step), the chain
+   * function applied to the imported model (the transform's wrapper), or
+   * the relation itself (one built elsewhere and passed in). The recipe
+   * runs at each use of the member, never at the declaration, so a scope
+   * body in the target is evaluated as often as the same scope called on
+   * a relation. */
   const normalizeHasOneTarget = (
     value: any,
   ): { readonly target: () => Class; readonly query: boolean } => {
-    // A record under construction (`Reflect_.discarding`): the descriptor
-    // is never read, and the target was not built.
-    if (isDiscardedRelation(value)) return { target: discardedTarget, query: true };
+    const recording = recordingOf(value);
+    if (recording !== undefined) {
+      const model = recording.model as Class;
+      return {
+        target: Object.assign(() => model, {
+          [staticTarget]: model,
+          [targetRecipe]: () => builtQuery(recording.build()),
+        }),
+        query: true,
+      };
+    }
     const relation = relationOf(value);
     if (relation !== undefined) {
       const model = relation.model as Class;
       return {
-        target: Object.assign(() => model, { [staticTarget]: model, [targetQuery]: relation }),
+        target: Object.assign(() => model, { [staticTarget]: model, [targetRecipe]: () => relation }),
         query: true,
       };
     }
     if (isSplitQuery(value)) {
       let pending: Promise<Class> | undefined;
-      const thunk: (() => Class) & { [targetQuery]?: TargetQuery } = () =>
-        (pending ??= Promise.resolve(value.query()).then((resolved) => {
-          const state = relationOf(resolved);
-          if (state === undefined)
-            throw new Error(
-              "Association.hasOne: the split query target did not resolve to a relation.",
-            );
-          thunk[targetQuery] = state;
-          return state.model as Class;
+      const thunk: (() => Class) & { [targetRecipe]?: () => TargetQuery } = () =>
+        (pending ??= Promise.resolve(value.target()).then((model) => {
+          thunk[targetRecipe] = () => builtQuery(value.query(model));
+          return model as Class;
         })) as unknown as Class;
       return { target: thunk, query: true };
     }
     return { target: normalizeTarget(value), query: false };
   };
-  const discardedTarget = (): Class => {
-    throw new Error(
-      "Association.hasOne: this descriptor was built for a record, not for reflection, and has no target.",
-    );
-  };
-  /** A query-target member's relation state, once the target is known (at
-   * once for a relation written in place, after the import for a split
-   * one); undefined for a member whose target is a bare class. */
+  /** A query-target member's relation state, BUILT NOW from its recipe,
+   * once the target is known (at once for a query written in place, after
+   * the import for a split one); undefined for a member whose target is a
+   * bare class, and while a split import is pending. */
   export const queryOf = (association: Any): TargetQuery | undefined =>
     association.kind === "hasOne" && association.query
-      ? (association.target as { [targetQuery]?: TargetQuery })[targetQuery]
+      ? (association.target as { [targetRecipe]?: () => TargetQuery })[targetRecipe]?.()
       : undefined;
 
   // Normalizes a declared through path to a hop list; the value shape is
@@ -553,7 +569,7 @@ namespace Association {
     options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
     if (options?.through !== undefined) {
-      if (relationOf(target) !== undefined || isSplitQuery(target))
+      if (isQuery(target))
         throw new Error(
           "Association.hasOne: a query target cannot be combined with through; " +
             "a through member takes the model class.",

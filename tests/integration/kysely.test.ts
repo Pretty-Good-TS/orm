@@ -19,7 +19,20 @@ import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import Adapter from "../../src/query/Adapter.js";
 import Statements from "../helpers/statements.js";
-import { Company, Remark, Template, Version, pickModels, pickSeed, pickTables } from "../helpers/picks.js";
+import {
+  Company,
+  Folder,
+  Remark,
+  Shelf,
+  Template,
+  Version,
+  memoModels,
+  memoSeed,
+  memoTables,
+  pickModels,
+  pickSeed,
+  pickTables,
+} from "../helpers/picks.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import { Album, Photo, Post, Tagging } from "../helpers/traits.js";
@@ -3882,7 +3895,7 @@ describe("a hasOne whose target is a query", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where (select "body" as "value" from "versions" where ("template_id" = "templates"."id" and "saved_at" is null) ' +
-        'order by "created_at" desc, "id" asc limit $1) = $2',
+        'order by "versions"."created_at" desc, "versions"."id" asc limit $1) = $2',
     ]);
   });
 
@@ -3929,7 +3942,7 @@ describe("a hasOne whose target is a query", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where exists (select * from "versions" where ((select "id" as "value" from "versions" ' +
-        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "created_at" desc, "id" asc limit $1) = "versions"."id" and "rank" >= $2))',
+        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc, "versions"."id" asc limit $1) = "versions"."id" and "rank" >= $2))',
     ]);
   });
 
@@ -3982,8 +3995,86 @@ describe("a hasOne whose target is a query", () => {
     expect(statements).toEqual([
       'select * from "companies" where (select count(*)::bigint as "value" from "rooms" where exists (select * from "branches" ' +
         'where ("id" = "rooms"."branch_id" and (select "id" as "value" from "branches" where "company_id" = "companies"."id" ' +
-        'order by "opened" asc, "id" asc limit $1) = "branches"."id"))) >= $2',
+        'order by "branches"."opened" asc, "branches"."id" asc limit $1) = "branches"."id"))) >= $2',
     ]);
+  });
+
+  test("a target ordered by a column named like the subquery's own alias", async () => {
+    class Device extends Model.define("PickDevice", "pick_devices", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            highest = Association.hasOne(Reading.order((r) => r.value, "desc"), { inverse: (r) => r.device });
+          },
+      )
+      .base() {}
+    class Reading extends Model.define("PickReading", "pick_readings", {
+      id: Column.Int32,
+      deviceId: Column.Int32.pipe(Column.foreignKey(() => Device)),
+      value: Column.Int32,
+      label: Column.String,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            device = Association.belongsTo(Device);
+          },
+      )
+      .base() {}
+    await sql`create table pick_devices (id integer primary key)`.execute(db);
+    await sql`create table pick_readings (
+      id integer primary key, device_id integer not null, value integer not null, label text not null
+    )`.execute(db);
+    await sql`insert into pick_devices (id) values (1)`.execute(db);
+    await sql`insert into pick_readings (id, device_id, value, label) values (1, 1, 3, 'z'), (2, 1, 9, 'a')`.execute(db);
+    const memory = new FakeAdapter(
+      { pick_devices: await rows("pick_devices"), pick_readings: await rows("pick_readings") },
+      { models: [Device, Reading] },
+    );
+    for (const executor of [adapter, memory]) {
+      const on = Device.on(executor);
+      expect((await on.annotate((d) => ({ label: d.highest.label })).all()).map((d) => d.label)).toEqual(["a"]);
+      expect((await on.where((d) => d.highest.label.eq("a")).all()).length).toBe(1);
+      expect((await on.where((d) => d.highest.some((r) => r.label.eq("a"))).all()).length).toBe(1);
+      expect((await on.includes({ highest: {} }).first())!.highest?.id).toBe(2);
+    }
+    capturedSql.length = 0;
+    await Device.on(capturing).where((d) => d.highest.label.eq("a")).all();
+    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc, "pick_readings"."id" asc limit');
+  });
+
+  test("a polymorphic inverse, declared by a trait: each host picks among its own rows", async () => {
+    await sql`create table folders (id integer primary key, name text not null)`.execute(db);
+    await sql`create table shelves (id integer primary key, name text not null)`.execute(db);
+    await sql`create table memos (
+      id integer primary key, subject_type text not null, subject_id integer not null,
+      text text not null, starred boolean not null
+    )`.execute(db);
+    const seeded = memoSeed();
+    for (const table of memoTables)
+      for (const row of seeded[table]!) await db.insertInto(table).values(row).execute();
+    const stored: { [table: string]: { [column: string]: unknown }[] } = {};
+    for (const table of memoTables) stored[table] = await rows(table);
+    const memory = new FakeAdapter(stored, { models: memoModels });
+    for (const executor of [adapter, memory]) {
+      const folders = await Folder.on(executor).order((f) => f.id).includes({ latestMemo: {}, latestStarred: {} }).all();
+      expect(folders.map((f) => [f.latestMemo?.id ?? null, f.latestStarred?.id ?? null])).toEqual([
+        [3, 1],
+        [null, null],
+      ]);
+      const shelf = (await Shelf.on(executor).includes({ latestMemo: {} }).first())!;
+      expect(shelf.latestMemo?.id).toBe(4);
+      expect((await (await Folder.on(executor).where({ id: 1 }).first())!.latestStarred)?.id).toBe(1);
+      expect((await Folder.on(executor).where((f) => f.latestMemo.text.eq("newest")).all()).map((f) => f.id)).toEqual([1]);
+      expect((await Shelf.on(executor).where((s) => s.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(1);
+      expect((await Folder.on(executor).where((f) => f.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(0);
+    }
+    capturedSql.length = 0;
+    await Folder.on(capturing).includes({ latestMemo: {} }).all();
+    expect(capturedSql[1]).toBe(
+      'select * from (select *, row_number() over (partition by "subject_id" order by "id" desc) as "$pick" ' +
+        'from "memos" where ("subject_type" = $1 and "subject_id" in ($2, $3))) as "memos" where "$pick" = $4',
+    );
   });
 
   test("composed into a hand-written kysely query through relation.filter", async () => {

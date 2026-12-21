@@ -783,9 +783,20 @@ export class KyselyAdapter<
           );
     const filtered = this.withConditions(selected, scalar.conditions);
     // A pick reads its first row under the order (has-one-query-target.md).
+    // Its columns are qualified with the scalar's table: the subquery
+    // selects under the alias "value", and an unqualified ORDER BY name
+    // resolves to an output alias before a table column, so a target
+    // ordered by a column named `value` would sort by the selected
+    // expression.
     return scalar.pick === undefined
       ? filtered
-      : this.applyOrder(filtered, scalar.pick.order).limit(1);
+      : this.applyOrder(
+          filtered,
+          scalar.pick.order.map((entry) => ({
+            ...entry,
+            operand: Query.Operand.mapColumn(entry.operand, (column) => `${scalar.table}.${column}`),
+          })),
+        ).limit(1);
   }
 
   /** One ORDER BY entry list as SQL fragments, for a window's own ORDER BY

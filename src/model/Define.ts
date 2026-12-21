@@ -9,7 +9,7 @@ import type * as Naming from "./Naming.js";
 import type { Includes, RecordType } from "./Record.js";
 import type * as Record_ from "./Record.js";
 import * as Relation_ from "./Relation.js";
-import { discardedRelation } from "./RelationState.js";
+import { recordRelation, type RecordedCall } from "./RelationState.js";
 import type {
   ColumnRef,
   ColumnValues,
@@ -847,6 +847,19 @@ export const relationMethods = [
   "findOrCreateBy",
 ] as const;
 
+/** The statics that start a relation and return one: what a hasOne
+ * target written as a query may begin with (scopes do too). */
+const chainStarts: ReadonlySet<string> = new Set<(typeof relationMethods)[number]>([
+  "relation",
+  "where",
+  "narrow",
+  "includes",
+  "annotate",
+  "order",
+  "limit",
+  "offset",
+]);
+
 export const reservedScopeNames = new Set<string>([
   ...relationMethods,
   "on",
@@ -1239,18 +1252,45 @@ const buildBase = (state: ChainState): any => {
       });
     },
   };
-  // Inside an `.associations` step of a record under construction
-  // (`Reflect_.discarding`) a query is a hasOne target nobody will read:
-  // nothing is built.
+  // Inside an `.associations` step's field initializers, which run under
+  // reflection only (`Reflect_.inStep`), a query is a hasOne target and
+  // is not built (RelationState.ts): the statics that start a relation
+  // (`relation`, `where`, `order`, …, and every scope) record the chain,
+  // to be replayed when the member is used. Every other static (a
+  // terminal such as `count` or `find`, a write such as `create`) has no
+  // meaning in a declaration and is refused by name there, rather than
+  // run a statement while a model is being reflected.
+  const replay = (cls: any) => (calls: readonly RecordedCall[]) => {
+    let relation: any = Relation_.create(cls);
+    for (const [method, args] of calls) {
+      if (method === "relation") continue;
+      if (typeof relation?.[method] !== "function")
+        throw new Error(
+          `A hasOne target on model ${name}: ".${method}(...)" is not something a relation of ${name} offers.`,
+        );
+      relation = relation[method](...args);
+    }
+    return relation;
+  };
+  const standIn = (cls: any, method: string, args: readonly unknown[]): unknown =>
+    recordRelation(cls, replay(cls), [[method, args]]);
   for (const method of relationMethods)
     statics[method] = function (this: any, ...args: unknown[]) {
-      if (Reflect_.discarding()) return discardedRelation;
+      if (Reflect_.inStep()) {
+        if (!chainStarts.has(method))
+          throw new Error(
+            `${name}.${method}(...) was called inside an .associations step. A step declares ` +
+              `associations; a query there is a hasOne target, which takes scope calls, where ` +
+              `and order. Run ${method} outside the step.`,
+          );
+        return standIn(this, method, args);
+      }
       const relation = Relation_.create(this);
       return method === "relation" ? relation : relation[method](...args);
     };
   for (const scopeName of Object.keys(scopes))
     statics[scopeName] = function (this: any, ...args: unknown[]) {
-      if (Reflect_.discarding()) return discardedRelation;
+      if (Reflect_.inStep()) return standIn(this, scopeName, args);
       return Relation_.create(this)[scopeName](...args);
     };
   Object.assign(Base, statics);
@@ -1309,14 +1349,25 @@ const buildBase = (state: ChainState): any => {
     Object.defineProperty(next, "name", { value: name });
     class Layer extends next {
       constructor() {
-        // the step's field initializers run inside this `super()`
+        // A record (materialization, a write's draft) does not run the
+        // step's field initializers at all: association members are read
+        // off the reflection instance only, and a record's are handles
+        // installed by name. The layers beneath are constructed directly,
+        // with the final class's prototype, and that object is the
+        // instance (a derived constructor may return one in place of
+        // calling `super()`). So no record allocates a descriptor, and a
+        // hasOne target written as a query is evaluated for reflection
+        // only.
+        if (!Reflect_.echoing()) return Reflect.construct(cls, [], new.target) as never;
+        // Reflection: the step's field initializers run inside this
+        // `super()`, which is the window `Reflect_.inStep` names.
         const previous = Reflect_.enterStep();
         try {
           super();
         } finally {
           Reflect_.leaveStep(previous);
         }
-        if (Reflect_.echoing()) Reflect_.snapshot(this);
+        Reflect_.snapshot(this);
       }
     }
     Object.defineProperty(Layer, "name", { value: name });
@@ -1343,7 +1394,9 @@ const buildBase = (state: ChainState): any => {
         super();
         // under reflection the echo instance carries no trait fields (a
         // field may read the parameters, resolved after the class
-        // reflects); records built later carry them
+        // reflects); records built later carry them. (The step window,
+        // `Reflect_.inStep`, exists under reflection only, so a trait's
+        // fields are never built inside one.)
         if (!Reflect_.echoing()) Trait.construct(trait, this, new.target, name);
         if (Reflect_.echoing()) Reflect_.snapshot(this);
       }

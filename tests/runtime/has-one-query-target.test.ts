@@ -10,7 +10,19 @@ import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { lowerIncludes } from "../../src/plugins/lower-includes.js";
-import { Branch, Company, Remark, Template, Version, pickModels, pickSeed } from "../helpers/picks.js";
+import {
+  Branch,
+  Company,
+  Folder,
+  Remark,
+  Shelf,
+  Template,
+  Version,
+  memoModels,
+  memoSeed,
+  pickModels,
+  pickSeed,
+} from "../helpers/picks.js";
 
 // A hasOne whose target is a query (docs/implemented/has-one-query-target.md):
 // the member is the first row of that query among the parent's rows, `id`
@@ -69,7 +81,7 @@ describe("reflection", () => {
     ]);
   });
 
-  test("two models that pick from each other reflect once each", () => {
+  test("two models that pick from each other each build one reflection instance", () => {
     let leftBuilt = 0;
     let rightBuilt = 0;
     class Left extends Model.define("PickLeft", "pick_lefts", {
@@ -105,8 +117,6 @@ describe("reflection", () => {
     expect([...Reflect_.of(Left).associations.keys()]).toEqual(["right", "firstRight"]);
     expect([...Reflect_.of(Right).associations.keys()]).toEqual(["left", "firstLeft"]);
     expect([leftBuilt, rightBuilt]).toEqual([1, 1]);
-    // the inverse deferred while the other side was mid-reflection is
-    // resolved on first use
     expect(Reflect_.hasForeignKey(Left, "firstRight", Reflect_.of(Left).associations.get("firstRight") as never, Right)).toBe("left_id");
   });
 });
@@ -154,12 +164,140 @@ describe("records do not rebuild the target", () => {
     expect(loaded.length).toBe(50);
     expect(loaded[0]!.queen?.id).toBe(2);
     expect((await loaded[1]!.include({ queen: {} })).queen).toBeUndefined();
-    // one build, at reflection; 50 records and their includes added none
-    expect(built).toBe(1);
+    // the target is built when the member is used (reflection, each
+    // include), never once per record: 50 records added no build
+    const afterLoads = built;
+    expect(afterLoads).toBeLessThan(10);
+    await Hive.on(hives).all();
+    await Hive.on(hives).all();
+    expect(built).toBe(afterLoads);
     // the body's relation is real on every record
     expect(stateOf(loaded[0]!.bees)?.conditions).toEqual([{ operand: { column: "hive_id" }, op: "eq", value: 1 }]);
     // and a relation built afterwards, outside any construction, is real
     expect((await Bee.on(hives).order((b) => b.rank).all()).length).toBe(2);
+  });
+});
+
+describe("an association step's initializers run for reflection only", () => {
+  test("records, write drafts and hooks never run them", async () => {
+    let ran = 0;
+    const seen: unknown[] = [];
+    class Crate extends Model.define("PickCrate", "pick_crates", { id: Column.Int32, label: Column.String })
+      .associations(
+        (Base) =>
+          class extends Base {
+            items = (ran++, Association.hasMany(Item, { inverse: (i) => i.crate }));
+            top = (ran++, Association.hasOne(Item.order((i) => i.id), { inverse: (i) => i.crate }));
+          },
+      )
+      .hooks({
+        beforeUpdate: (draft) => {
+          // a draft is an instance of the class: its columns are there,
+          // and no association descriptor is
+          seen.push(draft.label, Object.keys(draft).sort());
+          return undefined;
+        },
+      })
+      .base() {
+      shout() {
+        return this.label.toUpperCase();
+      }
+    }
+    class Item extends Model.define("PickItem", "pick_items", { id: Column.Int32, crateId: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            crate = Association.belongsTo(Crate);
+          },
+      )
+      .base() {}
+    const crates = new FakeAdapter(
+      {
+        pick_crates: Array.from({ length: 30 }, (_, index) => ({ id: index + 1, label: "c" })),
+        pick_items: [
+          { id: 2, crate_id: 1 },
+          { id: 1, crate_id: 1 },
+        ],
+      },
+      { models: [Crate, Item] },
+    );
+    const loaded = await Crate.on(crates).order((c) => c.id).includes({ top: {}, items: {} }).all();
+    expect(ran).toBe(2); // once each, for the reflection instance
+    expect(loaded[0]!.top?.id).toBe(1);
+    expect(loaded[0]!.items.length).toBe(2);
+    // the record is a full instance of the class: prototype, methods, handles
+    expect(loaded[0]).toBeInstanceOf(Crate);
+    expect(loaded[0]!.shout()).toBe("C");
+    expect((await (await Crate.on(crates).first())!.top)?.id).toBe(1);
+    const updated = await loaded[1]!.update({ label: "d" });
+    expect(updated.label).toBe("d");
+    expect(seen).toEqual(["d", ["id", "label"]]);
+    expect(ran).toBe(2);
+  });
+
+  test("a terminal or a write static inside a step is refused by name, not run and not silently ignored", () => {
+    const build = (name: string, inside: (model: any) => unknown) => {
+      class Probe extends Model.define(name, "pick_probes", { id: Column.Int32 })
+        .associations(
+          (Base) =>
+            class extends Base {
+              companies = (inside(Company), Association.hasMany(Branch, { inverse: (b) => b.company as never }));
+            },
+        )
+        .base() {}
+      return Probe;
+    };
+    for (const method of ["count", "find", "first", "all", "create", "updateAll", "deleteAll", "pluck"])
+      expect(() => Reflect_.of(build(`PickProbe_${method}`, (model) => model[method]({})))).toThrow(
+        new RegExp(`Company\\.${method}\\(\\.\\.\\.\\) was called inside an \\.associations step`),
+      );
+    // the relation-starting statics record; nothing is built or run, so
+    // the callback is never called (the probe's own association is
+    // refused afterwards for its inverse, which is not the point here)
+    for (const method of ["where", "order", "limit", "relation"]) {
+      let called = false;
+      expect(() =>
+        Reflect_.of(build(`PickProbe_${method}`, (model) => model[method](() => ((called = true), {})))),
+      ).toThrow(/targets Company, not PickProbe_/);
+      expect(called).toBe(false);
+    }
+  });
+});
+
+describe("a polymorphic inverse, declared by a trait", () => {
+  const adapter = () => new FakeAdapter(memoSeed(), { models: memoModels });
+
+  test("each host picks among its own memos: the type condition rides beside the pick", async () => {
+    const memos = adapter();
+    const folders = byId(await Folder.on(memos).includes({ latestMemo: {}, latestStarred: {} }).all());
+    expect(folders.map((f) => [f.latestMemo?.id, f.latestStarred?.id])).toEqual([
+      [3, 1],
+      [undefined, undefined],
+    ]);
+    expect(json(memos.lastSelect().includes[0])).toMatchObject({
+      key: "latestMemo",
+      kind: "hasOne",
+      foreignKey: "subject_id",
+      conditions: [{ operand: { column: "subject_type" }, op: "eq", value: "Folder" }],
+      pick: { order: [{ operand: { column: "id" }, direction: "desc" }] },
+    });
+    // shelf 1 shares its id with folder 1
+    const shelf = (await Shelf.on(memos).includes({ latestMemo: {}, latestStarred: {} }).first())!;
+    expect([shelf.latestMemo?.id, shelf.latestStarred?.id]).toEqual([4, 4]);
+  });
+
+  test("lazy load, where, order and some(filter) through the member", async () => {
+    const memos = adapter();
+    const folder = (await Folder.on(memos).where({ id: 1 }).first())!;
+    expect((await folder.latestMemo)?.id).toBe(3);
+    expect((await folder.latestStarred)?.id).toBe(1);
+    expect((await Folder.on(memos).where((f) => f.latestMemo.text.eq("newest")).all()).map((f) => f.id)).toEqual([1]);
+    expect((await Shelf.on(memos).where((s) => s.latestMemo.text.eq("newest")).all()).length).toBe(0);
+    expect((await Folder.on(memos).where((f) => f.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(0);
+    expect((await Shelf.on(memos).where((s) => s.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(1);
+    expect(
+      (await Folder.on(memos).order((f) => f.latestMemo.id, "asc", { nulls: "first" }).all()).map((f) => f.id),
+    ).toEqual([2, 1]);
   });
 });
 
@@ -710,7 +848,7 @@ describe("what the member does not offer", () => {
 });
 
 describe("the code-split form", () => {
-  test("the transform's { query } wrapper resolves to the same member", async () => {
+  test("the transform's { target, query } wrapper resolves to the same member", async () => {
     let imports = 0;
     class Den extends Model.define("PickDen", "pick_dens", { id: Column.Int32 })
       .associations(
@@ -718,10 +856,11 @@ describe("the code-split form", () => {
           class extends Base {
             cub = (Association.hasOne as any)(
               {
-                query: () => {
+                target: () => {
                   imports += 1;
-                  return Promise.resolve(Cub.order((c) => c.age, "desc"));
+                  return Promise.resolve(Cub);
                 },
+                query: (model: typeof Cub) => model.order((c) => c.age, "desc"),
               },
               { inverse: (c: any) => c.den },
             ) as Association.HasOne<typeof Cub, "den", false, true>;
@@ -762,6 +901,198 @@ describe("the code-split form", () => {
     expect((await lazy.cub)?.id).toBe(2);
     expect((await Den.on(dens).where((d) => d.cub.age.eq(7)).all()).length).toBe(1);
     expect(imports).toBe(1);
+  });
+});
+
+describe("when the target is built", () => {
+  test("a target that reads an association of its own model, or of the declaring model, reflects", async () => {
+    class Person extends Model.define("PickPerson", "pick_people", { id: Column.Int32, active: Column.Boolean })
+      .associations(
+        (Base) =>
+          class extends Base {
+            posts = Association.hasMany(Post, { inverse: (p) => p.author });
+          },
+      )
+      .base() {}
+    class Post extends Model.define("PickPost", "pick_posts", {
+      id: Column.Int32,
+      authorId: Column.Int32,
+      parentId: Column.Nullable(Column.Int32),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            author = Association.belongsTo(Person);
+            parent = Association.belongsTo(Post);
+            // reads `author`, a member of the model being declared
+            latestActiveReply = Association.hasOne(
+              Post.where((p) => p.author.active.eq(true)).order((p) => p.id, "desc"),
+              { inverse: (p) => p.parent },
+            );
+          },
+      )
+      .base() {}
+    const posts = new FakeAdapter(
+      {
+        pick_people: [
+          { id: 1, active: true },
+          { id: 2, active: false },
+        ],
+        pick_posts: [
+          { id: 1, author_id: 1, parent_id: null },
+          { id: 2, author_id: 1, parent_id: 1 },
+          { id: 3, author_id: 2, parent_id: 1 },
+        ],
+      },
+      { models: [Person, Post] },
+    );
+    expect([...Reflect_.of(Post).associations.keys()]).toEqual(["author", "parent", "latestActiveReply"]);
+    const root = (await Post.on(posts).where({ id: 1 }).includes({ latestActiveReply: {} }).first())!;
+    // reply 3 is newer but its author is inactive
+    expect(root.latestActiveReply?.id).toBe(2);
+    expect((await (await Post.on(posts).where({ id: 1 }).first())!.latestActiveReply)?.id).toBe(2);
+  });
+
+  test("a chain of three models, reflected from either end", () => {
+    const build = () => {
+      class A extends Model.define("PickA", "pick_as", { id: Column.Int32, name: Column.String })
+        .associations(
+          (Base) =>
+            class extends Base {
+              things = Association.hasMany(B, { inverse: (b) => b.a });
+              // reads back through B into A's own members
+              busiest = Association.hasOne(
+                B.where((b) => Model.and(b.cs.none(), b.a.name.eq("x"))).order((b) => b.id),
+                { inverse: (b) => b.a },
+              );
+            },
+        )
+        .base() {}
+      class B extends Model.define("PickB", "pick_bs", { id: Column.Int32, aId: Column.Int32 })
+        .associations(
+          (Base) =>
+            class extends Base {
+              a = Association.belongsTo(A);
+              cs = Association.hasMany(C, { inverse: (c) => c.b });
+            },
+        )
+        .base() {}
+      class C extends Model.define("PickC", "pick_cs", { id: Column.Int32, bId: Column.Int32 })
+        .associations(
+          (Base) =>
+            class extends Base {
+              b = Association.belongsTo(B);
+            },
+        )
+        .base() {}
+      return { A, B, C };
+    };
+    const forward = build();
+    expect([...Reflect_.of(forward.A).associations.keys()]).toEqual(["things", "busiest"]);
+    expect([...Reflect_.of(forward.B).associations.keys()]).toEqual(["a", "cs"]);
+    const backward = build();
+    expect([...Reflect_.of(backward.B).associations.keys()]).toEqual(["a", "cs"]);
+    expect([...Reflect_.of(backward.A).associations.keys()]).toEqual(["things", "busiest"]);
+    for (const { A } of [forward, backward])
+      expect(Reflect_.pick(A, "busiest", Reflect_.of(A).associations.get("busiest")!)!.conditions.length).toBe(1);
+  });
+
+  test("a scope in the target is evaluated at each use, like the scope called on a relation", async () => {
+    let floor = 10;
+    class Shop extends Model.define("PickShop", "pick_shops", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            next = Association.hasOne(Slot.upcoming().order((s) => s.at), { inverse: (s) => s.shop });
+          },
+      )
+      .base() {}
+    class Slot extends Model.define("PickSlot", "pick_slots", {
+      id: Column.Int32,
+      shopId: Column.Int32.pipe(Column.foreignKey(() => Shop)),
+      at: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shop = Association.belongsTo(Shop);
+          },
+      )
+      // stands for `at > now()`
+      .scope({ upcoming: (q) => q.where((s) => s.at.gt(floor)) })
+      .base() {}
+    const shops = new FakeAdapter(
+      {
+        pick_shops: [{ id: 1 }],
+        pick_slots: [
+          { id: 1, shop_id: 1, at: 20 },
+          { id: 2, shop_id: 1, at: 40 },
+        ],
+      },
+      { models: [Shop, Slot] },
+    );
+    const next = async () => ({
+      included: (await Shop.on(shops).includes({ next: {} }).first())!.next?.id,
+      lazy: (await (await Shop.on(shops).first())!.next)?.id,
+      filtered: (await Shop.on(shops).where((s) => s.next.at.gte(0)).pluck((s) => s.next.id))[0],
+      direct: (await Slot.on(shops).upcoming().order((s) => s.at).first())?.id,
+    });
+    expect(await next()).toEqual({ included: 1, lazy: 1, filtered: 1, direct: 1 });
+    floor = 30;
+    expect(await next()).toEqual({ included: 2, lazy: 2, filtered: 2, direct: 2 });
+  });
+
+  test("a trait's field that builds a relation is real on records, also beneath a later association step", async () => {
+    class Stamped extends Model.trait().base() {
+      others = Branch.where({ city: "Oslo" });
+    }
+    // a trait with an association step of its own, applied AFTER Stamped:
+    // its step's construction reaches Stamped's fields
+    class Kidded extends Model.trait()
+      .associations(
+        (Base) =>
+          class extends Base {
+            kids = Association.hasMany(Kid, { inverse: (k) => k.host });
+          },
+      )
+      .base() {}
+    class Host extends Model.define("PickHost", "pick_hosts", { id: Column.Int32 })
+      .with(Stamped)
+      .with(Kidded)
+      .base() {}
+    class Kid extends Model.define("PickKid", "pick_kids", { id: Column.Int32, hostId: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            host = Association.belongsTo(Host);
+          },
+      )
+      .base() {}
+    const adapter = new FakeAdapter({ pick_hosts: [{ id: 1 }], pick_kids: [] }, { models: [Host, Kid] });
+    const record = (await Host.on(adapter).first())!;
+    expect(stateOf(record.others)?.conditions).toEqual([{ operand: { column: "city" }, op: "eq", value: "Oslo" }]);
+  });
+
+  test("a throwing initializer leaves the window closed", () => {
+    let fail = true;
+    class Fragile extends Model.define("PickFragile", "pick_fragiles", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            branches = (() => {
+              if (fail) throw new Error("initializer failed");
+              return Association.hasMany(Branch, { inverse: (b) => b.company as never });
+            })();
+          },
+      )
+      .base() {}
+    expect(() => Reflect_.of(Fragile)).toThrow(/initializer failed/);
+    // outside any construction the statics build real relations again
+    expect(stateOf(Branch.order((b) => b.id))?.order.length).toBe(1);
+    expect(Reflect_.inStep()).toBe(false);
+    fail = false;
+    expect(() => new Fragile()).not.toThrow();
+    expect(Reflect_.inStep()).toBe(false);
   });
 });
 

@@ -95,41 +95,36 @@ namespace Reflect_ {
   // initializer reads a key, not a value, when reflection calls it.
   let echoDepth = 0;
   export const echoing = (): boolean => echoDepth > 0;
-  // While an `.associations` step's field initializers run for a RECORD
-  // (materialization, a write's draft), what they build is never read:
-  // association members are read off the reflection instance only, and a
-  // record's are replaced by handles. A hasOne whose target is a query
-  // (has-one-query-target.md) builds that query in its initializer, so the
-  // model's query statics answer with an inert value in that window
-  // (`discardedRelation`) instead of building a relation per record. The
-  // window is exactly one step's `super()` call (Define.ts `layerOf`); a
-  // nested construction sets its own and restores this one.
-  let discardingFlag = false;
-  export const discarding = (): boolean => discardingFlag;
+  // The window in which an `.associations` step's field initializers run.
+  // They run for the reflection instance only: a record's construction
+  // skips the step class altogether (Define.ts `layerOf`). In the window a
+  // model's relation-starting statics record the chain for
+  // `Association.hasOne` to replay later, and its other statics refuse
+  // (RelationState.ts, Define.ts).
+  //
+  // One module-level flag, safe because construction is synchronous: it
+  // is set and restored around one `super()` call, with the restore in a
+  // `finally`, so no `await` can run between the two and a throwing
+  // initializer leaves it as it was. A reflection nested inside the
+  // window saves the flag, clears it and restores it (`collect`).
+  let stepFlag = false;
+  export const inStep = (): boolean => stepFlag;
   export const enterStep = (): boolean => {
-    const previous = discardingFlag;
-    discardingFlag = echoDepth === 0;
+    const previous = stepFlag;
+    stepFlag = true;
+    return previous;
+  };
+  /** Sets the window aside for a construction of its own. */
+  export const suspendStep = (): boolean => {
+    const previous = stepFlag;
+    stepFlag = false;
     return previous;
   };
   export const leaveStep = (previous: boolean): void => {
-    discardingFlag = previous;
+    stepFlag = previous;
   };
   /** The selectors' argument: every key echoes itself. */
   export const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
-
-  // A model whose reflection is in progress, with its metadata as built
-  // so far: everything but `associations`, which is still being
-  // collected. A field initializer can reflect while its own class is
-  // being reflected: a hasOne whose target is a query
-  // (`Association.hasOne(Branch.order((b) => b.id), ...)`,
-  // has-one-query-target.md) builds the target's relation in the
-  // initializer, which reflects the target, whose checks read this model
-  // back. Answering from here keeps that from instantiating the class a
-  // second time (or without end, when two models pick from each other).
-  const inFlight = new WeakMap<object, Meta>();
-  /** Whether the model is being reflected right now: its association
-   * members are not all known yet, so a check that reads them waits. */
-  export const reflecting = (cls: any): boolean => inFlight.has(cls);
 
   export const of = (cls: any): Meta => {
     const cached = cache.get(cls);
@@ -137,8 +132,6 @@ namespace Reflect_ {
       verifySettled(cls, cached);
       return cached;
     }
-    const flying = inFlight.get(cls);
-    if (flying) return flying;
     const definition: Definition | undefined = cls?.[defMeta];
     if (!definition)
       throw new Error(
@@ -183,12 +176,10 @@ namespace Reflect_ {
         return out;
       },
     };
-    inFlight.set(cls, meta);
-    try {
-      collect(cls, definition, associations);
-    } finally {
-      inFlight.delete(cls);
-    }
+    // Nothing reflects while the instance is built: a query written as a
+    // hasOne target is recorded there and replayed on use, so every model
+    // it reads has finished collecting its members by then.
+    collect(cls, definition, associations);
     cache.set(cls, meta);
     // After caching, so the cross-model lookups below can re-enter `of`
     // on mutual topologies without cycling.
@@ -207,9 +198,9 @@ namespace Reflect_ {
    * into `associations`. */
   const collect = (cls: any, definition: Definition, associations: Map<string, Association.Any>): void => {
     let instance: any;
-    // Reflection inside a record's construction is still reflection.
-    const outer = discardingFlag;
-    discardingFlag = false;
+    // A construction of its own: whatever window the caller is in is
+    // set aside until this instance is built.
+    const outer = suspendStep();
     echoDepth += 1;
     try {
       instance = new cls();
@@ -229,7 +220,7 @@ namespace Reflect_ {
       throw error;
     } finally {
       echoDepth -= 1;
-      discardingFlag = outer;
+      leaveStep(outer);
     }
     for (const [key, value] of Object.entries(instance))
       if (Association.is(value)) associations.set(key, value);
@@ -517,14 +508,11 @@ namespace Reflect_ {
         // member's own, verified when the target reflects.
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
-        // A query target's rules need only the relation, which is known
-        // whenever the target is.
-        pick(cls, key, association);
-        // A target still being reflected has not collected its members
-        // yet (it reflected this model from one of its own initializers):
-        // the routing re-checks the inverse on its first use.
-        if (reflecting(target)) continue;
         inverseMember(cls, key, association, target);
+        // A query target is built here once, so a target that breaks the
+        // rules is loud at first reflection. This model is cached by now,
+        // so a target that reads back into it (or into itself) resolves.
+        pick(cls, key, association);
       }
     }
   };
@@ -944,19 +932,20 @@ namespace Reflect_ {
     readonly conditions: readonly Query.Condition[];
     readonly order: readonly Query.PickOrder[];
   };
-  const picks = new WeakMap<Association.Any, Pick>();
 
   /** A hasOne's pick when its target is a query, undefined when it is a
-   * bare class. The target must be known (a relation written in place, or
-   * a split import that has settled): every caller holds the resolved
-   * target class. The rules are checked here, once per descriptor, and
-   * also at first reflection when the target is known by then:
-   * a `limit`, an `offset`, an include tree, a bound adapter and an order
-   * entry over an association value are each refused by name. */
+   * bare class. The target must be known (a query written in place, or a
+   * split import that has settled): every caller holds the resolved
+   * target class. The query is BUILT AT EACH CALL from the member's
+   * recipe (`Association.queryOf`), never kept: a scope body or a `where`
+   * in the target that reads changing state (the clock) is evaluated when
+   * the member is used, as the same scope called on a relation is. The
+   * rules are checked on each build, and once at first reflection when
+   * the target is known by then: a `limit`, an `offset`, an include tree,
+   * a bound adapter and an order entry over an association value are each
+   * refused by name. */
   export const pick = (ownerCls: any, key: string, association: Association.Any): Pick | undefined => {
     if (association.kind !== "hasOne" || !association.query) return undefined;
-    const cached = picks.get(association);
-    if (cached !== undefined) return cached;
     const query = Association.queryOf(association);
     const owner = of(ownerCls).name;
     if (query === undefined)
@@ -988,9 +977,7 @@ namespace Reflect_ {
     // same way by every executor; a declared bare `id` entry already is.
     if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
       order.push({ operand: { column: "id" }, direction: "asc" });
-    const built: Pick = { conditions: query.conditions, order };
-    picks.set(association, built);
-    return built;
+    return { conditions: query.conditions, order };
   };
 
   /** The member a has side named as its inverse, on the (already resolved)

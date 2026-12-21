@@ -3252,13 +3252,17 @@ and committed before the build, moved to `implemented/` after it.
    and `Scalar.pick` as `ORDER BY … LIMIT 1`. The matcher evaluates
    `Scalar.pick` and exposes `sorted`; `Matcher.Extension` gains
    `dialect` for default NULL placement.
-6. **Reflection is re-entrant** (`Reflect_.reflecting`), and a model's
-   query statics build nothing while a record's association step is
-   constructed (`Reflect_.discarding`), so the target is built once.
+6. **The target is recorded where it is written and built when the
+   member is used.** Inside a step's initializers, under reflection, a
+   model's relation-starting statics return a recording
+   (`Reflect_.inStep`, `RelationState.ts`) and its other statics refuse.
+   A record does not run a step's initializers at all. (Amended the same
+   day after two reviews; the first build reflected inside the
+   initializer and kept the built query.)
 7. **Writes.** No create slot, no update slot, no `create` on the handle,
    in the types and at runtime.
 8. **Transform.** A call chain rooted at an imported model becomes
-   `{ query: () => import(...).then((_m) => _m.default.<chain>) }`.
+   `{ target: () => import(...).then((m) => m.default), query: (_Model) => _Model.<chain> }`.
    `hasOne.required` is split now, for a bare class too.
 9. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
 
