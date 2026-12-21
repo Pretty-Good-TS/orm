@@ -26,9 +26,14 @@ class Reply extends Model.define("Reply", "replies", {
   id: Column.Int32,
   parentCharge: Column.Int32.pipe(Column.foreignKey(() => Charge)),
   text: Column.String,
-}).base() {
-  charge = Association.belongsTo(Charge, { foreignKey: () => this.parentCharge });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        charge = Association.belongsTo(Charge, { foreignKey: () => this.parentCharge });
+      },
+  )
+  .base() {}
 
 const fixture = () => ({
   ...seed(),

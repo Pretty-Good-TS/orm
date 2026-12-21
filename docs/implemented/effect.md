@@ -640,15 +640,17 @@ Not building:
   Orm.Adapter>` is one `Stream.callback` over a Queue; the promise
   derivation is `Stream.toAsyncIterable`.
 - **Batch iteration as a Stream.** `Stream.paginate` keyed by the last
-  id, same promise derivation.
+  id, same promise derivation. *Built 2026-11-14 as `relation.batches`,
+  one value for both views (§14 "The dual stream").*
 - **Plugins contributing failure types**, on the typed-capabilities
   channel (tuple-typed contributions folded into `FailureOf`).
 - **R from adapter method signatures**, if an Effect-native adapter needs
   the caller's fiber context.
 - **From the writes slice (2026-10-22).** Association `dependent`
-  semantics on `delete`; a `.hooks` step for concerns (hooks are body
-  members, so a concern's `.members` class expression already carries
-  them); the exactly-one-of reference check folded over the ELEMENTS of a
+  semantics on `delete`; a `.hooks` step for traits (declined here as
+  unneeded; reopened 2026-10-25 by
+  [traits.md](../implemented/traits.md), where hooks become a chain step
+  on models and traits alike); the exactly-one-of reference check folded over the ELEMENTS of a
   nested slot (today the runtime refuses with `ValidationFailed`); a
   pessimistic lock flag on the IR.
 - **A declared per-model adapter service.** The replacement for the
@@ -824,3 +826,52 @@ clean.
   reader resolves to an `Orm.TypeError` naming the cure, so every
   terminal's E (or the native anchor) carries the sentence until the
   declaration is fixed, instead of silently reading as undeclared.
+- **The dual stream: `Orm.StreamIterable` (2026-11-14).** The batch
+  follow-up of §11, built as `relation.batches({ size })`
+  (`src/query/StreamIterable.ts`). The probe §11 left open: one value can
+  be both views in effect 4.0.4. A Stream is any object carrying the
+  stream type id and a `channel`, so `StreamIterable.make` takes the
+  stream `Stream.suspend` returns (a fresh instance per call) and defines
+  `Symbol.asyncIterator` on it. No subclass and no copy of Effect's
+  prototype is involved, and `Stream.isStream`, `pipe` and every
+  combinator see an ordinary stream.
+
+  ```ts
+  type StreamIterable<A, E, R = Orm.Adapter> = Stream.Stream<A, E, R> & AsyncIterable<A>;
+
+  for await (const batch of SomeModel.scope1().batches({ size: 500 })) { ... }
+  SomeModel.scope1().batches({ size: 500 }).pipe(Stream.runForEach((batch) => ...));
+  ```
+
+  - It follows `EffectPromise`'s rules. It is a lazy description, each
+    consumption runs it again, and the async-iterable view runs under the
+    promise edge's services (`Orm.edgeContext()`, read when the iteration
+    starts) through `Stream.toAsyncIterableWith`. A failure rejects
+    `next()` with the squashed cause, as `EffectPromise.run` rejects.
+    Leaving a `for await` early interrupts the stream.
+  - `batches` is `Stream.paginate` keyed by the last `id`. Each page is
+    `runAll` over the relation's state plus `id > last`, ordered by `id`
+    and limited to `size`, so includes and annotations resolve per batch
+    exactly as in `all()`. A page shorter than `size` ends the stream
+    with no further statement. A row count that divides evenly costs one
+    last statement that returns nothing, and no empty batch is yielded.
+  - The options are checked at the call, like every builder misuse: a
+    missing or non-positive `size`, and a relation carrying an order, a
+    limit or an offset, each refused by name. The relation type does not
+    track those three, so the refusal is at runtime only.
+  - Mirrored as a model static through `relationMethods` (so `batches`
+    is now a reserved scope name) and on the trait view
+    (`Trait.HostQueries`). Projected and grouped relations do not have it.
+  - Each batch is its own statement, so outside a transaction rows
+    written between batches may or may not be seen, and the README says
+    so. A transaction gives one snapshot only at a stricter isolation
+    level than the usual default, which `Orm.transaction` cannot ask for
+    yet (transaction options are an open gap).
+  - The cursor condition is built through the `id` ref
+    (`m.id.gt(last)`), so it is encoded at the door like any comparison
+    value. A model with no `id` column is refused at the call. `find`
+    still passes its ids unencoded, which is wrong for an `id` column
+    with a codec of its own: a finding of the 2026-11-14 review, left
+    for a separate fix.
+  - Not done: the include tree is resolved once per batch (inside
+    `runAll`), not once per walk. The cost is small beside a statement.

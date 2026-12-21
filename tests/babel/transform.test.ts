@@ -21,6 +21,38 @@ describe("association code-splitting transform", () => {
     expect(out).not.toContain('import Booking from "./Booking.js"');
   });
 
+  test("rewrites a target inside the .associations class expression, like a body member", async () => {
+    const out = await transform(`
+      import { Model, Association } from "@repo/orm";
+      import Booking from "./Booking.js";
+      export default class Bookable extends Model.define("Bookable", "bookables", {})
+        .associations((Base) => class extends Base {
+          bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
+        })
+        .base() {}
+    `);
+    expect(out).toContain(
+      'Association.hasMany(() => import("./Booking.js").then(m => m.default), {'
+    );
+    expect(out).toContain("inverse: b => b.bookable");
+    expect(out).not.toContain('import Booking from "./Booking.js"');
+  });
+
+  test("rewrites a target inside a trait's .associations class expression", async () => {
+    const out = await transform(`
+      import { Model, Association } from "@repo/orm";
+      import Tagging from "./Tagging.js";
+      export class Taggable extends Model.trait()
+        .associations((Base) => class extends Base {
+          taggings = Association.hasMany(Tagging, { inverse: (t) => t.taggable });
+        })
+        .base() {}
+    `);
+    expect(out).toContain('Association.hasMany(() => import("./Tagging.js").then(m => m.default), {');
+    expect(out).toContain("inverse: t => t.taggable");
+    expect(out).not.toContain('import Tagging from "./Tagging.js"');
+  });
+
   test("rewrites named imports through m.<name>", async () => {
     const out = await transform(`
       import { Model, Association } from "@repo/orm";

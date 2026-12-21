@@ -283,23 +283,33 @@ describe("through associations", () => {
     // is which; nothing is inferred from the join model's shape.
     class Person extends Model.define("Person", "people", {
       id: Column.Int32,
-    }).base() {
-      friends = Association.hasMany(Person, {
-        through: Association.via(Friendship, (f) => [f.person, f.friend]),
-      });
-      // the same table walked in the other direction
-      friendedBy = Association.hasMany(Person, {
-        through: Association.via(Friendship, (f) => [f.friend, f.person]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            friends = Association.hasMany(Person, {
+              through: Association.via(Friendship, (f) => [f.person, f.friend]),
+            });
+            // the same table walked in the other direction
+            friendedBy = Association.hasMany(Person, {
+              through: Association.via(Friendship, (f) => [f.friend, f.person]),
+            });
+          },
+      )
+      .base() {}
     class Friendship extends Model.define("Friendship", "friendships", {
       id: Column.Int32,
       personId: Column.Int32,
       friendId: Column.Int32,
-    }).base() {
-      person = Association.belongsTo(Person);
-      friend = Association.belongsTo(Person);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            person = Association.belongsTo(Person);
+            friend = Association.belongsTo(Person);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       people: [{ id: 1 }, { id: 2 }, { id: 3 }],
       friendships: [
@@ -316,11 +326,16 @@ describe("through associations", () => {
   test("code-split hop models and targets resolve through the emitted thunks", async () => {
     class Guild extends Model.define("Guild", "guilds", {
       id: Column.Int32,
-    }).base() {
-      heroes = Association.hasMany(codeSplit(Hero), {
-        through: Association.via(codeSplit(GuildHero), (gh) => [gh.guild, gh.hero]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            heroes = Association.hasMany(codeSplit(Hero), {
+              through: Association.via(codeSplit(GuildHero), (gh) => [gh.guild, gh.hero]),
+            });
+          },
+      )
+      .base() {}
     class Hero extends Model.define("Hero", "heroes", {
       id: Column.Int32,
     }).base() {}
@@ -328,12 +343,17 @@ describe("through associations", () => {
       id: Column.Int32,
       guildId: Column.Int32,
       heroId: Column.Int32,
-    }).base() {
-      guild = Association.belongsTo(Guild);
-      // this door's own target is code-split too: fks derive from the
-      // member, so an unsettled class delays validation, never routing
-      hero = Association.belongsTo(codeSplit(Hero));
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            guild = Association.belongsTo(Guild);
+            // this door's own target is code-split too: fks derive from the
+            // member, so an unsettled class delays validation, never routing
+            hero = Association.belongsTo(codeSplit(Hero));
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       guilds: [{ id: 1 }],
       heroes: [{ id: 1 }, { id: 2 }],
@@ -351,23 +371,28 @@ describe("through associations", () => {
   test("mis-declared doors error descriptively", async () => {
     class Team extends Model.define("Team", "teams", {
       id: Column.Int32,
-    }).base() {
-      rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
-      players = Association.hasMany(Player, {
-        // wrong: the exit door targets Team, not Player
-        through: Association.via(Roster, ((r: any) => [
-          r.team,
-          r.team,
-        ]) as any) as any,
-      });
-      captains = Association.hasMany(Player, {
-        // wrong: a column is not a door
-        through: Association.via(Roster, ((r: any) => [
-          r.team,
-          r.playerId,
-        ]) as any) as any,
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
+            players = Association.hasMany(Player, {
+              // wrong: the exit door targets Team, not Player
+              through: Association.via(Roster, ((r: any) => [
+                r.team,
+                r.team,
+              ]) as any) as any,
+            });
+            captains = Association.hasMany(Player, {
+              // wrong: a column is not a door
+              through: Association.via(Roster, ((r: any) => [
+                r.team,
+                r.playerId,
+              ]) as any) as any,
+            });
+          },
+      )
+      .base() {}
     class Player extends Model.define("Player", "players", {
       id: Column.Int32,
     }).base() {}
@@ -375,10 +400,15 @@ describe("through associations", () => {
       id: Column.Int32,
       teamId: Column.Int32,
       playerId: Column.Int32,
-    }).base() {
-      team = Association.belongsTo(Team);
-      player = Association.belongsTo(Player);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            team = Association.belongsTo(Team);
+            player = Association.belongsTo(Player);
+          },
+      )
+      .base() {}
     void Roster;
     const fake = new FakeAdapter({
       teams: [{ id: 1 }],

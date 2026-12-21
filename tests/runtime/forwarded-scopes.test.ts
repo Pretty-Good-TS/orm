@@ -34,6 +34,12 @@ const wireColumns = {
 
 // The client edge's definitions...
 class WirePM extends Model.define("WirePM", "payment_methods", wireColumns)
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(WireUser);
+      },
+  )
   .scope({
     ok: (q) => q.where({ status: "ok" }),
     // DIVERGENT from the backend def (card vs bank) — the feature, not a
@@ -59,12 +65,16 @@ class WirePM extends Model.define("WirePM", "payment_methods", wireColumns)
       ),
     clientOnly: (q) => q.where({ kind: "card" }),
   })
-  .base() {
-  user = Association.belongsTo(WireUser);
-}
+  .base() {}
 
 // ...and the backend edge's, same model NAME, its own semantics.
 class BackendPM extends Model.define("WirePM", "payment_methods", wireColumns)
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(BackendUser);
+      },
+  )
   .scope({
     ok: (q) => q.where({ status: "ok" }),
     featured: (q) => q.where({ kind: "bank" }),
@@ -81,23 +91,31 @@ class BackendPM extends Model.define("WirePM", "payment_methods", wireColumns)
     byKind: (q) => (kind: "card" | "bank") => q.where({ kind }),
     tricky: (q) => (_marker: unknown) => q.where({ status: "ok" }),
   })
-  .base() {
-  user = Association.belongsTo(BackendUser);
-}
+  .base() {}
 
 class WireUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
-}).base() {
-  methods = Association.hasMany(WirePM, { inverse: (pm) => pm.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        methods = Association.hasMany(WirePM, { inverse: (pm) => pm.user });
+      },
+  )
+  .base() {}
 
 class BackendUser extends Model.define("WireUser", "users", {
   id: Column.Int32,
   email: Column.String,
-}).base() {
-  methods = Association.hasMany(BackendPM, { inverse: (pm) => pm.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        methods = Association.hasMany(BackendPM, { inverse: (pm) => pm.user });
+      },
+  )
+  .base() {}
 
 /** The two-edge rig: a backend FakeAdapter mounting lower-scopes (plus a
  * recorder OUTSIDE it, so re-entry is observable), and a client adapter
@@ -161,6 +179,12 @@ describe("the conditions-only contract", () => {
     // documented escape hatch that makes them WRITABLE at all (the
     // filter-shaped body type has no order/limit/offset/includes/terminals
     // — pinned in tests/types/filter-body.test-d.ts).
+    .associations(
+      (Base) =>
+        class extends Base {
+          owner = Association.belongsTo(BadOwner, { foreignKey: () => this.userId });
+        },
+    )
     .scope({
       ordered: (q: any) => q.order((pm: any) => pm.id),
       limited: (q: any) => q.limit(10),
@@ -170,14 +194,17 @@ describe("the conditions-only contract", () => {
       rebuilt: (_q: any) => PaymentMethod.where({ kind: "card" }),
       terminal: (q: any) => q.all(),
     })
-    .base() {
-    owner = Association.belongsTo(BadOwner, { foreignKey: () => this.userId });
-  }
+    .base() {}
   class BadOwner extends Model.define("BadOwner", "users", {
     id: Column.Int32,
-  }).base() {
-    bads = Association.hasMany(Bad, { inverse: (b) => b.owner });
-  }
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          bads = Association.hasMany(Bad, { inverse: (b) => b.owner });
+        },
+    )
+    .base() {}
 
   test("a body that moves anything but conditions is refused at first application", () => {
     const bad = Bad.on(adapter) as any;
@@ -260,6 +287,12 @@ describe("group emission and the annex", () => {
       id: Column.Int32,
       chargesCount: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            charges = Association.hasMany(CarrierCharge, { inverse: (c) => c.carrier });
+          },
+      )
       .scope({
         heavy: (q) =>
           q.where(
@@ -275,16 +308,19 @@ describe("group emission and the annex", () => {
           ),
         busyish: (q) => q.where((pm: any) => pm.charges.count().gte(2)),
       })
-      .base() {
-      charges = Association.hasMany(CarrierCharge, { inverse: (c) => c.carrier });
-    }
+      .base() {}
     class CarrierCharge extends Model.define("TwinCharge", "charges", {
       id: Column.Int32,
       paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => Carrier)),
       amount: Column.Int32,
-    }).base() {
-      carrier = Association.belongsTo(Carrier, { foreignKey: () => this.paymentMethodId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            carrier = Association.belongsTo(Carrier, { foreignKey: () => this.paymentMethodId });
+          },
+      )
+      .base() {}
     // native has no in-memory plan anywhere: refused up front
     await expect(Carrier.on(adapter).heavy().all()).rejects.toThrow(
       /nativeConditions/,
@@ -608,20 +644,29 @@ describe("flatten-scopes", () => {
     class FS extends Model.define("FS", "payment_methods", {
       id: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            charges = Association.hasMany(FSCharge, { inverse: (c) => c.fs });
+          },
+      )
       .scope({
         whale: (q) =>
           q.where((pm: any) => pm.charges.some((c: any) => c.amount.gt(1000))),
       })
-      .base() {
-      charges = Association.hasMany(FSCharge, { inverse: (c) => c.fs });
-    }
+      .base() {}
     class FSCharge extends Model.define("TwinCharge", "charges", {
       id: Column.Int32,
       paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => FS)),
       amount: Column.Int32,
-    }).base() {
-      fs = Association.belongsTo(FS, { foreignKey: () => this.paymentMethodId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            fs = Association.belongsTo(FS, { foreignKey: () => this.paymentMethodId });
+          },
+      )
+      .base() {}
     // without flatten: the lowered `in []` sits INSIDE the group — the fast
     // path misses it; correctness is unaffected (the matcher selects nothing)
     const grouped = new FakeAdapter(seed(), {

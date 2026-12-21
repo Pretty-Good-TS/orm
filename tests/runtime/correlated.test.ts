@@ -57,16 +57,26 @@ describe("correlated existence filters", () => {
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32,
       minAmount: Column.Int32,
-    }).base() {
-      docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
+          },
+      )
+      .base() {}
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32,
       ownerId: Column.Nullable(Column.Int32),
       amount: Column.Nullable(Column.Int32),
-    }).base() {
-      owner = Association.belongsTo(Owner);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       owners: [
         { id: 1, min_amount: 10 },
@@ -153,26 +163,41 @@ describe("correlated existence filters", () => {
     class Student extends Model.define("Student", "students", {
       id: Column.Int32,
       grade: Column.Int32,
-    }).base() {
-      enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.student });
-      courses = Association.hasMany(Course, {
-        through: Association.via(Enrollment, (e) => [e.student, e.course]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.student });
+            courses = Association.hasMany(Course, {
+              through: Association.via(Enrollment, (e) => [e.student, e.course]),
+            });
+          },
+      )
+      .base() {}
     class Course extends Model.define("Course", "courses", {
       id: Column.Int32,
       level: Column.Int32,
-    }).base() {
-      enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.course });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            enrollments = Association.hasMany(Enrollment, { inverse: (e) => e.course });
+          },
+      )
+      .base() {}
     class Enrollment extends Model.define("Enrollment", "enrollments", {
       id: Column.Int32,
       studentId: Column.Int32,
       courseId: Column.Int32,
-    }).base() {
-      student = Association.belongsTo(Student);
-      course = Association.belongsTo(Course);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            student = Association.belongsTo(Student);
+            course = Association.belongsTo(Course);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       students: [
         { id: 1, grade: 3 },
@@ -247,19 +272,29 @@ describe("correlated existence filters", () => {
     class Person extends Model.define("Person", "people", {
       id: Column.Int32,
       rank: Column.Int32,
-    }).base() {
-      friends = Association.hasMany(Person, {
-        through: Association.via(Friendship, (f) => [f.person, f.friend]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            friends = Association.hasMany(Person, {
+              through: Association.via(Friendship, (f) => [f.person, f.friend]),
+            });
+          },
+      )
+      .base() {}
     class Friendship extends Model.define("Friendship", "friendships", {
       id: Column.Int32,
       personId: Column.Int32,
       friendId: Column.Int32,
-    }).base() {
-      person = Association.belongsTo(Person);
-      friend = Association.belongsTo(Person);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            person = Association.belongsTo(Person);
+            friend = Association.belongsTo(Person);
+          },
+      )
+      .base() {}
     void Friendship;
     const people = new FakeAdapter({ people: [], friendships: [] });
     expect(() =>
@@ -296,29 +331,43 @@ describe("correlated existence filters", () => {
   test("the gate covers correlated scopes riding include-node conditions", async () => {
     class Mall extends Model.define("Mall", "malls2", {
       id: Column.Int32,
-    }).base() {
-      shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
+          },
+      )
+      .base() {}
     class Shop extends Model.define("Shop", "shops2", {
       id: Column.Int32,
       mallId: Column.Int32,
       cap: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            mall = Association.belongsTo(Mall);
+            visits = Association.hasMany(Visit, { inverse: (v) => v.shop });
+          },
+      )
       .scope({
         crowded: (q) =>
           q.where((s: any) => s.visits.some((v: any) => v.count.gt(s.cap))),
       })
-      .base() {
-      mall = Association.belongsTo(Mall);
-      visits = Association.hasMany(Visit, { inverse: (v) => v.shop });
-    }
+      .base() {}
     class Visit extends Model.define("Visit", "visits2", {
       id: Column.Int32,
       shopId: Column.Int32,
       count: Column.Int32,
-    }).base() {
-      shop = Association.belongsTo(Shop);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shop = Association.belongsTo(Shop);
+          },
+      )
+      .base() {}
     void Visit;
     const tables = {
       malls2: [{ id: 1 }],

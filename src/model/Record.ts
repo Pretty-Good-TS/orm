@@ -942,6 +942,41 @@ type IncludeDoor<Inst, I, N, L extends Loadedness> = IncludeSurface<Inst, I, {},
   readonly keepColumns: IncludeSurface<Inst, I, KeptNarrowing<Inst, N>, L>;
 };
 
+/** One list surface of `SomeModel.include` (immutable-records.md "A list of
+ * records"): the record surface's two doors over a list. The include tree,
+ * the narrowing and the loadedness mode are read once, from the list's
+ * element type, and the result is a list of the same merge the record
+ * surface returns. `Kept` picks the narrowing the surface keeps. */
+type ListIncludeSurface<Kept extends boolean> = {
+  <Inst, I, N, L extends Loadedness, const I2 extends Includes<Inst>>(
+    records: readonly RecordType<Inst, I, N, L>[],
+    includes: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
+  ): Orm.EffectPromise<
+    RecordType<Inst, MergeIncludes<I, I2>, ListNarrowing<Inst, N, Kept>, L>[],
+    Orm.ReadError,
+    never
+  >;
+  <Inst, I, N, L extends Loadedness, const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
+    records: readonly RecordType<Inst, I, N, L>[],
+    trees: IncludeTrees<Inst, Trees>,
+  ): Orm.EffectPromise<
+    RecordType<Inst, MergeIncludes<I, FoldIncludes<Trees>>, ListNarrowing<Inst, N, Kept>, L>[],
+    Orm.ReadError,
+    never
+  >;
+};
+type ListNarrowing<Inst, N, Kept extends boolean> = Kept extends true ? KeptNarrowing<Inst, N> : {};
+
+/** `SomeModel.include(records, spec)` and
+ * `SomeModel.include.keepColumns(records, spec)`: `record.include` for a
+ * list, in one statement per distinct adapter and loaded state among the
+ * records. The result is what calling the record surface on each input
+ * would give, in input order, as new records. The records must be this
+ * model's, which is checked when the call runs. */
+export type ListIncludeDoor = ListIncludeSurface<false> & {
+  readonly keepColumns: ListIncludeSurface<true>;
+};
+
 // The record shape a query resolves to: columns and methods pass through,
 // association members become lazy handles; only what `I` includes is typed as
 // loaded, and a column named by `N` (query narrowing: a scope declared with
@@ -950,6 +985,84 @@ type IncludeDoor<Inst, I, N, L extends Loadedness> = IncludeSurface<Inst, I, {},
 // stays per-member and lazy, never a pre-computed resolved map. Every
 // member is readonly: records are immutable values (writes.md §1), and
 // `update` returns a new record rather than assigning into this one.
+// The key sets a chain carries on its instance (traits.md "`.associations`:
+// the one home for associations"): the column names from `define` and the
+// association names from `.associations`, by name. Every refs type that
+// filters an instance's keys tests the key's NAME against these sets in
+// its `as` clause instead of evaluating `Inst[K]`, which over a parent
+// reached from a child's heritage forces the parent's has-many field type
+// and cycles (probes D2 to D5). An optional symbol member, so homomorphic
+// mappings (records, drafts, resolved preloads) carry it through. The sets
+// are MAPS keyed by name, not unions: an intersection of two instances
+// (a step's class expression inheriting the base's, a trait's instance
+// merged into its host's) merges maps by key, where two unions would
+// intersect to the names they share.
+export declare const keysKey: unique symbol;
+// Branded like an association (the hook phantom's precedent) so no
+// value-reading door counts it as a column.
+export type Keys<Cols extends PropertyKey, Assoc extends PropertyKey> = {
+  readonly [keysKey]?: {
+    readonly [Association.brand]: true;
+    readonly cols: { readonly [K in Cols]: true };
+    readonly assoc: { readonly [K in Assoc]: true };
+  };
+};
+/** The key sets an instance type carries, or `never` when it carries
+ * none. Read through the optional member, so the `undefined` the
+ * modifier adds is stripped before the sets are indexed. */
+// `any` (the instance of a generic `this` read through `ReturnType`) has
+// no keys, as it had none under the value-based readers: the schema seam
+// over it stays vacuous and nothing is refused.
+export type KeysOf<Inst> = Adapter.IsAny<Inst> extends true
+  ? { readonly cols: never; readonly assoc: never }
+  : typeof keysKey extends keyof Inst
+    ? Inst extends { readonly [keysKey]?: infer K }
+      ? NonNullable<K> extends { readonly cols: infer C; readonly assoc: infer A }
+        ? { readonly cols: keyof C; readonly assoc: keyof A }
+        : never
+      : never
+    : never;
+/** Every type built over an instance's keys refuses an instance type
+ * carrying no key sets, where the type is built, instead of typing it
+ * by inspecting its members (user ruling 2026-10-28, no fallback). The
+ * refusal rides the mapped type itself: its `as` clause sends every key
+ * to `"~orm.typeError"` and its value becomes the message, so the result
+ * is `Orm.TypeError<...>` by shape. Nothing is intersected in the fine
+ * case, which keeps the weak-type refusals of the criteria and include
+ * doors intact, and nothing is a conditional type at the top, which a
+ * contextual parameter type must not be (probed 2026-10-28: a conditional
+ * contextual type is re-instantiated under the inference mapper and
+ * compared structurally, which resolves every member's type and cycles
+ * from a parent's heritage). Every instance a reader can receive carries
+ * the sets: a model's instance, a chain body's, a trait's, and what
+ * derives from them by homomorphic mapping (records, drafts, resolved
+ * preloads). */
+export type Refuse<Inst, K> = [KeysOf<Inst>] extends [never] ? "~orm.typeError" : K;
+export type RefuseValue<Inst, V> = [KeysOf<Inst>] extends [never] ? NoKeySetsMessage : V;
+type NoKeySetsMessage =
+  "this instance type carries no key sets; every refs, criteria, payload and include type is built over a model's instance, a chain body's instance, or a trait's (Model.RecordType, Model.Draft, Preload.Resolved derive from those)";
+/** The hook blocks a chain declared, carried on the instance as a tuple
+ * in chain order (traits.md "Hooks: a chain step"): the E, R and patch
+ * readers in Payload.ts fold over it. An optional branded symbol member
+ * like the key sets, written fresh per `base()`. */
+export declare const hooksKey: unique symbol;
+export type Hooks<Blocks extends readonly unknown[]> = {
+  readonly [hooksKey]?: { readonly [Association.brand]: true; readonly blocks: Blocks };
+};
+/** The blocks an instance type carries, `[]` when it carries none. */
+export type HooksOf<Inst> = typeof hooksKey extends keyof Inst
+  ? Inst extends { readonly [hooksKey]?: infer H }
+    ? NonNullable<H> extends { readonly blocks: infer B extends readonly unknown[] }
+      ? B
+      : []
+    : []
+  : [];
+
+/** The two key readers: membership by NAME in the chain-carried sets.
+ * Neither reads `Inst[K]`. */
+export type IsColumnKey<Inst, K> = K extends KeysOf<Inst>["cols"] ? true : false;
+export type IsAssociationKey<Inst, K> = K extends KeysOf<Inst>["assoc"] ? true : false;
+
 export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
   // The template names `I` only as an alias argument: a conditional on
   // `I[K]` written here is deferred under the include tree `update`
@@ -1072,35 +1185,41 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
 // Filtering-only `as` remap: association keys survive unchanged, everything
 // else is dropped. Filtering remaps keep rename/navigation; key-RENAMING
 // remaps would sever it.
+// The branch keys carry no refusal of their own: the `Model.scoped`
+// target inference reads this type as a contextual type, and a
+// conditional around the key clause (or the value) hides the branches
+// from it (probed 2026-10-28). The no-key-sets refusal rides the
+// symbol-keyed constituent instead, as one more optional key.
 export type Includes<Inst> = {
-  [K in keyof Inst as [
-    Association.Target<Inst[K]> | Association.PolyTarget<Inst[K]>,
-  ] extends [never]
-    ? never
-    : K]?: Inst[K] extends { readonly kind: "polymorphicBelongsTo" }
+  [K in keyof Inst as IsAssociationKey<Inst, K> extends true ? K : never]?: Inst[K] extends {
+    readonly kind: "polymorphicBelongsTo";
+  }
     ? PolymorphicIncludeValue
     : IncludeValue<
         Association.Target<Inst[K]>,
-        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" }
-          ? true
-          : false
+        Inst[K] extends { readonly kind: "hasMany" | "hasManyThrough" } ? true : false
       >;
-} & {
-  /** The annotation slot (Preload.annotate, annotations.md); never
-   * authored by hand. */
-  readonly [annotationsKey]?: { readonly [key: string]: AnnotationEntry<unknown> };
-  /** A tree is never an array: the array form is every include door's
-   * second overload. Said explicitly because the door's single-tree
-   * parameter intersects the link walk, which is not a weak type, so the
-   * weak-type check alone no longer rejects a tuple there. */
-  readonly [Symbol.iterator]?: never;
-  /** A spec built by `Preload.spec` carries its model under `specKey`;
-   * one built for another model cannot fold into this tree. The same
-   * reason as the line above: the structural refusal (no property in
-   * common) stopped firing once the link walk joined the parameter, and
-   * the constraint's fallback hides the real argument, so the refusal
-   * lives here where every door and `Preload.spec` reach it. */
-  readonly [specKey]?: { readonly prototype: Inst };
+} & IncludeSlots<Inst>;
+type IncludeSlots<Inst> = {
+  readonly [K in typeof annotationsKey | typeof Symbol.iterator | typeof specKey | Refuse<Inst, never>]?: K extends typeof annotationsKey
+    ? /** The annotation slot (Preload.annotate, annotations.md); never
+       * authored by hand. */
+      { readonly [key: string]: AnnotationEntry<unknown> }
+    : K extends typeof Symbol.iterator
+      ? /** A tree is never an array: the array form is every include door's
+         * second overload. Said explicitly because the door's single-tree
+         * parameter intersects the link walk, which is not a weak type, so
+         * the weak-type check alone no longer rejects a tuple there. */
+        never
+      : K extends typeof specKey
+        ? /** A spec built by `Preload.spec` carries its model under `specKey`;
+           * one built for another model cannot fold into this tree. The same
+           * reason as the line above: the structural refusal (no property in
+           * common) stopped firing once the link walk joined the parameter,
+           * and the constraint's fallback hides the real argument, so the
+           * refusal lives here where every door and `Preload.spec` reach it. */
+          { readonly prototype: Inst }
+        : RefuseValue<Inst, never>;
 };
 
 /** A polymorphic branch loads whole or not at all: no scope expressions (a
@@ -2624,4 +2743,134 @@ const includeInto = Effect.fn("orm.Record.include")(function* (
     for (const [prop, column] of meta.columnNames)
       if (!routing.has(column)) next[prop] = record[prop];
   return next;
+});
+
+/** Whether two raw spec values are the same demand: the same value, or
+ * two plain trees (objects with string keys only) equal key by key. A
+ * scoped value, an array or anything carrying a symbol key is compared by
+ * identity alone, so a scope expression is never judged equal by shape. */
+const sameRawSpec = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  const plain = (value: unknown): value is { readonly [key: string]: unknown } =>
+    typeof value === "object" &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Object.getOwnPropertySymbols(value).length === 0;
+  if (!plain(a) || !plain(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameRawSpec(a[key], b[key]));
+};
+
+/** Whether two records resolved from the same loaded state: the same raw
+ * spec value under every branch key (`sameRawSpec`) and the same
+ * annotation specs, by identity. Records of one query share their spec
+ * values, and plain trees compare by shape, so bare records and records
+ * loaded with the same plain includes are equal wherever they came from.
+ * Scoped branches and annotations spelled separately count as different
+ * states, which costs a statement and never a wrong branch. */
+const sameLoadedState = (a: RecordState, b: RecordState): boolean => {
+  if (a.rawIncludes.size !== b.rawIncludes.size) return false;
+  for (const [key, raw] of a.rawIncludes)
+    if (!b.rawIncludes.has(key) || !sameRawSpec(b.rawIncludes.get(key), raw)) return false;
+  return (
+    a.rawAnnotations.length === b.rawAnnotations.length &&
+    a.rawAnnotations.every((spec, index) => spec === b.rawAnnotations[index])
+  );
+};
+
+/** The builder behind `SomeModel.include(records, spec)` and its
+ * `keepColumns` variant (immutable-records.md "A list of records"):
+ * `includeInto` for a list. The records are grouped by adapter and loaded
+ * state, and each group runs one statement, `id in (...)` with the group's
+ * merged include nodes, so a record never gains a branch from another
+ * record's loaded state. Within a statement a row materializes once: on
+ * the plain surface two inputs with one id share one output. Under
+ * `keepColumns` every input gets its own output, since each keeps its own
+ * column values. The outputs come back in input order. */
+export const includeMany = Effect.fn("orm.Record.includeMany")(function* (
+  cls: any,
+  records: readonly unknown[],
+  includes: unknown,
+  keepColumns: boolean,
+) {
+  const meta = Reflect_.of(cls);
+  const what = `${meta.name}.include${keepColumns ? ".keepColumns" : ""}(records, ...)`;
+  if (!Array.isArray(records)) throw new Error(`${what} takes an array of ${meta.name} records.`);
+  const idColumn = meta.columns["id"];
+  const wireId = (id: unknown) => Column.encode(idColumn, id);
+  type Group = { readonly state: RecordState; readonly members: { readonly index: number; readonly record: any }[] };
+  const groups: Group[] = [];
+  records.forEach((record, index) => {
+    const state =
+      typeof record === "object" && record !== null ? ((record as any)[$state] as RecordState | undefined) : undefined;
+    if (state === undefined)
+      throw new Error(`${what}: element ${index} is not a record. Pass records a query returned.`);
+    if (state.cls !== cls)
+      throw new Error(
+        `${what}: element ${index} is a ${Reflect_.of(state.cls).name} record. ` +
+          `Call ${Reflect_.of(state.cls).name}.include for it.`,
+      );
+    if ((record as any).id === undefined)
+      throw new Error(`${what}: element ${index} has no "id" column value.`);
+    const group = groups.find((g) => g.state.adapter === state.adapter && sameLoadedState(g.state, state));
+    if (group) group.members.push({ index, record });
+    else groups.push({ state, members: [{ index, record }] });
+  });
+  // The reflection read happens before any round trip, as in includeInto.
+  const routing = keepColumns ? Reflect_.routingColumns(cls) : undefined;
+  // An empty list runs no statement, and its spec is still checked.
+  if (records.length === 0) yield* resolveIncludes(cls, foldIncludeArgument(cls, {}, includes));
+  const out: unknown[] = new Array(records.length);
+  const missing: unknown[] = [];
+  for (const { state, members } of groups) {
+    const loaded: { [key: string]: unknown; [annotationsKey]?: readonly AnnotationSpec[] } = {};
+    for (const [key, raw] of state.rawIncludes) loaded[key] = raw;
+    if (state.rawAnnotations.length > 0) loaded[annotationsKey] = state.rawAnnotations;
+    const tree = yield* resolveIncludes(cls, foldIncludeArgument(cls, loaded, includes));
+    const annotations = tree[annotationsKey] ?? [];
+    const ids = [...new Set(members.map(({ record }) => wireId(record.id)))];
+    const rows = yield* Execute.select(state.adapter, {
+      type: "select",
+      model: meta.name,
+      table: meta.table,
+      conditions: [{ operand: { column: "id" }, op: "in", value: ids }],
+      order: [],
+      includes: includeNodesOf(tree),
+      ...(annotations.length === 0
+        ? {}
+        : { annotations: { entries: annotations.map((entry) => entry.value) } }),
+    });
+    const memo: MaterializeMemo = new WeakMap();
+    yield* Failure.decoding(meta.name, () => {
+      // Rows are matched to inputs through the decoded id's wire form, so
+      // a driver that returns the key in another spelling still matches.
+      const byId = new Map<unknown, { readonly row: Adapter.Row; readonly record: any; used: boolean }>();
+      for (const row of rows) {
+        const record = materialize(cls, row, state.adapter, tree, memo);
+        byId.set(wireId(record.id), { row, record, used: false });
+      }
+      for (const { index, record } of members) {
+        const found = byId.get(wireId(record.id));
+        if (found === undefined) {
+          missing.push(record.id);
+          continue;
+        }
+        if (routing === undefined) {
+          out[index] = found.record;
+          continue;
+        }
+        // A copy of the root row is a new record over the same child rows,
+        // which the memo still shares.
+        const next = found.used ? materialize(cls, { ...found.row }, state.adapter, tree, memo) : found.record;
+        found.used = true;
+        for (const [prop, column] of meta.columnNames) if (!routing.has(column)) next[prop] = record[prop];
+        out[index] = next;
+      }
+    });
+  }
+  if (missing.length > 0)
+    throw new Error(
+      `include(...) failed: the underlying ${meta.name} rows (ids ${missing.map(String).join(", ")}) no longer exist.`,
+    );
+  return out;
 });

@@ -72,23 +72,38 @@ describe("relation IR building", () => {
     // each — name-only matching could pick the wrong foreign key.
     class Author extends Model.define("Author", "fk_authors", {
       id: Column.Int32,
-    }).base() {
-      notes = Association.hasMany(Note, { inverse: (n) => n.author });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            notes = Association.hasMany(Note, { inverse: (n) => n.author });
+          },
+      )
+      .base() {}
     class Post extends Model.define("Post", "fk_posts", {
       id: Column.Int32,
-    }).base() {
-      notes = Association.hasMany(Note, { inverse: (n) => n.post });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            notes = Association.hasMany(Note, { inverse: (n) => n.post });
+          },
+      )
+      .base() {}
     class Note extends Model.define("Note", "fk_notes", {
       id: Column.Int32,
       authorId: Column.Int32,
       postId: Column.Int32,
-    }).base() {
-      // author first, so a name-only match would wrongly serve Post too
-      author = Association.belongsTo(Author);
-      post = Association.belongsTo(Post);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            // author first, so a name-only match would wrongly serve Post too
+            author = Association.belongsTo(Author);
+            post = Association.belongsTo(Post);
+          },
+      )
+      .base() {}
     const local = new FakeAdapter({
       fk_authors: [{ id: 1 }],
       fk_posts: [{ id: 9 }],
@@ -275,15 +290,20 @@ describe("relation IR building", () => {
     // circular import) — the raw ReferenceError gains an explanation.
     class Broken extends Model.define("Broken", "brokens", {
       id: Column.Int32,
-    }).base() {
-      other = (Association.hasMany as (target: unknown) => unknown)(
-        (() => {
-          throw new ReferenceError(
-            "Cannot access 'Other' before initialization"
-          );
-        })()
-      );
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            other = (Association.hasMany as (target: unknown) => unknown)(
+              (() => {
+                throw new ReferenceError(
+                  "Cannot access 'Other' before initialization"
+                );
+              })()
+            );
+          },
+      )
+      .base() {}
     expect(() => Model.scopes(Broken)).toThrow(
       /circular import — move that call out of module scope/
     );

@@ -4,7 +4,7 @@ import type Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
-import type { RecordType } from "./Record.js";
+import type { HooksOf, IsAssociationKey, RecordType, Refuse, RefuseValue } from "./Record.js";
 import type { ColumnValues, ValidTags } from "./Relation.js";
 
 // The type level of writes (writes.md §3): the payload a write takes,
@@ -19,7 +19,7 @@ namespace Payload {
   /** The column keys of the instance: what `ColumnValues` keys (columns
    * only, no association members, no methods, no single-column
    * polymorphic reference). */
-  type ColumnKey<Inst> = keyof ColumnValues<Inst>;
+  type ColumnKey<Inst> = Exclude<keyof ColumnValues<Inst>, "~orm.typeError">;
 
   /** A column `create` may leave out: nullable, database-generated,
    * app-generated, defaulted, or the lock version (zero when absent). */
@@ -75,17 +75,20 @@ namespace Payload {
   /** `Slots` says whether a reference key column may be left out for the
    * member (the slot-carrying `Values`) or not (`RowValues`). */
   type ColumnValuesOf<Inst, N, Slots extends boolean> = {
-    [K in keyof Inst as K extends ColumnKey<Inst>
-      ? K extends SuppliedByN<N>
-        ? never
-        : OptionalOnCreate<Inst[K]> extends true
+    [K in keyof Inst as Refuse<
+      Inst,
+      K extends ColumnKey<Inst>
+        ? K extends SuppliedByN<N>
           ? never
-          : Slots extends true
-            ? K extends ReferenceKeys<Inst>
-              ? never
+          : OptionalOnCreate<Inst[K]> extends true
+            ? never
+            : Slots extends true
+              ? K extends ReferenceKeys<Inst>
+                ? never
+                : K
               : K
-            : K
-      : never]: Column.Untagged<Inst[K]>;
+        : never
+    >]: RefuseValue<Inst, Column.Untagged<Inst[K]>>;
   } & {
     [K in keyof Inst as K extends ColumnKey<Inst>
       ? K extends SuppliedByN<N>
@@ -204,14 +207,19 @@ namespace Payload {
 
   // ---- hooks (writes.md §6) ----
 
-  export type HookName =
-    | "validate"
-    | "beforeCreate"
-    | "beforeUpdate"
-    | "beforeDelete"
-    | "afterCreate"
-    | "afterUpdate"
-    | "afterDelete";
+  export type HookName = (typeof hookNames)[number];
+  /** The eight hook names, in the order a write meets them; the one list
+   * the chain's refusal and reflection's collection both read. */
+  export const hookNames = [
+    "validate",
+    "beforeCreate",
+    "beforeUpdate",
+    "beforeDelete",
+    "afterCreate",
+    "afterUpdate",
+    "afterDelete",
+    "afterCommit",
+  ] as const;
 
   // The hook-facing types are read through the polymorphic `this` of a
   // class body (`this: Model.Draft<this>`), where every conditional over
@@ -232,6 +240,7 @@ namespace Payload {
         ? never
         : Column.Untagged<Inst[K]>;
   };
+  type NoExcessPatch<P, Inst> = { readonly [K in keyof P as K extends keyof CreatePatch<Inst> ? never : K]: never };
   /** What a before-hook on update may patch, and what the update-side
    * contexts carry as `changes`: the `Changes` shape. */
   export type UpdatePatch<Inst> = {
@@ -279,6 +288,12 @@ namespace Payload {
   export namespace Hook {
     /** On every hook: the transaction adapter. */
     export type Context<Inst> = { readonly tx: Orm.DefaultAdapter };
+    /** `afterCommit`'s context (traits.md "Hooks: a chain step"): after
+     * the write's transaction committed, so no `tx`; the update pair on
+     * update, neither on create and delete. */
+    export type AfterCommit<Inst extends WithPhantom> =
+      | { readonly previous: Previous<Inst>; readonly changes: Phantom<Inst>["updatePatch"] }
+      | { readonly previous?: undefined; readonly changes?: undefined };
     /** `validate`'s context: `previous` and `changes` present together on
      * update, both absent on create. */
     export type Validate<Inst extends WithPhantom> = Context<Inst> &
@@ -300,76 +315,102 @@ namespace Payload {
    * Effect with any E and R, or as a promise. */
   export type HookOutcome<P> = P | void | undefined | Effect.Effect<P | void, any, any> | PromiseLike<P | void>;
 
-  /** The base class's instance members for hooks: the define-time phantom
-   * (over the concrete columns) and the seven hooks as optional methods,
-   * so a hook with the wrong signature is a compile error and a missing
-   * one is nothing. `this` is the draft on the three draft hooks. */
+  /** The base class's instance phantom for hooks: the define-time draft,
+   * patch and context shapes over the chain's instance, read by `Draft`,
+   * `Update` and the hook-facing aliases. Branded like an association so
+   * no column door counts it; never set at runtime. (The hooks themselves
+   * are chain blocks, traits.md "Hooks: a chain step".) */
   export interface HookTypes<Inst> {
     readonly [hookTypesKey]: {
       readonly [Association.brand]: true;
       readonly draft: DraftColumns<Inst>;
       // the patch type rides the argument too, so the literal's keys are
       // contextually linked to the columns for rename (the `where` door)
-      readonly patch: <const P extends CreatePatch<Inst>>(patch: P & CreatePatch<Inst>) => P;
+      // a key outside the patch shape is refused by name too: a trait's
+      // phantom joins the host's as a later overload, and a column-less
+      // trait's `{}` patch shape would accept any literal otherwise
+      readonly patch: <const P extends CreatePatch<Inst>>(patch: P & CreatePatch<Inst> & NoExcessPatch<P, Inst>) => P;
       readonly createPatch: CreatePatch<Inst>;
       readonly updatePatch: UpdatePatch<Inst>;
       readonly previous: { readonly [K in keyof Inst as K extends ColumnKey<Inst> ? K : never]: Inst[K] };
     };
-    validate?(this: Draft<this>, context: Hook.Validate<this>): HookOutcome<void>;
-    beforeCreate?(this: Draft<this>, context: Hook.Context<this>): HookOutcome<Phantom<this>["createPatch"]>;
-    beforeUpdate?(this: Draft<this>, context: Update<this>): HookOutcome<Phantom<this>["updatePatch"]>;
-    beforeDelete?(context: Hook.Context<this>): HookOutcome<void>;
-    afterCreate?(context: Hook.Context<this>): HookOutcome<void>;
-    afterUpdate?(context: Update<this>): HookOutcome<void>;
-    afterDelete?(context: Hook.Context<this>): HookOutcome<void>;
   }
 
-  /** What the BASE declares a hook may return; a class that declares no
-   * hook of its own still carries this optional declaration, so a reader
-   * tells the two apart by it: a method whose return admits the whole
-   * base outcome carries no information (undeclared, or a hook typed as
-   * the full outcome). */
-  type BaseOutcome<Inst, K extends HookName> = HookOutcome<
-    K extends "beforeCreate"
-      ? Inst extends WithPhantom
-        ? Phantom<Inst>["createPatch"]
-        : never
-      : K extends "beforeUpdate"
-        ? Inst extends WithPhantom
-          ? Phantom<Inst>["updatePatch"]
+  // ---- the .hooks chain step (traits.md "Hooks: a chain step") ----
+
+  /** What a hook of each name receives first: the draft for the three
+   * draft hooks, the record over the transaction for the rest. */
+  export type HookSubject<Inst extends WithPhantom, K extends HookName> = K extends
+    | "validate"
+    | "beforeCreate"
+    | "beforeUpdate"
+    ? Draft<Inst>
+    : RecordType<Inst, {}, {}, "atLeast">;
+  /** Its context object: the update pair where there is one. */
+  export type HookContext<Inst extends WithPhantom, K extends HookName> = K extends "validate"
+    ? Hook.Validate<Inst>
+    : K extends "beforeUpdate" | "afterUpdate"
+      ? Update<Inst>
+      : K extends "afterCommit"
+        ? Hook.AfterCommit<Inst>
+        : Hook.Context<Inst>;
+  /** What it may produce: a patch on the two before-hooks, nothing else. */
+  export type HookResult<Inst extends WithPhantom, K extends HookName> = K extends "beforeCreate"
+    ? Phantom<Inst>["createPatch"]
+    : K extends "beforeUpdate"
+      ? Phantom<Inst>["updatePatch"]
+      : void;
+  /** One hook function. `P` is a trait's parameters, its trailing argument;
+   * `never` on a model's chain, where the argument is absent. */
+  export type HookFn<Inst extends WithPhantom, K extends HookName, P = never> = [P] extends [never]
+    ? (subject: HookSubject<Inst, K>, context: HookContext<Inst, K>) => HookOutcome<HookResult<Inst, K>>
+    : (subject: HookSubject<Inst, K>, context: HookContext<Inst, K>, params: P) => HookOutcome<HookResult<Inst, K>>;
+  /** A `.hooks` block: optional members named by hook name. */
+  export type HookBlock<Inst extends WithPhantom, P = never> = {
+    readonly [K in HookName]?: HookFn<Inst, K, P>;
+  };
+  /** A key that is not a hook name is refused by name: a misspelling is a
+   * type error, not an inert member. */
+  export type NoExcessHooks<B> = { readonly [K in Exclude<keyof B, HookName>]: never };
+
+  /** The return types of the named hook across the chain's blocks, read
+   * off the tuple the instance carries (`Record_.HooksOf`), through the
+   * optional modifier a block typed as `HookBlock<T>` carries. */
+  type BlocksReturn<Inst, K extends HookName> = HooksOf<Inst>[number] extends infer B
+    ? B extends unknown
+      ? K extends keyof B
+        ? NonNullable<B[K]> extends (...args: never[]) => infer R
+          ? R
           : never
-        : void
-  >;
-  type Declared<Inst, K extends HookName> = K extends HookName
-    ? [BaseOutcome<Inst, K>] extends [HookReturn<Inst, K>]
-      ? never
-      : K
-    : never;
-  type HookReturn<Inst, K extends HookName> = K extends keyof Inst
-    ? NonNullable<Inst[K]> extends (...args: never[]) => infer R
-      ? R
+        : never
       : never
     : never;
   type EffectArm<R> = Extract<R, Effect.Effect<any, any, any>>;
-  /** The union of the named hooks' E (declared Effect hooks only; a
-   * promise hook contributes nothing). */
-  export type HookFailure<Inst, K extends HookName> = [EffectArm<HookReturn<Inst, Declared<Inst, K>>>] extends [never]
+  /** The union of the named hooks' E across the blocks (Effect hooks
+   * only; a promise hook contributes nothing, and so does a block typed
+   * as `Model.HookBlock<T>`, whose declared outcome reads as `any`). The
+   * tuple guard: `infer` from `never` would read `unknown`. */
+  export type HookFailure<Inst, K extends HookName> = [EffectArm<BlocksReturn<Inst, K>>] extends [never]
     ? never
-    : EffectArm<HookReturn<Inst, Declared<Inst, K>>> extends Effect.Effect<any, infer E, any>
-      ? E
+    : EffectArm<BlocksReturn<Inst, K>> extends Effect.Effect<any, infer E, any>
+      ? IsAny<E> extends true
+        ? never
+        : E
       : never;
-  export type HookRequirements<Inst, K extends HookName> = [EffectArm<HookReturn<Inst, Declared<Inst, K>>>] extends [
-    never,
-  ]
+  export type HookRequirements<Inst, K extends HookName> = [EffectArm<BlocksReturn<Inst, K>>] extends [never]
     ? never
-    : EffectArm<HookReturn<Inst, Declared<Inst, K>>> extends Effect.Effect<any, any, infer R>
-      ? Exclude<R, Orm.Adapter>
+    : EffectArm<BlocksReturn<Inst, K>> extends Effect.Effect<any, any, infer R>
+      ? IsAny<R> extends true
+        ? never
+        : Exclude<R, Orm.Adapter>
       : never;
-  /** A before-hook's patch type: its return unwrapped from Effect,
-   * promise and void; `any` for an untyped promise hook; `never` when the
-   * class declares none. */
+  /** The before-hooks' patch type across the blocks: each return unwrapped
+   * from Effect, promise and void, unioned (a column one block always
+   * sets reads as may-set when another block exists, which is sound: the
+   * fold never claims more than every block guarantees); `any` for an
+   * untyped promise hook; `never` when no block declares the hook. */
   export type PatchOf<Inst, Mode extends "create" | "update"> = Unwrap<
-    HookReturn<Inst, Declared<Inst, Mode extends "create" ? "beforeCreate" : "beforeUpdate">>
+    BlocksReturn<Inst, Mode extends "create" ? "beforeCreate" : "beforeUpdate">
   >;
   type Unwrap<R> = IsAny<R> extends true
     ? any
@@ -379,9 +420,9 @@ namespace Payload {
         ? A
         : R;
 
-  type CreateHooks = "validate" | "beforeCreate" | "afterCreate";
-  type UpdateHooks = "validate" | "beforeUpdate" | "afterUpdate";
-  type DeleteHooks = "beforeDelete" | "afterDelete";
+  type CreateHooks = "validate" | "beforeCreate" | "afterCreate" | "afterCommit";
+  type UpdateHooks = "validate" | "beforeUpdate" | "afterUpdate" | "afterCommit";
+  type DeleteHooks = "beforeDelete" | "afterDelete" | "afterCommit";
 
   /** The association members whose routing columns a change set touches
    * (writes.md §1): a belongsTo or polymorphic member one of whose key
@@ -390,17 +431,21 @@ namespace Payload {
    * is stamped, since `Association.OwnForeignKey` refuses an untagged
    * pick). Has-side members route through the child and are never
    * dropped. */
-  export type RoutedMembers<Inst, CK extends PropertyKey> = {
-    [M in keyof Inst]-?: Inst[M] extends { readonly kind: "belongsTo" | "polymorphicBelongsTo" }
-      ? [Extract<ReferenceKeyColumns<Inst, M>, CK>] extends [never]
-        ? never
-        : M
+  export type RoutedMembers<Inst, CK extends PropertyKey, Keys extends PropertyKey = keyof Inst> = {
+    [M in keyof Inst]-?: M extends Keys
+      ? Inst[M] extends { readonly kind: "belongsTo" | "polymorphicBelongsTo" }
+        ? [Extract<ReferenceKeyColumns<Inst, M>, CK>] extends [never]
+          ? never
+          : M
+        : never
       : never;
   }[keyof Inst];
 
   /** The include tree `update` keeps: every loaded branch except those
-   * routed through a changed column. */
-  export type KeptIncludes<Inst, I, C> = Omit<I, RoutedMembers<Inst, keyof C>>;
+   * routed through a changed column. Only the LOADED branches are read
+   * (`Keys = keyof I`), so a record with nothing loaded reads no member
+   * type, which is what lets a child's chain body update its parent. */
+  export type KeptIncludes<Inst, I, C> = Omit<I, RoutedMembers<Inst, keyof C, keyof I>>;
   /** The include tree of the record `update` returns: what the receiver
    * kept plus what the change's slots built. One alias on purpose: two
    * record types over structurally equal include literals compare their
@@ -412,7 +457,11 @@ namespace Payload {
   /** The columns a bulk update cannot generate: `.generate` entries with
    * `onUpdate`, which need the row. */
   type RowUpdateColumns<Inst> = {
-    [K in keyof Inst]-?: Column.IsRowUpdateGenerated<Inst[K]> extends true ? K : never;
+    [K in keyof Inst]-?: K extends ColumnKey<Inst>
+      ? Column.IsRowUpdateGenerated<Inst[K]> extends true
+        ? K
+        : never
+      : never;
   }[keyof Inst];
   /** The bulk-update door (writes.md §2): refused by name when a
    * row-aware `onUpdate` generator's column is not supplied. */
@@ -570,7 +619,10 @@ namespace Payload {
    * as distinct, so a null criterion could never conflict and the
    * insert-skip would duplicate on every call. */
   export type FindCriteria<Inst> = {
-    [K in keyof Inst as K extends ColumnKey<Inst> ? K : never]?: Exclude<Column.Untagged<Inst[K]>, null>;
+    [K in keyof Inst as Refuse<Inst, K extends ColumnKey<Inst> ? K : never>]?: RefuseValue<
+      Inst,
+      Exclude<Column.Untagged<Inst[K]>, null>
+    >;
   };
   type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];
   /** Criteria and extra together must cover the required columns of
@@ -610,17 +662,18 @@ namespace Payload {
    * `Target.changes(...)`, or `null` on a nullable key. Plural and through
    * members have no slot. */
   export type Changes<Inst> = {
-    [K in keyof Inst as K extends ColumnKey<Inst>
-      ? AbsentOnUpdate<Inst[K]> extends true
-        ? never
-        : K
-      : never]?: Column.Untagged<Inst[K]>;
+    [K in keyof Inst as Refuse<
+      Inst,
+      K extends ColumnKey<Inst> ? (AbsentOnUpdate<Inst[K]> extends true ? never : K) : never
+    >]?: RefuseValue<Inst, Column.Untagged<Inst[K]>>;
   } & {
-    [M in keyof Inst as M extends AssocKey<Inst>
-      ? Inst[M] extends { readonly kind: "belongsTo" | "polymorphicBelongsTo" | "hasOne" }
-        ? M
-        : never
-      : never]?: UpdateSlot<Inst, M>;
+    // keyed by name, the kind test in the value: a plural or through
+    // member's slot is `never`
+    [M in keyof Inst as M extends AssocKey<Inst> ? M : never]?: Inst[M] extends {
+      readonly kind: "belongsTo" | "polymorphicBelongsTo" | "hasOne";
+    }
+      ? UpdateSlot<Inst, M>
+      : never;
   };
 
   // ---- association slots (writes.md §3, §4) ----
@@ -666,10 +719,9 @@ namespace Payload {
       : never
     : never;
 
-  type IsAssoc<V> = V extends { readonly [Association.brand]: true; readonly kind: string } ? true : false;
   /** The association members of the instance (the hook phantom is
    * branded but has no kind). */
-  export type AssocKey<Inst> = { [K in keyof Inst]-?: IsAssoc<Inst[K]> extends true ? K : never }[keyof Inst];
+  export type AssocKey<Inst> = { [K in keyof Inst]-?: IsAssociationKey<Inst, K> extends true ? K : never }[keyof Inst];
   type TargetOf<V> = V extends { readonly target: () => infer T extends Class } ? T : never;
   /** A through member has no join row to write: never a slot. The key
    * filters read the KIND, never the slot type, so a model whose slots
@@ -777,11 +829,16 @@ namespace Payload {
    * a nested slot are checked by `NestedReferences`, which folds both
    * rules over them; the runtime's `Write.disagreement` keeps the
    * typed-around case. */
+  // Ranges over the PAYLOAD's member keys, not the instance's: only a
+  // member the payload names can be doubled, and reading every member's
+  // kind would cycle over a parent updated from its child's chain body.
   export type NoDoubleReference<Inst, C> = {
-    readonly [M in keyof Inst as M extends AssocKey<Inst>
-      ? Inst[M] extends { readonly kind: "belongsTo" | "polymorphicBelongsTo" }
-        ? ReferenceDoubled<Inst, C, M> extends true
-          ? M
+    readonly [M in keyof C as M extends AssocKey<Inst>
+      ? M extends keyof Inst
+        ? Inst[M] extends { readonly kind: "belongsTo" | "polymorphicBelongsTo" }
+          ? ReferenceDoubled<Inst, C, M> extends true
+            ? M
+            : never
           : never
         : never
       : never]: Orm.TypeError<`"${M & string}" is supplied beside its key column(s); a reference has one source of truth, so supply the member or the key, not both`>;
@@ -1147,28 +1204,30 @@ namespace Payload {
    * possibly `undefined`. Over the instance's columns, so a key renames
    * with its column. */
   export type DraftColumns<Inst> = {
-    readonly [K in keyof Inst as K extends ColumnKey<Inst> ? K : never]: OptionalOnCreate<
-      Inst[K]
-    > extends true
-      ? Inst[K] | undefined
-      : Inst[K];
+    readonly [K in keyof Inst as Refuse<Inst, K extends ColumnKey<Inst> ? K : never>]: RefuseValue<
+      Inst,
+      OptionalOnCreate<Inst[K]> extends true ? Inst[K] | undefined : Inst[K]
+    >;
   };
 
   // Every index-mapped union below strips optionality (`-?`): the hook
   // methods are optional members of the instance type, and an optional
-  // key would add `undefined` to the union.
+  // key would add `undefined` to the union. Each tests the key's NAME
+  // before reading its value: a union reading every member's type reads
+  // the association members too, which cycles over a parent read from
+  // its child's chain body.
   /** The union of every generator's E on the model: what a write's E
    * gains from its generators (`Column.generate` and `.generate` blocks
    * alike, both carrying the phantom). */
   export type GeneratorFailure<Inst> = {
-    [K in keyof Inst]-?: Column.GeneratorOf<Inst[K]>["e"];
+    [K in keyof Inst]-?: K extends ColumnKey<Inst> ? Column.GeneratorOf<Inst[K]>["e"] : never;
   }[keyof Inst];
 
   /** The union of every generator's R on the model, less the adapter
    * service: a query-backed generator's relation reads as needing
    * `Orm.Adapter`, which the write provides from its own adapter. */
   export type GeneratorRequirements<Inst> = Exclude<
-    { [K in keyof Inst]-?: Column.GeneratorOf<Inst[K]>["r"] }[keyof Inst],
+    { [K in keyof Inst]-?: K extends ColumnKey<Inst> ? Column.GeneratorOf<Inst[K]>["r"] : never }[keyof Inst],
     Orm.Adapter
   >;
 }

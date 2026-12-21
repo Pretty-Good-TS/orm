@@ -41,7 +41,13 @@ namespace Write {
 
   /** The options `Model.generate` carries. Closed: `onUpdate` is the one
    * knob (`Column.generate`'s). */
-  export type GenerateOptions = { readonly onUpdate?: boolean };
+  export type GenerateOptions = {
+    readonly onUpdate?: boolean;
+    /** The host's hatch for a generator colliding with an applied trait's
+     * (traits.md "Scopes and generators"): the override drops the earlier
+     * generator entirely. */
+    readonly override?: true;
+  };
   export const generateOptionsKey = Symbol("orm.generate.options");
 
   /** One `.generate` entry as the runtime sees it. */
@@ -106,7 +112,12 @@ namespace Write {
           out[prop] = yield* produced(generator.make());
       }
       const q = Relation_.create(model, { adapter });
+      // a block reached twice (a trait applied directly and through a
+      // composing trait) runs once
+      const ran = new Set<Write.GenerateBlock>();
       for (const block of meta.generators) {
+        if (ran.has(block)) continue;
+        ran.add(block);
         const seen = { ...previous, ...out };
         for (const [prop, generator] of Object.entries(block))
           if (wanted(prop, generateOptionsOf(generator)?.onUpdate === true))
@@ -142,37 +153,21 @@ namespace Write {
 
   type Payload = { readonly [prop: string]: unknown };
 
-  const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-    typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
-
-  /** One hook call as an effect. */
+  /** One hook call as an effect: `fn(subject, context)` (traits.md "Hooks:
+   * a chain step"; a trait's parameters ride as the trailing argument). */
   const invoke = (
-    hook: (this: any, context: unknown) => unknown,
-    self: any,
+    hook: Reflect_.HookFn,
+    subject: any,
     context: unknown,
-  ): Effect.Effect<unknown, unknown, unknown> =>
-    Effect.suspend(() => {
-      let outcome: unknown;
-      try {
-        outcome = hook.call(self, context);
-      } catch (error) {
-        return Effect.die(error);
-      }
-      if (Effect.isEffect(outcome)) return outcome as Effect.Effect<unknown, unknown, unknown>;
-      if (isThenable(outcome))
-        return Effect.tryPromise({ try: () => Promise.resolve(outcome), catch: (error) => error }).pipe(
-          Effect.catch((error) => (Execute.isFailure(error) ? Effect.fail(error) : Effect.die(error))),
-        );
-      return Effect.succeed(outcome);
-    });
+  ): Effect.Effect<unknown, unknown, unknown> => Execute.callback(() => hook(subject, context));
 
   /** A before-hook's outcome as a patch: an object, else nothing. */
   const patchOf = (outcome: unknown): Payload =>
     typeof outcome === "object" && outcome !== null && !Array.isArray(outcome) ? (outcome as Payload) : {};
 
-  /** The draft a before-hook or `validate` sees as `this` (writes.md §6):
-   * an instance of the class with the draft's columns assigned, no
-   * record state, and `patch` as an own const identity. */
+  /** The draft a before-hook or `validate` receives (writes.md §6): an
+   * instance of the class with the draft's columns assigned, no record
+   * state, and `patch` as an own const identity. */
   const makeDraft = (cls: any, columns: Payload): any => {
     const draft = new cls();
     for (const prop of Reflect_.of(cls).columnNames.keys()) draft[prop] = columns[prop];
@@ -180,8 +175,52 @@ namespace Write {
     return draft;
   };
 
-  const hook = (cls: any, name: string): ((this: any, context: unknown) => unknown) | undefined =>
-    Reflect_.of(cls).hooks.has(name as never) ? (cls.prototype[name] as (this: any, context: unknown) => unknown) : undefined;
+  /** Runs the named before-hook across the blocks in chain order, each
+   * block's patch merging over the change set before the next block sees
+   * it; returns the set as the blocks left it. `subjectOf` builds the
+   * draft's columns from the set so far (the set itself on create,
+   * `previous` with it applied on update), `contextOf` the context. */
+  const runBefore = (
+    cls: any,
+    name: "beforeCreate" | "beforeUpdate",
+    changes: Payload,
+    subjectOf: (changes: Payload) => Payload,
+    contextOf: (changes: Payload) => unknown,
+  ): Effect.Effect<Payload, unknown, unknown> =>
+    Effect.gen(function* () {
+      let current = changes;
+      for (const fn of Reflect_.hooksOf(cls, name)) {
+        const patch = patchOf(yield* invoke(fn, makeDraft(cls, subjectOf(current)), contextOf(current)));
+        current = { ...current, ...requested(patch) };
+      }
+      return current;
+    });
+
+  /** Runs `validate` across the blocks: every block runs, the
+   * `ValidationFailed` issues concatenate into one failure naming the
+   * host, and a failure of any other kind stops at the first. */
+  const runValidate = (cls: any, draft: Payload, context: unknown): Effect.Effect<void, unknown, unknown> =>
+    Effect.gen(function* () {
+      const issues: Failure.ValidationFailed["issues"][number][] = [];
+      for (const fn of Reflect_.hooksOf(cls, "validate")) {
+        const refused = yield* invoke(fn, makeDraft(cls, draft), context).pipe(
+          Effect.map(() => undefined),
+          Effect.catch((error) =>
+            error instanceof Failure.ValidationFailed ? Effect.succeed(error) : Effect.fail(error),
+          ),
+        );
+        if (refused !== undefined) issues.push(...refused.issues);
+      }
+      if (issues.length > 0)
+        return yield* Effect.fail(new Failure.ValidationFailed({ model: Reflect_.of(cls).name, issues }));
+    });
+
+  /** Runs an after-hook or `beforeDelete` across the blocks in chain
+   * order, stopping at the first failure. */
+  const runEach = (cls: any, name: Payload_.HookName, subject: any, context: unknown): Effect.Effect<void, unknown, unknown> =>
+    Effect.gen(function* () {
+      for (const fn of Reflect_.hooksOf(cls, name)) yield* invoke(fn, subject, context);
+    });
 
   /** The create-side pipeline for one row up to the wire (writes.md §6):
    * generation, `beforeCreate` (its patch merging OVER the values),
@@ -194,14 +233,9 @@ namespace Write {
     adapter: Adapter,
   ): Effect.Effect<Wire, Failure.ValidationFailed, any> =>
     Effect.gen(function* () {
-      let draft: Payload = yield* generate(cls, { ...defaults(cls, state.conditions), ...requested(values) }, "create", adapter);
-      const before = hook(cls, "beforeCreate");
-      if (before !== undefined) {
-        const patch = patchOf(yield* invoke(before, makeDraft(cls, draft), { tx: adapter }));
-        draft = { ...draft, ...requested(patch) };
-      }
-      const validate = hook(cls, "validate");
-      if (validate !== undefined) yield* invoke(validate, makeDraft(cls, draft), { tx: adapter });
+      const generated: Payload = yield* generate(cls, { ...defaults(cls, state.conditions), ...requested(values) }, "create", adapter);
+      const draft = yield* runBefore(cls, "beforeCreate", generated, (changes) => changes, () => ({ tx: adapter }));
+      yield* runValidate(cls, draft, { tx: adapter });
       return yield* encodeValues(cls, draft);
     });
 
@@ -764,10 +798,10 @@ namespace Write {
       if (row === undefined) throw new Error(`create on ${meta.name}: the adapter returned no row for the inserted one.`);
       yield* resolveChildren(cls, payload, idOf(cls, row), tx, branches, false, undefined);
       const node: Node = { cls, row, branches };
-      const after = hook(cls, "afterCreate");
-      if (after === undefined) return node;
+      enqueueAfterCommit(cls, tx, (base) => Failure.decoding(meta.name, () => materializeNode(node, base)), () => ({}));
+      if (!hooked(cls, ["afterCreate"])) return node;
       const record = yield* Failure.decoding(meta.name, () => materializeNode(node, tx));
-      yield* invoke(after, record, { tx });
+      yield* runEach(cls, "afterCreate", record, { tx });
       return { ...node, record };
     });
 
@@ -830,10 +864,16 @@ namespace Write {
       }
       yield* resolveChildren(cls, changes, record["id"], tx, branches, true, record);
       const node: Node = { cls, row, branches, inherit: record, dropped };
-      const after = hook(cls, "afterUpdate");
-      if (after === undefined || resolved === undefined) return node;
+      // `previous` rebuilt over the base adapter too: the receiver may be
+      // over the transaction, closed by the time the entry runs
+      if (resolved !== undefined)
+        enqueueAfterCommit(cls, tx, (base) => Failure.decoding(meta.name, () => materializeNode(node, base)), (base) => ({
+          previous: overAdapter(cls, state.row, base, record),
+          changes: resolved,
+        }));
+      if (!hooked(cls, ["afterUpdate"]) || resolved === undefined) return node;
       const next = yield* Failure.decoding(meta.name, () => materializeNode(node, tx));
-      yield* invoke(after, next, { tx, previous: record, changes: resolved });
+      yield* runEach(cls, "afterUpdate", next, { tx, previous: record, changes: resolved });
       return { ...node, record: next };
     });
 
@@ -844,23 +884,38 @@ namespace Write {
   const prepareUpdate = (cls: any, record: any, columns: Payload, tx: Adapter): Effect.Effect<Payload, any, any> =>
     Effect.gen(function* () {
       const current = currentColumns(record);
-      let resolved: Payload = yield* generate(cls, columns, "update", tx, current);
-      const before = hook(cls, "beforeUpdate");
-      if (before !== undefined) {
-        const patch = patchOf(
-          yield* invoke(before, makeDraft(cls, { ...current, ...resolved }), { tx, previous: record, changes: resolved }),
-        );
-        resolved = { ...resolved, ...requested(patch) };
-      }
-      const validate = hook(cls, "validate");
-      if (validate !== undefined)
-        yield* invoke(validate, makeDraft(cls, { ...current, ...resolved }), { tx, previous: record, changes: resolved });
+      const generated: Payload = yield* generate(cls, columns, "update", tx, current);
+      // the draft a before-hook sees is `previous` with the changes applied
+      const resolved = yield* runBefore(
+        cls,
+        "beforeUpdate",
+        generated,
+        (changes) => ({ ...current, ...changes }),
+        (changes) => ({ tx, previous: record, changes }),
+      );
+      yield* runValidate(cls, { ...current, ...resolved }, { tx, previous: record, changes: resolved });
       return resolved;
     });
 
   /** Whether a write on the model runs any of the named hooks. */
-  const hooked = (cls: any, names: readonly string[]): boolean =>
-    names.some((name) => Reflect_.of(cls).hooks.has(name as never));
+  const hooked = (cls: any, names: readonly Payload_.HookName[]): boolean =>
+    names.some((name) => Reflect_.hooksOf(cls, name).length > 0);
+
+  /** Queues the model's `afterCommit` blocks on the write's transaction
+   * (traits.md "Hooks: a chain step"): they run after the commit of the
+   * transaction's opener, with the record built over the adapter the
+   * transaction was opened over, so it is usable after the commit. */
+  const enqueueAfterCommit = (
+    cls: any,
+    tx: Adapter,
+    subject: (base: Adapter) => Effect.Effect<any, any, any>,
+    context: (base: Adapter) => unknown,
+  ): void => {
+    if (!hooked(cls, ["afterCommit"])) return;
+    Orm.queueAfterCommit(tx, (base) =>
+      Effect.flatMap(subject(base), (record) => runEach(cls, "afterCommit", record, context(base))),
+    );
+  };
 
   /** The record an after-hook sees as `this`: over the transaction. When
    * the write joined an enclosing transaction the adapter IS the
@@ -881,8 +936,19 @@ namespace Write {
     what: string,
     why: string,
     use: (tx: Adapter) => Effect.Effect<A, E, R>,
+    /** The model written: a write with afterCommit hooks inside a driver
+     * transaction the ORM did not open is refused here, before its first
+     * statement, since that transaction cannot undo a partial write. */
+    model?: any,
   ): Effect.Effect<A, E | Orm.WriteError, Exclude<R, Orm.Adapter>> =>
-    Orm.transactionOver(adapter, use as (tx: Orm.DefaultAdapter) => Effect.Effect<A, E, R>, { what, why });
+    Orm.transactionOver(
+      adapter,
+      ((tx: Adapter) =>
+        model !== undefined && hooked(model, ["afterCommit"]) && Orm.commitsBlindly(tx)
+          ? Effect.die(Orm.blindAfterCommit())
+          : use(tx)) as (tx: Orm.DefaultAdapter) => Effect.Effect<A, E, R>,
+      { what, why },
+    );
 
   // ------------------------------- the verbs -------------------------------
 
@@ -963,38 +1029,44 @@ namespace Write {
           return { nodes, tx };
         });
       const { nodes, tx } =
-        hooked(model, ["beforeCreate", "validate", "afterCreate"]) ||
+        hooked(model, ["beforeCreate", "validate", "afterCreate", "afterCommit"]) ||
         values.length > 1 ||
         values.some((value) => slotsAddStatements(model, value, undefined))
-          ? yield* transactional(adapter, `create on ${meta.name}`, "a nested payload", walk)
+          ? yield* transactional(adapter, `create on ${meta.name}`, "a nested payload", walk, model)
           : yield* walk(adapter);
       const memo: MaterializeMemo = new WeakMap();
       return yield* Failure.decoding(meta.name, () =>
         nodes.map((node) => materializeNode(node, tx === adapter ? tx : adapter, memo)),
       );
     }
-    if (!hooked(model, ["beforeCreate", "validate", "afterCreate"])) {
+    if (!hooked(model, ["beforeCreate", "validate", "afterCreate", "afterCommit"])) {
       const rows: Wire[] = [];
       for (const value of values) rows.push(yield* insertRow(model, value, state, adapter));
       const returned = yield* Execute.insert(adapter, { ...insertStatement(model, rows, true), returning: true as const });
       const memo: MaterializeMemo = new WeakMap();
       return yield* Failure.decoding(meta.name, () => returned.map((row) => materialize(model, row, adapter, {}, memo)));
     }
-    const { rows, seen, tx } = yield* transactional(adapter, `create on ${meta.name}`, "hooks", (tx) =>
+    const { rows, seen, tx } = yield* transactional(
+      adapter,
+      `create on ${meta.name}`,
+      "hooks",
+      (tx) =>
       Effect.gen(function* () {
         const wires: Wire[] = [];
         for (const value of values) wires.push(yield* prepareCreate(model, value, state, tx));
         const returned = yield* Execute.insert(tx, { ...insertStatement(model, wires, true), returning: true as const });
-        const after = hook(model, "afterCreate");
         const seen: any[] = [];
-        if (after !== undefined)
+        for (const row of returned)
+          enqueueAfterCommit(model, tx, (base) => Failure.decoding(meta.name, () => overAdapter(model, row, base)), () => ({}));
+        if (hooked(model, ["afterCreate"]))
           for (const row of returned) {
             const record = yield* Failure.decoding(meta.name, () => overAdapter(model, row, tx));
             seen.push(record);
-            yield* invoke(after, record, { tx });
+            yield* runEach(model, "afterCreate", record, { tx });
           }
         return { rows: returned, seen, tx };
       }),
+      model,
     );
     // joined the caller's transaction: the records the after-hook saw are
     // the records returned (§6); otherwise a second materialization over
@@ -1230,9 +1302,9 @@ namespace Write {
         });
         const created = inserted[0];
         if (created !== undefined) {
-          const after = hook(model, "afterCreate");
-          if (after !== undefined)
-            yield* invoke(after, yield* Failure.decoding(meta.name, () => overAdapter(model, created, tx)), { tx });
+          enqueueAfterCommit(model, tx, (base) => Failure.decoding(meta.name, () => overAdapter(model, created, base)), () => ({}));
+          if (hooked(model, ["afterCreate"]))
+            yield* runEach(model, "afterCreate", yield* Failure.decoding(meta.name, () => overAdapter(model, created, tx)), { tx });
           return created;
         }
         const raced = (yield* select())[0];
@@ -1243,6 +1315,7 @@ namespace Write {
           );
         return raced;
       }),
+      model,
     );
     return yield* Failure.decoding(meta.name, () => materialize(model, row, adapter, {}, new WeakMap()));
   });
@@ -1306,8 +1379,8 @@ namespace Write {
       return Effect.gen(function* () {
         const walk = (tx: Adapter) => Effect.map(updateNode(record, request, tx), (node) => ({ node, tx }));
         const { node, tx } =
-          hooked(cls, ["beforeUpdate", "validate", "afterUpdate"]) || slotsAddStatements(cls, request, record)
-            ? yield* transactional(state.adapter, `update on ${meta.name}`, hasSlots(cls, request) ? "a nested payload" : "hooks", walk)
+          hooked(cls, ["beforeUpdate", "validate", "afterUpdate", "afterCommit"]) || slotsAddStatements(cls, request, record)
+            ? yield* transactional(state.adapter, `update on ${meta.name}`, hasSlots(cls, request) ? "a nested payload" : "hooks", walk, cls)
             : yield* walk(state.adapter);
         return yield* Failure.decoding(meta.name, () => materializeNode(node, tx === state.adapter ? tx : state.adapter));
       }).pipe(Effect.withSpan("orm.Record.update"));
@@ -1393,18 +1466,20 @@ namespace Write {
         });
         if (affected === 0) return yield* Effect.fail(new Failure.StaleRecord({ model: meta.name, id: record["id"] }));
       });
-    if (!hooked(cls, ["beforeDelete", "afterDelete"])) return yield* statement(state.adapter);
+    if (!hooked(cls, ["beforeDelete", "afterDelete", "afterCommit"])) return yield* statement(state.adapter);
     yield* transactional(state.adapter, `delete on ${meta.name}`, "hooks", (tx) =>
       Effect.gen(function* () {
         // `this` over the transaction: the receiver itself when the write
         // joined one, else the same row materialized over it.
         const self = tx === state.adapter ? record : overAdapter(cls, state.row, tx, record);
-        const before = hook(cls, "beforeDelete");
-        if (before !== undefined) yield* invoke(before, self, { tx });
+        yield* runEach(cls, "beforeDelete", self, { tx });
         yield* statement(tx);
-        const after = hook(cls, "afterDelete");
-        if (after !== undefined) yield* invoke(after, self, { tx });
+        yield* runEach(cls, "afterDelete", self, { tx });
+        // the row is gone: the record as it was, rebuilt over the base
+        // adapter so its loaded branches stay readable after the commit
+        enqueueAfterCommit(cls, tx, (base) => Effect.sync(() => overAdapter(cls, state.row, base, record)), () => ({}));
       }),
+      cls,
     );
   });
 

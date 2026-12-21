@@ -1,6 +1,7 @@
-import { Context, Effect, Exit, Layer } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Tracer } from "effect";
 import type AdapterContract from "./query/Adapter.js";
 import EffectPromise_ from "./query/EffectPromise.js";
+import type StreamIterable_ from "./query/StreamIterable.js";
 import Execute from "./query/Execute.js";
 import Failure from "./query/Failure.js";
 import type Matcher from "./query/Matcher.js";
@@ -49,9 +50,16 @@ namespace Orm {
   export const layer = (adapter: DefaultAdapter): Layer.Layer<Adapter> =>
     Layer.succeed(Adapter, adapter);
 
-  /** Every terminal's return type (effect.md §2). Build nothing with it;
-   * `await` it or `yield*` it. */
+  /** The return type of every terminal that answers once (effect.md §2).
+   * Build nothing with it; `await` it or `yield*` it. `batches`, which
+   * answers in parts, returns a [[StreamIterable]]. */
   export type EffectPromise<A, E, R = Adapter> = EffectPromise_<A, E, R>;
+
+  /** What a terminal that yields its result in parts returns
+   * (`relation.batches`, effect.md §14): an Effect `Stream` that is also an
+   * `AsyncIterable`. Build nothing with it; run it as a stream or loop
+   * over it with `for await`. */
+  export type StreamIterable<A, E, R = Adapter> = StreamIterable_<A, E, R>;
 
   /** Core's two errors (effect.md §4): the failure type when no adapter
    * declares one, and a row failing its column Schema. */
@@ -286,17 +294,25 @@ namespace Orm {
        * driver's state assertion) is a defect, a rejection is classified. */
       const step = <T>(thunk: () => AdapterContract.Outcome<T>): Effect.Effect<T, WriteError> =>
         Execute.attempt(thunk, classify);
-      return yield* Effect.acquireUseRelease(
+      const { result, queue } = yield* Effect.acquireUseRelease(
         step(() => base.begin!()).pipe(
           Effect.map((tx) => {
-            const [scoped, done] = guardedAdapters.has(tx.adapter)
-              ? [tx.adapter as DefaultAdapter, () => {}]
-              : guard(tx.adapter);
-            return { tx, scoped, done };
+            const joined = guardedAdapters.has(tx.adapter);
+            const [scoped, done] = joined ? [tx.adapter as DefaultAdapter, () => {}] : guard(tx.adapter);
+            // The opener owns the commit queue (traits.md "Hooks", afterCommit):
+            // a joined call enqueues onto it and runs nothing itself. A
+            // driver transaction the ORM did not open (`begin` answering
+            // `joined`, a no-op commit) is a join whose commit the ORM never
+            // sees: its queue is marked, and enqueuing on it is refused
+            // naming the cure.
+            const queue = joined ? undefined : { base, entries: [] as CommitEntry[], blind: tx.joined === true };
+            if (queue) commitQueues.set(scoped, queue);
+            return { tx, scoped, done, queue };
           }),
         ),
-        ({ scoped }) => Effect.provideService(use(scoped), Adapter, scoped),
-        ({ tx, done }, exit) =>
+        ({ scoped, queue }) =>
+          Effect.provideService(use(scoped), Adapter, scoped).pipe(Effect.map((result) => ({ result, queue }))),
+        ({ tx, done, scoped, queue }, exit) =>
           (Exit.isSuccess(exit)
             ? // A failed commit still rolls back (the server already did; the
               // driver releases its connection on the call), then fails with
@@ -311,15 +327,156 @@ namespace Orm {
               )
             : // A rollback failure never masks the error that caused it.
               step(() => tx.rollback()).pipe(Effect.ignore)
-          ).pipe(Effect.ensuring(Effect.sync(done))),
+          ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (queue) commitQueues.delete(scoped);
+                done();
+              }),
+            ),
+          ),
       );
+      // After the commit, outside the transaction, in order, each over the
+      // adapter the transaction was opened over (provided as the ambient
+      // adapter, as the hooks inside the transaction had it). The rows are
+      // committed, so every entry runs whatever the earlier ones did; the
+      // failures combine into the terminal's failure after the fact.
+      if (queue) {
+        let failed: Cause.Cause<unknown> | undefined;
+        for (const entry of queue.entries) {
+          const exit = yield* Effect.exit(Effect.provideService(entry(queue.base), Adapter, queue.base as DefaultAdapter));
+          if (Exit.isFailure(exit)) failed = failed === undefined ? exit.cause : Cause.combine(failed, exit.cause);
+        }
+        if (failed !== undefined) return yield* Effect.failCause(failed);
+      }
+      return result;
     }) as Effect.Effect<A, E | WriteError, Exclude<R, Adapter>>;
+
+  /** One queued `afterCommit` run: given the adapter the transaction was
+   * opened over (usable after the commit), the effect to run. */
+  type CommitEntry = (base: AdapterContract) => Effect.Effect<unknown, unknown, unknown>;
+  type CommitQueue = { readonly base: AdapterContract; readonly entries: CommitEntry[]; readonly blind: boolean };
+  const commitQueues = new WeakMap<object, CommitQueue>();
+
+  /** Enqueues an `afterCommit` run on the transaction `tx` belongs to: the
+   * queue of the transaction's opener, run after its commit in order and
+   * discarded on rollback. A nested join enqueues onto the outermost
+   * transaction's queue. `tx` is the guarded transaction adapter a write
+   * runs over. An adapter that is not an open transaction is refused, and
+   * so is a driver transaction the ORM did not open, whose commit it
+   * cannot see. Hook entries (`from` a write) and application entries
+   * (`tx.afterCommit`, `Orm.afterCommit`) share the one queue.
+   * Package-internal. */
+  export const queueAfterCommit = (tx: AdapterContract, run: CommitEntry, from: CommitSource = "write"): void => {
+    const queue = commitQueues.get(tx);
+    if (queue === undefined) throw outsideTransaction(from);
+    if (queue.blind) throw blindAfterCommit(from);
+    queue.entries.push(run);
+  };
+  /** Who queues an entry: a write with `afterCommit` hooks, or one of the
+   * two application forms. It only words the refusals. */
+  type CommitSource = "write" | "callback" | "effect";
+  /** Whether `tx` is a transaction whose commit the ORM never sees (a
+   * driver transaction `begin` handed back as `joined`): a write with
+   * afterCommit hooks refuses BEFORE its first statement, since such a
+   * transaction cannot undo a partial write. */
+  export const commitsBlindly = (tx: AdapterContract): boolean => commitQueues.get(tx)?.blind === true;
+  export const blindAfterCommit = (from: CommitSource = "write"): Error =>
+    new Error(
+      from === "write"
+        ? "afterCommit hooks run after a commit the ORM performs, and this write runs inside a " +
+            "driver transaction the ORM did not open (the adapter's begin handed itself back). Run " +
+            "the write inside Orm.transaction, or over an adapter that is not a transaction."
+        : "afterCommit runs after a commit the ORM performs, and this call is inside a driver " +
+            "transaction the ORM did not open (the adapter's begin handed itself back). Open the " +
+            "transaction with Orm.transaction over an adapter that is not itself a transaction.",
+    );
+  /** The refusal outside an open transaction. The entry never runs
+   * immediately. A caller that wants that runs its work directly. */
+  const outsideTransaction = (from: CommitSource): Error =>
+    new Error(
+      "afterCommit needs an open transaction, and there is none here, so no commit would ever " +
+        "run the entry. Call it inside Orm.transaction, or " +
+        (from === "effect" ? "yield the effect directly." : "call the function directly."),
+    );
+
+  /** What a `tx.afterCommit` callback may return: anything, except an
+   * Effect that can fail or needs services. Nothing after the commit could
+   * type that failure or provide those services, so it is refused here. */
+  export type AfterCommitOutcome<T> =
+    T extends Effect.Effect<any, infer E, infer R>
+      ? [E | R] extends [never]
+        ? unknown
+        : TypeError<"an Effect returned to tx.afterCommit must handle its own failures and need no services: Effect<A, never, never>">
+      : unknown;
+
+  /** The adapter `Orm.transaction` hands its promise callback: the
+   * registered adapter over the open transaction, plus the transaction's
+   * own verb. Only a transaction adapter carries `afterCommit`. The
+   * registered adapter type does not. */
+  export type TransactionAdapter = {
+    /** Queues `run` to follow the commit of the outermost transaction, in
+     * queue order with every `afterCommit` hook entry. A rollback discards
+     * it. `run` receives the adapter the transaction was opened over, which
+     * is usable after the commit, and may return a plain value, a promise
+     * or an Effect that cannot fail. A rejection or a throw in it behaves
+     * as it does in an `afterCommit` hook (writes.md §6). Refused once the
+     * transaction has completed, and inside a driver transaction the ORM
+     * did not open. */
+    afterCommit<T>(run: (adapter: DefaultAdapter) => T & AfterCommitOutcome<T>): void;
+    /** The nested callback form joins, so its `tx` is this transaction. */
+    transaction<T>(fn: (tx: TransactionAdapter) => Promise<T>): Promise<T>;
+  } & DefaultAdapter;
+
+  /**
+   * The Effect form of `tx.afterCommit`: queues `effect` to follow the
+   * commit of the transaction the calling fiber is in (the ambient
+   * `Orm.Adapter`), in queue order with the hook entries. A rollback
+   * discards it. Like a finalizer, the effect must handle its own
+   * failures (`E` is `never`): it runs after the code that queued it has
+   * returned, where nothing could catch them.
+   *
+   * The effect runs with the services it was queued under, with three
+   * exceptions. `Orm.Adapter` is the adapter the transaction was opened
+   * over, as for a hook's entries. The entry gets a scope of its own,
+   * closed when it finishes. Its parent span is the transaction's
+   * caller's, since the span it was queued under has ended by then.
+   *
+   * Outside a transaction it is refused (a defect naming the cure). It
+   * never runs the effect immediately. The call is lazy like every
+   * terminal: it queues when yielded.
+   */
+  export const afterCommit = <R>(effect: Effect.Effect<unknown, never, R>): EffectPromise<void, never, R | Adapter> =>
+    EffectPromise_.make(
+      () =>
+        Effect.flatMap(Effect.context<R>(), (context) =>
+          Effect.flatMap(Effect.serviceOption(Adapter), (option) =>
+            Effect.sync(() => {
+              if (option._tag === "None") throw outsideTransaction("effect");
+              const queued = Context.omit(Tracer.ParentSpan)(context as Context.Context<any>);
+              queueAfterCommit(
+                option.value,
+                // innermost wins: the entry's own scope, then the opener's
+                // adapter, then the queued services
+                (base) =>
+                  Effect.scoped(effect).pipe(
+                    Effect.provideService(Adapter, base as DefaultAdapter),
+                    Effect.provideContext(queued),
+                  ),
+                "effect",
+              );
+            }),
+          ),
+        ) as Effect.Effect<void, never, R | Adapter>,
+    );
 
   /**
    * A transaction over the adapter's `begin` capability. The Effect form
    * provides the guarded transaction adapter as the `Orm.Adapter` service
    * for the body (ambient, fiber-local); the promise form hands it to the
-   * callback for explicit `.on(tx)` routing. Records loaded inside capture
+   * callback for explicit `.on(tx)` routing. Work that must follow the
+   * commit is queued with `tx.afterCommit(fn)` in the promise form and
+   * `Orm.afterCommit(effect)` in the Effect form. Records loaded inside capture
    * `tx` as their executor, so lazy loads read consistently within the
    * transaction — and refuse to run after it completes rather than silently
    * escaping it.
@@ -333,16 +490,16 @@ namespace Orm {
     body: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | WriteError, Adapter | Exclude<R, Adapter>>;
   export function transaction<T>(
-    fn: (tx: DefaultAdapter) => Promise<T>,
+    fn: (tx: TransactionAdapter) => Promise<T>,
   ): EffectPromise<T, ReadError, Adapter>;
   export function transaction(arg: unknown): unknown {
     if (Effect.isEffect(arg))
       return transactionEffect(arg as Effect.Effect<unknown, unknown, unknown>);
-    const fn = arg as (tx: DefaultAdapter) => Promise<unknown>;
+    const fn = arg as (tx: TransactionAdapter) => Promise<unknown>;
     return EffectPromise_.make(() =>
       transactionEffect(
         Effect.flatMap(Adapter, (tx) =>
-          Effect.tryPromise({ try: () => fn(tx), catch: (error) => error }).pipe(
+          Effect.tryPromise({ try: () => fn(tx as TransactionAdapter), catch: (error) => error }).pipe(
             Effect.catch((error) =>
               Execute.isFailure(error) ? Effect.fail(error as ReadError) : Effect.die(error),
             ),
@@ -424,7 +581,13 @@ namespace Orm {
       },
       classifyError: (error: unknown) => inner.classifyError(error),
     };
-    const tx: AdapterContract = Object.assign(Object.create(inner), overrides);
+    const tx: AdapterContract = Object.assign(Object.create(inner), overrides, {
+      // The transaction's own verb (`TransactionAdapter`): no completion
+      // check of its own, since a completed transaction has no queue left
+      // and the enqueue refuses.
+      afterCommit: (run: (adapter: DefaultAdapter) => unknown): void =>
+        queueAfterCommit(tx, (base) => Execute.callback(() => run(base as DefaultAdapter)), "callback"),
+    });
     guardedAdapters.add(tx);
     return [tx as DefaultAdapter, () => (done = true)];
   };

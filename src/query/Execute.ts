@@ -211,6 +211,27 @@ namespace Execute {
     error instanceof Failure.QueryFailed ||
     error instanceof Failure.DecodeFailed;
 
+  /** One call into application code (a hook, an `afterCommit` entry) as an
+   * effect, on the Effect lane's rules: a returned Effect is adopted as is,
+   * a returned promise's rejection is a defect unless it is a failure the
+   * stack already produced (`isFailure`), which passes through as itself,
+   * and a synchronous throw is a defect. A plain value succeeds. */
+  export const callback = (call: () => unknown): Effect.Effect<unknown, unknown, unknown> =>
+    Effect.suspend(() => {
+      let outcome: unknown;
+      try {
+        outcome = call();
+      } catch (error) {
+        return Effect.die(error);
+      }
+      if (Effect.isEffect(outcome)) return outcome as Effect.Effect<unknown, unknown, unknown>;
+      if (typeof outcome === "object" && outcome !== null && typeof (outcome as { then?: unknown }).then === "function")
+        return Effect.tryPromise({ try: () => Promise.resolve(outcome), catch: (error) => error }).pipe(
+          Effect.catch((error) => (isFailure(error) ? Effect.fail(error) : Effect.die(error))),
+        );
+      return Effect.succeed(outcome);
+    });
+
   /** Normalizes what an adapter or plugin returned: an Effect is adopted
    * as already classified (its failures marked as the stack's); a
    * promise's rejection is a defect when it is an `Adapter.Refusal`, the

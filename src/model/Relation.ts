@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import type * as Brand from "effect/Brand";
 import { RecordTuple } from "record-tuple";
 import Buckets from "./Buckets.js";
@@ -11,6 +11,7 @@ import Derived from "../query/Derived.js";
 import JsonPath from "./JsonPath.js";
 import type JsonShape from "./JsonShape.js";
 import EffectPromise from "../query/EffectPromise.js";
+import StreamIterable from "../query/StreamIterable.js";
 import Execute from "../query/Execute.js";
 import Failure from "../query/Failure.js";
 import Query from "../query/Query.js";
@@ -35,6 +36,7 @@ import {
   type RecordType,
   type ResolvedAggregate,
   type ResolvedTree,
+  includeMany,
 } from "./Record.js";
 import type { ColumnsMatch } from "./Naming.js";
 import type Payload from "./Payload.js";
@@ -184,22 +186,27 @@ const assertNativeTables = (
   }
 };
 
-type IsColumnValue<V> = V extends { readonly [Association.brand]: true }
-  ? false
-  : V extends (...args: never[]) => unknown
-    ? false
-    : true;
+// The key filters test the key's NAME against the chain-carried key sets
+// (Record_.IsColumnKey, IsAssociationKey; traits.md "`.associations`"):
+// an `as` clause evaluating `Inst[K]` over a parent reached from a child's
+// heritage forces the parent's has-many field type and cycles (probes D2
+// to D5). The rule reaches every key filter: a test of an association
+// member's kind or target sits in the VALUE position, which is resolved
+// per property on demand, never in the `as` clause or in an index-mapped
+// union over every key. The polymorphic-ref exclusion on a column reads
+// the column's own value, which is harmless.
+import type { IsAssociationKey, IsColumnKey, Refuse, RefuseValue } from "./Record.js";
+export type { IsColumnKey, IsAssociationKey };
 
 // Value positions accept the untagged type (Column.Untagged): identity tags
 // guard values that carry a different model's tag, and literals and plain
 // numbers make no claim. Requiring the tagged type would refuse every
 // literal (`where({ id: 1 })`), and no consumer can mint one.
 export type ColumnValues<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
-    ? IsPolymorphicRef<Inst[K]> extends true
-      ? never
-      : K
-    : never]: Column.Untagged<Inst[K]>;
+  [K in keyof Inst as Refuse<
+    Inst,
+    IsColumnKey<Inst, K> extends true ? (IsPolymorphicRef<Inst[K]> extends true ? never : K) : never
+  >]: RefuseValue<Inst, Column.Untagged<Inst[K]>>;
 };
 
 /** The model's column types as DECLARED, tags and brands intact: what the
@@ -207,21 +214,17 @@ export type ColumnValues<Inst> = {
  * json column is known there by its reserved `orm/json` brand, which
  * `ColumnValues` strips along with identity tags. */
 export type DeclaredColumns<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true ? K : never]: Inst[K];
+  [K in keyof Inst as Refuse<Inst, IsColumnKey<Inst, K> extends true ? K : never>]: RefuseValue<Inst, Inst[K]>;
 };
 
 /** Criteria shorthand: AND of equalities (arrays mean `in`, null means
  * `is null`). Keys are object-literal keys against a homomorphic projection,
  * so they rename with the column definitions. */
 export type Criteria<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
-    ? IsPolymorphicRef<Inst[K]> extends true
-      ? never
-      : K
-    : never]?:
-    | Column.Untagged<Inst[K]>
-    | readonly Column.Untagged<Inst[K]>[]
-    | null;
+  [K in keyof Inst as Refuse<
+    Inst,
+    IsColumnKey<Inst, K> extends true ? (IsPolymorphicRef<Inst[K]> extends true ? never : K) : never
+  >]?: RefuseValue<Inst, Column.Untagged<Inst[K]> | readonly Column.Untagged<Inst[K]>[] | null>;
 };
 
 /** The criteria-door identity-tag check, intersected onto the inferred
@@ -1029,24 +1032,31 @@ type PluralAssociation = {
 export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
   ? {}
   : {
-      [K in keyof TI as IsColumnValue<TI[K]> extends true
-        ? K
-        : never]: ScalarRef<NonNullable<TI[K]> | null>;
+      [K in keyof TI as Refuse<
+        TI,
+        IsColumnKey<TI, K> extends true ? (IsPolymorphicRef<TI[K]> extends true ? never : K) : never
+      >]: RefuseValue<TI, ScalarRef<NonNullable<TI[K]> | null>>;
     } & {
-      [K in keyof TI as [Association.Target<TI[K]>] extends [never]
-        ? never
-        : K]: TI[K] extends PluralAssociation
-        ? PluralAggregates<Association.Target<TI[K]>>
-        : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
+      [K in keyof TI as IsAssociationKey<TI, K> extends true ? K : never]: [
+        Association.Target<TI[K]>,
+      ] extends [never]
+        ? PolymorphicRefRefused
+        : TI[K] extends PluralAssociation
+          ? PluralAggregates<Association.Target<TI[K]>>
+          : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
     };
 
 /** One association member's ref surface, by kind: plural members filter
  * (`some`/`none`/`every`) and aggregate; singular members filter and open
  * a path. */
-type AssociationWhereRef<V> = V extends PluralAssociation
-  ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
-  : ExistsRef<Association.Target<V>> &
-      PathRefs<Association.Target<V>, readonly []>;
+type AssociationWhereRef<V> = [Association.Target<V>] extends [never]
+  ? PolymorphicRefRefused
+  : V extends PluralAssociation
+    ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
+    : ExistsRef<Association.Target<V>> & PathRefs<Association.Target<V>, readonly []>;
+/** A polymorphic member spans several tables and has no ref surface; the
+ * refusal sits in the VALUE position so the key filter stays by name. */
+type PolymorphicRefRefused = Orm.TypeError<"a polymorphic member spans several tables; filter per target model">;
 
 /** The expression-builder callback parameter: a homomorphic column-ref
  * projection (property accesses, never strings — they rename), plus
@@ -1054,13 +1064,12 @@ type AssociationWhereRef<V> = V extends PluralAssociation
  * association members (polymorphic members span several tables and are
  * excluded — filter per target model). */
 export type WhereRefs<Inst> = {
-  [K in keyof Inst as IsColumnValue<Inst[K]> extends true
-    ? K
-    : never]: ColumnRef<Inst[K], K>;
+  [K in keyof Inst as Refuse<Inst, IsColumnKey<Inst, K> extends true ? K : never>]: RefuseValue<
+    Inst,
+    ColumnRef<Inst[K], K>
+  >;
 } & {
-  [K in keyof Inst as [Association.Target<Inst[K]>] extends [never]
-    ? never
-    : K]: AssociationWhereRef<Inst[K]>;
+  [K in keyof Inst as IsAssociationKey<Inst, K> extends true ? K : never]: AssociationWhereRef<Inst[K]>;
 };
 
 export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
@@ -1526,6 +1535,18 @@ interface RelationBase<
   last(): Orm.EffectPromise<Result<Inst, I, N> | undefined, Orm.ReadError>;
   last(count: number): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
   all(): Orm.EffectPromise<Result<Inst, I, N>[], Orm.ReadError>;
+  /** Every matching record, `size` at a time, in `id` order: each batch is
+   * what `all()` returns for one ordinary select with `id > last`, so the
+   * relation's conditions, includes and annotations apply to every batch.
+   * A stream of batches for Effect code and an async iterable for `for
+   * await`, lazy in both views. Leaving the loop early runs no further
+   * statement. Each batch is its own statement, so rows written between
+   * batches may or may not be seen. Refused on a relation that carries an
+   * order, a limit or an offset (the `id` order is the cursor), and on a
+   * model with no `id` column. */
+  batches(options: {
+    readonly size: number;
+  }): Orm.StreamIterable<Result<Inst, I, N>[], Orm.ReadError>;
   count(): Orm.EffectPromise<number, Orm.Failure>;
   /** Whole-relation aggregates — chain-terminating like `count()`, with
    * SQL's semantics in every executor: over an empty relation they are null
@@ -5328,6 +5349,60 @@ export const create = (model: any, seed?: Partial<State>): any => {
           : runAll(state, { order: invert(defaultedOrder()), limit: count }),
       ),
     all: () => EffectPromise.make(() => runAll(state)),
+    // Keyset pagination over `id` (the hardcoded-PK gap applies, as in
+    // `find`): the options are checked at the call, the statements run as
+    // the stream is pulled.
+    batches: (options: { readonly size: number }) => {
+      const what = `batches on model ${Reflect_.of(model).name}`;
+      const size = (options as { readonly size?: unknown } | undefined)?.size;
+      if (typeof size !== "number" || !Number.isInteger(size) || size < 1)
+        throw new Error(
+          `${what} takes { size }, a positive whole number of records per batch.`,
+        );
+      const carried = [
+        ...(state.order.length > 0 ? ["an order"] : []),
+        ...(state.limit === undefined ? [] : ["a limit"]),
+        ...(state.offset === undefined ? [] : ["an offset"]),
+      ];
+      if (carried.length > 0)
+        throw new Error(
+          `${what}: the relation carries ${carried.join(" and ")}, and batches walks ` +
+            `the rows in id order from the start to the end. Drop it, or load one ` +
+            `page with all().`,
+        );
+      if (!Object.hasOwn(Reflect_.of(model).columns, "id"))
+        throw new Error(
+          `${what}: the model has no \`id\` column, and batches pages by it.`,
+        );
+      // Each page continues from the state the last one left: the
+      // relation's own conditions plus `id > last`, built through the ref
+      // so the cursor is encoded as any comparison value is.
+      return StreamIterable.make(() =>
+        Stream.paginate(state, (page) =>
+          runAll(page, { order: defaultedOrder(), limit: size }).pipe(
+            Effect.map(
+              (records) =>
+                [
+                  // no trailing empty batch
+                  records.length === 0 ? [] : [records],
+                  // a short batch is the last: no further statement
+                  records.length < size
+                    ? Option.none<State>()
+                    : Option.some<State>({
+                        ...state,
+                        conditions: [
+                          ...state.conditions,
+                          ...whereConditions(model, (m: any) =>
+                            m.id.gt(records.at(-1).id),
+                          ),
+                        ],
+                      }),
+                ] as const,
+            ),
+          ),
+        ),
+      );
+    },
     count: () =>
       EffectPromise.make(() =>
         Effect.flatMap(executor(state), (adapter) =>
@@ -5467,3 +5542,12 @@ export const create = (model: any, seed?: Partial<State>): any => {
 
   return relation;
 };
+
+/** `SomeModel.include(records, spec)` as a lazy dual value: the list form
+ * of `record.include` (immutable-records.md "A list of records"). */
+export const includeList = (
+  model: any,
+  records: readonly unknown[],
+  includes: unknown,
+  keepColumns: boolean,
+) => EffectPromise.make(() => includeMany(model, records, includes, keepColumns));

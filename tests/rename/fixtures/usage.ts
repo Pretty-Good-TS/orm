@@ -67,3 +67,23 @@ export const composedSpec = Preload.spec(Author, { books: {} }, spec);
 export const serializeComposed = (
   author: Preload.Resolved<typeof composedSpec>,
 ) => author;
+
+// Trait surfaces on the hosts: a scope call, a scope ref, a scoped preload
+// ref, an include literal for a trait association, and members and a
+// static on host records (traits.md, the rename gate).
+export const deletedBooks = () => Book.deleted().all();
+export const deletedRef = Book.scopes.deleted;
+export const authorsWithDeletedBooks = () => Author.includes({ books: Model.scoped(Book.scopes.deleted, {}) }).all();
+export const taggedAuthors = () => Author.includes({ taggings: {} }).all();
+export const restoreBook = async () => {
+  const book = (await Book.first())!;
+  return book.isDeleted() ? book.restore() : undefined;
+};
+export const restoreBooks = () => Book.restoreAll();
+export const authorLabel = async () => (await Author.first())!.trashLabel();
+
+// The list form of record.include: a tree and an array of trees, on both
+// surfaces (immutable-records.md "A list of records").
+export const includeList = async () => Author.include(await Author.all(), { books: { author: {} } });
+export const includeListKept = async () =>
+  Author.include.keepColumns(await Author.all(), [{ latestBook: {} }, { books: {} }]);

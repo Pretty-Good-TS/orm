@@ -96,24 +96,39 @@ describe("typed preloads", () => {
   test("demands work on models with no scopes at all", async () => {
     class Shelf extends Model.define("Shelf", "shelves", {
       id: Column.Int32,
-    }).base() {
-      items = Association.hasMany(Item, { inverse: (i) => i.shelf });
-      label = Association.hasOne(Label, { inverse: (l) => l.shelf });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            items = Association.hasMany(Item, { inverse: (i) => i.shelf });
+            label = Association.hasOne(Label, { inverse: (l) => l.shelf });
+          },
+      )
+      .base() {}
     class Item extends Model.define("Item", "items", {
       id: Column.Int32,
-    }).base() {
-      shelf = Association.belongsTo(Shelf);
-      label = Association.hasOne(Label, { inverse: (l) => l.item });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shelf = Association.belongsTo(Shelf);
+            label = Association.hasOne(Label, { inverse: (l) => l.item });
+          },
+      )
+      .base() {}
     class Label extends Model.define("Label", "labels", {
       id: Column.Int32,
       shelfId: Column.Int32,
       itemId: Column.Int32,
-    }).base() {
-      shelf = Association.belongsTo(Shelf);
-      item = Association.belongsTo(Item);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shelf = Association.belongsTo(Shelf);
+            item = Association.belongsTo(Item);
+          },
+      )
+      .base() {}
 
     type Deep = Preload.Resolved<typeof Shelf, { items: { label: {} } }>;
     const wantsDeep = (shelf: Deep): void => void shelf;
@@ -140,14 +155,24 @@ describe("typed preloads", () => {
   test("cyclic include trees typecheck at depth", async () => {
     class Bookable extends Model.define("Bookable", "bookables", {
       id: Column.Int32,
-    }).base() {
-      bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
+          },
+      )
+      .base() {}
     class Booking extends Model.define("Booking", "bookings", {
       id: Column.Int32,
-    }).base() {
-      bookable = Association.belongsTo(Bookable);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            bookable = Association.belongsTo(Bookable);
+          },
+      )
+      .base() {}
     const booking = await Booking.includes({
       bookable: { bookings: { bookable: { bookings: { bookable: {} } } } },
     }).first();

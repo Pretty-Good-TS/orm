@@ -6,6 +6,10 @@ import {
   $state,
   type AnnotationEntry,
   type AnnotationsOf,
+  type IsAssociationKey,
+  type IsColumnKey,
+  type Refuse,
+  type RefuseValue,
   type NormalizeValue,
   type RecordPartOfValue,
   type RecordState,
@@ -140,18 +144,16 @@ namespace Serialize {
           ? false
           : true;
 
-  type IsAssociation<V> = V extends { readonly [Association.brand]: true } ? true : false;
-  /** A key survives when it is a loaded association or a column (a kind
-   * brand on the value, the same test the refs use to tell a column from
-   * a plain value); a method, an instance field, or a getter the walk
-   * never emits has no key. */
-  type Key<V, IV, K> = IsAssociation<V> extends true
+  /** A key survives when it is a loaded association or a column, by NAME
+   * against the chain-carried key sets (Record_.IsColumnKey); a method, an
+   * instance field, or a getter the walk never emits has no key. */
+  type Key<Inst, K, IV> = IsAssociationKey<Inst, K> extends true
     ? Loaded<IV> extends true
       ? K
       : never
-    : [Column.KindOf<V>] extends [never]
-      ? never
-      : K;
+    : IsColumnKey<Inst, K> extends true
+      ? K
+      : never;
 
   type OfTargets<T extends Class> = T extends Class ? Record<InstanceType<T>> : never;
 
@@ -184,11 +186,9 @@ namespace Serialize {
    * include tree `I`. (Shadows the global `Record` utility inside this
    * namespace; the runtime walk is the lowercase `record`.) */
   export type Record<Inst, I = {}> = {
-    readonly [K in keyof Inst as Key<Inst[K], BranchOf<I, K>, K>]: Member<
-      Inst[K],
-      BranchOf<I, K>,
+    readonly [K in keyof Inst as Refuse<Inst, Key<Inst, K, BranchOf<I, K>>>]: RefuseValue<
       Inst,
-      K
+      Member<Inst[K], BranchOf<I, K>, Inst, K>
     >;
   } & {
     readonly [K in keyof AnnotationsOf<I>]: AnnotationsOf<I>[K] extends AnnotationEntry<infer T>

@@ -13,12 +13,17 @@ class Bookable extends Model.define("Bookable", "bookables", {
   endAt: Column.Instant,
   capacity: Column.Int32,
   templateId: Column.Int32,
-}).base() {
-  bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
-  organization = Association.belongsTo(Organization);
-  staffProfile = Association.belongsTo(StaffProfile);
-  template = Association.belongsTo(BookableTemplate);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
+        organization = Association.belongsTo(Organization);
+        staffProfile = Association.belongsTo(StaffProfile);
+        template = Association.belongsTo(BookableTemplate);
+      },
+  )
+  .base() {}
 export default Bookable;
 
 namespace Bookable {

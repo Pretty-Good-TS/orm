@@ -151,16 +151,27 @@ describe("toJSON: own columns", () => {
 class Owner extends Model.define("Owner", "owners", {
   id: Column.Int32,
   name: Column.String,
-}).base() {
-  pets = Association.hasMany(Pet, { inverse: (p) => p.owner });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        pets = Association.hasMany(Pet, { inverse: (p) => p.owner });
+      },
+  )
+  .base() {}
 
 class Pet extends Model.define("Pet", "pets", {
   id: Column.Int32,
   ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
   name: Column.String,
-}).base() {
-  owner = Association.belongsTo(Owner);
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
+  .base() {
   // A model's own toJSON (not the convention, but nothing stops it).
   toJSON() {
     return { ...Serialize.record(this), species: "cat" };

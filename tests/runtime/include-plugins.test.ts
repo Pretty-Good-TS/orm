@@ -80,17 +80,27 @@ const recorder = (log: Query.Select[]): Adapter.Plugin => ({
 class Tag extends Model.define("Tag", "tags", {
   id: Column.Int32,
   name: Column.String,
-}).base() {
-  items = Association.hasMany(Item, { inverse: (i) => i.tag });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        items = Association.hasMany(Item, { inverse: (i) => i.tag });
+      },
+  )
+  .base() {}
 
 class Item extends Model.define("Item", "items", {
   id: Column.Int32,
   tagId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Tag))),
   label: Column.String,
-}).base() {
-  tag = Association.belongsTo(Tag);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        tag = Association.belongsTo(Tag);
+      },
+  )
+  .base() {}
 
 const tagSeed = () => ({
   tags: [

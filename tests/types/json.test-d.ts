@@ -223,12 +223,22 @@ describe("at through a singular association path", () => {
     jobId: Column.Int32,
     data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
     blob: Column.Json(Schema.Json),
-  }).base() {
-    job = Association.belongsTo(PathJob);
-  }
-  class PathJob extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
-    detail = Association.hasOne(PathDetail, { inverse: (d) => d.job });
-  }
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          job = Association.belongsTo(PathJob);
+        },
+    )
+    .base() {}
+  class PathJob extends Model.define("PathJob", "jobs", { id: Column.Int32 })
+    .associations(
+      (Base) =>
+        class extends Base {
+          detail = Association.hasOne(PathDetail, { inverse: (d) => d.job });
+        },
+    )
+    .base() {}
   test("the leaf is a scalar-rooted derived ref with the leaf's operators and kind", () => {
     void PathJob.where((j) => {
       expectTypeOf(j.detail.data.at((f) => f.weight)).toEqualTypeOf<DerivedRef<number, "scalar", false, "float64">>();

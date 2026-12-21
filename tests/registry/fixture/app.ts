@@ -7,6 +7,7 @@ import {
 } from "../../../src/adapters/kysely.js";
 import { Column, Model, Orm } from "../../../src/index.js";
 import { Note, PaymentMethod, User } from "../../helpers/models.js";
+import { Account } from "../traits.js";
 
 // The redux-DefaultRootState pattern: an app registers its concrete adapter
 // type once, and everything the library hands back carries it — no generics
@@ -23,6 +24,9 @@ interface Database {
     charges_count: number;
   };
   organizations: { id: number; name: string; plan: string };
+  // the trait topology's tables (../traits.ts)
+  accounts: { id: number; email: string; likes_count: number };
+  likes: { id: number; liker_type: string; liker_id: number };
 }
 
 declare module "../../../src/index.js" {
@@ -146,6 +150,35 @@ async function handleAnchors() {
   void user.organizations.query.insert;
 }
 void handleAnchors;
+
+// Trait-declared surfaces are members like any other: a trait scope's
+// relation and a trait association's handle carry the native anchor and
+// the seam-checked filter, typed by the registration (traits.md, gate 9).
+type _traitScopeQuery = Expect<
+  Equal<ReturnType<typeof Account.popular>["query"], ScopedTableQuery<Database, "accounts">>
+>;
+type _traitScopeFilter = Expect<
+  Equal<ReturnType<typeof Account.popular>["filter"], TableFilter<Database, "accounts">>
+>;
+void Account.popular().query.select.selectAll().orderBy("accounts.likes_count", "desc");
+void db.selectFrom("accounts").where(Account.popular().filter);
+// @ts-expect-error — the accounts table is not in this query's scope
+void db.selectFrom("likes").where(Account.popular().filter);
+async function traitHandleAnchors() {
+  const account = (await Account.find(1))!;
+  const likes: ScopedTableQuery<Database, "likes"> = account.likes.query;
+  void likes;
+  void account.likes.query.update.set({ liker_type: "Account" });
+  // @ts-expect-error — a handle anchor has no insert
+  void account.likes.query.insert;
+  // @ts-expect-error — wrong table's column
+  void account.likes.query.select.selectAll().where("accounts.email", "=", "x");
+  // a loaded handle keeps the anchor
+  const loaded = (await Account.includes({ likes: {} }).find(1))!;
+  const still: ScopedTableQuery<Database, "likes"> = loaded.likes.query;
+  void still;
+}
+void traitHandleAnchors;
 
 // Composed filters are typed against the registered DB schema.
 void db.selectFrom("users").where(Orm.adapter().filter(User.admins()));

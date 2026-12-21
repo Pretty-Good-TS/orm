@@ -1,0 +1,417 @@
+Type probe, 2026-12-21: hasOne whose target is a relation,
+  Association.hasOne(Branch.order((b) => b.id), { inverse: (b) => b.organization })
+Types only. No runtime. Relation gains a sixth type parameter (the model class);
+hasOne gains an overload matching the relTypes phantom. The probe/ files are the
+models and usage that were type-checked (tsc -p probe/tsconfig.json) and rename-tested
+(node probe/rename.mjs). Apply from the repo root: git apply docs/designing/has-one-relation-target.patch
+
+--- a/src/model/Relation.ts
++++ b/src/model/Relation.ts
+@@ -1432,6 +1432,7 @@
+   I,
+   N,
+   T extends string,
++  C = unknown,
+ > {
+   /** A forwarded native predicate (`Condition.native`), checked against this
+    * relation's table. Never narrows — its meaning is the adapter's. Marks
+@@ -1439,15 +1440,15 @@
+    * body loses derived preload serving at the type level too. */
+   where(
+     expr: NativeWhereExpr<T>,
+-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
++  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, C>;
+   /** An OPAQUE custom condition — declared without `matches`, so the
+    * matcher cannot evaluate it: marks the relation like `native` does. */
+   where(
+     expr: CustomWhereExpr & OpaqueWhereExpr,
+-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
++  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, C>;
+   /** A custom condition (`Condition.custom`) as a value. Never narrows —
+    * its meaning lives in its definition and the adapter's binding. */
+-  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T>;
++  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T, C>;
+   /** The builder form, generic over its RETURN so opacity rides a
+    * conditional rather than overload choice: a build returning an opaque
+    * expression (a native or opaque custom, possibly through
+@@ -1457,10 +1458,10 @@
+    * the mark — degrade to TRANSPARENT, never spuriously opaque. */
+   where<R extends WhereExpr>(
+     build: (refs: WhereRefs<Inst>) => R,
+-  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T>;
++  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T, C>;
+   where<const C extends Criteria<Inst>>(
+     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
+-  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
++  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T, C>;
+   /** Explicit, subtype-checked narrowing escape hatch (the expression builder
+    * never narrows automatically). */
+   narrow<N2 extends Partial<ColumnValues<Inst>>>(): Relation<
+@@ -1468,18 +1469,19 @@
+     Scopes,
+     I,
+     N & N2,
+-    T
++    T,
++    C
+   >;
+   // `const` keeps ARRAY demand values as tuples — a widened element-union
+   // array would normalize to nothing at the type level.
+   includes<const I2 extends Includes<Inst>>(
+     tree: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
+-  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
++  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T, C>;
+   /** One array of trees, folded left to right exactly as chained calls
+    * fold (annotations.md "The include door"); no variadic form. */
+   includes<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
+     trees: IncludeTrees<Inst, Trees>,
+-  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T>;
++  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T, C>;
+   /** Computed members beside the records, ad hoc: sugar for
+    * `includes(Preload.annotate(Self, pick, options))` (annotations.md). The
+    * pick surface is projection's; `enumerable` is the member's visibility
+@@ -1487,7 +1489,7 @@
+   annotate<R extends ProjectionPick>(
+     pick: (refs: WhereRefs<Inst>) => R & RefusePick<Inst, R>,
+     options?: { readonly enumerable?: boolean },
+-  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T>;
++  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T, C>;
+   /** Order by an own column — or by an association scalar (an aggregate
+    * over a plural member, a singular path's column): the pick surface is
+    * `where`'s refs. Rows with no scalar value (empty set, missing row)
+@@ -1498,9 +1500,9 @@
+     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
+     direction?: "asc" | "desc",
+     options?: { readonly nulls?: "first" | "last" },
+-  ): Relation<Inst, Scopes, I, N, T>;
+-  limit(count: number): Relation<Inst, Scopes, I, N, T>;
+-  offset(count: number): Relation<Inst, Scopes, I, N, T>;
++  ): Relation<Inst, Scopes, I, N, T, C>;
++  limit(count: number): Relation<Inst, Scopes, I, N, T, C>;
++  offset(count: number): Relation<Inst, Scopes, I, N, T, C>;
+   /** The adapter's native surface with this relation's WHERE pre-applied —
+    * `User.admins().query.update.set(...)`. Statement kinds a row filter
+    * cannot scope (insert) are absent; includes/order/limit stay behind (add
+@@ -1816,16 +1818,18 @@
+   I = {},
+   N = {},
+   T extends string = string,
+-> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
++  C = unknown,
++> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T; cls: C } } & {
+   [K in keyof Scopes]: (...args: Scope.Params<Scopes[K]>) => Relation<
+     Inst,
+     Scopes,
+     I,
+     // Composition carries opacity: a body calling an opaque scope is opaque.
+     N & Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
+-    T
++    T,
++    C
+   >;
+-} & RelationBase<Inst, Scopes, I, N, T>;
++} & RelationBase<Inst, Scopes, I, N, T, C>;
+ 
+ // ==================== the filter-shaped scope body =======================
+ // forwarded-scopes.md, "the filter-shaped body type": scope bodies receive
+@@ -1910,6 +1914,12 @@
+ 
+ /** The relation's instance type (from the phantom) — lets an adapter check
+  * the model's columns against its own schema at a composition site. */
++export type ClassOf<R> = R extends { readonly [relTypes]?: infer P }
++  ? P extends { cls: infer C }
++    ? C
++    : never
++  : never;
++
+ export type InstOf<R> = R extends { readonly [relTypes]?: infer P }
+   ? P extends { inst: infer Inst }
+     ? Inst
+--- a/src/model/Define.ts
++++ b/src/model/Define.ts
+@@ -125,26 +125,26 @@
+   on<This extends Class>(
+     this: This,
+     adapter: Adapter,
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   relation<This extends Class>(
+     this: This,
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   where<This extends Class>(
+     this: This,
+     expr: NativeWhereExpr<Table>,
+-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
+   where<This extends Class>(
+     this: This,
+     expr: CustomWhereExpr & OpaqueWhereExpr,
+-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
+   where<This extends Class>(
+     this: This,
+     expr: CustomWhereExpr,
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   where<This extends Class, R extends Relation_.WhereExpr>(
+     this: This,
+     build: (refs: WhereRefs<InstanceType<This>>) => R,
+-  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table, This>;
+   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
+     this: This,
+     criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
+@@ -153,24 +153,25 @@
+     Scopes,
+     {},
+     CriteriaNarrow<InstanceType<This>, C>,
+-    Table
++    Table,
++    This
+   >;
+   includes<This extends Class, const I extends Includes<InstanceType<This>>>(
+     this: This,
+     tree: I & Includes<InstanceType<This>> & LinkIncludes<InstanceType<This>, I>,
+-  ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, I, {}, Table, This>;
+   includes<
+     This extends Class,
+     const Trees extends readonly [Includes<InstanceType<This>>, ...Includes<InstanceType<This>>[]],
+   >(
+     this: This,
+     trees: IncludeTrees<InstanceType<This>, Trees>,
+-  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table, This>;
+   annotate<This extends Class, R extends ProjectionPick>(
+     this: This,
+     pick: (refs: WhereRefs<InstanceType<This>>) => R & RefusePick<InstanceType<This>, R>,
+     options?: { readonly enumerable?: boolean },
+-  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table, This>;
+   order<This extends Class>(
+     this: This,
+     pick: (
+@@ -178,15 +179,15 @@
+     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
+     direction?: "asc" | "desc",
+     options?: { readonly nulls?: "first" | "last" },
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   limit<This extends Class>(
+     this: This,
+     count: number,
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   offset<This extends Class>(
+     this: This,
+     count: number,
+-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
++  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+   find<This extends Class, V extends IdOf<InstanceType<This>>>(
+     this: This,
+     id: V & ValidId<InstanceType<This>, V>,
+@@ -433,7 +434,8 @@
+     Scopes,
+     {},
+     Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
+-    Table
++    Table,
++    This
+   >;
+ };
+ 
+--- a/src/model/Association.ts
++++ b/src/model/Association.ts
+@@ -3,6 +3,7 @@
+ import type * as Brand from "effect/Brand";
+ import type Orm from "../Orm.js";
+ import type Column from "./Column.js";
++import type { relTypes } from "./Relation.js";
+ import { isSelf } from "./Self.js";
+ 
+ // Associations are declared as class member initializers. Classes are the one
+@@ -435,8 +436,12 @@
+     target: T,
+     options: { readonly inverse: InverseSelector<T, Inv> },
+   ): HasOne<T, Inv, false>;
++  export function hasOne<T extends Class, Inv extends PropertyKey>(
++    target: { readonly [relTypes]?: { readonly cls: T } },
++    options: { readonly inverse: InverseSelector<T, Inv> },
++  ): HasOne<T, Inv, false>;
+   export function hasOne(
+-    target: Class,
++    target: any,
+     options?: { inverse?: (child: any) => any; through?: unknown },
+   ): any {
+     if (options?.through !== undefined)
+--- /dev/null
++++ b/probe/Branch.ts
+@@ -0,0 +1,15 @@
++import { Model, Association, Column } from "../src/index.ts";
++import Organization from "./Organization.ts";
++
++export default class Branch extends Model.define("Branch", "branches", {
++  id: Column.Int32.pipe(Column.generated),
++  organizationId: Column.Int32.pipe(Column.foreignKey(() => Organization)),
++  city: Column.String,
++})
++  .associations(
++    (Base) =>
++      class extends Base {
++        organization = Association.belongsTo(Organization);
++      },
++  )
++  .base() {}
+--- /dev/null
++++ b/probe/Organization.ts
+@@ -0,0 +1,17 @@
++import { Model, Association, Column } from "../src/index.ts";
++import Branch from "./Branch.ts";
++
++export default class Organization extends Model.define("Organization", "organizations", {
++  id: Column.Int32.pipe(Column.generated),
++  name: Column.String,
++})
++  .associations(
++    (Base) =>
++      class extends Base {
++        branches = Association.hasMany(Branch, { inverse: (b) => b.organization });
++        primaryBranch = Association.hasOne(Branch.order((b) => b.id), {
++          inverse: (b) => b.organization,
++        });
++      },
++  )
++  .base() {}
+--- /dev/null
++++ b/probe/Template.ts
+@@ -0,0 +1,23 @@
++import { Model, Association, Column } from "../src/index.ts";
++import Version from "./Version.ts";
++
++export default class Template extends Model.define("Template", "templates", {
++  id: Column.Int32.pipe(Column.generated),
++  name: Column.String,
++})
++  .associations(
++    (Base) =>
++      class extends Base {
++        versions = Association.hasMany(Version, { inverse: (v) => v.template });
++        draftVersion = Association.hasOne(
++          Version.drafts().order((v) => v.createdAt, "desc"),
++          { inverse: (v) => v.template },
++        );
++        plain = Association.hasOne(Version, { inverse: (v) => v.template });
++      },
++  )
++  .scope({
++    // a scope after the step filters through the member
++    withDraft: (q) => q.where((t: any) => t.draftVersion.some()),
++  })
++  .base() {}
+--- /dev/null
++++ b/probe/Version.ts
+@@ -0,0 +1,18 @@
++import { Model, Association, Column } from "../src/index.ts";
++import Template from "./Template.ts";
++
++export default class Version extends Model.define("Version", "versions", {
++  id: Column.Int32.pipe(Column.generated),
++  templateId: Column.Int32.pipe(Column.foreignKey(() => Template)),
++  body: Column.String,
++  savedAt: Column.Nullable(Column.Instant),
++  createdAt: Column.Instant,
++})
++  .associations(
++    (Base) =>
++      class extends Base {
++        template = Association.belongsTo(Template);
++      },
++  )
++  .scope({ drafts: (q) => q.where({ savedAt: null }) })
++  .base() {}
+--- /dev/null
++++ b/probe/rename.mjs
+@@ -0,0 +1,34 @@
++import { existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++import ts from "typescript";
++const root = process.cwd();
++const FILES = ["Organization.ts", "Branch.ts", "Template.ts", "Version.ts", "usage.ts"].map((f) => join(root, "probe", f));
++const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile).config, ts.sys, root);
++const service = ts.createLanguageService({
++  getCompilationSettings: () => config.options,
++  getScriptFileNames: () => FILES,
++  getScriptVersion: () => "1",
++  getScriptSnapshot: (f) => (existsSync(f) ? ts.ScriptSnapshot.fromString(readFileSync(f, "utf8")) : undefined),
++  getCurrentDirectory: () => root,
++  getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
++  fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, readDirectory: ts.sys.readDirectory,
++  directoryExists: ts.sys.directoryExists, getDirectories: ts.sys.getDirectories,
++}, ts.createDocumentRegistry());
++console.log("ts", ts.version);
++const check = (file, search, needle) => {
++  const path = join(root, "probe", file);
++  const text = readFileSync(path, "utf8");
++  const pos = text.indexOf(search) + search.indexOf(needle);
++  const locations = service.findRenameLocations(path, pos, false, false, {}) ?? [];
++  console.log(`\nrename ${needle} (declared in ${file}):`);
++  for (const l of locations) {
++    const t = readFileSync(l.fileName, "utf8");
++    const line = t.slice(0, l.textSpan.start).split("\n").length;
++    console.log(`  ${l.fileName.split("/").pop()}:${line}  ${t.split("\n")[line - 1].trim().slice(0, 90)}`);
++  }
++};
++check("Version.ts", "createdAt: Column.Instant", "createdAt");
++check("Version.ts", "template = Association.belongsTo", "template");
++check("Version.ts", "drafts: (q)", "drafts");
++check("Branch.ts", "id: Column.Int32.pipe(Column.generated)", "id");
++check("Template.ts", "draftVersion = Association.hasOne", "draftVersion");
+--- /dev/null
++++ b/probe/tsconfig.json
+@@ -0,0 +1 @@
++{ "extends": "../tsconfig.json", "compilerOptions": { "noEmit": true }, "include": ["./*.ts"], "exclude": [] }
+--- /dev/null
++++ b/probe/usage.ts
+@@ -0,0 +1,41 @@
++import { Preload } from "../src/index.ts";
++import Organization from "./Organization.ts";
++import Template from "./Template.ts";
++import Version from "./Version.ts";
++
++export const run = async () => {
++  const org = (await Organization.includes({ primaryBranch: {} }).first())!;
++  const city: string | undefined = org.primaryBranch?.city;
++  const template = (await Template.includes({ draftVersion: { template: {} } }).first())!;
++  const body: string | undefined = template.draftVersion?.body;
++  const back: string | undefined = template.draftVersion?.template.name;
++  const lazy = await (await Template.first())!.draftVersion;
++  const lazyBody: string | undefined = lazy?.body;
++  const filtered = Template.where((t) => t.draftVersion.body.eq("x")).order((t) => t.draftVersion.createdAt);
++  const exists = Organization.where((o) => o.primaryBranch.some((b) => b.city.eq("SF")));
++  const spec = Preload.spec(Template, { draftVersion: {} });
++  const fn = Preload.fn(spec, (t) => t.draftVersion?.body ?? null);
++  return [city, body, back, lazyBody, filtered, exists, fn];
++};
++
++// Controls: each line below must be an error.
++export const controls = async () => {
++  const org = (await Organization.includes({ primaryBranch: {} }).first())!;
++  // @ts-expect-error city is a string
++  const n: number = org.primaryBranch!.city;
++  const unloaded = (await Template.first())!;
++  // @ts-expect-error not loaded: the member is lazy, body is not readable
++  unloaded.draftVersion.body;
++  // @ts-expect-error no such column on Version
++  Template.where((t) => t.draftVersion.nope.eq("x"));
++  return n;
++};
++
++// Negative declarations: each must be refused.
++import { Association } from "../src/index.ts";
++// @ts-expect-error the inverse must be a belongsTo on the target
++Association.hasOne(Version.order((v) => v.createdAt), { inverse: (v) => v.body });
++// @ts-expect-error unknown column in the order pick
++Association.hasOne(Version.order((v) => v.nope), { inverse: (v) => v.template });
++// @ts-expect-error unknown scope
++Association.hasOne(Version.published(), { inverse: (v) => v.template });

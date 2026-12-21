@@ -3,6 +3,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
+import type Orm from "../../src/Orm.js";
 import { Charge, PaymentMethod, User } from "../helpers/models.js";
 
 // The two include surfaces and the narrowing rule (immutable-records.md
@@ -15,9 +16,14 @@ class Tagged extends Model.define("Tagged", "tagged", {
   id: Column.Int32,
   ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod]),
   visibility: Column.Literal("public", "private"),
-}).base() {
-  subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+      },
+  )
+  .base() {}
 
 describe("the two surfaces", () => {
   test("both accept a tree and a tuple of trees; keepColumns is a property of include", async () => {
@@ -94,5 +100,58 @@ describe("narrowing follows the columns", () => {
   test("a branch record keeps its narrowing shape", async () => {
     const user = (await User.includes({ paymentMethods: PaymentMethod.scopes.ok }).first())!;
     expectTypeOf(user.paymentMethods.ok()[0]!.status).toEqualTypeOf<Column.Branded<"ok", "text">>();
+  });
+});
+
+describe("SomeModel.include over a list", () => {
+  test("one include type for the list, from the element type; both doors on both surfaces", async () => {
+    const users = await User.all();
+    const loaded = await User.include(users, { paymentMethods: {} });
+    // exactly what the record surface returns, as a list
+    const one = await users[0]!.include({ paymentMethods: {} });
+    expectTypeOf(loaded).toEqualTypeOf<(typeof one)[]>();
+    void loaded[0]!.paymentMethods[0];
+    const tuple = await User.include(users, [{ paymentMethods: {} }, { profile: {} }]);
+    void tuple[0]!.paymentMethods[0];
+    void tuple[0]!.profile?.bio;
+    const kept = await User.include.keepColumns(users, [{ paymentMethods: {} }, { profile: {} }]);
+    void kept[0]!.profile?.bio;
+    // the inputs' type is untouched
+    // @ts-expect-error still lazy
+    void users[0]!.paymentMethods[0];
+    // @ts-expect-error not an association of User
+    void User.include(users, { charges: {} });
+  });
+
+  test("the merge keeps what the elements had loaded", async () => {
+    const users = await User.includes({ profile: {} }).all();
+    const loaded = await User.include(users, { paymentMethods: { charges: {} } });
+    void loaded[0]!.profile?.bio;
+    void loaded[0]!.paymentMethods[0]!.charges[0];
+  });
+
+  test("the plain surface drops narrowing, keepColumns keeps it", async () => {
+    const admins = await User.admins().all();
+    const refetched = await User.include(admins, { paymentMethods: {} });
+    expectTypeOf(refetched[0]!.role).toEqualTypeOf<Column.Branded<"admin" | "member", "text">>();
+    const kept = await User.include.keepColumns(admins, { paymentMethods: {} });
+    expectTypeOf(kept[0]!.role).toEqualTypeOf<Column.Branded<"admin", "text">>();
+    void kept[0]!.paymentMethods[0];
+  });
+
+  test("annotations ride, and the result is lazy and dual", async () => {
+    const users = await User.all();
+    const spec = Preload.annotate(User, (u) => ({ n: u.paymentMethods.count() }));
+    const pending = User.include(users, spec);
+    expectTypeOf(pending).toMatchTypeOf<Orm.EffectPromise<unknown[], Orm.ReadError, never>>();
+    expectTypeOf((await pending)[0]!.n).toEqualTypeOf<number>();
+  });
+
+  test("records of another model do not fit the spec", async () => {
+    const methods = await PaymentMethod.all();
+    // @ts-expect-error the tree is checked against the records' model
+    void User.include(methods, { paymentMethods: {} });
+    // @ts-expect-error a plain object is not a record
+    void User.include([{ id: 1 }], {});
   });
 });

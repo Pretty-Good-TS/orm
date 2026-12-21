@@ -5,33 +5,44 @@ import type Orm from "../../src/Orm.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 
-class Account extends Model.define("Account", "accounts", { id: Column.Int32 }).base() {
-  // the has side names the belongsTo whose key routes it; it picks no column
-  cards = Association.hasMany(Card, { inverse: (c) => c.holder });
-  one = Association.hasOne(Card, { inverse: (c) => c.holder });
-  // @ts-expect-error the has side has no picker: the key has one home, the belongsTo
-  bad1 = Association.hasMany(Card, { inverse: (c) => c.holder, foreignKey: (c) => c.holderId });
-  // @ts-expect-error the string form is gone too
-  bad2 = Association.hasMany(Card, { inverse: (c) => c.holder, foreignKey: "holder_id" });
-}
+class Account extends Model.define("Account", "accounts", { id: Column.Int32 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        // the has side names the belongsTo whose key routes it; it picks no column
+        cards = Association.hasMany(Card, { inverse: (c) => c.holder });
+        one = Association.hasOne(Card, { inverse: (c) => c.holder });
+        // @ts-expect-error the has side has no picker: the key has one home, the belongsTo
+        bad1 = Association.hasMany(Card, { inverse: (c) => c.holder, foreignKey: (c) => c.holderId });
+        // @ts-expect-error the string form is gone too
+        bad2 = Association.hasMany(Card, { inverse: (c) => c.holder, foreignKey: "holder_id" });
+      },
+  )
+  .base() {}
 
 class Card extends Model.define("Card", "cards", {
   id: Column.Int32,
   holderId: Column.Int32.pipe(Column.foreignKey(() => Account)),
   otherId: Column.Int32.pipe(Column.foreignKey(() => Other)),
   plainId: Column.Nullable(Column.Int32),
-}).base() {
-  holder = Association.belongsTo(Account, { foreignKey: () => this.holderId });
-  // @ts-expect-error an untagged column cannot be picked: the payload types read the key by its stamp
-  loose = Association.belongsTo(Account, { foreignKey: () => this.plainId });
-  // @ts-expect-error the picked column carries another model's tag
-  wrong = Association.belongsTo(Account, { foreignKey: () => this.otherId });
-  // @ts-expect-error an association member is not a column
-  bad1 = Association.belongsTo(Account, { foreignKey: () => this.holder });
-  // @ts-expect-error the own-side picker reads this, it takes no parameter
-  bad2 = Association.belongsTo(Account, { foreignKey: (c) => c.holderId });
-  // @ts-expect-error the string form is gone
-  bad3 = Association.belongsTo(Account, { foreignKey: "holder_id" });
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        holder = Association.belongsTo(Account, { foreignKey: () => this.holderId });
+        // @ts-expect-error an untagged column cannot be picked: the payload types read the key by its stamp
+        loose = Association.belongsTo(Account, { foreignKey: () => this.plainId });
+        // @ts-expect-error the picked column carries another model's tag
+        wrong = Association.belongsTo(Account, { foreignKey: () => this.otherId });
+        // @ts-expect-error an association member is not a column
+        bad1 = Association.belongsTo(Account, { foreignKey: () => this.holder });
+        // @ts-expect-error the own-side picker reads this, it takes no parameter
+        bad2 = Association.belongsTo(Account, { foreignKey: (c) => c.holderId });
+        // @ts-expect-error the string form is gone
+        bad3 = Association.belongsTo(Account, { foreignKey: "holder_id" });
+      },
+  )
+  .base() {
   describe() {
     return this.id;
   }
@@ -48,9 +59,14 @@ describe("foreignKey pickers", () => {
 class Memo extends Model.define("Memo", "memos", {
   id: Column.Int32.pipe(Column.generated),
   ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Account, Other]),
-}).base() {
-  subject = Association.belongsTo.polymorphic([Account, Other]);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([Account, Other]);
+      },
+  )
+  .base() {}
 
 class Bind extends Model.define("Bind", "binds", {
   id: Column.Int32.pipe(Column.generated),

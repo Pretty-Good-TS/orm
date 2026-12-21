@@ -122,6 +122,9 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.5.4
         version: 0.5.4
+      '@pretty-good/typescript':
+        specifier: 7.0.3-pg.1
+        version: 7.0.3-pg.1
       '@types/node':
         specifier: ^26.1.0
         version: 26.1.0
@@ -349,6 +352,131 @@ packages:
 
   '@oxc-project/types@0.138.0':
     resolution: {integrity: sha512-1a7ZKmrRTCoN1XMZ4L0PyyqrMnrNlLyPuOkdSX2MZg7IiIGRUyurNhAm73ptDOraoBcIordsIGKNPKUzy3ZmfA==}
+
+  '@pretty-good/typescript-aix-ppc64@7.0.3-pg.1':
+    resolution: {integrity: sha512-cjv7S1gdBRWH0i9kU7ILP8E7l4t3VOl+u0v3DMpzGubvZeQNVy8Y99nnd/KhLVrVLp0A/SuQ63CChKczO2scbg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [ppc64]
+    os: [aix]
+
+  '@pretty-good/typescript-darwin-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-RVTEwhMoNnU0ahBO/C1NP+ARkb8RVF1eB1l3XAQsQTGDSX0f8N9shjB7n3msHAEclEuOiIUPUFLe3oMWRyApJw==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@pretty-good/typescript-darwin-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-ipPMsaIyyIIF8aSKCledhFkTxx4TZ2Y2iasm6KEDrYFDLmCW83o/82nc4cYjO/PZQg8FZfAIwcbKMnmovR39Ew==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@pretty-good/typescript-freebsd-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-5ZVwZr0OkWzjRiWcSDMPLwlBALlMAzTbZvlaIaOSkd1tJPGdrXZQAJZCJTewggCouVPlyyibIUdS2XKviWLWJQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [freebsd]
+
+  '@pretty-good/typescript-freebsd-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-tONRw8bUhasb+MfSsK3CWg5VnULXwc2UVyMSjRUBav57CK1n0veAPxu3NMd5Ta+QctRFwQMWvGwOKNYNagGOIw==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@pretty-good/typescript-linux-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-jvh7MeasMfWyZSj0ozpI/GoyGmfB02Adc7BkK+H8VbeZe9VURauJi/AI4HMEKUUtNlH3mHF9l7+zkLZU+yjdew==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-arm@7.0.3-pg.1':
+    resolution: {integrity: sha512-lfRPvuoWgeyCPGL8WIN50aa+rLyRWykNnBAeAsE+uWLWMnUfiZjqzq28Y1eDyCc2tJgFVii3J7tScyMZTGz10A==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-loong64@7.0.3-pg.1':
+    resolution: {integrity: sha512-8bnO0fjJ3sNtZyffgDZf/kBMPUGYf/arO3dOfcaXp2/IJCNLARME/XDqeQtLXaVA3gDB2T96MqhDn6JosrCTPw==}
+    engines: {node: '>=16.20.0'}
+    cpu: [loong64]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-mips64el@7.0.3-pg.1':
+    resolution: {integrity: sha512-hnZs8GHuoEzbYCUbLZkU896w6bbpUViIVGqHUU69DhlHDgUBcSSvKfaUxsQYcKNCNCbV8lnSH5ceBZ47jGJB5w==}
+    engines: {node: '>=16.20.0'}
+    cpu: [mips64el]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-ppc64@7.0.3-pg.1':
+    resolution: {integrity: sha512-cfvriPPDGZNiZnhkYk5vyp0OXNAIjELDM3fMjYB+nQgwOc9AkTQyOhd/ztq2NaYNDXMhJ6Lz955MDAuZmIjJZQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-riscv64@7.0.3-pg.1':
+    resolution: {integrity: sha512-iH6Uzuh44jqRd/BfFPs0Yy46k9ZhrXi5t8mv82FeNomh/r4e7uer0/IDdGZX7fF/bhNQZM2cjYXPaDEqaxVicg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [riscv64]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-s390x@7.0.3-pg.1':
+    resolution: {integrity: sha512-oF06kznqtbdEHhYIEUcJ2h3+TdW6dDf+qOPEgGQIUtcK2pghVvl1Yj6ATCZ8luc9x3v+ZlsEGxm1idLRTM8KFg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [s390x]
+    os: [linux]
+
+  '@pretty-good/typescript-linux-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-o78wf+52+wVa5JgXivXnTUHQAsvv22HA54Xv3UfmiNHw8bKBDREzbEJltLlof+2SQ2g5tfsScvRgVqcqxqaQzQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [linux]
+
+  '@pretty-good/typescript-netbsd-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-MZmkTOULs/x4f5tYNAaA+S3mcXXrzVAAJRsnLBWPV0UUdm1pp+tgFwqbkLZRq+dHyDovdqGiG3PU8XOGza2MMg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [netbsd]
+
+  '@pretty-good/typescript-netbsd-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-/MsKbO3UZyw0A3mqig0C32rkkdPzV0I1MDnhbOdeouXwXSedRutrl2TzuJr3R6pxWhvsMA4oSUvpfTyjpIJieg==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [netbsd]
+
+  '@pretty-good/typescript-openbsd-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-KMw2MO8Vq0geqBs7vEOtzQV/FAm5pQBznh5K5Prcc53o39h6qeVi+ERWXUK2NtFttJN6TM2DLQemFIAIHX277A==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [openbsd]
+
+  '@pretty-good/typescript-openbsd-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-lCoVfcIj+yRyVWoDi+BZK0u2DDI+41YRGU0CFznOaEqUpb+nFN3jCMD9w34c9szO0s/B+8t6QEP+6KMfJd7xtQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [openbsd]
+
+  '@pretty-good/typescript-sunos-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-CornyypctitEqug8vDMcj2Z3BYwELJnTCRGddU4hMs+wrrH+VuxrAXe+1SUQcKG634zECIE8akaClIvX6ZODmQ==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [sunos]
+
+  '@pretty-good/typescript-win32-arm64@7.0.3-pg.1':
+    resolution: {integrity: sha512-sk0pm/N5lBbWaiWrltUt+hZ+xf2BglTt0Wzm9N+Gm46bJNoOVkShQZdjOvx0ANafz2JbDSKX1i80HVF/1YXTng==}
+    engines: {node: '>=16.20.0'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@pretty-good/typescript-win32-x64@7.0.3-pg.1':
+    resolution: {integrity: sha512-GENycHyj1zZNGO8Jt9hkKW768wp8i9ar1gRe1mg325o/Ul5KbCU0BnvFH6dRygy10K/cwJaW9DfxmW0nXdXCYw==}
+    engines: {node: '>=16.20.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@pretty-good/typescript@7.0.3-pg.1':
+    resolution: {integrity: sha512-BiVkJXSgu6dzIps00jnFcztf5R9GPisyrDlIVCuEBJygsqUXmDz2tDJnVoBeCFkP3CvYZxxOKtOlE5Xngoaimw==}
+    engines: {node: '>=16.20.0'}
+    hasBin: true
 
   '@quansync/fs@1.0.0':
     resolution: {integrity: sha512-4TJ3DFtlf1L5LDMaM6CanJ/0lckGNtJcMjQ1NAV6zDmA0tEHKZtxNKin8EgPaVX1YzljbxckyT2tJrpQKAtngQ==}
@@ -1771,6 +1899,89 @@ snapshots:
   '@oxc-project/types@0.127.0': {}
 
   '@oxc-project/types@0.138.0': {}
+
+  '@pretty-good/typescript-aix-ppc64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-darwin-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-darwin-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-freebsd-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-freebsd-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-arm@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-loong64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-mips64el@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-ppc64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-riscv64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-s390x@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-linux-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-netbsd-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-netbsd-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-openbsd-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-openbsd-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-sunos-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-win32-arm64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript-win32-x64@7.0.3-pg.1':
+    optional: true
+
+  '@pretty-good/typescript@7.0.3-pg.1':
+    optionalDependencies:
+      '@pretty-good/typescript-aix-ppc64': 7.0.3-pg.1
+      '@pretty-good/typescript-darwin-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-darwin-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-freebsd-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-freebsd-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-arm': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-loong64': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-mips64el': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-ppc64': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-riscv64': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-s390x': 7.0.3-pg.1
+      '@pretty-good/typescript-linux-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-netbsd-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-netbsd-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-openbsd-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-openbsd-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-sunos-x64': 7.0.3-pg.1
+      '@pretty-good/typescript-win32-arm64': 7.0.3-pg.1
+      '@pretty-good/typescript-win32-x64': 7.0.3-pg.1
 
   '@quansync/fs@1.0.0':
     dependencies:

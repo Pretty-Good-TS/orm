@@ -21,6 +21,7 @@ import {
   type TableOf,
 } from "../model/Relation.js";
 import Derivation from "../model/Derivation.js";
+import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
@@ -336,6 +337,25 @@ const coreDerivations = (
                 sqlTag` `
               )} end)`
     ),
+    // `startOf` is Postgres' three-argument `date_trunc`, which truncates
+    // in the named zone. MySQL and SQLite have no portable equivalent, so
+    // they carry no binding and refuse the statement by name
+    // (derived-values.md "Refusal"), as they do for `orm.json.at`.
+    ...(dialect !== "postgres"
+      ? []
+      : [
+          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
+            Derivation.startOf,
+            (args) => {
+              // a node that crossed a JSON boundary was never checked
+              const refusal = Derived.startOfRefusal(args);
+              if (refusal !== undefined)
+                throw new Adapter.Refusal(`KyselyAdapter: orm.time.startOf: ${refusal}`);
+              return (of) => (eb, sqlTag) =>
+                sqlTag`date_trunc(${args.unit}, ${of(eb, sqlTag)}, ${args.timeZone})`;
+            },
+          ),
+        ]),
   ],
 });
 
@@ -1070,7 +1090,7 @@ export class KyselyAdapter<
     // A transaction-scoped adapter joins (the Rails default): same adapter,
     // nothing to commit or roll back of its own.
     if (this.db.isTransaction)
-      return { adapter: this, commit: async () => {}, rollback: async () => {} };
+      return { adapter: this, commit: async () => {}, rollback: async () => {}, joined: true };
     const trx = await (this.db as Kysely<any>).startTransaction().execute();
     // Mounted options ride into the transaction's adapter — a custom
     // condition must compile inside `tx` exactly as outside it.

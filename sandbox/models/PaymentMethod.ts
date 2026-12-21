@@ -6,6 +6,11 @@ export default class PaymentMethod extends Model.define(
   "PaymentMethod",
   "payment_methods",
   {}
-).base() {
-  user = Association.belongsTo(User);
-}
+)
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(User);
+      },
+  )
+  .base() {}

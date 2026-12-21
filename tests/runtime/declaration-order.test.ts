@@ -25,13 +25,23 @@ class OrderedPaymentMethod extends Model.define(
     status: Column.Literal("ok", "expired"),
     chargesCount: Column.Int32,
   },
-).base() {
-  holder = Association.belongsTo(Holder, { foreignKey: () => this.userId });
-}
+)
+  .associations(
+    (Base) =>
+      class extends Base {
+        holder = Association.belongsTo(Holder, { foreignKey: () => this.userId });
+      },
+  )
+  .base() {}
 
-class Holder extends Model.define("Holder", "users", { id: Column.Int32 }).base() {
-  methods = Association.hasMany(OrderedPaymentMethod, { inverse: (pm) => pm.holder });
-}
+class Holder extends Model.define("Holder", "users", { id: Column.Int32 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        methods = Association.hasMany(OrderedPaymentMethod, { inverse: (pm) => pm.holder });
+      },
+  )
+  .base() {}
 
 class OrderedNote extends Model.define("OrderedNote", "notes", {
   id: Column.Int32,
@@ -45,9 +55,14 @@ class OrderedCharge extends Model.define("OrderedCharge", "charges", {
   id: Column.Int32,
   paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => OrderedPaymentMethod)),
   amount: Column.Int32,
-}).base() {
-  paymentMethod = Association.belongsTo(OrderedPaymentMethod);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        paymentMethod = Association.belongsTo(OrderedPaymentMethod);
+      },
+  )
+  .base() {}
 
 const among = (list: readonly string[], column: string) => ({
   derived: { of: { column }, name: "orm.list.among", args: { list }, kind: "int32" },

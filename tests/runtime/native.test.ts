@@ -33,19 +33,28 @@ class NativePaymentMethod extends Model.define(
     chargesCount: Column.Int32,
   }
 )
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(NativeUser);
+      },
+  )
   .scope({
     heavy: (q) => q.where(heavy()),
   })
-  .base() {
-  user = Association.belongsTo(NativeUser);
-}
+  .base() {}
 
 class NativeUser extends Model.define("NativeUser", "users", {
   id: Column.Int32,
   email: Column.String,
-}).base() {
-  paymentMethods = Association.hasMany(NativePaymentMethod, { inverse: (n) => n.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        paymentMethods = Association.hasMany(NativePaymentMethod, { inverse: (n) => n.user });
+      },
+  )
+  .base() {}
 
 describe("forwarded native predicates (refusal surfaces)", () => {
   test("gates statement conditions on the nativeConditions capability", async () => {

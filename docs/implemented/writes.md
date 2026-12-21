@@ -79,7 +79,7 @@ and generation runs on the fiber.
 - `dependent` on associations (destroy, nullify, restrict on delete).
   The option is reserved; nothing reads it. Database foreign keys carry
   restrict semantics meanwhile.
-- Default scopes and soft delete: [concerns.md](concerns.md).
+- Default scopes and soft delete: [traits.md](../implemented/traits.md).
 - Counter caches, pessimistic locking (`FOR UPDATE`), database-side
   expressions in payloads (`now()` as a value). A write carries wire
   values only.
@@ -562,77 +562,84 @@ query-side operand tree ([derived-values.md](derived-values.md)).
 
 ## 6. Hooks
 
-Hooks are ordinary instance methods, discovered by reserved name (the
-`toJSON` regime), with real `this`, free E and R, running inside the
-write's transaction. The base class `Model.define(...).base()` declares
-each as an optional method, so a hook with the wrong signature is a
-compile error; a misspelled name is a plain method, the one cost of
-name discovery, mitigated by the lint rule below.
+*As built 2026-10-28 (the traits build, Phase B; design record
+[traits.md](../implemented/traits.md) "Hooks: a chain step"): hooks are
+`.hooks({...})` chain blocks on models and traits alike, repeatable,
+running in chain order, with `afterCommit` as an eighth hook. The text
+below is amended to the built form; the 2026-10-22 body-method form it
+replaces is summarized at the end of the section.*
+
+Hooks are blocks on the definition chain, each typed over the chain's
+columns and associations at that step, with the draft or record as the
+first argument and one context object second, free E and R, running
+inside the write's transaction. Nothing is discovered by name: a
+misspelled hook name is a type error, and the hook names are not
+reserved column names.
 
 ```ts
-class User extends Model.define("User", "users", { ... }).base() {
-  profile = Association.hasOne.required(Profile, { inverse: (p) => p.user });
-
-  // before-hooks: the draft is `this`; return a patch, nothing, or an Effect of either
-  beforeCreate(this: Model.Draft<this>, { tx }: Model.Hook.Context<this>) {
-    return this.patch({ slug: this.slug ?? slugify(this.title) });
-  }
-  beforeUpdate(this: Model.Draft<this>, { previous, changes }: Model.Update<this>) {
-    if (previous.status === "closed" && changes.status === "open")
-      return Effect.fail(new Reopened({ id: previous.id }));
-  }
-  // validation on the final draft, create and update alike; `previous`
-  // and `changes` are present on update and both absent on create
-  validate(this: Model.Draft<this>, { previous, changes }: Model.Hook.Validate<this>) {
-    return this.email.includes("@")
-      ? Effect.void
-      : Effect.fail(new Orm.ValidationFailed({ model: "User", issues: [{ path: ["email"], message: "needs an @" }] }));
-  }
-  beforeDelete({ tx }: Model.Hook.Context<this>) { ... }               // veto by failing
-  afterCreate({ tx }: Model.Hook.Context<this>) { ... }                // `this` is the created record, nested members loaded
-  afterUpdate({ previous, changes, tx }: Model.Update<this>) {        // `changes` is exactly what was written
-    return AuditLog.on(tx).create(
-      Object.keys(changes).map((column) => ({ column, from: previous[column], to: changes[column] })),
-    );
-  }
-  afterDelete({ tx }: Model.Hook.Context<this>) { ... }
-}
+class User extends Model.define("User", "users", { ... })
+  .associations((Base) => class extends Base {
+    profile = Association.hasOne.required(Profile, { inverse: (p) => p.user });
+  })
+  .hooks({
+    // before-hooks: the draft first; return a patch, nothing, or an Effect of either
+    beforeCreate: (draft, { tx }) => draft.patch({ slug: draft.slug ?? slugify(draft.title) }),
+    beforeUpdate: (draft, { previous, changes }) => {
+      if (previous.status === "closed" && changes.status === "open")
+        return Effect.fail(new Reopened({ id: previous.id }));
+    },
+    // validation on the final draft, create and update alike; `previous`
+    // and `changes` are present on update and both absent on create
+    validate: (draft, { previous, changes }) =>
+      draft.email.includes("@")
+        ? Effect.void
+        : Effect.fail(new Orm.ValidationFailed({ model: "User", issues: [{ path: ["email"], message: "needs an @" }] })),
+    beforeDelete: (record, { tx }) => ...,          // veto by failing
+    afterCreate: (record, { tx }) => ...,           // the created record, over the transaction
+    afterUpdate: (record, { previous, changes, tx }) =>  // `changes` is exactly what was written
+      AuditLog.on(tx).create(
+        Object.keys(changes).map((column) => ({ column, from: previous[column], to: changes[column] })),
+      ),
+    afterDelete: (record, { tx }) => ...,
+    afterCommit: (record, { previous, changes }) => ...,  // after the transaction committed; no `tx`
+  })
+  .base() {}
 ```
 
 - **`Model.Draft<T>`** is the would-be row as an instance of the class:
   on create the values after generation, with database-generated and
   defaulted columns `| undefined`; on update the receiver's columns
   merged with the changes. It has methods but no adapter and no handles,
-  and `Model.record(this)` (below) refuses it at the type level, which is
-  right: a draft cannot load anything. Probed 2026-10-21: a `this`
-  parameter retypes the method's own `this`, the base's optional
-  declaration still checks the signature, and calling the method on a
-  full record typechecks because the draft type is wider.
-- **One context object per hook, after `this`.** Every field means one
-  thing wherever it appears, and appears only where it means something
-  (settled with the user 2026-10-21, replacing positional `update` and
-  `tx` arguments):
-  - `tx`, the transaction adapter, on every hook (`Model.Hook.Context<T>`
-    is `{ tx: Orm.DefaultAdapter }`).
+  and `Model.record(draft)` (below) refuses it at the type level, which
+  is right: a draft cannot load anything. It is the first argument of
+  `validate`, `beforeCreate` and `beforeUpdate`; the record over the
+  transaction (`Model.RecordType<T>`) is the first argument of the rest.
+- **One context object per hook, after the subject.** Every field means
+  one thing wherever it appears, and appears only where it means
+  something (settled with the user 2026-10-21):
+  - `tx`, the transaction adapter, on every hook but `afterCommit`
+    (`Model.Hook.Context<T>` is `{ tx: Orm.DefaultAdapter }`).
   - `previous`, the receiver as it was, on every update-side hook.
   - `changes`, the RESOLVED change set: the caller's request merged
     with `onUpdate` generation and with before-hook patches as they
     come to exist, keyed by the columns that will be, or were, sent to
-    the database. In `beforeUpdate` it is resolved up to that point
-    (request plus generation; the hook's own patch merges after it,
-    being what the hook produces), and `this` is `previous` with it
-    applied, so the two agree. In `validate` and `afterUpdate` it is
-    fully resolved; in `afterUpdate` it is exactly what was written. A
-    column the caller set to the value it already had stays in it (it
-    was written); a column only the database changed (a trigger) is not
-    in it (it was not sent). `Object.keys(changes)` with `previous` is
-    the whole "what changed" vocabulary: there is no diff helper.
+    the database. In `beforeUpdate` it is resolved up to that block
+    (request plus generation plus the earlier blocks' patches; the
+    block's own patch merges after it, being what the block produces),
+    and the draft is `previous` with it applied, so the two agree. In
+    `validate`, `afterUpdate` and `afterCommit` it is fully resolved; in
+    `afterUpdate` it is exactly what was written. A column the caller
+    set to the value it already had stays in it (it was written); a
+    column only the database changed (a trigger) is not in it (it was
+    not sent). `Object.keys(changes)` with `previous` is the whole "what
+    changed" vocabulary: there is no diff helper.
   - `Model.Update<T>` is `Model.Hook.Context<T> & { previous:
     Model.RecordType<T>; changes: Model.Changes<T> }`, the one type for
     `beforeUpdate` and `afterUpdate`. `Model.Hook.Validate<T>` is the
     same with the pair optional together (`{ previous?: undefined;
     changes?: undefined }` on create), so `validate` destructures
     cleanly and `if (previous)` narrows to the update arm.
+    `afterCommit`'s context is the pair the same way, without `tx`.
     (`Query.Update`, the IR statement, is a different namespace with its
     own job.)
 - **Patches.** `beforeCreate` returns a partial of `Values` without
@@ -640,20 +647,127 @@ class User extends Model.define("User", "users", { ... }).base() {
   a partial of `Changes`. A patch merges OVER the caller's values, the
   model asserting its invariant, and it is typed, so a hook can only
   write real columns at the right types. `void` means no patch. The
-  patch's literal types feed the returned record's narrowing (§1), so
-  they must survive inference: a method's return expression is not
-  contextually typed by the base declaration, and a bare `return {
-  status: "pending" }` infers `string` and fails the signature check
-  (loud, not silent). `Model.Draft<T>` carries `patch`, a const-generic
-  identity over `Partial<Changes<T>>` (`return this.patch({ status:
-  "pending" })`), which keeps the literal, checks the keys, and is the
-  documented spelling; `as const` works too.
-- **Order of a write**: generation (§5) → before-hook → `validate` on
-  the final draft → encode (§8) → statement → after-hook, all inside the
-  write's transaction (§9). A failing hook rolls the write back.
-  After-commit work is composition around the terminal in userland.
+  patch's literal types feed the returned record's narrowing (§1):
+  `draft.patch({ status: "pending" })` is the documented spelling, a
+  const-generic identity that keeps the literal and checks the keys; a
+  bare object literal keeps its literal too, through the block's
+  contextual return type, and a value outside a column's union is
+  refused. Across several blocks the patch type is the union of the
+  blocks' patches: a column one block always sets reads as may-set
+  when another block exists, which is sound.
+- **Blocks and order.** Blocks run in chain order, exactly as written:
+  a trait's block runs where its `.with` sits. Each before-hook sees
+  the draft as the earlier blocks left it, patches merging in order.
+  `validate` runs every block and concatenates the `ValidationFailed`
+  issues into one failure naming the host, so a caller sees every
+  problem at once; every other hook stops at the first failure. E and R
+  union across the blocks onto the terminal.
+- **Order of a write**: generation (§5) → before-hooks → `validate` on
+  the final draft → encode (§8) → statement → after-hooks, all inside
+  the write's transaction (§9) → commit → `afterCommit`. A failing hook
+  before the commit rolls the write back.
+- **`afterCommit`.** Runs after the write's transaction committed, with
+  the record and the update pair, outside any transaction, so a failure
+  in it cannot roll anything back: it surfaces as the hook's own failure
+  on the owning terminal, the rows committed. A write that opened its
+  own transaction runs the queue after its commit, before returning; a
+  write that joined an enclosing `Orm.transaction` enqueues onto that
+  transaction's queue, which runs after the OUTER commit and is
+  discarded on its rollback. The record it receives is built over the
+  adapter the transaction was opened over, so it is usable after the
+  commit. A model whose only hook is `afterCommit` still writes
+  transactionally.
+- **After-commit from application code** (built 2026-11-14). A service
+  that must act after the commit (enqueue a job, send a message) queues
+  onto the same commit queue the hook uses, with no model involved:
+
+  ```ts
+  // promise form: on the transaction adapter, beside tx.transaction(fn)
+  await Orm.transaction(async (tx) => {
+    const record = await SomeModel.on(tx).create({ ... });
+    tx.afterCommit((adapter) => enqueue(record.id));
+  });
+
+  // Effect form: ambient, inside an Effect transaction body
+  Orm.transaction(
+    Effect.gen(function* () {
+      const record = yield* SomeModel.create({ ... });
+      yield* Orm.afterCommit(Effect.sync(() => enqueue(record.id)));
+    }),
+  );
+  ```
+
+  (`Effect.sync` fits a synchronous `enqueue`. For one that returns a
+  promise use `Effect.promise`, or the promise would not be awaited.)
+
+  - One queue per opened transaction. Application entries and hook
+    entries run after the outermost commit in the order they were
+    queued, interleaved. A rollback discards them. A nested (joined)
+    transaction queues onto the outermost one.
+  - `tx.afterCommit(fn)`: `fn` receives the adapter the transaction was
+    opened over, which is usable after the commit. It may return a plain
+    value, a promise, or an Effect that cannot fail and needs no
+    services (`Effect<A, never, never>`, checked by
+    `Orm.AfterCommitOutcome`): nothing after the commit could type that
+    failure or provide those services. A rejection or a throw follows a
+    promise hook's rules (the "Promise hooks" bullet below). Only the
+    transaction adapter carries the method. `Orm.transaction`'s promise
+    callback receives `Orm.TransactionAdapter`, the registered adapter
+    plus `afterCommit`, and its `tx.transaction(fn)` hands the nested
+    callback the same type. The registered adapter type itself has no
+    such member. A hook's `tx` stays typed as `Orm.DefaultAdapter` (the
+    method is there at runtime, and a hook that wants the commit has the
+    `afterCommit` hook).
+  - `Orm.afterCommit(effect)` reads the transaction from the ambient
+    `Orm.Adapter`. It takes `Effect<unknown, never, R>` and returns
+    `EffectPromise<void, never, R | Orm.Adapter>`. The effect must
+    handle its own failures, like a finalizer: it runs after the code
+    that queued it has returned, so an `E` on the call could be caught
+    there in the types while the failure still reached the terminal.
+    The call is lazy like every terminal, and being an `EffectPromise`
+    a dropped call is visible to the floating-promise lint, and an
+    awaited one (which would run at the promise edge, outside the
+    transaction) is refused instead of queueing nowhere.
+  - The Effect form's entry runs with the services it was queued under,
+    captured at the call, with three exceptions. `Orm.Adapter` is the
+    adapter the transaction was opened over, as for a hook's entries.
+    The entry gets a scope of its own, closed when it finishes, because
+    the scope it was queued under may have closed. Its parent span is
+    the transaction's caller's, because the span it was queued under
+    has ended. A service whose lifetime ended with the body (a scoped
+    layer provided inside it) is still captured and is the caller's to
+    avoid.
+  - Records from inside the transaction stay bound to it. An entry may
+    read their columns, but a lazy load or a write through one is
+    refused after the commit ("This transaction has completed"). Load
+    the record again over the adapter the entry receives
+    (`SomeModel.on(adapter).find(record.id)`, or `SomeModel.find` in the
+    Effect form). The `afterCommit` hook does this for its own record.
+  - A failing entry behaves as a failing `afterCommit` hook: the rows
+    are committed, every later entry still runs, and the failures
+    combine into the outermost terminal's failure. At the promise edge
+    the combined cause rejects as one error.
+  - Outside an open transaction both forms are refused, naming the cure
+    (open a transaction, or run the work directly). Neither ever runs
+    the entry immediately: an entry that silently ran before the commit
+    is the bug this surface exists to prevent. A completed transaction
+    refuses the same way.
+  - Inside a driver transaction the ORM did not open
+    (`Adapter.Transaction.joined`) both forms are refused, since the ORM
+    never sees that commit.
+  - An interruption (a timeout, `Fiber.interrupt`) that lands after the
+    commit and before the queue has run drops the remaining entries
+    while the rows stay committed. The queue runs outside the
+    uninterruptible commit step, for hook entries as well. Open
+    question for the user, recorded 2026-11-14: running the queue
+    uninterruptibly would close this and would also make a hung entry
+    impossible to time out.
+  - Internals: the package-internal enqueue is `Orm.queueAfterCommit(tx,
+    entry, from)` (it was `Orm.afterCommit` until the public Effect form
+    took the name). `Execute.callback` lifts a call into application
+    code for hooks and for `tx.afterCommit` alike.
 - **After-hooks see the transaction; the caller sees its own adapter.**
-  An after-hook's `this` is materialized over the guarded transaction
+  An after-hook's record is materialized over the guarded transaction
   adapter, so lazy loads and writes through it stay inside. The record
   the verb RETURNS is materialized over the adapter the write resolved
   from (`.on(adapter)`, the enclosing transaction's guarded adapter when
@@ -662,41 +776,59 @@ class User extends Model.define("User", "users", { ... }).base() {
   record, and a record over it would refuse every later load. Two record
   objects over one row object when the write opened its own transaction;
   one when it joined or ran none. (Builder check 2026-10-21, my call.)
-- **Promise hooks.** An `async` method, or one returning a plain value,
-  is a hook too. It contributes nothing to E or R; a rejection is a
-  defect (it still rolls back and rejects the caller's `await`), except a
-  failure the stack produced and the hook rethrew, which passes through
-  as itself (`Execute.isFailure`, the `Orm.transaction` rule). A promise
-  hook gets no services.
+- **Promise hooks.** An `async` function, or one returning a plain
+  value, is a hook too. It contributes nothing to E or R; a rejection is
+  a defect (it still rolls back and rejects the caller's `await`),
+  except a failure the stack produced and the hook rethrew, which passes
+  through as itself (`Execute.isFailure`, the `Orm.transaction` rule). A
+  promise hook gets no services.
 - **`tx` rides every hook's context.** Effect hooks never need it: the
   body runs with the transaction adapter provided as `Orm.Adapter`, so
   `yield* Other.create(...)` joins. Promise hooks must write
   `Other.on(tx).create(...)`, because `await Other.create(...)` consumes
   through the promise edge and escapes the transaction. Reads and writes
-  through `this` are safe in both styles (a record captures its
+  through the record are safe in both styles (a record captures its
   adapter).
-- **E and R thread from the instance type.** `create`'s E is `WriteError
-  | DecodeFailed | ValidationFailed | HookE<Inst> | GeneratorE<Inst>`,
-  with the nested models' contributions unioned in by `IncludesOf<C>`;
-  R is `Orm.Adapter | HookR<Inst> | GeneratorR<Inst>` likewise. `update`
-  and `delete` add `StaleRecord`; record verbs have `Orm.Adapter` out of
-  R (records capture their adapter). Bulk verbs carry `ValidationFailed`
-  (encoding) and generator E and R only. `Model.RecordType<T>` is written
-  over the instance type, so nothing a static could declare would reach
-  it: this is why no hook is static.
+- **E and R thread from the blocks.** The chain carries its blocks on
+  the instance as a tuple phantom (`Record_.Hooks`), and the readers fold
+  over it: `create`'s E is `WriteError | DecodeFailed | ValidationFailed
+  | HookE<Inst> | GeneratorE<Inst>`, with the nested models'
+  contributions unioned in by `IncludesOf<C>`; R is `Orm.Adapter |
+  HookR<Inst> | GeneratorR<Inst>` likewise. `update` and `delete` add
+  `StaleRecord`; record verbs have `Orm.Adapter` out of R (records
+  capture their adapter). Bulk verbs carry `ValidationFailed` (encoding)
+  and generator E and R only.
+- **The parent side.** A hook on a PARENT whose body eagerly reaches the
+  child class (`Comment.on(tx).create(...)`) or the parent's own has-many
+  (`record.comments`) cycles at the type level (TS2506): the child's
+  heritage names the parent, and the block's return type is inferred
+  while the parent's base resolves. Two spellings avoid it, since an
+  annotated body or a statement body is checked after every base
+  resolved: annotate the hook's return type (`(t, { tx }):
+  Effect.Effect<void, Orm.WriteError, Orm.Adapter> => Effect.gen(...)`),
+  or write a promise hook with a statement body (`async (t, { tx }) => {
+  await Comment.on(tx).create(...); }`). The child-to-parent direction
+  (a counter cache) needs neither. Pinned in `tests/types/hooks.test-d.ts`.
 - **`Model.record(this)`** is an identity function that lifts `this` in
   any instance method to `Model.RecordType<this>`, so `this.paymentMethods`
   reads as a handle rather than the association descriptor. It is a
-  general fix for instance methods, not hook-specific, and ships here
-  because hooks are the first methods that need it.
-- **Lint.** `validate`, `beforeCreate` and `beforeUpdate` written
-  without `this: Model.Draft<this>` compile and type `this` as the full
-  record, so `this.id` reads as present on a create draft. That is a
-  closure-shape trap of the kind eslint-plugin.md owns; a tier-1 rule
-  `hook-this-is-draft` goes there with this design as its citation.
-- **Concerns.** The `.hooks` chain step concerns.md reserved is not
-  built; hooks are body members, which the concern's `.members` class
-  expression already carries. [concerns.md](../designing/concerns.md) is amended on build.
+  general fix for instance methods, not hook-specific.
+- **`Model.HookBlock<T>`** types a block outside the chain.
+- **Lint.** The `hook-this-is-draft` rule (eslint-plugin.md) is
+  withdrawn: the draft is an argument, there is no `this` to retype.
+- **What this replaced (2026-10-22 to 2026-10-28).** Hooks were body
+  methods discovered by reserved name, `this` retyped as the draft
+  through `this: Model.Draft<this>`, the base declaring each as an
+  optional method. Reopened by traits.md: trait hooks must chain with
+  the host's, and no member-based route does (a host method shadows a
+  trait's silently, keeping trait hooks as members constrains the
+  host's signature, and no type operator strips a member from a class
+  instance without turning every other method into a property). The
+  step also removed two accepted costs: a misspelled name is a type
+  error instead of an inert method, and the hook names left the
+  reserved column names. What it gave up: a hook's `this` seeing the
+  host's class-body methods; a hook that wants a body helper calls a
+  static or a plain function.
 
 ## 7. Presence
 
@@ -969,7 +1101,7 @@ signatures and hook context destructuring rename with their columns and
 associations.
 
 Docs on build: README status table and a "Writes" section; gaps.md §1,
-§5, §6; effect.md §4 (four core errors) and §11; concerns.md (hooks are
+§5, §6; effect.md §4 (four core errors) and §11; traits.md (hooks are
 body members); eslint-plugin.md (the tier-1 rule); immutable-records.md
 (readonly columns, the retired carve-out); plugins.md and
 adapter-authoring.md (the insert kind, returning, conflict targets);
@@ -1344,6 +1476,7 @@ docs/superpowers/plans/2026-10-23-minors.md):**
 **Left open (ledgered as deferred minors):** `Column.encode`'s full
 encode on the read-side callers that only needed codec columns (no
 measured cost; the design asked for the full encode); association
-`dependent` semantics; a `.hooks` step for concerns (not needed, see
-[concerns.md](../designing/concerns.md)); the lint rule
-`hook-this-is-draft` ([eslint-plugin.md](../designing/eslint-plugin.md)).
+`dependent` semantics; a `.hooks` step (judged not needed here; decided
+needed 2026-10-27, see [traits.md](../implemented/traits.md)); the lint
+rule `hook-this-is-draft` (withdrawn 2026-10-27 with the step,
+[eslint-plugin.md](../designing/eslint-plugin.md)).

@@ -12,9 +12,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.Literal("User", "PaymentMethod"),
       subjectId: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+          },
+      )
+      .base() {}
     expect(() => Reflect_.of(Bookmark)).toThrow(
       /"subject" on Bookmark: the type column "subjectType" is not a Column\.PolymorphicRef\.discriminator; declare it with Column\.PolymorphicRef\.discriminator\(\(\) => \[User, PaymentMethod\]\) or the columns spread\./,
     );
@@ -22,12 +27,17 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       kind: Column.Literal("User", "PaymentMethod"),
       ref: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, PaymentMethod], {
-        type: () => this.kind as never,
-        id: () => this.ref,
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, PaymentMethod], {
+              type: () => this.kind as never,
+              id: () => this.ref,
+            });
+          },
+      )
+      .base() {}
     expect(() => Reflect_.of(Picked)).toThrow(/"subject" on Picked: the type column "kind" is not a Column\.PolymorphicRef\.discriminator/);
   });
 
@@ -36,9 +46,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.PolymorphicRef.discriminator(() => [User, PaymentMethod]),
       subjectId: Column.Int32.pipe(Column.foreignKey(() => User)) as never,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+          },
+      )
+      .base() {}
     const partial = Reflect_.of(Partial_).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     await expect(Reflect_.polymorphicTargets(Partial_, "subject", partial)).rejects.toThrow(
       /"subject" on Partial: the id column "subjectId" is tagged \[User\.id\], which does not include every target's tag \[User\.id, PaymentMethod\.id\]; tag it with the list form, Column\.Int32\.pipe\(Column\.foreignKey\(\(\) => \[User, PaymentMethod\]\)\), or use the columns spread\./,
@@ -47,9 +62,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.PolymorphicRef.discriminator(() => [User, PaymentMethod]),
       subjectId: Column.Int32 as never,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+          },
+      )
+      .base() {}
     const untagged = Reflect_.of(Untagged).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     await expect(Reflect_.polymorphicTargets(Untagged, "subject", untagged)).rejects.toThrow(
       /"subject" on Untagged: the id column "subjectId" is untagged, so it does not include every target's tag \[User\.id, PaymentMethod\.id\]/,
@@ -63,9 +83,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.PolymorphicRef.discriminator(() => [User, Doc]),
       subjectId: Column.Int32.pipe(Column.foreignKey(() => [User, Doc])) as never,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, Doc]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, Doc]);
+          },
+      )
+      .base() {}
     const mixed = Reflect_.of(Mixed).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     const refusal =
       /"subject" on Mixed: the id column "subjectId" is a Column\.Int32 column but Doc's id is a Column\.String column; a foreign key holds its target's id, so declare the column with Doc's id constructor \(every target's id must share it\)\./;
@@ -79,9 +104,14 @@ describe("polymorphic columns must be the presets", () => {
     class Spread extends Model.define("Spread", "spreads", {
       id: Column.Int32,
       ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [User, Doc]),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, Doc]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, Doc]);
+          },
+      )
+      .base() {}
     const spread = Reflect_.of(Spread).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     await expect(Reflect_.polymorphicTargets(Spread, "subject", spread)).rejects.toThrow(
       /"subject" on Spread: the id column "subjectId" is a Column\.Int32 column but Doc's id is a Column\.String column/,
@@ -92,9 +122,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.PolymorphicRef.discriminator(() => [Big]),
       subjectId: Column.Int64.bigint.pipe(Column.foreignKey(() => [Big])) as never,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Big]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Big]);
+          },
+      )
+      .base() {}
     const mode = Reflect_.of(Mode).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     await expect(Reflect_.polymorphicTargets(Mode, "subject", mode)).rejects.toThrow(
       /"subject" on Mode: the id column "subjectId" is a Column\.Int64\.bigint column but Big's id is a Column\.Int64\.number column/,
@@ -114,9 +149,14 @@ describe("polymorphic columns must be the presets", () => {
       subjectId: Column.Int32.pipe(
         Column.foreignKey((() => [User, pending]) as unknown as () => readonly [typeof User, typeof PaymentMethod]),
       ),
-    }).base() {
-      subject = Association.belongsTo.polymorphic(targets);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic(targets);
+          },
+      )
+      .base() {}
     const split = Reflect_.of(Split).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     const resolving = Reflect_.polymorphicTargets(Split, "subject", split);
     settle(Doc);
@@ -134,9 +174,14 @@ describe("polymorphic columns must be the presets", () => {
       subjectId: Column.Int32.pipe(
         Column.foreignKey((() => [User, pending]) as unknown as () => readonly [typeof User, typeof PaymentMethod]),
       ),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+          },
+      )
+      .base() {}
     const split = Reflect_.of(Split).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     const resolving = Reflect_.polymorphicTargets(Split, "subject", split);
     settle(PaymentMethod);
@@ -146,9 +191,14 @@ describe("polymorphic columns must be the presets", () => {
       id: Column.Int32,
       subjectType: Column.PolymorphicRef.discriminator(() => [User]),
       subjectId: Column.Int32.pipe(Column.foreignKey(() => User), Column.foreignKey(() => PaymentMethod)),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([User]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([User]);
+          },
+      )
+      .base() {}
     const extra = Reflect_.of(Extra).associations.get("subject")! as Association.PolymorphicBelongsTo<any>;
     expect(await Reflect_.polymorphicTargets(Extra, "subject", extra)).toEqual([User]);
   });
@@ -194,9 +244,14 @@ describe("polymorphic associations", () => {
         id: Column.Int32,
         thingType: Column.PolymorphicRef.discriminator(() => [User, PaymentMethod]),
         thingId: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-      }).base() {
-        thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         untyped_notes: [{ id: 1, thing_type: "Ghost", thing_id: 9 }],
       });
@@ -236,16 +291,26 @@ describe("polymorphic associations", () => {
         id: Column.Int32,
         subjectType: Column.PolymorphicRef.discriminator(() => [User]),
         subjectId: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+            },
+        )
+        .base() {}
       class Half extends Model.define("Half", "halves", {
         id: Column.Int32,
         subjectType: Column.PolymorphicRef.discriminator(() => [User, PaymentMethod]),
         subjectId: Column.Int32.pipe(Column.foreignKey(() => User)) as never,
-      }).base() {
-        subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         ...seed(),
         mismatches: [{ id: 1, subject_type: "User", subject_id: 1 }],
@@ -276,9 +341,14 @@ describe("polymorphic associations", () => {
         thingId: Column.Nullable(
           Column.Int32.pipe(Column.foreignKey((() => [pendingUser, pendingMethod]) as unknown as () => [typeof User, typeof PaymentMethod])),
         ),
-      }).base() {
-        thing = Association.belongsTo.polymorphic(targets);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              thing = Association.belongsTo.polymorphic(targets);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         ...seed(),
         split_notes: [
@@ -306,9 +376,14 @@ describe("polymorphic associations", () => {
         id: Column.Int32,
         thingType: Column.PolymorphicRef.discriminator(() => [User, User]),
         thingId: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-      }).base() {
-        thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
+            },
+        )
+        .base() {}
       const twice = Reflect_.of(Twice).associations.get("thing")! as Association.PolymorphicBelongsTo<any>;
       await expect(Reflect_.polymorphicTargets(Twice, "thing", twice)).rejects.toThrow(
         /"thing" on TwiceNote: the discriminator column "thingType" names User twice; list each target once/,
@@ -323,9 +398,14 @@ describe("polymorphic associations", () => {
         id: Column.Int32,
         thingType: Column.PolymorphicRef.discriminator(() => [User, PaymentMethod]),
         thingId: Column.Int32.pipe(Column.foreignKey(() => [User, PaymentMethod])),
-      }).base() {
-        thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              thing = Association.belongsTo.polymorphic([User, PaymentMethod]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         ...seed(),
         untyped_notes: [{ id: 1, thing_type: "Ghost", thing_id: 1 }],

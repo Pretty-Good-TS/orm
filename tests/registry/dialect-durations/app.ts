@@ -25,16 +25,26 @@ class Detail extends Model.define("Detail", "details", {
   id: Column.Int32,
   jobId: Column.Int32,
   span: Column.Duration,
-}).base() {
-  job = Association.belongsTo(Job);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        job = Association.belongsTo(Job);
+      },
+  )
+  .base() {}
 
 class Job extends Model.define("Job", "jobs", {
   id: Column.Int32,
   ran: Column.Duration,
-}).base() {
-  detail = Association.hasOne(Detail, { inverse: (d) => d.job });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        detail = Association.hasOne(Detail, { inverse: (d) => d.job });
+      },
+  )
+  .base() {}
 
 declare const d: Temporal.Duration;
 

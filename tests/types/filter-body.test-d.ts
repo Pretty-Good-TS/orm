@@ -79,7 +79,10 @@ describe("the filter-shaped scope body", () => {
   });
 
   test("the relTypes phantom rides BOTH directions", async () => {
-    type Inst = { id: number; kind: "card" | "bank"; status: "ok" | "expired" };
+    // a model's instance: a hand-rolled instance type carries no key sets
+    // and is refused by every refs type (refs-by-name.test-d.ts)
+    class Fb extends Model.define("Fb", "payment_methods", columns).base() {}
+    type Inst = Fb;
     // RETURN direction: BodyNarrow/OpaqueOf read the returned relation's
     // phantom through the filter shape
     const cards = (q: FilterRelation<Inst, {}, {}, "payment_methods">) =>

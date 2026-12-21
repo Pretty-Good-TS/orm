@@ -762,12 +762,22 @@ describe("at through a singular association path", () => {
     jobId: Column.Int32,
     data: Column.Json(Schema.Struct({ weight: Schema.optional(Schema.Number), meta: Schema.Struct({ note: Schema.String }) })),
     blob: Column.Json(Schema.Json),
-  }).base() {
-    job = Association.belongsTo(Job);
-  }
-  class Job extends Model.define("PathJob", "jobs", { id: Column.Int32 }).base() {
-    detail = Association.hasOne(Detail, { inverse: (d) => d.job });
-  }
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          job = Association.belongsTo(Job);
+        },
+    )
+    .base() {}
+  class Job extends Model.define("PathJob", "jobs", { id: Column.Int32 })
+    .associations(
+      (Base) =>
+        class extends Base {
+          detail = Association.hasOne(Detail, { inverse: (d) => d.job });
+        },
+    )
+    .base() {}
   const jobs = () =>
     new FakeAdapter(
       {
@@ -1079,18 +1089,27 @@ describe("contains and has on the json column ref", () => {
   });
 
   test("contains serves a derived preload subset in memory (the definition carries matches)", async () => {
-    class Owner extends Model.define("ContainsOwner", "owners", { id: Column.Int32 }).base() {
-      docs = Association.hasMany(TaggedDoc, { inverse: (d) => d.owner });
-    }
+    class Owner extends Model.define("ContainsOwner", "owners", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            docs = Association.hasMany(TaggedDoc, { inverse: (d) => d.owner });
+          },
+      )
+      .base() {}
     class TaggedDoc extends Model.define("TaggedDoc", "docs", {
       id: Column.Int32,
       containsOwnerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       data: Column.Json(Schema.Struct({ tags: Schema.Array(Schema.String) })),
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner, { foreignKey: () => this.containsOwnerId });
+          },
+      )
       .scope({ tagged: (q) => q.where((d) => d.data.contains({ tags: ["a"] })) })
-      .base() {
-      owner = Association.belongsTo(Owner, { foreignKey: () => this.containsOwnerId });
-    }
+      .base() {}
     const a = new FakeAdapter(
       {
         owners: [{ id: 1 }],

@@ -22,10 +22,15 @@ const clearCond = Condition.custom("opacity.clear")<{ min: number }>({
 class OUser extends Model.define("OUser", "users", {
   id: Column.Int32,
   email: Column.String,
-}).base() {
-  methods = Association.hasMany(OMethod, { inverse: (o) => o.user });
-  profile = Association.hasOne(OProfile, { inverse: (o) => o.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        methods = Association.hasMany(OMethod, { inverse: (o) => o.user });
+        profile = Association.hasOne(OProfile, { inverse: (o) => o.user });
+      },
+  )
+  .base() {}
 
 class OMethod extends Model.define("OMethod", "payment_methods", {
   id: Column.Int32,
@@ -33,6 +38,12 @@ class OMethod extends Model.define("OMethod", "payment_methods", {
   kind: Column.Literal("card", "bank"),
   chargesCount: Column.Int32,
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(OUser);
+      },
+  )
   .scope({
     cards: (q) => q.where({ kind: "card" }),
     banks: (q) => q.where({ kind: "bank" }),
@@ -79,21 +90,23 @@ class OMethod extends Model.define("OMethod", "payment_methods", {
   .scope({
     composed: (q) => q.heavy().where({ kind: "card" }),
   })
-  .base() {
-  user = Association.belongsTo(OUser);
-}
+  .base() {}
 
 class OProfile extends Model.define("OProfile", "profiles", {
   id: Column.Int32,
   userId: Column.Int32,
   bio: Column.Nullable(Column.String),
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(OUser);
+      },
+  )
   .scope({
     strange: (q) => q.where(opaqueCond({ min: 1 })),
   })
-  .base() {
-  user = Association.belongsTo(OUser);
-}
+  .base() {}
 
 describe("condition-level opacity brands", () => {
   test("native and matches-less customs are opaque; matches-carrying customs are not", () => {

@@ -196,15 +196,25 @@ describe("polymorphic storage layouts", () => {
       class Tag extends Model.define("Tag", "tags", {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Coin])),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Coin]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Coin]);
+            },
+        )
+        .base() {}
       class JsonTag extends Model.define("JsonTag", "json_tags", {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [Coin])),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Coin]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Coin]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter(
         { coins: [{ id: "c-1" }], tags: [{ id: 1, subject_ref: "Coin:c-1" }], json_tags: [{ id: 1, subject_ref: JSON.stringify({ type: "Coin", id: "c-1" }) }] },
         { models: [Coin, Tag, JsonTag] },
@@ -241,9 +251,14 @@ describe("polymorphic storage layouts", () => {
       class Pinned extends Model.define("Pinned", "pinneds", {
         id: Column.Int32,
         ...Column.PolymorphicRef.columns.id(Column.Int64.bigint)({ subjectType: "type", subjectId: "id" }, () => [Ledger]),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Ledger]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Ledger]);
+            },
+        )
+        .base() {}
       // the row holds int8 as text, as a Postgres driver delivers it
       const local = new FakeAdapter(
         { ...seed(), pinneds: [{ id: 1, subject_type: "Ledger", subject_id: "9007199254740993" }] },
@@ -298,9 +313,14 @@ describe("polymorphic storage layouts", () => {
     });
 
     test("a has side naming a polymorphic inverse is refused at reflection when the member does not target the owner", () => {
-      class Stranger extends Model.define("Stranger", "strangers", { id: Column.Int32 }).base() {
-        stickers = Association.hasMany(Sticker, { inverse: (s) => s.subject });
-      }
+      class Stranger extends Model.define("Stranger", "strangers", { id: Column.Int32 })
+        .associations(
+          (Base) =>
+            class extends Base {
+              stickers = Association.hasMany(Sticker, { inverse: (s) => s.subject });
+            },
+        )
+        .base() {}
       expect(() => Reflect_.of(Stranger)).toThrow(
         /"stickers" on Stranger: "subject" on Sticker targets \[Owner, Widget\], not Stranger/,
       );
@@ -315,9 +335,14 @@ describe("polymorphic storage layouts", () => {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner, Widget])),
         label: Column.String,
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner, Widget]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner, Widget]);
+            },
+        )
+        .base() {}
       // reflected (and so bound) before the delimiter is configured: the
       // delimiter is read when the ref is used, never captured at binding
       Model.columns(Tag);
@@ -332,9 +357,14 @@ describe("polymorphic storage layouts", () => {
       class Pin extends Model.define("Pin", "pins", {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("|")(() => [Owner, Widget])),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner, Widget]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner, Widget]);
+            },
+        )
+        .base() {}
       Orm.configure({ polymorphic: { delimiter: "/" } });
       const local = new FakeAdapter({ ...seed(), pins: [{ id: 1, subject_ref: "Owner|2" }] });
       expect((await (await Pin.on(local).find(1))!.subject)!.id).toBe(2);
@@ -351,9 +381,14 @@ describe("polymorphic storage layouts", () => {
       class Flag extends Model.define("Flag", "flags", {
         id: Column.Int32,
         ...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [Owner]),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({ ...seed(), flags: [{ id: 1, subject_type: "Owner", subject_id: 2 }] });
       expect((await (await Flag.on(local).find(1))!.subject)!.id).toBe(2);
     });
@@ -365,13 +400,18 @@ describe("polymorphic storage layouts", () => {
         // and a text pair cannot also hold Owner's Int32 ids
         ...Column.PolymorphicRef.columns.id(Column.String)({ holderType: "type", holderId: "id" }, () => [Widget]),
         thing: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner, Widget])),
-      }).base() {
-        byPair = Association.belongsTo.polymorphic([Widget], {
-          type: () => this.holderType,
-          id: () => this.holderId,
-        });
-        byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.thing });
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              byPair = Association.belongsTo.polymorphic([Widget], {
+                type: () => this.holderType,
+                id: () => this.holderId,
+              });
+              byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.thing });
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         ...seed(),
         pairs: [{ id: 1, holder_type: "Widget", holder_id: "w-1", thing: "Owner:1" }],
@@ -397,9 +437,14 @@ describe("polymorphic storage layouts", () => {
         id: Column.Int32,
         ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Owner]),
         subjectRef: Column.PolymorphicRef.delimited(() => [Owner]),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       // bound at first reflection, before any query touches the member
       expect(() => Model.columns(Both)).toThrow(
         /"subject" on Both declares both subjectType\/subjectId and subjectRef; pick the columns with \{ type, id \} or \{ ref \}/,
@@ -407,18 +452,28 @@ describe("polymorphic storage layouts", () => {
       class Neither extends Model.define("Neither", "neithers", {
         id: Column.Int32,
         subjectType: Column.String,
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       expect(() => Model.columns(Neither)).toThrow(
         /"subject" on Neither: no reference columns found by convention \(subjectType and subjectId, or subjectRef\); declare them, or pick columns with \{ type, id \} or \{ ref \}/,
       );
       class Plain extends Model.define("Plain", "plains", {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.String),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       expect(() => Model.columns(Plain)).toThrow(
         /"subject" on Plain: "subjectRef" is not a Column\.PolymorphicRef preset/,
       );
@@ -428,9 +483,14 @@ describe("polymorphic storage layouts", () => {
       class Loose extends Model.define("Loose", "looses", {
         id: Column.Int32,
         subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner, Widget])),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({ ...seed(), looses: [{ id: 1, subject_ref: "Owner:1" }] });
       await expect((await Loose.on(local).find(1))!.subject).rejects.toThrow(
         /"subject" on Loose: the reference column "subjectRef" names \[Owner, Widget\] but the association targets \[Owner\]/,
@@ -438,9 +498,14 @@ describe("polymorphic storage layouts", () => {
       class Doc extends Model.define("Doc", "docs", {
         id: Column.Int32,
         subjectRef: Column.PolymorphicRef.json(() => [Model.self]),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Doc, Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Doc, Owner]);
+            },
+        )
+        .base() {}
       const docs = new FakeAdapter(
         { ...seed(), docs: [{ id: 1, subject_ref: '{"id":1,"type":"Owner"}' }] },
         { models: [...polymorphicModels, Doc] },
@@ -454,9 +519,14 @@ describe("polymorphic storage layouts", () => {
       class Agree extends Model.define("Agree", "agrees", {
         id: Column.Int32,
         ...Column.PolymorphicRef.columns.nullable({ parentType: "type", parentId: "id" }, () => [Model.self, Owner]),
-      }).base() {
-        parent = Association.belongsTo.polymorphic([Agree, Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              parent = Association.belongsTo.polymorphic([Agree, Owner]);
+            },
+        )
+        .base() {}
       const local = new FakeAdapter({
         ...seed(),
         agrees: [
@@ -469,9 +539,14 @@ describe("polymorphic storage layouts", () => {
       class Disagree extends Model.define("Disagree", "disagrees", {
         id: Column.Int32,
         ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Owner, Model.self]),
-      }).base() {
-        subject = Association.belongsTo.polymorphic([Owner]);
-      }
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              subject = Association.belongsTo.polymorphic([Owner]);
+            },
+        )
+        .base() {}
       const other = new FakeAdapter({ ...seed(), disagrees: [{ id: 1, subject_type: "Owner", subject_id: 1 }] });
       await expect((await Disagree.on(other).find(1))!.subject).rejects.toThrow(
         /"subject" on Disagree: the discriminator column "subjectType" names \[Owner, Disagree\] but the association targets \[Owner\]/,
@@ -561,15 +636,25 @@ describe("bigint ids under the json layout", () => {
     class Tag extends Model.define("PricedTag", "priced_tags", {
       id: Column.Int32,
       ...Column.PolymorphicRef.columns.nullable.id(Column.Numeric(10, 2))({ subjectType: "type", subjectId: "id" }, () => [Priced]),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Priced]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Priced]);
+          },
+      )
+      .base() {}
     class Label extends Model.define("PricedLabel", "priced_labels", {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Priced])),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Priced]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Priced]);
+          },
+      )
+      .base() {}
     const local = new FakeAdapter(
       {
         priceds: [{ id: "12.50", name: "p" }],

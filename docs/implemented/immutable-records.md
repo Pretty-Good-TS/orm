@@ -562,3 +562,78 @@ baseline), `pnpm typecheck` clean.
   the eight sharing cases), tests/types/immutable-records.test-d.ts (7),
   additions to tests/types/polymorphic-ref-columns.test-d.ts, and the PGlite
   sharing pin in tests/integration/kysely.test.ts.
+
+## As built: a list of records (2026-11-14)
+
+`SomeModel.include(records, spec)` and
+`SomeModel.include.keepColumns(records, spec)`: `record.include` for a
+list. Dire calls the low-level Rails `Preloader` on arrays it already
+holds in 7 places, and `record.include` costs one round trip per record.
+The goals, non-goals and anti-goals above bind it unchanged.
+
+```ts
+const loaded = await SomeModel.include(records, { children: true });
+const kept = await SomeModel.include.keepColumns(records, { children: true });
+```
+
+- **The result** is what `record.include(spec)` (or its `keepColumns`
+  variant) returns for each input, in input order, as new records. The
+  inputs are untouched. The call is lazy and dual like every read, with
+  no adapter requirement, since records capture their adapter.
+- **Statements.** `includeMany` (src/model/Record.ts) groups the inputs
+  by adapter and loaded state and runs one select per group: `id in
+  (...)` with the group's merged include nodes and annotation entries.
+  The merge is the one `includeInto` uses, so each output serves its own
+  `I & I2`, and a record never gains a branch from another record's
+  state. An empty list runs no statement.
+- **Comparing loaded states** (`sameLoadedState`): the same raw spec
+  value under every branch key, and the same annotation specs. Plain
+  trees (`{}`, nested plain objects) compare by shape, so bare records,
+  records a write built, and records loaded with the same plain includes
+  in separate queries all share a statement. A scoped branch, an array
+  value and an annotation spec compare by identity only: records of one
+  query share them, and two queries that spelled them separately are two
+  states. That costs a statement and can never hand a record the wrong
+  branch, which judging scope expressions equal by shape could.
+- **Not done.** An empty list checks its spec and runs nothing. The ids
+  of a group go in one `in` list with no chunking (as `find` does), so a
+  very large list can exceed a driver's parameter limit. `includeInto`
+  was left as it is, not rebuilt over `includeMany`. Records loaded
+  inside a transaction stay bound to it, so `SomeModel.include` on them
+  after the commit is refused like any other read through them.
+- **Sharing follows the per-load rule.** One memo per statement, so a
+  row materializes once: shared belongsTo children are one record, and
+  on the plain surface two inputs with one id share one output. Under
+  `keepColumns` every input gets its own output (the second is
+  materialized from a copy of the root row, over the same child rows),
+  since each keeps its own column values. The routing-column exception
+  is `includeInto`'s.
+- **Refusals**, as defects like `includeInto`'s: an element that is not
+  a record, a record of another model (naming that model's `include`),
+  a record with no `id`, all before any statement, and rows that no
+  longer exist, naming every missing id of the whole call.
+- **Types.** `Record_.ListIncludeDoor`: the record surface's two doors
+  (a tree, or an array of trees) on both surfaces. `Inst`, `I`, `N` and
+  the loadedness mode are inferred once from the list's element type
+  (`readonly RecordType<Inst, I, N, L>[]`, which works because query
+  results are instantiations of that alias), and the result is a list
+  of `RecordType<Inst, MergeIncludes<I, I2>, ...>`, the plain surface
+  with `{}` narrowing and `keepColumns` with `KeptNarrowing<Inst, N>`.
+  A list mixing loaded states does not infer one `I` and is a type
+  error. Type it by the accepting form.
+- **The model is not checked against the records at the type level.**
+  `SomeModel.include.keepColumns` is a property read, so its `this` is
+  the door, not the class, and the model's instance type is not in reach
+  there. Both surfaces therefore take `Inst` from the records, and the
+  spec is checked against it. A wrong model with a spec valid for the
+  records' model compiles and is refused at runtime by name. At runtime
+  the static is a getter that binds the class it was read from.
+- **Matching rows to inputs** goes through the wire form of the decoded
+  id (`Column.encode`), on both sides, so a codec on `id` and a driver
+  that spells the key differently both match. The `id in` values are
+  encoded the same way. `includeInto` still sends its one id unencoded
+  (the gap noted for `find` in effect.md §14).
+- **Tests.** tests/runtime/include-list.test.ts,
+  tests/types/immutable-records.test-d.ts ("SomeModel.include over a
+  list"), two sites in the rename harness (a tree, and the array door on
+  `keepColumns`), and a PGlite case in tests/integration/kysely.test.ts.

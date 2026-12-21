@@ -123,7 +123,24 @@ Everything else is reuse:
   consequence for tree tables: a self-targeting `node.parent.name`
   ordering is refused (`nodes` twice, no aliases) — native anchor.
 - **Refused inputs** carry over: polymorphic multi-target members,
-  single-column polymorphic layouts (computed refs).
+  single-column polymorphic layouts (computed refs). *Residual, recorded
+  2026-10-27 (user ruling): a polymorphic member can be narrowed to one
+  target by `r.source.is(Membership)`, which returns the ordinary
+  single-target ref surface, so `some`, `none`, `every`, the
+  scope-expression form and the singular path refs all come for free,
+  with `discriminator = "Membership"` folded into every lowering (the
+  semi-join, the correlated scalar, the matcher's row test). The same
+  word as `Model.is` for records, the same declared choice. `none` on the
+  narrowed ref holds for a non-membership source and for a null source,
+  so crux-warden's `ClassVoucher.available` is
+  `r.source.is(Membership).none((m) => m.activatedAt.isNull())`, with no
+  explicit not and no null handling. The narrowed ref is never a
+  predicate on its own (`.some()` is the bare "is a membership"). The
+  pair layout gets it; the single-column presets stay refused at `is`,
+  the one place a dialect capability could later lift them. A class not
+  among the member's targets is refused at the argument. No new IR kind:
+  the discriminator predicate joins the inner conditions of the existing
+  exists and scalar shapes. Builds after traits.*
 
 A scalar's truth varies per outer row, so like `exists` it has **no
 client-side lowering** — the capability **GATES**. It gets its own flag,

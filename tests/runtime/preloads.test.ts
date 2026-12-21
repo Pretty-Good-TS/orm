@@ -167,15 +167,25 @@ describe("preloads", () => {
   test("promise-thunk association targets (the babel transform's output) behave identically", async () => {
     class Author extends Model.define("Author", "authors", {
       id: Column.Int32,
-    }).base() {
-      books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
+          },
+      )
+      .base() {}
     class Book extends Model.define("Book", "books", {
       id: Column.Int32,
       authorId: Column.Int32,
-    }).base() {
-      author = Association.belongsTo(codeSplit(Author));
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            author = Association.belongsTo(codeSplit(Author));
+          },
+      )
+      .base() {}
     const local = new FakeAdapter({
       authors: [{ id: 1 }],
       books: [
@@ -323,18 +333,27 @@ describe("preloads", () => {
       crateId: Column.Int32,
       kind: Column.Literal("card", "bank"),
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            crate = Association.belongsTo(Crate);
+          },
+      )
       .scope({
         flag: (q) => (v: boolean | null) =>
           v === null ? q.where({ kind: "card" }) : q.where({ kind: "bank" }),
       })
-      .base() {
-      crate = Association.belongsTo(Crate);
-    }
+      .base() {}
     class Crate extends Model.define("Crate", "crates", {
       id: Column.Int32,
-    }).base() {
-      boxes = Association.hasMany(Box, { inverse: (b) => b.crate });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            boxes = Association.hasMany(Box, { inverse: (b) => b.crate });
+          },
+      )
+      .base() {}
     const local = new FakeAdapter({
       crates: [{ id: 1 }],
       boxes: [
@@ -363,20 +382,29 @@ describe("preloads", () => {
       bagId: Column.Int32,
       kind: Column.Literal("a", "b"),
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            bag = Association.belongsTo(Bag);
+          },
+      )
       .scope({
         // deliberately collides with Array.prototype.slice (`filter` would
         // have been the classic example, but it is reserved now — it names
         // the composed-predicate surface on relations)
         slice: (q) => (kind: "a" | "b") => q.where({ kind }),
       })
-      .base() {
-      bag = Association.belongsTo(Bag);
-    }
+      .base() {}
     class Bag extends Model.define("Bag", "shadow_bags", {
       id: Column.Int32,
-    }).base() {
-      items = Association.hasMany(Item, { inverse: (i) => i.bag });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            items = Association.hasMany(Item, { inverse: (i) => i.bag });
+          },
+      )
+      .base() {}
     const local = new FakeAdapter({
       shadow_bags: [{ id: 1 }],
       shadow_items: [

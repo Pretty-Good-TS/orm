@@ -107,12 +107,17 @@ describe("through association types", () => {
   test("doors must be belongsTo members and the path must reach the target", () => {
     class Team extends Model.define("Team", "teams", {
       id: Column.Int32,
-    }).base() {
-      rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
-      players = Association.hasMany(Player, {
-        through: Association.via(Roster, (r) => [r.team, r.player]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            rosters = Association.hasMany(Roster, { inverse: (r) => r.team });
+            players = Association.hasMany(Player, {
+              through: Association.via(Roster, (r) => [r.team, r.player]),
+            });
+          },
+      )
+      .base() {}
     class Player extends Model.define("Player", "players", {
       id: Column.Int32,
     }).base() {}
@@ -120,10 +125,15 @@ describe("through association types", () => {
       id: Column.Int32,
       teamId: Column.Int32,
       playerId: Column.Int32,
-    }).base() {
-      team = Association.belongsTo(Team);
-      player = Association.belongsTo(Player);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            team = Association.belongsTo(Team);
+            player = Association.belongsTo(Player);
+          },
+      )
+      .base() {}
     const wrongExit = Association.via(Roster, (r) => [r.player, r.team]);
     // @ts-expect-error — the exit door targets Team, not Player
     void Association.hasMany(Player, { through: wrongExit });
@@ -158,29 +168,44 @@ describe("through association types", () => {
   test("a through member is not a valid inverse for a has side", () => {
     class Group extends Model.define("Group", "groups", {
       id: Column.Int32,
-    }).base() {
-      seats = Association.hasMany(Seat, { inverse: (s) => s.group });
-      people = Association.hasMany(Person, {
-        through: Association.via(Seat, (s) => [s.group, s.person]),
-      });
-      // @ts-expect-error an inverse names a belongsTo or polymorphic member; a through member has no key of its own
-      members = Association.hasMany(Person, { inverse: (p) => p.groups });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            seats = Association.hasMany(Seat, { inverse: (s) => s.group });
+            people = Association.hasMany(Person, {
+              through: Association.via(Seat, (s) => [s.group, s.person]),
+            });
+            // @ts-expect-error an inverse names a belongsTo or polymorphic member; a through member has no key of its own
+            members = Association.hasMany(Person, { inverse: (p) => p.groups });
+          },
+      )
+      .base() {}
     class Person extends Model.define("Person", "people", {
       id: Column.Int32,
-    }).base() {
-      groups = Association.hasMany(Group, {
-        through: Association.via(Seat, (s) => [s.person, s.group]),
-      });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            groups = Association.hasMany(Group, {
+              through: Association.via(Seat, (s) => [s.person, s.group]),
+            });
+          },
+      )
+      .base() {}
     class Seat extends Model.define("Seat", "seats", {
       id: Column.Int32,
       groupId: Column.Int32,
       personId: Column.Int32,
-    }).base() {
-      group = Association.belongsTo(Group);
-      person = Association.belongsTo(Person);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            group = Association.belongsTo(Group);
+            person = Association.belongsTo(Person);
+          },
+      )
+      .base() {}
     void [Group, Person, Seat];
   });
 

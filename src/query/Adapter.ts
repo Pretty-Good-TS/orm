@@ -252,6 +252,11 @@ namespace Adapter {
     readonly adapter: Adapter;
     commit(): Outcome<void>;
     rollback(): Outcome<void>;
+    /** Set when the adapter was already inside a transaction the ORM did
+     * not open (a driver transaction handed to the app): `commit` and
+     * `rollback` are no-ops, and the ORM never sees the real commit, so
+     * work that must follow it (`afterCommit` hooks) is refused over it. */
+    readonly joined?: true;
   };
 
   /** Phantom under which an adapter declares its failure type, beside

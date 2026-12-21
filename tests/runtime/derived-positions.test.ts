@@ -281,9 +281,14 @@ describe("applying a definition: scalars", () => {
       id: Column.Int32,
       paymentMethodId: Column.Int32.pipe(Column.foreignKey(() => OrderedPaymentMethod)),
       amount: Column.Int32,
-    }).base() {
-      paymentMethod = Association.belongsTo(OrderedPaymentMethod);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            paymentMethod = Association.belongsTo(OrderedPaymentMethod);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter(seed(), { models: [OrderedCharge, OrderedPaymentMethod] });
     const ordered = await OrderedCharge.on(fake)
       .order((c) => c.paymentMethod.kind, "desc")

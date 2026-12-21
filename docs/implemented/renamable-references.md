@@ -82,10 +82,12 @@ class Note extends Model.define("Note", "notes", {
   parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
   ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Model.self, User]),
   body: Column.String,
-}).base() {
-  parent = Association.belongsTo(Note, { foreignKey: (n) => n.parentId });
-  subject = Association.belongsTo.polymorphic([Note, User]);
-}
+})
+  .associations((Base) => class extends Base {
+    parent = Association.belongsTo(Note, { foreignKey: (n) => n.parentId });
+    subject = Association.belongsTo.polymorphic([Note, User]);
+  })
+  .base() {}
 ```
 
 - Type level: `Column.foreignKey(Model.self)` brands with a reserved sentinel

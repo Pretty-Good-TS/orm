@@ -2,10 +2,12 @@ import { type Effect, Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
 import type TemporalValues from "../query/Temporal.js";
 import Orm from "../Orm.js";
+import type Association from "./Association.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
 import type * as Naming from "./Naming.js";
 import type { Includes, RecordType } from "./Record.js";
+import type * as Record_ from "./Record.js";
 import * as Relation_ from "./Relation.js";
 import type {
   ColumnRef,
@@ -48,6 +50,7 @@ import type Payload from "./Payload.js";
 import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
 import Serialize from "./Serialize.js";
+import Trait from "./Trait.js";
 import Write from "./Write.js";
 
 // `Model.define(name, table, columns).scope({...}).base()` in the heritage
@@ -105,6 +108,18 @@ export type ModelStatics<
    * `relation.filterAs(alias)` for the predicate side. */
   alias<A extends string>(alias: A): Naming.Alias<Table, A, Column.Props<Columns>>;
   readonly scopes: ScopeRefs<Column.Props<Columns>, Scopes>;
+  /** `record.include` for a list of this model's records
+   * (immutable-records.md "A list of records"):
+   * `SomeModel.include(records, { children: true })` returns new records in
+   * input order, in one statement when the list came from one query.
+   * `SomeModel.include.keepColumns(records, spec)` keeps each record's own
+   * column values and their narrowing. `SomeModel.includes(spec)` is the
+   * relation builder. */
+  readonly include: Record_.ListIncludeDoor;
+  /** The parameters of an applied trait at this model (traits.md
+   * "Parameters"): `Photo.params(Sluggable).maxLength`. Resolved once per
+   * model and trait, by the first reader. */
+  params<This extends Class, T extends Trait.AnyClass>(this: This, trait: T): Trait.At<Trait.ParamsOf<T>, This>;
   /** Entry point binding the chain to an explicit adapter (a transaction, a
    * tenant): `User.on(tx).where(...)`. */
   on<This extends Class>(
@@ -202,6 +217,10 @@ export type ModelStatics<
     count: number,
   ): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
   all<This extends Class>(this: This): Orm.EffectPromise<RecordType<InstanceType<This>>[], Orm.ReadError>;
+  batches<This extends Class>(
+    this: This,
+    options: { readonly size: number },
+  ): Orm.StreamIterable<RecordType<InstanceType<This>>[], Orm.ReadError>;
   count(): Orm.EffectPromise<number, Orm.Failure>;
   sum<This extends Class>(
     this: This,
@@ -418,13 +437,60 @@ export type ModelStatics<
   >;
 };
 
+/** The instance a chain step's body sees: the columns, the members the
+ * `.associations` steps so far declared, the applied traits' instances,
+ * and the key-set phantom (Record_.Keys; traits.md "`.associations`")
+ * written from the columns and the members; a trait's instance carries
+ * its own key sets, and the maps merge. `Traits` is its own slot so a
+ * trait's methods and columns never read as association names. */
+export type Instance<Columns, Members, Traits = {}> = Column.Props<Columns> &
+  Members &
+  Traits &
+  Record_.Keys<keyof Columns, keyof Members>;
+
+/** The instance a `.hooks` block is typed over: the chain's instance with
+ * the hook phantom (`Draft` and the contexts read through it). */
+// The phantom comes FIRST: an applied trait's instance carries its own
+// (for `Model.Draft<T>` at the trait's view), and the intersection's
+// `patch` is an overload set in order of appearance, so the host's door
+// must be the first overload for a patch literal to link to the host's
+// columns (the rename gate) and to be checked against them.
+export type BodyInstance<Columns, Members, Traits = {}> = Payload.HookTypes<Instance<Columns, Members, Traits>> &
+  Instance<Columns, Members, Traits>;
+
 export type ModelClass<
   Name extends string,
   Table extends string,
   Columns,
   Scopes extends Scope.AnyScopes,
-> = (new () => Column.Props<Columns> & Payload.HookTypes<Column.Props<Columns>>) &
-  ModelStatics<Name, Table, Columns, Scopes>;
+  Members = {},
+  Hooks extends readonly unknown[] = [],
+  Statics = {},
+  Traits = {},
+> = (new () => BodyInstance<Columns, Members, Traits> & Record_.Hooks<Hooks>) &
+  ModelStatics<Name, Table, Columns, Scopes> &
+  Statics;
+
+// ---- the .associations chain step (traits.md) ------------------------------
+
+/** The instance members a `.associations` class expression adds: the
+ * keys not already on the base, by name subtraction (a homomorphic
+ * mapping with a filtering `as` clause, so the members rename). */
+// The phantoms the base's instance carries (the key sets, the hooks tuple,
+// the hook types) are inherited by the class expression and subtracted
+// here by name: each is written fresh on every `base()`, never
+// intersected with an inherited copy (an inherited copy meeting the new
+// one collapses the set to `never`).
+export type NewMembers<M extends Class, Columns, Members, Traits = {}> = {
+  [K in keyof InstanceType<M> as K extends
+    | keyof Instance<Columns, Members>
+    | keyof Payload.HookTypes<unknown>
+    | typeof Record_.hooksKey
+    | "toJSON"
+    | "params"
+    ? never
+    : K]: InstanceType<M>[K];
+};
 
 /** Names a scope may not take: it would silently replace a built-in static /
  * relation method (`count` returning a Relation instead of a number), the
@@ -441,6 +507,7 @@ export type ReservedScopeName =
   | "modelName"
   | "table"
   | "include"
+  | "params"
   | "values"
   | "changes"
   | "then"
@@ -465,11 +532,11 @@ type GenerateEntry<C, Draft, Rel> = ((draft: Draft, q: Rel) => GenerateReturn<C>
 /** A block: entries keyed by column name (homomorphic over the columns,
  * so a key renames with its column); `draft` is the would-be row, `q` the
  * model's relation with the scopes of EARLIER blocks. */
-type GenerateBlock<Columns, Scopes extends Scope.AnyScopes, Table extends string> = {
+type GenerateBlock<Columns, Scopes extends Scope.AnyScopes, Table extends string, Members, Traits> = {
   readonly [K in keyof Columns]?: GenerateEntry<
     Columns[K],
-    Payload.DraftColumns<Column.Props<Columns>>,
-    Relation_.Relation<Column.Props<Columns>, Scopes, {}, {}, Table>
+    Payload.DraftColumns<Instance<Columns, Members, Traits>>,
+    Relation_.Relation<Instance<Columns, Members, Traits>, Scopes, {}, {}, Table>
   >;
 };
 /** Excess keys refused by name: a key that names no column. */
@@ -512,7 +579,166 @@ export type Define<
   Table extends string,
   Columns,
   Scopes extends Scope.AnyScopes,
+  Members = {},
+  Hooks extends readonly unknown[] = [],
+  Statics = {},
+  Traits = {},
+  Required extends PropertyKey = never,
+  AppliedTraits extends readonly unknown[] = [],
 > = {
+  /**
+   * Declares associations (traits.md "`.associations`: the one home for
+   * associations"): a class expression over the chain's base, so an
+   * inverse selector is evaluated at the class boundary that breaks the
+   * cycles and an own-side picker reads `() => this.userId` with the
+   * columns on `this`. Before every `.scope`, so scope bodies see the
+   * members; the class body may not declare an association (reflection
+   * refuses it, naming this step), and this step may declare nothing but
+   * associations (reflection refuses the member, naming the body). Both
+   * refusals are runtime ones: a type-level check of the step's members
+   * would read their types while the base is being resolved, which
+   * cycles when two models each name the other in their steps, the
+   * topology the step exists for. Repeatable: a later step sees the
+   * earlier one's members.
+   */
+  associations<M extends Class>(
+    factory: (
+      Base: ModelClass<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits>,
+    ) => M,
+  ): Define<Name, Table, Columns, Scopes, Members & NewMembers<M, Columns, Members, Traits>, Hooks, Statics, Traits, Required, AppliedTraits>;
+} & FreeSteps<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits>;
+
+/** The steps that interleave freely after the fixed ones (traits.md "One
+ * vocabulary"): `.scope`, `.generate`, `.hooks` and `.base()`. Each returns
+ * this shape, so `.associations` cannot follow them. */
+/** What `.with(T)` returns (traits.md "Application", "Collisions"): the
+ * chain with the trait merged in; the pending value when the trait's
+ * members, scopes, statics or generators collide with an earlier layer's;
+ * the refusal where the chain would be when a required column is missing
+ * or declared differently, or a trait member is named like a host column. */
+export type Applied<
+  Name extends string,
+  Table extends string,
+  Columns,
+  Scopes extends Scope.AnyScopes,
+  Members,
+  Hooks extends readonly unknown[],
+  Statics,
+  Traits,
+  Required extends PropertyKey,
+  AppliedTraits extends readonly unknown[],
+  T extends Trait.AnyClass,
+> = Trait.IsApplied<T, AppliedTraits> extends true
+  ? // applied already, directly or through a composing trait: once
+    FreeSteps<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits>
+  : [Trait.ColumnsMismatch<Trait.ColumnsOf<T>, Columns, Name>] extends [never]
+    ? [Trait.MemberOverColumn<T, Columns>] extends [never]
+      ? [Trait.Collisions<T, Columns, Members, Traits, Scopes, Statics, Required>] extends [never]
+        ? Merged<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
+        : Pending<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
+      : Orm.TypeError<`"${Trait.MemberOverColumn<T, Columns> & string}" on the trait is named like a column of model ${Name}; a member cannot shadow a column`>
+    : Orm.TypeError<Trait.ColumnsMismatch<Trait.ColumnsOf<T>, Columns, Name>>;
+
+/** The chain after a trait merged in, the trait first in the instance
+ * (an ordered intersection: callers of a doubly declared member resolve
+ * to the later trait's signature, method semantics kept). */
+type Merged<
+  Name extends string,
+  Table extends string,
+  Columns,
+  Scopes extends Scope.AnyScopes,
+  Members,
+  Hooks extends readonly unknown[],
+  Statics,
+  Traits,
+  Required extends PropertyKey,
+  AppliedTraits extends readonly unknown[],
+  T extends Trait.AnyClass,
+> = FreeSteps<
+  Name,
+  Table,
+  Trait.WithGenerated<Columns, Trait.ColumnsOf<T>>,
+  Omit<Scopes, keyof Trait.ScopesOf<T>> & Trait.BoundScopes<Trait.ScopesOf<T>>,
+  Members,
+  [...Hooks, ...Trait.HooksOf<T>],
+  Omit<Statics, keyof Trait.OwnStatics<T> | keyof Trait.StaticsOf<T>> & Trait.OwnStatics<T> & Trait.StaticsOf<T>,
+  InstanceType<T> & Traits,
+  Required | (keyof Trait.AbstractOf<T> & PropertyKey),
+  [...AppliedTraits, T, ...Trait.ComposedOf<T>]
+>;
+
+/** The pending value a colliding `.with` returns: `collisions` names them,
+ * and `.override(picker)` is the one member, the picker typed over the
+ * collisions (traits.md "Collisions", trait versus trait). Every chain
+ * step is absent from the type and throws at runtime naming the cure. */
+export type Pending<
+  Name extends string,
+  Table extends string,
+  Columns,
+  Scopes extends Scope.AnyScopes,
+  Members,
+  Hooks extends readonly unknown[],
+  Statics,
+  Traits,
+  Required extends PropertyKey,
+  AppliedTraits extends readonly unknown[],
+  T extends Trait.AnyClass,
+> = {
+  readonly collisions: readonly Trait.Collisions<T, Columns, Members, Traits, Scopes, Statics, Required>[];
+  override<const Ks extends readonly Trait.Tag<string, PropertyKey>[]>(
+    pick: (
+      picker: Trait.Picker<T, Columns, Members, Traits, Scopes, Statics, Required>,
+    ) => Ks & Trait.Complete<Trait.Collisions<T, Columns, Members, Traits, Scopes, Statics, Required>, Ks>,
+  ): Merged<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>;
+};
+
+/** A host scope named like an applied trait's is refused unless the
+ * host's definition carries `{ override: true }` (traits.md "Scopes and
+ * generators"). */
+// Keyed through `Extract`, never `keyof S & ...`: a mapped type over `keyof S`
+// is reverse-inferred from the argument, which collapses `S` to its constraint.
+type NoScopeCollision<S, Scopes> = {
+  readonly [K in Extract<keyof S, keyof Scopes>]: S[K] extends { readonly [Scope.optionsKey]: { readonly override: true } }
+    ? unknown
+    : Orm.TypeError<`scope "${K & string}" is already declared, by an earlier .scope block or an applied trait; mark the later definition with Model.scope(body, { override: true }) to replace it`>;
+};
+/** A host generator for a column an earlier block already generates is
+ * refused unless the entry carries `{ override: true }`. */
+type NoGenerateCollision<G, Columns> = {
+  readonly [K in keyof G as K extends Trait.GeneratedColumns<Columns> ? K : never]: G[K] extends {
+    readonly [Write.generateOptionsKey]: { readonly override: true };
+  }
+    ? unknown
+    : Orm.TypeError<`"${K & string}" is already generated by an earlier block; mark the host's entry with Model.generate(fn, { override: true }) to replace it`>;
+};
+
+export type FreeSteps<
+  Name extends string,
+  Table extends string,
+  Columns,
+  Scopes extends Scope.AnyScopes,
+  Members,
+  Hooks extends readonly unknown[],
+  Statics = {},
+  Traits = {},
+  Required extends PropertyKey = never,
+  AppliedTraits extends readonly unknown[] = [],
+> = {
+  /**
+   * Applies a trait (traits.md "Application"): checks its required
+   * columns by the value-type rule, takes its parameters through the
+   * resolver (required exactly when a slot is owed), and merges its
+   * scopes, generators, associations, hooks and members into the chain
+   * at this position. Chain order is the order: a trait's hooks and
+   * generators run where its `.with` sits, and a later `.with` wins.
+   */
+  with<T extends Trait.AnyClass>(
+    trait: T,
+    ...resolver: Trait.ResolverArgs<
+      Trait.ParamsOf<T>,
+      ModelClass<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits>
+    >
+  ): Applied<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>;
   /**
    * Adds scopes. Bodies receive `q` typed with the scopes of EARLIER
    * `.scope` blocks (`Scopes`, not `Scopes & S`) — a scope building on
@@ -539,11 +765,11 @@ export type Define<
   scope<
     S extends Record<
       string,
-      Scope.Def<FilterRelation<Column.Props<Columns>, Scopes, {}, Table>>
+      Scope.Def<FilterRelation<Instance<Columns, Members, Traits>, Scopes, {}, Table>>
     >,
   >(
-    scopes: S & NoReservedScopes,
-  ): Define<Name, Table, Columns, Scopes & S>;
+    scopes: S & NoReservedScopes & NoScopeCollision<S, Scopes>,
+  ): FreeSteps<Name, Table, Columns, Omit<Scopes, keyof S> & S, Members, Hooks, Statics, Traits, Required, AppliedTraits>;
   /**
    * Adds row-aware generators (writes.md §5): `{ slug: (draft) =>
    * slugify(draft.title) }`, or `Model.generate(fn, { onUpdate: true })`
@@ -559,15 +785,31 @@ export type Define<
    * `orm/generate`, so `Model.Values` makes them optional and their E and
    * R reach the write's terminal. Repeatable.
    */
-  generate<G extends GenerateBlock<Columns, Scopes, Table>>(
+  generate<G extends GenerateBlock<Columns, Scopes, Table, Members, Traits>>(
     // the block type rides the argument too (the `where` door's shape), so
     // the literal's keys are contextually linked to the columns for rename
-    block: G & GenerateBlock<Columns, Scopes, Table> & NoExcessKeys<G, Columns>,
-  ): Define<Name, Table, Generated<Columns, G>, Scopes>;
-  base(): ModelClass<Name, Table, Columns, Scopes>;
+    block: G & GenerateBlock<Columns, Scopes, Table, Members, Traits> & NoExcessKeys<G, Columns> & NoGenerateCollision<G, Columns>,
+  ): FreeSteps<Name, Table, Generated<Columns, G>, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits>;
+  /**
+   * Adds a block of hooks (traits.md "Hooks: a chain step"): `{ beforeCreate:
+   * (draft, { tx }) => draft.patch({...}), afterUpdate: (record, { previous,
+   * changes, tx }) => ... }`. The draft or record is the first argument,
+   * the context second; a before-hook returns a patch (or nothing, or an
+   * Effect or promise of either), the rest return nothing. Blocks run in
+   * chain order, each before-hook seeing the draft as earlier blocks left
+   * it; `validate` runs every block and concatenates the issues, every
+   * other hook stops at the first failure. E and R union onto the
+   * terminals. A key that is not a hook name is refused. Repeatable.
+   */
+  hooks<B extends Payload.HookBlock<BodyInstance<Columns, Members, Traits>>>(
+    // the block type rides the argument too, so each function's parameters
+    // are contextually typed and the patch literal's keys rename
+    block: B & Payload.HookBlock<BodyInstance<Columns, Members, Traits>> & Payload.NoExcessHooks<B>,
+  ): FreeSteps<Name, Table, Columns, Scopes, Members, [...Hooks, B], Statics, Traits, Required, AppliedTraits>;
+  base(): ModelClass<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits>;
 };
 
-const relationMethods = [
+export const relationMethods = [
   "relation",
   "where",
   "narrow",
@@ -581,6 +823,7 @@ const relationMethods = [
   "first",
   "last",
   "all",
+  "batches",
   "count",
   "sum",
   "avg",
@@ -601,7 +844,7 @@ const relationMethods = [
   "findOrCreateBy",
 ] as const;
 
-const reservedScopeNames = new Set<string>([
+export const reservedScopeNames = new Set<string>([
   ...relationMethods,
   "on",
   "query",
@@ -613,6 +856,7 @@ const reservedScopeNames = new Set<string>([
   "modelName",
   "table",
   "include",
+  "params",
   // the branded payload statics (writes.md §3)
   "values",
   "changes",
@@ -626,147 +870,515 @@ const reservedScopeNames = new Set<string>([
 ]);
 
 /** Names a column may not take: it would shadow a record member (the
- * write verbs, `include`, `toJSON`), the draft's `patch`, or a hook,
- * which records discover by name (writes.md §2, §6). */
+ * write verbs, `include`, `toJSON`) or the draft's `patch` (writes.md §2).
+ * Hooks are chain blocks, discovered by nothing, so their names are free. */
 export const reservedColumnNames: ReadonlySet<string> = new Set<string>([
   "update",
   "delete",
   "include",
   "toJSON",
   "patch",
-  "validate",
-  "beforeCreate",
-  "beforeUpdate",
-  "beforeDelete",
-  "afterCreate",
-  "afterUpdate",
-  "afterDelete",
 ]);
 
-const defineChain = (
-  name: string,
-  table: string,
-  columns: { readonly [prop: string]: Column.Any },
-  scopes: Scope.AnyScopes,
-  generators: readonly Write.GenerateBlock[] = [],
-): any => ({
-  scope: (next: Scope.AnyScopes) => {
-    for (const scopeName of Object.keys(next))
-      if (reservedScopeNames.has(scopeName))
-        throw new Error(
-          `Scope "${scopeName}" on model ${name} collides with a built-in ` +
-            `relation/static member and would silently replace it; rename the scope.`,
-        );
-    return defineChain(name, table, columns, { ...scopes, ...next }, generators);
-  },
-  generate: (block: Write.GenerateBlock) => {
-    for (const [prop, generator] of Object.entries(block)) {
-      if (!(prop in columns))
-        throw new Error(
-          `.generate on model ${name}: "${prop}" is not a declared column of ${name}; ` +
-            `a generator fills a column of the row.`,
-        );
-      if (typeof generator !== "function")
-        throw new Error(
-          `.generate on model ${name}: the entry for "${prop}" is not a function; ` +
-            `an entry is (draft, q) => value, or Model.generate(fn, options).`,
-        );
-    }
-    return defineChain(name, table, columns, scopes, [...generators, block]);
-  },
-  base: () => {
-    // The JSON protocol method (json.md grain 3): what synchronous access
-    // gives you, columns and served branches only. Typed per record on
-    // RecordType (the include tree decides the shape), not here.
-    class Base {
-      constructor() {
-        // The reflection instance's column properties echo their names, so
-        // an own-model picker (`foreignKey: () => this.userId`) reads a key
-        // when reflection calls it (Reflect_.echoing). Records never see
-        // this: materialization constructs outside reflection.
-        if (Reflect_.echoing())
-          for (const prop of Object.keys(columns))
-            Object.defineProperty(this, prop, { value: prop, configurable: true, writable: true });
-      }
-      toJSON(): { [key: string]: unknown } {
-        return Serialize.record(this);
-      }
-    }
-    Object.defineProperty(Base, "name", { value: name });
-    (Base as any)[Reflect_.defMeta] = {
-      name,
-      table,
-      columns,
-      scopeDefs: scopes,
-      generators,
-    } satisfies Reflect_.Definition;
-    const columnRefs = (qualifier: string) =>
-      Object.fromEntries(
-        Object.keys(columns).map((prop) => [
-          prop,
-          `${qualifier}.${Reflect_.snakeCase(prop)}`,
-        ]),
-      );
-    const statics: any = {
-      modelName: name,
-      table,
-      cols: columnRefs(table),
-      alias: (alias: string) => ({
-        from: `${table} as ${alias}`,
-        name: alias,
-        cols: columnRefs(alias),
+const hookNames: ReadonlySet<string> = new Set<string>(Payload_.hookNames);
+
+/** The chain's accumulator, one value per step, immutable: each step
+ * returns a new chain over an extended state. */
+type ChainState = {
+  readonly name: string;
+  readonly table: string;
+  readonly columns: { readonly [prop: string]: Column.Any };
+  readonly scopes: Scope.AnyScopes;
+  readonly generators: readonly Write.GenerateBlock[];
+  readonly steps: readonly Reflect_.Step[];
+  readonly hooks: readonly Reflect_.HookEntry[];
+  /** What the applied traits contributed so far, by name: the collision
+   * sets of a later `.with` (traits.md "Collisions"). */
+  readonly contributed: { readonly members: ReadonlySet<PropertyKey>; readonly statics: ReadonlySet<PropertyKey> };
+  /** The columns a `.generate` block already fills, each with the trait
+   * block filling it (none for the host's own), for the generator
+   * collision and the host's `{ override: true }` hatch. */
+  readonly generated: ReadonlyMap<string, object | undefined>;
+  /** The traits applied so far, composed ones included: a second `.with`
+   * of any of them is the same once. */
+  readonly applied: ReadonlySet<Trait.AnyClass>;
+  /** The resolvers the host gave, by trait: the host's wins over a
+   * composing trait's for the same trait, whichever `.with` came first. */
+  readonly resolvers: ReadonlyMap<Trait.AnyClass, (host: any) => object>;
+};
+
+/** The picker's argument at runtime: one tag per collision, members at the
+ * top level, scopes, statics and generators under their keys. */
+type RuntimeCollisions = {
+  readonly members: readonly PropertyKey[];
+  readonly scopes: readonly string[];
+  readonly statics: readonly PropertyKey[];
+  readonly generate: readonly string[];
+};
+const collisionNames = (collisions: RuntimeCollisions): string[] =>
+  [
+    ...collisions.members.map((name) => `member "${String(name)}"`),
+    ...collisions.scopes.map((name) => `scope "${name}"`),
+    ...collisions.statics.map((name) => `static "${String(name)}"`),
+    ...collisions.generate.map((name) => `generator "${name}"`),
+  ];
+const collisionCount = (collisions: RuntimeCollisions): number =>
+  collisions.members.length + collisions.scopes.length + collisions.statics.length + collisions.generate.length;
+
+// `Abstract` is the requirement namespace merged onto the class, not a
+// body static (traits.md "Members").
+const ownStaticKeys = (trait: Trait.AnyClass): PropertyKey[] =>
+  Reflect.ownKeys(trait).filter((key) => key !== "length" && key !== "name" && key !== "prototype" && key !== "Abstract");
+const ownMemberKeys = (trait: Trait.AnyClass): PropertyKey[] =>
+  Reflect.ownKeys(trait.prototype).filter((key) => key !== "constructor");
+/** The trait whose hook or generator block this is: a composed trait's,
+ * when a composing trait carries it (its parameters are the composed
+ * trait's cell on the host). */
+const ownerOf = (trait: Trait.AnyClass, block: unknown, list: (meta: Trait.Meta) => readonly unknown[]): Trait.AnyClass => {
+  for (const composed of trait[Trait.meta].composed)
+    if (list(composed[Trait.meta]).includes(block)) return ownerOf(composed, block, list);
+  return trait;
+};
+/** The trait whose scope definition this is, likewise, by identity. */
+const scopeOwner = (trait: Trait.AnyClass, scopeName: string): Trait.AnyClass => {
+  const def = trait[Trait.meta].scopeDefs[scopeName];
+  for (const composed of trait[Trait.meta].composed)
+    if (composed[Trait.meta].scopeDefs[scopeName] === def) return scopeOwner(composed, scopeName);
+  return trait;
+};
+/** The trait's definition a bound scope wraps: a composed trait's scope
+ * met again through its composer is the same one. */
+const scopeSource = Symbol("orm.define.scopeSource");
+/** The traits a trait composed, transitively. */
+const composedOf = (trait: Trait.AnyClass): Trait.AnyClass[] =>
+  trait[Trait.meta].composed.flatMap((composed) => [composed, ...composedOf(composed)]);
+/** A member of the trait that overrides one of its own composed traits'
+ * is the designed override (compiler-checked), not a collision. */
+const composedMemberKeys = (trait: Trait.AnyClass): Set<PropertyKey> => new Set(composedOf(trait).flatMap(ownMemberKeys));
+
+const defineChain = (state: ChainState): any => {
+  const { name, table, columns } = state;
+  /** The chain after a trait is applied, its collisions resolved. */
+  const applied = (
+    trait: Trait.AnyClass,
+    resolver: ((host: any) => object) | undefined,
+    overridden: RuntimeCollisions,
+  ): any => {
+    const traitMeta = trait[Trait.meta];
+    // The trait's scopes and generators, their parameters bound to this
+    // model, resolved by the relation they run over (whose model is the
+    // real class).
+    const bound: Scope.AnyScopes = Object.fromEntries(
+      Object.entries(traitMeta.scopeDefs).map(([scopeName, def]) => {
+        const owner = scopeOwner(trait, scopeName);
+        const wrapped = (q: any) => def(q, Trait.force(Relation_.stateOf(q)?.model, owner));
+        const options = Scope.optionsOf(def as never);
+        if (options !== undefined) (wrapped as any)[Scope.optionsKey] = options;
+        (wrapped as any)[scopeSource] = def;
+        return [scopeName, wrapped];
       }),
-      scopes: Object.fromEntries(
-        Object.keys(scopes).map((scopeName) => [
-          scopeName,
-          Scope.makeRef(scopeName, Scope.optionsOf(scopes[scopeName]!)),
-        ]),
-      ),
-      on(this: any, adapter: Adapter) {
-        return Relation_.create(this, { adapter });
+    );
+    const generated: Write.GenerateBlock[] = traitMeta.generators.map((block) => {
+      const owner = ownerOf(trait, block, (m) => m.generators);
+      return Object.fromEntries(
+        Object.entries(block).map(([prop, generator]) => {
+          const wrapped = (draft: any, q: any) => generator(draft, q, Trait.force(Relation_.stateOf(q)?.model, owner));
+          const options = (generator as { readonly [Write.generateOptionsKey]?: Write.GenerateOptions })[Write.generateOptionsKey];
+          if (options !== undefined) (wrapped as any)[Write.generateOptionsKey] = options;
+          return [prop, wrapped];
+        }),
+      );
+    });
+    const traitGenerated = generated.flatMap((block, i) =>
+      Object.keys(block).map((prop): [string, object] => [prop, traitMeta.generators[i]!]),
+    );
+    return defineChain({
+      ...state,
+      scopes: { ...state.scopes, ...bound },
+      // an overridden generator drops the earlier one entirely
+      generators: [...dropGenerators(state.generators, overridden.generate), ...generated],
+      steps: [...state.steps, { kind: "with", trait, resolver }],
+      hooks: [...state.hooks, ...traitMeta.hooks.map((block) => ({ block, trait: ownerOf(trait, block, (m) => m.hooks) }))],
+      contributed: {
+        members: new Set([...state.contributed.members, ...ownMemberKeys(trait), ...composedOf(trait).flatMap(ownMemberKeys)]),
+        statics: new Set([...state.contributed.statics, ...ownStaticKeys(trait), ...composedOf(trait).flatMap(ownStaticKeys)]),
       },
-      // The branded payload forms (writes.md §3): a copy of the object with
-      // the symbol-keyed mark, which Object.keys and JSON never see.
-      values(this: any, values: object) {
-        return Object.defineProperty({ ...values }, Payload_.payloadMark, {
-          value: { kind: "values", target: this },
-          enumerable: false,
-        });
-      },
-      changes(this: any, changes: object) {
-        return Object.defineProperty({ ...changes }, Payload_.payloadMark, {
-          value: { kind: "changes", target: this },
-          enumerable: false,
-        });
+      generated: new Map([...state.generated, ...traitGenerated]),
+      applied: new Set([...state.applied, trait, ...composedOf(trait)]),
+      resolvers: resolver === undefined ? state.resolvers : new Map([...state.resolvers, [trait, resolver]]),
+    });
+  };
+  /** The pending value a colliding `.with` returns: `.override(picker)` is
+   * the one step that works; every other throws naming the collisions. */
+  const pending = (trait: Trait.AnyClass, resolver: ((host: any) => object) | undefined, collisions: RuntimeCollisions): any => {
+    const refusal = () =>
+      new Error(
+        `.with(${trait.name}) on model ${name} collides with an earlier layer on ` +
+          `${collisionNames(collisions).join(", ")}; list each in .override((t) => [...]) to let ${trait.name} win, ` +
+          `or reorder the .with calls.`,
+      );
+    const tag = (kind: string, key: PropertyKey) => ({ kind, name: key });
+    const pendingValue: { [step: string]: unknown } = {
+      collisions: [...collisions.members, ...collisions.scopes, ...collisions.statics, ...collisions.generate],
+      override: (pick: (picker: unknown) => readonly { readonly kind: string; readonly name: PropertyKey }[]) => {
+        const picker: { [key: PropertyKey]: unknown } = {
+          scopes: Object.fromEntries(collisions.scopes.map((key) => [key, tag("scope", key)])),
+          statics: Object.fromEntries(collisions.statics.map((key) => [key, tag("static", key)])),
+          generate: Object.fromEntries(collisions.generate.map((key) => [key, tag("generate", key)])),
+        };
+        for (const key of collisions.members) picker[key] = tag("member", key);
+        const picked = pick(picker);
+        if (!Array.isArray(picked)) throw new Error(`.override on model ${name}: the picker must return an array of the picked collisions.`);
+        const listed = new Set(picked.map((entry) => `${entry.kind}:${String(entry.name)}`));
+        const expected = [
+          ...collisions.members.map((key) => `member:${String(key)}`),
+          ...collisions.scopes.map((key) => `scope:${key}`),
+          ...collisions.statics.map((key) => `static:${String(key)}`),
+          ...collisions.generate.map((key) => `generate:${key}`),
+        ];
+        const unresolved = expected.filter((entry) => !listed.has(entry));
+        if (unresolved.length > 0)
+          throw new Error(`.override(${trait.name}) on model ${name} leaves ${unresolved.join(", ")} unresolved; list every collision.`);
+        return applied(trait, resolver, collisions);
       },
     };
-    for (const method of relationMethods)
-      statics[method] = function (this: any, ...args: unknown[]) {
-        const relation = Relation_.create(this);
-        return method === "relation" ? relation : relation[method](...args);
+    for (const step of ["with", "scope", "generate", "hooks", "base", "associations"])
+      pendingValue[step] = () => {
+        throw refusal();
       };
-    for (const scopeName of Object.keys(scopes))
-      statics[scopeName] = function (this: any, ...args: unknown[]) {
-        return Relation_.create(this)[scopeName](...args);
-      };
-    Object.assign(Base, statics);
-    // A getter, resolved per access: the adapter can be (re)configured after
-    // the model is defined, and native builders are single-use values.
-    Object.defineProperty(Base, "query", {
-      get(this: any) {
-        const adapter: Adapter = Orm.adapter();
-        if (!adapter.query)
+    return pendingValue;
+  };
+  return {
+    with: (trait: unknown, resolver?: (host: any) => object) => {
+      if (!Trait.isTrait(trait))
+        throw new Error(`.with on model ${name}: the argument is not a trait class (one extending Model.trait(...).base()).`);
+      if (resolver !== undefined && typeof resolver !== "function")
+        throw new Error(`.with(${trait.name}) on model ${name}: the second argument is not a function; a resolver is (host) => ({ ... }).`);
+      const traitMeta = trait[Trait.meta];
+      for (const prop of Object.keys(traitMeta.columns))
+        if (!Object.hasOwn(columns, prop))
           throw new Error(
-            `Model.query on ${name}: the resolved adapter exposes no native ` +
-              `query surface (no \`query\` capability). Reach it through a ` +
-              `database-backed adapter, or use the portable relation API.`,
+            `${trait.name} requires the column "${prop}", which model ${name} does not declare; ` +
+              `spread it into define (...${trait.name}.columns) or declare it with the same constructor.`,
           );
-        return adapter.query(table);
+      for (const owner of [trait, ...composedOf(trait)])
+        for (const key of ownMemberKeys(owner))
+          if (typeof key === "string" && Object.hasOwn(columns, key))
+            throw new Error(
+              `"${key}" on trait ${owner.name}${owner === trait ? "" : ` (composed by ${trait.name})`} is named like a ` +
+                `column of model ${name}; a member cannot shadow a column.`,
+            );
+      // applied already, directly or through a composing trait: once; a
+      // resolver given here still binds (the host's wins)
+      if (state.applied.has(trait))
+        return defineChain(
+          resolver === undefined ? state : { ...state, resolvers: new Map([...state.resolvers, [trait, resolver]]) },
+        );
+      const overridesOwn = composedMemberKeys(trait);
+      // a composed trait's scope or generator met again through its
+      // composer is the same definition, by identity
+      const collisions: RuntimeCollisions = {
+        members: ownMemberKeys(trait).filter((key) => state.contributed.members.has(key) && !overridesOwn.has(key)),
+        scopes: Object.keys(traitMeta.scopeDefs).filter(
+          (scopeName) =>
+            Object.hasOwn(state.scopes, scopeName) && (state.scopes[scopeName] as any)[scopeSource] !== traitMeta.scopeDefs[scopeName],
+        ),
+        statics: ownStaticKeys(trait).filter((key) => state.contributed.statics.has(key)),
+        generate: traitMeta.generators.flatMap((block) =>
+          Object.keys(block).filter((prop) => state.generated.has(prop) && state.generated.get(prop) !== block),
+        ),
+      };
+      return collisionCount(collisions) === 0
+        ? applied(trait, resolver, { members: [], scopes: [], statics: [], generate: [] })
+        : pending(trait, resolver, collisions);
+    },
+    hooks: (block: { readonly [name: string]: unknown }) => {
+      for (const [hookName, fn] of Object.entries(block)) {
+        if (!hookNames.has(hookName))
+          throw new Error(
+            `.hooks on model ${name}: "${hookName}" is not a hook name; the hooks are ` +
+              `${[...hookNames].join(", ")}.`,
+          );
+        // an entry set to undefined is absent, the optional-property reading
+        if (fn !== undefined && typeof fn !== "function")
+          throw new Error(
+            `.hooks on model ${name}: the entry for "${hookName}" is not a function; ` +
+              `a hook is (subject, context) => outcome.`,
+          );
+      }
+      return defineChain({ ...state, hooks: [...state.hooks, { block: block as never }] });
+    },
+    associations: (factory: Reflect_.Layer) => {
+      if (typeof factory !== "function")
+        throw new Error(
+          `.associations on model ${name}: the argument is not a function; ` +
+            `the step takes (Base) => class extends Base { ... }.`,
+        );
+      return defineChain({ ...state, steps: [...state.steps, { kind: "associations", factory }] });
+    },
+    scope: (next: Scope.AnyScopes) => {
+      for (const scopeName of Object.keys(next)) {
+        if (reservedScopeNames.has(scopeName))
+          throw new Error(
+            `Scope "${scopeName}" on model ${name} collides with a built-in ` +
+              `relation/static member and would silently replace it; rename the scope.`,
+          );
+        // the host's hatch over a trait's scope
+        if (Object.hasOwn(state.scopes, scopeName) && Scope.optionsOf(next[scopeName]!)?.override !== true)
+          throw new Error(
+            `Scope "${scopeName}" on model ${name} is already declared, by an earlier .scope block or an applied trait; mark the later definition ` +
+              `with Model.scope(body, { override: true }) to replace it.`,
+          );
+      }
+      return defineChain({ ...state, scopes: { ...state.scopes, ...next } });
+    },
+    generate: (block: Write.GenerateBlock) => {
+      const overridden: string[] = [];
+      for (const [prop, generator] of Object.entries(block)) {
+        if (!(prop in columns))
+          throw new Error(
+            `.generate on model ${name}: "${prop}" is not a declared column of ${name}; ` +
+              `a generator fills a column of the row.`,
+          );
+        if (typeof generator !== "function")
+          throw new Error(
+            `.generate on model ${name}: the entry for "${prop}" is not a function; ` +
+              `an entry is (draft, q) => value, or Model.generate(fn, options).`,
+          );
+        if (state.generated.has(prop)) {
+          if (generator[Write.generateOptionsKey]?.override !== true)
+            throw new Error(
+              `.generate on model ${name}: "${prop}" is already generated by an earlier block; mark the ` +
+                `host's entry with Model.generate(fn, { override: true }) to replace it.`,
+            );
+          overridden.push(prop);
+        }
+      }
+      return defineChain({
+        ...state,
+        generators: [...dropGenerators(state.generators, overridden), block],
+        generated: new Map([...state.generated, ...Object.keys(block).map((prop): [string, undefined] => [prop, undefined])]),
+      });
+    },
+    base: () => buildBase(state),
+  };
+};
+
+/** The blocks with the named columns' entries removed: an override drops
+ * the earlier generator entirely. */
+const dropGenerators = (blocks: readonly Write.GenerateBlock[], props: readonly string[]): Write.GenerateBlock[] =>
+  props.length === 0
+    ? [...blocks]
+    : blocks
+        .map((block) => Object.fromEntries(Object.entries(block).filter(([prop]) => !props.includes(prop))))
+        .filter((block) => Object.keys(block).length > 0);
+
+const buildBase = (state: ChainState): any => {
+  const { name, table, columns, scopes, generators, steps, hooks } = state;
+  // The JSON protocol method (json.md grain 3): what synchronous access
+  // gives you, columns and served branches only. Typed per record on
+  // RecordType (the include tree decides the shape), not here.
+  class Base {
+    constructor() {
+      // The reflection instance's column properties echo their names, so
+      // an own-model picker (`foreignKey: () => this.userId`) reads a key
+      // when reflection calls it (Reflect_.echoing). Records never see
+      // this: materialization constructs outside reflection.
+      if (Reflect_.echoing())
+        for (const prop of Object.keys(columns))
+          Object.defineProperty(this, prop, { value: prop, configurable: true, writable: true });
+    }
+    toJSON(): { [key: string]: unknown } {
+      return Serialize.record(this);
+    }
+  }
+  Object.defineProperty(Base, "name", { value: name });
+  const columnRefs = (qualifier: string) =>
+    Object.fromEntries(
+      Object.keys(columns).map((prop) => [
+        prop,
+        `${qualifier}.${Reflect_.snakeCase(prop)}`,
+      ]),
+    );
+  const statics: any = {
+    modelName: name,
+    table,
+    cols: columnRefs(table),
+    alias: (alias: string) => ({
+      from: `${table} as ${alias}`,
+      name: alias,
+      cols: columnRefs(alias),
+    }),
+    scopes: Object.fromEntries(
+      Object.keys(scopes).map((scopeName) => [
+        scopeName,
+        Scope.makeRef(scopeName, Scope.optionsOf(scopes[scopeName]!)),
+      ]),
+    ),
+    on(this: any, adapter: Adapter) {
+      return Relation_.create(this, { adapter });
+    },
+    params(this: any, trait: Trait.AnyClass) {
+      return Trait.force(this, trait);
+    },
+    // The branded payload forms (writes.md §3): a copy of the object with
+    // the symbol-keyed mark, which Object.keys and JSON never see.
+    values(this: any, values: object) {
+      return Object.defineProperty({ ...values }, Payload_.payloadMark, {
+        value: { kind: "values", target: this },
+        enumerable: false,
+      });
+    },
+    changes(this: any, changes: object) {
+      return Object.defineProperty({ ...changes }, Payload_.payloadMark, {
+        value: { kind: "changes", target: this },
+        enumerable: false,
+      });
+    },
+  };
+  for (const method of relationMethods)
+    statics[method] = function (this: any, ...args: unknown[]) {
+      const relation = Relation_.create(this);
+      return method === "relation" ? relation : relation[method](...args);
+    };
+  for (const scopeName of Object.keys(scopes))
+    statics[scopeName] = function (this: any, ...args: unknown[]) {
+      return Relation_.create(this)[scopeName](...args);
+    };
+  Object.assign(Base, statics);
+  // A getter, so the door binds the class it was read from (a subclass,
+  // not this base) for both of its surfaces.
+  Object.defineProperty(Base, "include", {
+    get(this: any) {
+      const cls = this;
+      return Object.assign(
+        (records: readonly unknown[], includes: unknown) => Relation_.includeList(cls, records, includes, false),
+        {
+          keepColumns: (records: readonly unknown[], includes: unknown) =>
+            Relation_.includeList(cls, records, includes, true),
+        },
+      );
+    },
+  });
+  // A getter, resolved per access: the adapter can be (re)configured after
+  // the model is defined, and native builders are single-use values.
+  Object.defineProperty(Base, "query", {
+    get(this: any) {
+      const adapter: Adapter = Orm.adapter();
+      if (!adapter.query)
+        throw new Error(
+          `Model.query on ${name}: the resolved adapter exposes no native ` +
+            `query surface (no \`query\` capability). Reach it through a ` +
+            `database-backed adapter, or use the portable relation API.`,
+        );
+      return adapter.query(table);
+    },
+  });
+  // The `.associations` layers, each a class expression over the previous
+  // one, so the host's prototype chain is Base, the layers in chain
+  // order, then the host class. Each layer is wrapped by a class whose
+  // constructor, under reflection, snapshots the instance's own entries
+  // as that layer left them (Reflect_.snapshot): reflection reads the
+  // snapshots to refuse a member declared twice across steps and an
+  // association the class body declares over a step's. The metadata
+  // stays on Base (static inheritance reaches it from every layer) and
+  // names the outermost layer.
+  const notAFactory = () =>
+    new Error(
+      `.associations on model ${name}: the factory must return a class ` +
+        `extending its argument (class extends Base { ... }).`,
+    );
+  const layerOf = (cls: any, factory: Reflect_.Layer): any => {
+    let next: any;
+    try {
+      next = factory(cls);
+    } catch (error) {
+      // a class passed in place of a factory cannot be called
+      if (error instanceof TypeError) throw notAFactory();
+      throw error;
+    }
+    if (typeof next !== "function" || !(next.prototype instanceof cls)) throw notAFactory();
+    Object.defineProperty(next, "name", { value: name });
+    class Layer extends next {
+      constructor() {
+        super();
+        if (Reflect_.echoing()) Reflect_.snapshot(this);
+      }
+    }
+    Object.defineProperty(Layer, "name", { value: name });
+    return Layer;
+  };
+  // A trait's application (traits.md "Application: layering by copy"):
+  // its own `.associations` layers, then one layer carrying its body's
+  // methods, accessors and statics by property descriptor, its instance
+  // fields constructed per record, and its parameter cell. A trait
+  // applied twice, directly or through another, is applied once.
+  const applied = new Set<Trait.AnyClass>();
+  const applyTrait = (cls: any, trait: Trait.AnyClass, resolver: ((host: any) => object) | undefined): any => {
+    if (applied.has(trait)) return cls;
+    applied.add(trait);
+    const traitMeta = trait[Trait.meta];
+    let current = cls;
+    for (const composed of traitMeta.composed)
+      current = applyTrait(current, composed, state.resolvers.get(composed) ?? traitMeta.resolvers.get(composed));
+    for (const factory of traitMeta.layers) current = layerOf(current, factory);
+    Trait.installParams(trait);
+    const parent = current;
+    class Layer extends parent {
+      constructor() {
+        super();
+        // under reflection the echo instance carries no trait fields (a
+        // field may read the parameters, resolved after the class
+        // reflects); records built later carry them
+        if (!Reflect_.echoing()) Trait.construct(trait, this, new.target, name);
+        if (Reflect_.echoing()) Reflect_.snapshot(this);
+      }
+    }
+    Object.defineProperty(Layer, "name", { value: name });
+    for (const key of ownMemberKeys(trait))
+      Object.defineProperty(Layer.prototype, key, Object.getOwnPropertyDescriptor(trait.prototype, key)!);
+    for (const key of ownStaticKeys(trait)) Object.defineProperty(Layer, key, Object.getOwnPropertyDescriptor(trait, key)!);
+    // `record.params` answers for a one-trait host; with several applied
+    // the record cannot tell which trait's cell a reader means (the
+    // getter is the outermost layer's), so it refuses naming the readers
+    // that can: `Host.params(T)` and `super.params` in the trait's body.
+    Object.defineProperty(Layer.prototype, "params", {
+      get(this: any) {
+        const count = Trait.applied(this.constructor).size;
+        if (count > 1)
+          throw new Error(
+            `record.params is ambiguous on model ${name}, which applies ${count} traits; read ` +
+              `${name}.params(T) for the trait you mean, or super.params inside the trait's body.`,
+          );
+        return Trait.force(this.constructor, trait);
       },
+      configurable: true,
     });
-    return Base;
-  },
-});
+    Trait.register(Layer, trait, resolver);
+    Reflect_.traitLayers.add(Layer);
+    return Layer;
+  };
+  const layered = steps.reduce<any>(
+    (cls, step) =>
+      step.kind === "associations"
+        ? layerOf(cls, step.factory)
+        : applyTrait(cls, step.trait, state.resolvers.get(step.trait) ?? step.resolver),
+    Base,
+  );
+  const definition: Reflect_.Definition = {
+    name,
+    table,
+    columns,
+    scopeDefs: scopes,
+    generators,
+    steps,
+    hooks,
+    base: Base,
+    layered,
+  };
+  (Base as any)[Reflect_.defMeta] = definition;
+  return layered;
+};
 
 /** define()'s ownership pass over the columns type, mirroring the runtime
  * pass in `define`: the `id` column's type carries `${Name}.id` (see
@@ -885,5 +1497,17 @@ export const define = <
     owned["id"] !== undefined && !(Column.info(owned["id"]).tags ?? []).includes(idTag)
       ? { ...owned, id: Column.withTag(owned["id"], idTag) }
       : owned;
-  return defineChain(name, table, tagged, {});
+  return defineChain({
+    name,
+    table,
+    columns: tagged,
+    scopes: {},
+    generators: [],
+    steps: [],
+    hooks: [],
+    contributed: { members: new Set(), statics: new Set() },
+    generated: new Map(),
+    applied: new Set(),
+    resolvers: new Map(),
+  });
 };

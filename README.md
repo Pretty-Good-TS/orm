@@ -39,13 +39,14 @@ on the server and in the browser.
 | Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
 | Correlated filters (child-vs-parent column comparisons, SQL `EXISTS`) | ✅ working |
 | Writes: `create`/`update`/`delete`, nested payloads, generation, hooks, upserts | ✅ working ([design record](docs/implemented/writes.md)) |
+| Traits: reusable bundles of columns, associations, scopes, generators, hooks, methods, statics and parameters, composable | ✅ working ([design record](docs/implemented/traits.md)) |
 | HTTP / live / wrapper adapters | 🔭 later |
 | Migrations, … | ❌ see [gap analysis](docs/gaps.md) |
 
 ## Defining models
 
-A model is a class whose heritage clause carries the definition chain and whose
-members declare associations:
+A model is a class whose heritage clause carries the definition chain
+(columns, associations, scopes) and whose body carries methods:
 
 ```ts
 import { Model, Association, Column } from "@repo/orm";
@@ -57,11 +58,15 @@ export default class User extends Model.define("User", "users", {
   email: Column.String,
   passwordDigest: Column.String,
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user });
+        paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user });
+      },
+  )
   .scope({ verified: (q) => q.where({ verified: true }) })
   .base() {
-  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user });
-  paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user });
-
   // real `this`, statics and instance methods both:
   static findByEmail(email: string) {
     return this.where({ email }).first();
@@ -71,11 +76,11 @@ export default class User extends Model.define("User", "users", {
 
 ### Why the definition has two halves
 
-A model splits into the **chain** (`Model.define(...).scope(...).base()`) and
-the **class body**, and the line between them is principled, not stylistic:
+A model splits into the **chain** (`Model.define(...).associations(...).scope(...).base()`)
+and the **class body**, and the line between them is principled, not stylistic:
 
-> Anything that describes *this model's own query surface* goes in the chain.
-> Anything that *points at another model* goes in the body.
+> Anything that describes *this model's own query surface* goes in the chain:
+> columns, associations, scopes. Methods and statics go in the body.
 
 **Scopes live in the chain because they become statics.** `User.admins()` and
 `User.scopes.admins` exist on the class itself. In JavaScript, the statics of
@@ -94,24 +99,29 @@ with the final set. A flat class body has no "before" — every member sees
 every member — so each scope's type would depend on itself, which inference
 can't resolve without hand-written annotations.
 
-**Associations live in the body because they point at other models.** The
-expression after `extends` is evaluated and type-checked eagerly, so it must
-be self-contained — a reference to another model there would force that
-model's type mid-definition and go circular. Class fields are the mirror
-image: their *names* are known immediately, but their types and values
-resolve lazily — which is exactly what lets
-`paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user })` reference another class
-(mutually, or before its declaration) with zero annotations. And associations
-only ever surface on record *instances* (`user.paymentMethods`), never as
-statics, so they lose nothing by living on the instance side.
+**Associations live in the chain, inside a class expression.** They point
+at other models, and a reference to another model evaluated eagerly in the
+heritage would force that model's type mid-definition and go circular. A
+class expression keeps the laziness of a class body: its fields' *names*
+are known immediately while their types and values resolve lazily, which is
+what lets `paymentMethods = Association.hasMany(PaymentMethod, { inverse: (p) => p.user })`
+reference another class (mutually, or before its declaration) with zero
+annotations. The chain position is what gives scopes the visibility: a
+`.scope` after `.associations` can filter through a member
+(`q.where((u) => u.paymentMethods.some((p) => p.status.eq("ok")))`), which
+no body member could offer, since the body comes after every scope. The
+step is the one home: an association in the body is refused at first
+reflection, and a method or field in the step is refused the same way.
 
 | | describes | shows up on | so it lives in |
 |---|---|---|---|
-| columns & scopes | this model itself | class statics + relations | the chain — must exist before the class does |
-| associations & methods | other models / instances | records | the body — lazy, cycle-proof references |
+| columns, associations & scopes | this model's own query surface | class statics, relations and records | the chain — must exist before the class does |
+| hooks | the write lifecycle | every write, in chain order, a trait's blocks where its `.with` sits | the chain (`.hooks` blocks) |
+| methods & statics | behavior over records | records and the class | the body |
 
 The full design record — including everything that breaks if you move either
-one — is in [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md).
+one — is in [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md)
+and, for the step, [docs/implemented/traits.md](docs/implemented/traits.md).
 
 Inverses are declared on the **has side**, and they are required: a
 `hasMany` or `hasOne` names the belongsTo (or polymorphic belongsTo) on the
@@ -125,10 +135,15 @@ export default class CustomerProfile extends Model.define(
   "CustomerProfile",
   "customer_profiles",
   { userId: Column.Int32.pipe(Column.foreignKey(() => User)) }
-).base() {
-  user = Association.belongsTo(User);
-  bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
-}
+)
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(User);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
+      },
+  )
+  .base() {}
 ```
 
 Selecting a member that isn't a belongsTo or polymorphic belongsTo is an
@@ -273,18 +288,28 @@ column, or an id column missing a target's tag, is refused by name.
 export default class Note extends Model.define("Note", "notes", {
   id: Column.Int32,
   ...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [User, PaymentMethod]),
-}).base() {
-  subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([User, PaymentMethod]);
+      },
+  )
+  .base() {}
 ```
 
 The has side names the polymorphic member as its `inverse`, exactly as it
 names a belongsTo, so it renames and autocompletes:
 
 ```ts
-class User extends Model.define(...).base() {
-  notes = Association.hasMany(Note, { inverse: (n) => n.subject });
-}
+class User extends Model.define(...)
+  .associations(
+    (Base) =>
+      class extends Base {
+        notes = Association.hasMany(Note, { inverse: (n) => n.subject });
+      },
+  )
+  .base() {}
 ```
 
 A has side riding a polymorphic inverse is single-target, so scopes, scoped
@@ -334,25 +359,35 @@ path** — one `Association.via` hop per join table, naming the hop's model and 
 two *doors* (belongsTo members), in walking order:
 
 ```ts
-class User extends Model.define(...).base() {
-  memberships = Association.hasMany(Membership, { inverse: (m) => m.user });
-  organizations = Association.hasMany(Organization, {
-    through: Association.via(Membership, (m) => [m.user, m.organization]),
-  });
-  primaryOrganization = Association.hasOne(Organization, {
-    through: Association.via(Membership, (m) => [m.user, m.organization]),
-  });
-}
+class User extends Model.define(...)
+  .associations(
+    (Base) =>
+      class extends Base {
+        memberships = Association.hasMany(Membership, { inverse: (m) => m.user });
+        organizations = Association.hasMany(Organization, {
+          through: Association.via(Membership, (m) => [m.user, m.organization]),
+        });
+        primaryOrganization = Association.hasOne(Organization, {
+          through: Association.via(Membership, (m) => [m.user, m.organization]),
+        });
+      },
+  )
+  .base() {}
 
 class Membership extends Model.define("Membership", "memberships", {
   id: Column.Number,
   userId: Column.Number,
   organizationId: Column.Number,
   role: Column.Literal("owner", "member"),
-}).base() {
-  user = Association.belongsTo(User);
-  organization = Association.belongsTo(Organization);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(User);
+        organization = Association.belongsTo(Organization);
+      },
+  )
+  .base() {}
 ```
 
 The first door faces the owner, the second faces the target — the tuple
@@ -370,10 +405,12 @@ action at a distance: `User.organizations` works today; months later
 Membership gains a second reference for its own needs —
 
 ```ts
-class Membership extends ... {
-  organization = Association.belongsTo(Organization, ...);
-  billingOrganization = Association.belongsTo(Organization);  // new, unrelated
-}
+class Membership extends Model.define(...)
+  .associations((Base) => class extends Base {
+    organization = Association.belongsTo(Organization, ...);
+    billingOrganization = Association.belongsTo(Organization);  // new, unrelated
+  })
+  .base() {}
 ```
 
 — and with no edit anywhere near it, `User.organizations` either stops
@@ -390,11 +427,16 @@ same class) needs no special disambiguation form; it's just the same
 declaration:
 
 ```ts
-class Person extends Model.define(...).base() {
-  friends = Association.hasMany(Person, {
-    through: Association.via(Friendship, (f) => [f.person, f.friend]),
-  });
-}
+class Person extends Model.define(...)
+  .associations(
+    (Base) =>
+      class extends Base {
+        friends = Association.hasMany(Person, {
+          through: Association.via(Friendship, (f) => [f.person, f.friend]),
+        });
+      },
+  )
+  .base() {}
 ```
 
 The checker verifies each door is a belongsTo and that the path reaches
@@ -407,14 +449,19 @@ facing doors must target the same model (checked at the declaration), whose
 table the semi-join steps across without ever querying it:
 
 ```ts
-class User extends Model.define(...).base() {
-  features = Association.hasMany(Feature, {
-    through: [
-      Association.via(Membership, (m) => [m.user, m.organization]),
-      Association.via(OrganizationFeature, (of) => [of.organization, of.feature]),
-    ],
-  });
-}
+class User extends Model.define(...)
+  .associations(
+    (Base) =>
+      class extends Base {
+        features = Association.hasMany(Feature, {
+          through: [
+            Association.via(Membership, (m) => [m.user, m.organization]),
+            Association.via(OrganizationFeature, (of) => [of.organization, of.feature]),
+          ],
+        });
+      },
+  )
+  .base() {}
 ```
 
 Hops are plain values — build a path once and reuse it across declarations.
@@ -486,6 +533,37 @@ escape hatch), and **scopes are opaque by default** — a scope's internal
 implies, or with an explicit shape (`narrows: { status: "open" }`) checked
 against the body at the definition site — so a body edit that stops implying
 the contract is an error at the scope, not a surprise at the call sites.
+
+### Batches: walking a large table
+
+`all()` loads every matching row at once. To walk a large table, ask for it
+in batches:
+
+```ts
+for await (const batch of SomeModel.scope1().includes({ ... }).batches({ size: 500 })) {
+  for (const record of batch) { ... }
+}
+```
+
+Each batch is an array of records typed exactly as the elements of `all()`
+on the same relation, so includes, annotations and narrowing carry through.
+The rows come in `id` order, and each batch is one ordinary select (`id >`
+the last id seen, limited to `size`), so it needs nothing from the adapter.
+Leaving the loop early runs no further statement.
+
+- `size` is required. There is no per-record variant: loop over the batch.
+- A relation that already carries an `order`, a `limit` or an `offset` is
+  refused, since the `id` order is what pages.
+- Each batch is its own statement. Outside a transaction, rows written
+  between two batches may or may not be seen, and a row whose `id` sorts
+  before the last one seen is not. A transaction alone does not change
+  that: at the usual default isolation level every statement still sees
+  the rows committed before it. A walk over one snapshot needs a stricter
+  isolation level, which is set on the driver or the database, since
+  `Orm.transaction` takes no options yet.
+- The value is also an Effect `Stream` of batches
+  (`SomeModel.batches({ size: 500 }).pipe(Stream.runForEach(...))`), lazy in
+  both views like every other read.
 
 ### Filtering by associations: `some` / `none` / `every`
 
@@ -712,6 +790,37 @@ serializeUser(
 Preloaded members are typed `Loaded & Promise<Loaded>`, which is what makes
 that last case work: code that demands less accepts records that loaded more,
 and preload-agnostic code can still `await record.assoc` uniformly.
+
+### Preloading after the fact: `record.include` and `SomeModel.include`
+
+A record you already hold can load more. `record.include(spec)` returns a new
+record with the receiver's branches plus the new ones, in one round trip, and
+leaves the receiver as its type says. For a list, ask the model:
+
+```ts
+const record2 = await record.include({ children: true });
+
+const loaded = await SomeModel.include(records, { children: true });
+const kept = await SomeModel.include.keepColumns(records, { children: true });
+```
+
+`SomeModel.include(records, spec)` gives what `record.include(spec)` would
+give for each record, in the same order, without a round trip per record. A
+list that came from one query costs one statement. Records with different
+loaded states, or from different adapters, cost one statement per group, and
+no record gains a branch from another one's state. An empty list runs
+nothing.
+
+- The plain surface refetches each record's columns and drops query
+  narrowing. `keepColumns` keeps each record's own column values and their
+  narrowing, except the columns associations route on, which always follow
+  the fetched row.
+- The include type is read once, from the list's element type. A list that
+  mixes loaded states is typed by the accepting form
+  (`Model.RecordType<SomeModel>[]`).
+- A record of another model, a record with no `id`, and a row that no longer
+  exists are refused by name.
+- `SomeModel.includes(spec)`, with an s, is the relation builder.
 
 ### Composing preload demands
 
@@ -997,30 +1106,32 @@ a chain step, `.generate({ slug: (draft) => slugify(draft.title) })`,
 with `Model.generate(fn, options)` for the options form and a `q` that
 can query the model with the scopes of earlier blocks.
 
-Hooks are ordinary instance methods found by name, with real `this`,
-free error and requirement types, running inside the write's
-transaction:
+Hooks are blocks on the chain, with free error and requirement types,
+running inside the write's transaction; blocks run in chain order, and
+a trait's block runs where its `.with` sits:
 
 ```ts
-class Ticket extends Model.define("Ticket", "tickets", { ... }).base() {
-  beforeCreate(this: Model.Draft<this>) {
-    return this.patch({ status: "pending" });          // a patch wins over the payload
-  }
-  beforeUpdate(this: Model.Draft<this>, { previous, changes }: Model.Update<this>) {
-    if (previous.status === "closed" && changes.status === "open") return Effect.fail(new Reopened());
-  }
-  validate(this: Model.Draft<this>, { changes }: Model.Hook.Validate<this>) { ... }   // create and update alike
-  afterCreate({ tx }: Model.Hook.Context<this>) { ... }                                // `this` is the created record
-}
+class Ticket extends Model.define("Ticket", "tickets", { ... })
+  .hooks({
+    beforeCreate: (draft) => draft.patch({ status: "pending" }),   // a patch wins over the payload
+    beforeUpdate: (draft, { previous, changes }) => {
+      if (previous.status === "closed" && changes.status === "open") return Effect.fail(new Reopened());
+    },
+    validate: (draft, { changes }) => ...,         // create and update alike
+    afterCreate: (record, { tx }) => ...,          // the created record, over the transaction
+    afterCommit: (record, { previous, changes }) => ...,  // after the commit, outside the transaction
+  })
+  .base() {}
 ```
 
-Before-hooks see the draft as `this` and return a patch, nothing, or an
-Effect of either; after-hooks see the written record. A failing hook
-rolls the write back. Hooks reach the write's terminal types: an Effect
-hook's failure shows up in `create`'s error type. Promise hooks work too
-and contribute nothing to the types (a rejection is a defect); inside
-them, write `Other.on(tx).create(...)` to stay in the transaction. Bulk
-verbs never run hooks.
+Before-hooks receive the draft and return a patch, nothing, or an Effect
+of either; after-hooks receive the written record. A failing hook rolls
+the write back; `afterCommit` runs after the commit (the enclosing
+transaction's, when the write joined one). Hooks reach the write's
+terminal types: an Effect hook's failure shows up in `create`'s error
+type. Promise hooks work too and contribute nothing to the types (a
+rejection is a defect); inside them, write `Other.on(tx).create(...)` to
+stay in the transaction. Bulk verbs never run hooks.
 
 ### Presence, upserts, errors
 
@@ -1051,6 +1162,62 @@ mismatch, or a nested `changes` with nothing to reach). A write of more
 than one statement, or with any hook, runs in a transaction: joined when
 the adapter is one, opened otherwise, refused up front on an adapter
 without `begin`.
+
+## Traits
+
+A trait is a reusable bundle of model behavior: the columns it requires,
+associations, scopes, generators, hooks, methods and statics, with
+parameters a host supplies at `.with`. It is declared with the same
+chain as a model and applied by `.with`; everything it declares is
+typed on the host like the host's own.
+
+```ts
+class SoftDelete extends Model.trait({ deletedAt: Column.Nullable(Column.Instant) })
+  .scope({
+    active: (q) => q.where({ deletedAt: null }),
+    deleted: (q) => q.where((r) => r.deletedAt.isNotNull()),
+  })
+  .base() {
+  isDeleted() {
+    return this.deletedAt !== null;
+  }
+  restore() {
+    return Model.record<SoftDelete>(this).update({ deletedAt: null });
+  }
+  static restoreAll() {
+    return this.deleted().updateAll({ deletedAt: null });
+  }
+}
+
+class Post extends Model.define("Post", "posts", {
+  id: Column.Int32.pipe(Column.generated),
+  title: Column.String,
+  ...SoftDelete.columns,
+})
+  .with(SoftDelete)
+  .base() {}
+
+await Post.active().all();           // the trait's scope, on the host
+const post = (await Post.find(1))!;
+post.isDeleted();                     // the trait's method, on the record
+await Post.restoreAll();              // the trait's static, over the host
+```
+
+A host declares every column the trait requires with the same
+constructor (`...SoftDelete.columns` spreads them); a missing or drifted
+column is a type error at `.with`. A trait's `.associations` step and
+`.hooks` blocks apply like the host's own, in chain order. Parameters
+are declared with `.params<P>(defaults)` and supplied by the host as
+`.with(T, (host) => ({ ... }))`; the trait reads them as the trailing
+argument of its scope, generator and hook bodies, or as `super.params`
+in its body. Two traits naming one member, scope, static or generator
+collide: `.with` returns a pending value whose
+`.override((t) => [t.member, t.scopes.name])` lists what the later trait
+wins, each override compiler-checked. A host scope or generator over a
+trait's is marked `Model.scope(body, { override: true })` or
+`Model.generate(fn, { override: true })`. A trait composes others with
+its own `.with`. The design record, with everything the build settled:
+[docs/implemented/traits.md](docs/implemented/traits.md).
 
 ## Adapters
 
@@ -1095,6 +1262,43 @@ Records remember the adapter they were loaded through, so lazy loads and
 `transaction` joins the current one (the Rails default): the callback runs
 against the same scoped adapter, and completion is tied to the outermost
 transaction.
+
+Work that must not happen unless the transaction commits (enqueueing a job,
+sending a message) is queued on the transaction:
+
+```ts
+await Orm.transaction(async (tx) => {
+  const record = await SomeModel.on(tx).create({ ... });
+  tx.afterCommit((adapter) => enqueue(record.id));
+});
+
+// the Effect form reads the transaction from the ambient adapter
+Orm.transaction(
+  Effect.gen(function* () {
+    const record = yield* SomeModel.create({ ... });
+    yield* Orm.afterCommit(Effect.sync(() => enqueue(record.id)));
+  }),
+);
+```
+
+Queued entries run after the outermost commit, in the order they were queued
+(the `afterCommit` hooks of the models written share the queue), and a
+rollback discards them. Only the `tx` of a transaction has `afterCommit`. The
+registered adapter does not.
+
+- The callback receives the adapter the transaction was opened over, and the
+  Effect form runs with that adapter as `Orm.Adapter`. Records from inside
+  the transaction stay bound to it: read their columns freely, but load them
+  again over that adapter before a lazy load or a write
+  (`SomeModel.on(adapter).find(record.id)`).
+- The callback may return a plain value or a promise. An effect given to
+  `Orm.afterCommit` must handle its own failures (`Effect<A, never, R>`),
+  like a finalizer. Wrap a promise-returning function in `Effect.promise`,
+  not `Effect.sync`, so it is awaited.
+- An entry that throws or rejects cannot undo the commit. It fails the
+  transaction's own result after the fact, and the later entries still run.
+- Outside a transaction both forms are refused and nothing runs. Run the
+  work directly instead.
 
 ### Registering the adapter type
 

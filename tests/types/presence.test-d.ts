@@ -13,28 +13,42 @@ import { Note, Profile, User } from "../helpers/models.js";
 class Owner extends Model.define("Owner", "owners", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   name: Column.String,
-}).base() {
-  badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
-  sticker = Association.hasOne(Sticker, { inverse: (s) => s.owner });
-  tasks = Association.hasMany(Task, { inverse: (t) => t.owner });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
+        sticker = Association.hasOne(Sticker, { inverse: (s) => s.owner });
+        tasks = Association.hasMany(Task, { inverse: (t) => t.owner });
+      },
+  )
+  .base() {}
 
 class Badge extends Model.define("Badge", "badges", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
   code: Column.String,
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
   .scope({ gold: (q) => q.where({ code: "gold" }) })
-  .base() {
-  owner = Association.belongsTo(Owner);
-}
+  .base() {}
 
 class Sticker extends Model.define("Sticker", "stickers", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
-}).base() {
-  owner = Association.belongsTo(Owner);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
+  .base() {}
 
 class Task extends Model.define("Task", "tasks", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
@@ -47,17 +61,22 @@ class Task extends Model.define("Task", "tasks", {
   optionalRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner, Badge])),
   doc: Column.PolymorphicRef.json(() => [Owner, Badge]),
   optionalDoc: Column.Nullable(Column.PolymorphicRef.json(() => [Owner, Badge])),
-}).base() {
-  owner = Association.belongsTo(Owner);
-  assignee = Association.belongsTo(Owner);
-  picked = Association.belongsTo(Owner, { foreignKey: () => this.reviewer });
-  subject = Association.belongsTo.polymorphic([Owner, Badge]);
-  topic = Association.belongsTo.polymorphic([Owner, Badge]);
-  viaRef = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.ref });
-  viaOptionalRef = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.optionalRef });
-  viaDoc = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.doc });
-  viaOptionalDoc = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.optionalDoc });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+        assignee = Association.belongsTo(Owner);
+        picked = Association.belongsTo(Owner, { foreignKey: () => this.reviewer });
+        subject = Association.belongsTo.polymorphic([Owner, Badge]);
+        topic = Association.belongsTo.polymorphic([Owner, Badge]);
+        viaRef = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.ref });
+        viaOptionalRef = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.optionalRef });
+        viaDoc = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.doc });
+        viaOptionalDoc = Association.belongsTo.polymorphic([Owner, Badge], { ref: () => this.optionalDoc });
+      },
+  )
+  .base() {}
 
 type Missing<V> = Extract<V, undefined>;
 
@@ -173,17 +192,27 @@ describe("hasOne declares presence", () => {
   test("hasOne.required takes the has-side options", () => {
     class Pair extends Model.define("Pair", "pairs", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
-    }).base() {
-      left = Association.hasOne.required(Half, { inverse: (h) => h.pair });
-      // @ts-expect-error it names its inverse, as hasOne does
-      wrong = Association.hasOne.required(Half);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            left = Association.hasOne.required(Half, { inverse: (h) => h.pair });
+            // @ts-expect-error it names its inverse, as hasOne does
+            wrong = Association.hasOne.required(Half);
+          },
+      )
+      .base() {}
     class Half extends Model.define("Half", "halves", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       pairId: Column.Int32.pipe(Column.foreignKey(() => Pair)),
-    }).base() {
-      pair = Association.belongsTo(Pair);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pair = Association.belongsTo(Pair);
+          },
+      )
+      .base() {}
     void Pair;
     void Half;
   });

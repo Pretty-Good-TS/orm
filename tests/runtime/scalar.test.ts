@@ -434,16 +434,26 @@ describe("every", () => {
   test("NULL data cannot witness against every (3VL)", async () => {
     class Bin extends Model.define("Bin", "scalar_bins", {
       id: Column.Int32,
-    }).base() {
-      items = Association.hasMany(Item, { inverse: (i) => i.bin });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            items = Association.hasMany(Item, { inverse: (i) => i.bin });
+          },
+      )
+      .base() {}
     class Item extends Model.define("Item", "scalar_items", {
       id: Column.Int32,
       binId: Column.Int32,
       weight: Column.Nullable(Column.Int32),
-    }).base() {
-      bin = Association.belongsTo(Bin);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            bin = Association.belongsTo(Bin);
+          },
+      )
+      .base() {}
     void Item;
     const fake = new FakeAdapter({
       scalar_bins: [{ id: 1 }, { id: 2 }],
@@ -466,15 +476,25 @@ describe("every", () => {
     class Shelf extends Model.define("Shelf", "scalar_shelves", {
       id: Column.Int32,
       grade: Column.Int32,
-    }).base() {
-      books = Association.hasMany(Book, { inverse: (b) => b.shelf });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            books = Association.hasMany(Book, { inverse: (b) => b.shelf });
+          },
+      )
+      .base() {}
     class Book extends Model.define("Book", "scalar_books", {
       id: Column.Int32,
       shelfId: Column.Nullable(Column.Int32),
-    }).base() {
-      shelf = Association.belongsTo(Shelf);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shelf = Association.belongsTo(Shelf);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       scalar_shelves: [
         { id: 1, grade: 1 },
@@ -577,26 +597,40 @@ describe("execution plumbing", () => {
   test("the gate covers scalar scopes riding include-node conditions", async () => {
     class Venue extends Model.define("Venue", "scalar_venues", {
       id: Column.Int32,
-    }).base() {
-      stands = Association.hasMany(Stand, { inverse: (s) => s.venue });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            stands = Association.hasMany(Stand, { inverse: (s) => s.venue });
+          },
+      )
+      .base() {}
     class Stand extends Model.define("Stand", "scalar_stands", {
       id: Column.Int32,
       venueId: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            venue = Association.belongsTo(Venue);
+            sales = Association.hasMany(Sale, { inverse: (s) => s.stand });
+          },
+      )
       .scope({
         popular: (q) => q.where((s: any) => s.sales.count().gte(2)),
       })
-      .base() {
-      venue = Association.belongsTo(Venue);
-      sales = Association.hasMany(Sale, { inverse: (s) => s.stand });
-    }
+      .base() {}
     class Sale extends Model.define("Sale", "scalar_sales", {
       id: Column.Int32,
       standId: Column.Int32,
-    }).base() {
-      stand = Association.belongsTo(Stand);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            stand = Association.belongsTo(Stand);
+          },
+      )
+      .base() {}
     void Sale;
     const tables = {
       scalar_venues: [{ id: 1 }],

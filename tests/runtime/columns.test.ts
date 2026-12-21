@@ -305,9 +305,14 @@ describe("identity tags", () => {
     class Split extends Model.define("Split", "splits", {
       id: Column.Int32,
       userId: Column.Int32.pipe(Column.foreignKey((() => pending) as unknown as () => typeof TagUser)),
-    }).base() {
-      user = Association.belongsTo(TagUser);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            user = Association.belongsTo(TagUser);
+          },
+      )
+      .base() {}
     expect(Model.columns(Split).find((c) => c.name === "userId")?.tags).toBeUndefined();
     // the key is absent, not present with undefined, until a tag resolves
     expect("tags" in Model.columns(Split).find((c) => c.name === "userId")!).toBe(false);
@@ -345,9 +350,14 @@ describe("identity tags", () => {
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32,
       hugeId: Column.Int64.bigint.pipe(Column.foreignKey(() => HugeChecked)),
-    }).base() {
-      huge = Association.belongsTo(HugeChecked);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            huge = Association.belongsTo(HugeChecked);
+          },
+      )
+      .base() {}
     expect(Model.columns(Owner).find((c) => c.name === "hugeId")?.tags).toEqual(["HugeChecked.id"]);
   });
 
@@ -356,9 +366,14 @@ describe("identity tags", () => {
       id: Column.Int32,
       parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
       rootId: Column.Int32.pipe(Column.foreignKey(Model.self)),
-    }).base() {
-      parent = Association.belongsTo(Node, { foreignKey: () => this.parentId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            parent = Association.belongsTo(Node, { foreignKey: () => this.parentId });
+          },
+      )
+      .base() {}
     const columns = Model.columns(Node);
     expect(columns.find((c) => c.name === "parentId")?.tags).toEqual(["Node.id"]);
     expect(columns.find((c) => c.name === "rootId")?.tags).toEqual(["Node.id"]);
@@ -424,37 +439,62 @@ describe("identity tags", () => {
     class Player extends Model.define("Player", "players", {
       id: Column.Int32,
       teamId: Column.Int32.pipe(Column.foreignKey(() => TagUser)),
-    }).base() {
-      team = Association.belongsTo(Team);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            team = Association.belongsTo(Team);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Player)).toThrow(
       /"team" on Player: foreign-key column "team_id" on Player is tagged \[TagUser\.id\].*\[Team\.id\]/s,
     );
     // reflecting a has side reaches its named inverse, whose key is checked
     // on the child against the child's declared target
-    class Kennel extends Model.define("Kennel", "kennels", { id: Column.Int32 }).base() {
-      dogs = Association.hasMany(Dog, { inverse: (d) => d.kennel });
-    }
+    class Kennel extends Model.define("Kennel", "kennels", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            dogs = Association.hasMany(Dog, { inverse: (d) => d.kennel });
+          },
+      )
+      .base() {}
     class Dog extends Model.define("Dog", "dogs", {
       id: Column.Int32,
       kennelId: Column.Int32.pipe(Column.foreignKey(() => Team)),
-    }).base() {
-      kennel = Association.belongsTo(Kennel);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            kennel = Association.belongsTo(Kennel);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Kennel)).toThrow(
       /"kennel" on Dog: foreign-key column "kennel_id" on Dog is tagged \[Team\.id\].*\[Kennel\.id\]/s,
     );
     // matching and absent tags pass
-    class Owner extends Model.define("Owner", "owners", { id: Column.Int32 }).base() {
-      pets = Association.hasMany(Pet, { inverse: (p) => p.owner });
-    }
+    class Owner extends Model.define("Owner", "owners", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pets = Association.hasMany(Pet, { inverse: (p) => p.owner });
+          },
+      )
+      .base() {}
     class Pet extends Model.define("Pet", "pets", {
       id: Column.Int32,
       ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       breederId: Column.Int32,
-    }).base() {
-      owner = Association.belongsTo(Owner);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Pet)).not.toThrow();
     expect(() => Model.columns(Owner)).not.toThrow();
   });

@@ -45,12 +45,22 @@ describe("Column.sortKey types", () => {
     void Review.where((r) => r.version.at((f) => f.major).gt(1));
     void Review.where((r) => Condition.composite(r.version, r.id).lt([new Version(2, 0, 0), 9]));
     // through a singular path, the same surface
-    class Detail extends Model.define("Detail", "details", { id: Column.Int32, jobId: Column.Int32, version: Release, plain: Column.Json(VersionShape) }).base() {
-      job = Association.belongsTo(Job);
-    }
-    class Job extends Model.define("Job", "jobs", { id: Column.Int32 }).base() {
-      detail = Association.hasOne(Detail, { inverse: (d) => d.job });
-    }
+    class Detail extends Model.define("Detail", "details", { id: Column.Int32, jobId: Column.Int32, version: Release, plain: Column.Json(VersionShape) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            job = Association.belongsTo(Job);
+          },
+      )
+      .base() {}
+    class Job extends Model.define("Job", "jobs", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            detail = Association.hasOne(Detail, { inverse: (d) => d.job });
+          },
+      )
+      .base() {}
     void Job.order((j) => j.detail.version);
     void Job.where((j) => j.detail.version.gt(new Version(1, 0, 0)));
     void Job.where((j) => Condition.composite(j.detail.version, j.id).gt([new Version(1, 0, 0), 1]));

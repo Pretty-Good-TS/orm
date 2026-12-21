@@ -44,20 +44,29 @@ class CustomPaymentMethod extends Model.define(
     chargesCount: Column.Int32,
   }
 )
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(CustomUser);
+      },
+  )
   .scope({
     above: (q) => q.where(chargesAbove({ min: 5 })),
     weird: (q) => q.where(opaque({})),
   })
-  .base() {
-  user = Association.belongsTo(CustomUser);
-}
+  .base() {}
 
 class CustomUser extends Model.define("CustomUser", "users", {
   id: Column.Int32,
   email: Column.String,
-}).base() {
-  paymentMethods = Association.hasMany(CustomPaymentMethod, { inverse: (c) => c.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        paymentMethods = Association.hasMany(CustomPaymentMethod, { inverse: (c) => c.user });
+      },
+  )
+  .base() {}
 
 describe("custom conditions (definition-site semantics)", () => {
   afterEach(() => {

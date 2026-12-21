@@ -74,15 +74,24 @@ describe("scoped preloads (subset semantics)", () => {
       holderId: Column.Int32,
       on: Column.Boolean,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            holder = Association.belongsTo(Holder);
+          },
+      )
       .scope({ by: (q) => (on: boolean) => q.where({ on }) })
-      .base() {
-      holder = Association.belongsTo(Holder);
-    }
+      .base() {}
     class Holder extends Model.define("Holder", "holders", {
       id: Column.Int32,
-    }).base() {
-      flags = Association.hasMany(Flagged, { inverse: (f) => f.holder });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            flags = Association.hasMany(Flagged, { inverse: (f) => f.holder });
+          },
+      )
+      .base() {}
     const dynamic: boolean = Math.random() > 0.5;
     const holder = (await Holder.includes({
       flags: Flagged.scopes.by(dynamic),

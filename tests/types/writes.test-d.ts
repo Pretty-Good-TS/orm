@@ -30,6 +30,17 @@ class Article extends Model.define("Article", "articles", {
 type Values = Model.Values<Article>;
 type Changes = Model.Changes<Article>;
 
+describe("payload keys that name a member with no slot", () => {
+  test("a plural or through member is refused on update and create, undefined included", async () => {
+    const pm = (await PaymentMethod.first())!;
+    // @ts-expect-error a has-many has no update slot, so the key is excess even as undefined
+    void pm.update({ status: "ok", charges: undefined });
+    // @ts-expect-error a through member has no create slot
+    void User.create({ email: "a@b.c", role: "admin", organizations: undefined });
+    void pm.update({ status: "ok", user: null as never });
+  });
+});
+
 describe("Model.Values", () => {
   test("a column is required unless nullable, generated, app-generated, defaulted or the lock version", () => {
     const minimal: Values = { title: "t", authorKey: "a" };
@@ -628,30 +639,45 @@ describe("association slots on create", () => {
     class Writer extends Model.define("Writer", "writers", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      authored = Association.hasMany(Doc, { inverse: (d) => d.author });
-      reviewed = Association.hasMany(Doc, { inverse: (d) => d.reviewer });
-      comments = Association.hasMany(Remark, { inverse: (r) => r.about });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            authored = Association.hasMany(Doc, { inverse: (d) => d.author });
+            reviewed = Association.hasMany(Doc, { inverse: (d) => d.reviewer });
+            comments = Association.hasMany(Remark, { inverse: (r) => r.about });
+          },
+      )
+      .base() {}
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       authorId: Column.Int32.pipe(Column.foreignKey(() => Writer)),
       // a second key to the same owner, picked under a non-convention name
       reviewedBy: Column.Int32.pipe(Column.foreignKey(() => Writer)),
       title: Column.String,
-    }).base() {
-      author = Association.belongsTo(Writer);
-      reviewer = Association.belongsTo(Writer, { foreignKey: () => this.reviewedBy });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            author = Association.belongsTo(Writer);
+            reviewer = Association.belongsTo(Writer, { foreignKey: () => this.reviewedBy });
+          },
+      )
+      .base() {}
     class Remark extends Model.define("Remark", "remarks", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ...Column.PolymorphicRef.columns({ aboutType: "type", aboutId: "id" }, () => [Writer]),
       ...Column.PolymorphicRef.columns({ signerType: "type", signerId: "id" }, () => [Writer]),
       body: Column.String,
-    }).base() {
-      about = Association.belongsTo.polymorphic([Writer]);
-      signer = Association.belongsTo.polymorphic([Writer]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            about = Association.belongsTo.polymorphic([Writer]);
+            signer = Association.belongsTo.polymorphic([Writer]);
+          },
+      )
+      .base() {}
     const writer = (await Writer.first())!;
     // the named member's key is injected; the other reference is the child's own
     void writer.authored.create({ title: "t", reviewedBy: 2 });
@@ -679,16 +705,26 @@ describe("association slots on create", () => {
     class Site extends Model.define("Site", "sites", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      banner = Association.hasOne.required(Banner, { inverse: (b) => b.site });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            banner = Association.hasOne.required(Banner, { inverse: (b) => b.site });
+          },
+      )
+      .base() {}
     class Banner extends Model.define("Banner", "banners", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       siteId: Column.Int32.pipe(Column.foreignKey(() => Site)),
       text: Column.String,
-    }).base() {
-      site = Association.belongsTo(Site);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            site = Association.belongsTo(Site);
+          },
+      )
+      .base() {}
     void Site.insertAll([{ name: "n" }]);
     void Site.upsert({ id: 1, name: "n" });
     void Site.upsertAll([{ id: 1, name: "n" }]);
@@ -716,9 +752,14 @@ describe("association slots on create", () => {
       // required column, never confused with the picked key
       otherPayId: Column.Int32.pipe(Column.foreignKey(() => Pay)),
       amount: Column.Int32,
-    }).base() {
-      pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
+          },
+      )
+      .base() {}
     const pay = (await Pay.first())!;
     void Bill.create({ amount: 1, otherPayId: 2, pay });
     void Bill.create({ amount: 1, otherPayId: 2, payRef: 1 });
@@ -739,9 +780,14 @@ describe("association slots on create", () => {
       payRef: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Pay))),
       otherPayId: Column.Int32.pipe(Column.foreignKey(() => Pay)),
       text: Column.String,
-    }).base() {
-      pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
+          },
+      )
+      .base() {}
     void Memo.create({ text: "t", otherPayId: 2 });
     void Memo.create({ text: "t", otherPayId: 2, pay });
     void Memo.create({ text: "t", otherPayId: 2, payRef: null });
@@ -754,10 +800,15 @@ describe("association slots on create", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       payNo: Column.Int32,
       text: Column.String,
-    }).base() {
-      // @ts-expect-error the picked column carries no identity tag
-      pay = Association.belongsTo(Pay, { foreignKey: () => this.payNo });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            // @ts-expect-error the picked column carries no identity tag
+            pay = Association.belongsTo(Pay, { foreignKey: () => this.payNo });
+          },
+      )
+      .base() {}
     expectTypeOf<Column.NameOf<Loose["payNo"]>>().toEqualTypeOf<never>();
     expectTypeOf<Column.NameOf<Loose["text"]>>().toEqualTypeOf<never>();
   });
@@ -767,9 +818,14 @@ describe("association slots on create", () => {
     class Wallet extends Model.define("Wallet", "wallets", {
       id: Column.Int32.pipe(Column.foreignKey(() => Pay)),
       label: Column.String,
-    }).base() {
-      pay = Association.belongsTo(Pay, { foreignKey: () => this.id });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pay = Association.belongsTo(Pay, { foreignKey: () => this.id });
+          },
+      )
+      .base() {}
     expectTypeOf<Column.NameOf<Wallet["id"]>>().toEqualTypeOf<"id">();
     expectTypeOf<Column.NameOf<Pay["id"]>>().toEqualTypeOf<"id">();
     expectTypeOf<Payload.ReferenceKeyColumns<Wallet, "pay">>().toEqualTypeOf<"id">();
@@ -796,10 +852,15 @@ describe("association slots on create", () => {
       refCol: Column.Int32.pipe(Column.foreignKey(() => [A, B])),
       refText: Column.PolymorphicRef.delimited(() => [A, B]),
       label: Column.String,
-    }).base() {
-      thing = Association.belongsTo.polymorphic([A, B], { type: () => this.kindCol, id: () => this.refCol });
-      other = Association.belongsTo.polymorphic([A, B], { ref: () => this.refText });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            thing = Association.belongsTo.polymorphic([A, B], { type: () => this.kindCol, id: () => this.refCol });
+            other = Association.belongsTo.polymorphic([A, B], { ref: () => this.refText });
+          },
+      )
+      .base() {}
     const a = (await A.first())!;
     // the pair: the member, or both picked columns
     void Thing.create({ label: "l", thing: a, other: a });
@@ -831,8 +892,14 @@ describe("association slots on create", () => {
     class Post extends Model.define("Post", "posts", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Peer]),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Peer]);
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Peer]);
+          },
+      )
+      .base() {
       subjectRef() {
         return `${this.subjectType}:${this.subjectId}`;
       }
@@ -850,9 +917,14 @@ describe("association slots on create", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       payRef: Column.Int32.pipe(Column.foreignKey(() => Pay)),
       payId: Column.Int32,
-    }).base() {
-      pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pay = Association.belongsTo(Pay, { foreignKey: () => this.payRef });
+          },
+      )
+      .base() {}
     const bill = (await Bill.includes({ pay: {} }).first())!;
     const same = await bill.update({ payId: 2 });
     void same.pay.id;
@@ -865,16 +937,26 @@ describe("association slots on create", () => {
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
+          },
+      )
+      .base() {}
     class Badge extends Model.define("Badge", "badges", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       code: Column.String,
-    }).base() {
-      owner = Association.belongsTo(Owner);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+          },
+      )
+      .base() {}
     void Owner.create({ name: "n", badge: { code: "c" } });
     // @ts-expect-error the required member must be supplied
     void Owner.create({ name: "n" });
@@ -938,18 +1020,28 @@ describe("both the member and its key are refused on every door", () => {
     }).base() {}
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
-    }).base() {
-      things = Association.hasMany(Thing, { inverse: (t) => t.owner });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            things = Association.hasMany(Thing, { inverse: (t) => t.owner });
+          },
+      )
+      .base() {}
     class Thing extends Model.define("Thing", "things", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       helperId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Helper))),
       label: Column.String,
-    }).base() {
-      owner = Association.belongsTo(Owner);
-      helper = Association.belongsTo(Helper);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+            helper = Association.belongsTo(Helper);
+          },
+      )
+      .base() {}
     const owner = (await Owner.first())!;
     const helper = (await Helper.first())!;
     void owner.things.create({ label: "l" });
@@ -1020,12 +1112,9 @@ describe("the reference rules fold over the elements of a nested slot", () => {
       role: "admin",
       memberships: [{ role: "owner", organization: { name: "o", plan: "pro", memberships: [{ role: "member", userId: 2 }] } }],
     });
+    // one line: the 6.0 and 7.0 compilers place this call's refusal on different lines of a multi-line literal
     // @ts-expect-error the innermost Membership names neither user nor userId (organization is injected there)
-    void User.create({
-      email: "a@x.com",
-      role: "admin",
-      memberships: [{ role: "owner", organization: { name: "o", plan: "pro", memberships: [{ role: "member" }] } }],
-    });
+    void User.create({ email: "a@x.com", role: "admin", memberships: [{ role: "owner", organization: { name: "o", plan: "pro", memberships: [{ role: "member" }] } }] });
     // a handle's create folds over the child's own slots too
     const org = (await Organization.first())!;
     void org.memberships.create({ role: "owner", user: { email: "b@x.com", role: "member", memberships: [{ role: "member", organizationId: 1 }] } });
@@ -1097,18 +1186,26 @@ describe("the returned record is loaded as far as the payload built", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       parentId: Column.Int32.pipe(Column.foreignKey(() => Parent)),
       name: Column.String,
-    }).base() {
-      parent = Association.belongsTo(Parent);
-      afterCreate() {
-        return Effect.fail(new Boom());
-      }
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            parent = Association.belongsTo(Parent);
+          },
+      )
+      .hooks({ afterCreate: () => Effect.fail(new Boom()) })
+      .base() {}
     class Parent extends Model.define("Parent", "parents", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      children = Association.hasMany(Child, { inverse: (c) => c.parent });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            children = Association.hasMany(Child, { inverse: (c) => c.parent });
+          },
+      )
+      .base() {}
     const pending = Parent.create({ name: "p", children: [{ name: "c" }] });
     expectTypeOf<ErrorOf<typeof pending>>().toEqualTypeOf<
       Orm.Failure | Orm.DecodeFailed | Orm.ValidationFailed | Boom

@@ -113,7 +113,7 @@ describe("Adapter.Base.transaction", () => {
     classifyError(error: unknown) {
       return new Orm.QueryFailed({ cause: error });
     }
-    begin() {
+    override begin() {
       return Effect.sync(() => {
         this.log.push("begin");
         return {
@@ -398,15 +398,25 @@ describe("gate 2 regressions", () => {
 
   class Author extends Model.define("GateAuthor", "gate_authors", {
     id: Column.Int32,
-  }).base() {
-    books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
-  }
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          books = Association.hasMany(codeSplit(Book), { inverse: (b) => b.author });
+        },
+    )
+    .base() {}
   class Book extends Model.define("GateBook", "gate_books", {
     id: Column.Int32,
     authorId: Column.Int32,
-  }).base() {
-    author = Association.belongsTo(codeSplit(Author));
-  }
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          author = Association.belongsTo(codeSplit(Author));
+        },
+    )
+    .base() {}
   const library = () =>
     new FakeAdapter({
       gate_authors: [{ id: 1 }],
@@ -435,15 +445,25 @@ describe("gate 2 regressions", () => {
     // fresh classes: the target must still be unresolved when the verb is called
     class Writer extends Model.define("GateWriter", "gate_authors", {
       id: Column.Int32,
-    }).base() {
-      books = Association.hasMany(codeSplit(Novel), { inverse: (n) => n.author });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            books = Association.hasMany(codeSplit(Novel), { inverse: (n) => n.author });
+          },
+      )
+      .base() {}
     class Novel extends Model.define("GateNovel", "gate_books", {
       id: Column.Int32,
       authorId: Column.Int32,
-    }).base() {
-      author = Association.belongsTo(codeSplit(Writer));
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            author = Association.belongsTo(codeSplit(Writer));
+          },
+      )
+      .base() {}
     const local = library();
     const author = (await Writer.on(local).find(1))!;
     const pending = author.books.count();

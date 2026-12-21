@@ -641,3 +641,22 @@ export class FakeAdapter implements Adapter {
     return selects[selects.length - 1]!;
   }
 }
+
+/** A driver's transaction-scoped adapter over `adapter`: `begin` answers
+ * `joined` with a no-op commit, as the kysely adapter does inside a
+ * transaction, so the ORM never sees the real commit. */
+export const driverTransaction = (adapter: FakeAdapter): FakeAdapter => {
+  const raw: FakeAdapter = Object.create(adapter);
+  Object.defineProperty(raw, "begin", {
+    value: async (): Promise<Adapter.Transaction> => ({
+      adapter: raw,
+      commit: async () => {},
+      rollback: async () => {},
+      joined: true,
+    }),
+    writable: true,
+    configurable: true,
+  });
+  raw.calls = [];
+  return raw;
+};

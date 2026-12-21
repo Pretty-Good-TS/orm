@@ -1,6 +1,7 @@
 import type Column from "./Column.js";
 import type Orm from "../Orm.js";
 import type Query from "../query/Query.js";
+import type { IsColumnKey } from "./Record.js";
 import type { relTypes } from "./Relation.js";
 
 // Scopes are the ORM's named-filter primitive: chainable calls on classes and
@@ -15,7 +16,7 @@ namespace Scope {
    * included). Tight on purpose (the conditions-only contract): under the
    * old loose `object`, `(q) => q.all()` typechecked (a Promise is an
    * object) and only died downstream. */
-  type BodyReturn = { readonly [relTypes]?: unknown };
+  export type BodyReturn = { readonly [relTypes]?: unknown };
 
   /** A scope body: `(q) => q.where(...)` or curried `(q) => (arg) => ...`.
    * Bodies receive the FILTER-SHAPED relation (`FilterRelation` — `where`,
@@ -58,14 +59,29 @@ namespace Scope {
      * definition site (the body must imply it).
      */
     readonly narrows?: true | object;
+    /** The host's hatch for a scope colliding with an applied trait's
+     * (traits.md "Scopes and generators"): the host authored the scope, so
+     * the host marks it; the definition replaces the trait's for every
+     * caller, the trait's own code included. */
+    readonly override?: true;
     /** Metadata for enumeration-driven tooling (`Model.scopes`) — labels,
      * visibility flags, whatever the app declared. Inert: nothing in core
      * reads it, and a tagged scope calls exactly like a plain one. */
     readonly meta?: Meta;
   };
 
-  type DefInst<D> = D extends (q: infer Q) => any
-    ? Q extends { readonly [relTypes]?: { inst: infer Inst } }
+  // The instance a scope body ranges over, read from the body's RETURNED
+  // relation (through the curried form), never from its parameter: a
+  // conditional inferring the parameter type cycles over a model whose
+  // `.associations` names a model that names it back, while the return
+  // type does not (probed 2026-10-28, traits build).
+  type DefInst<D> = D extends (q: any) => infer R
+    ? R extends (...args: never[]) => infer R2
+      ? RelInst<R2>
+      : RelInst<R>
+    : never;
+  type RelInst<R> = R extends { readonly [relTypes]?: infer P }
+    ? P extends { inst: infer Inst }
       ? Inst
       : never
     : never;
@@ -134,11 +150,12 @@ namespace Scope {
   // `narrows` shape keys are object-literal keys against the scope's own
   // column map (contextual intersection), so they rename with the columns.
   type OptionsFor<D> = Options & {
-    readonly narrows?:
-      | true
-      | ([DefInst<D>] extends [never]
-          ? object
-          : { readonly [K in keyof DefInst<D>]?: Column.Untagged<DefInst<D>[K]> });
+    readonly narrows?: true | ([DefInst<D>] extends [never] ? object : NarrowsShape<DefInst<D>>);
+  };
+  /** The declared `narrows` shape: the instance's columns by name
+   * (Record_.IsColumnKey), each optional and untagged. */
+  type NarrowsShape<Inst> = {
+    readonly [K in keyof Inst as IsColumnKey<Inst, K> extends true ? K : never]?: Column.Untagged<Inst[K]>;
   };
 
   type NarrowsCheck<D, O> = O extends { readonly narrows: infer ND extends object }

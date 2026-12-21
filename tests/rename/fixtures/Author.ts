@@ -2,12 +2,25 @@ import Model from "../../../src/Model.js";
 import Association from "../../../src/model/Association.js";
 import Column from "../../../src/model/Column.js";
 import Book from "./Book.js";
+import { Trashable } from "./SoftDelete.js";
+import { Taggable } from "./Taggable.js";
 
 export default class Author extends Model.define("Author", "authors", {
   id: Column.Int32.pipe(Column.generated),
   fullName: Column.String,
   slug: Column.String,
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        books = Association.hasMany(Book, { inverse: (b) => b.author });
+        latestBook = Association.hasOne(Book, { inverse: (b) => b.author });
+        ownedBooks = Association.hasMany(Book, { inverse: (b) => b.owner });
+      },
+  )
+  // traits: an association-bearing one, and one requiring a member
+  .with(Taggable)
+  .with(Trashable)
   .scope({
     prolific: (q) => q.where((a) => a.fullName.like("%")),
   })
@@ -16,14 +29,16 @@ export default class Author extends Model.define("Author", "authors", {
   .generate({
     slug: (draft) => draft.fullName.toLowerCase(),
   })
+  // a hook block: the draft is the first argument, the context destructures
+  // `changes`, the patch literal's keys are columns
+  .hooks({
+    beforeUpdate: (draft, { changes }) =>
+      changes.fullName === undefined ? undefined : draft.patch({ slug: changes.fullName.toLowerCase() }),
+  })
   .base() {
-  books = Association.hasMany(Book, { inverse: (b) => b.author });
-  latestBook = Association.hasOne(Book, { inverse: (b) => b.author });
-  ownedBooks = Association.hasMany(Book, { inverse: (b) => b.owner });
-
-  // a hook: the draft is `this`, the context destructures `changes`, the
-  // patch literal's keys are columns
-  beforeUpdate(this: Model.Draft<this>, { changes }: Model.Update<this>) {
-    return changes.fullName === undefined ? undefined : this.patch({ slug: changes.fullName.toLowerCase() });
+  // the member Trashable requires: declared here, not linked to the
+  // abstract declaration (structural, no `implements`)
+  trashName() {
+    return this.fullName;
   }
 }

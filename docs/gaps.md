@@ -78,7 +78,11 @@ sole write paths, bulk, criteria-driven, returning counts.
   (`SELECT ... FOR UPDATE`, an IR flag adapters may honor) remains open.
 - **Counter caches** — no built-in; hooks and `.generate` now give an
   app the means (an `afterCreate` on the child updating the parent in
-  the same transaction). *Fit: a concern, once concerns ship.*
+  the same transaction). *Fit: a trait. Update 2026-10-28: traits BUILT
+  ([traits.md](implemented/traits.md), "As built"); a counter cache is an
+  app trait with an `afterCreate` block on the child, with the one
+  caveat the record names (an eager read of the parent's own has-many
+  from the parent's chain body needs an annotated return type).*
 
 ## 2. Association shapes
 
@@ -234,7 +238,31 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   implemented/.*
 - **Batch iteration** — `find_each`/`in_batches` (AR), cursors/streaming
   (Prisma/Drizzle/Kysely). Nothing loads large tables safely today.
-  *Fit: natural (keyset pagination over `id`).*
+  *Fit: natural (keyset pagination over `id`). Update 2026-11-14: BUILT as
+  `relation.batches({ size })`, one verb yielding arrays of records, a
+  Stream and an async iterable at once
+  ([effect.md](implemented/effect.md) "The dual stream"). Each batch is an
+  ordinary select, so there is no new IR. Still open: driver cursors and
+  row streaming, a per-record variant (declined: loop over the batch), and
+  paging by anything other than `id` (the hardcoded-PK gap).*
+- **Array columns on MySQL and SQLite, emulated over a JSON column** —
+  ticketed 2026-12-21, not designed, not started. Array columns
+  (`Column.Array(element)`, planned for Postgres behind an adapter
+  capability) have no native type on MySQL or SQLite. The ticket is to
+  serve the same column declaration there from a JSON column: the codec
+  reads and writes a JSON array, and each array operation (`has`,
+  `contains`, `containedBy`, `overlaps`, `length`, `at`, and whatever the
+  later array slices add) lowers to that dialect's JSON functions with
+  the same in-memory matcher semantics as the Postgres form. The field:
+  Django's `ArrayField` is Postgres only; Prisma's scalar lists are not
+  available on MySQL or SQLite; TypeORM's `simple-array` stores delimited
+  text with no operators. Depends on the Postgres array design record,
+  which does not exist yet. Until built, developers on those databases
+  declare `Column.Json` with an array schema. *Fit: natural (a typed
+  dialect capability plus a lowering plugin), with the matcher-parity
+  obligation per operator; open points are element types JSON cannot
+  carry losslessly (bigint, numeric, instants) and null-element
+  semantics.*
 - **Operator breadth** — missing vs the field: `notIn`, `between` sugar,
   case-insensitive match (`ilike`), string sugar (`startsWith`/`contains`),
   array-column ops, JSON path ops (we have JSON *equality* with matcher
@@ -345,8 +373,13 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - **Soft deletes** — `deleted_at` conventions (Sequelize paranoid, AR
   gems). Blocked on default-scope semantics; plugin territory. *Update
   2026-07-06: the plugin mechanism itself is designed —
-  [concerns.md](designing/concerns.md) (requirement-checked columns, scopes,
-  members) — but not implemented.*
+  [traits.md](implemented/traits.md) (requirement-checked columns, scopes,
+  members; re-derived 2026-10-25). Update 2026-10-28: traits BUILT; the
+  reference `SoftDelete` trait (a nullable `deletedAt`, `active` and
+  `deleted` scopes, `restore`, `restoreAll`) is the fixture in
+  `tests/helpers/traits.ts` and the README's example. Default filtering
+  stays declared, never implicit: the alternative to a default scope is
+  recorded in [required-scope-groups.md](exploration/required-scope-groups.md).*
 - ~~**`readonly` records / freezing**~~ — records are immutable values
   since 2026-10-17 (`include` returns a new record) and columns are
   readonly at the type level since 2026-10-22 (`update` returns a new

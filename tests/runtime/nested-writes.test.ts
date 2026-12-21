@@ -425,9 +425,14 @@ describe("Target.values and Target.changes", () => {
     const changes = User.changes({ role: "member" });
     expect(Model.payloadOf(changes)).toEqual({ kind: "changes", target: User });
     expect(Model.payloadOf({ role: "member" })).toBeUndefined();
-    class Plain extends Model.define("Plain", "plains", { id: Column.Int32.pipe(Column.generated) }).base() {
-      thing = Association.hasMany(Note, { inverse: (n) => n.subject });
-    }
+    class Plain extends Model.define("Plain", "plains", { id: Column.Int32.pipe(Column.generated) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            thing = Association.hasMany(Note, { inverse: (n) => n.subject });
+          },
+      )
+      .base() {}
     void Plain;
   });
 });
@@ -444,27 +449,39 @@ describe("gate 3 regressions", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       title: Column.String,
       touched: Column.Int32.pipe(Column.generate(() => ++tick, { onUpdate: true })),
-    }).base() {
-      comments = Association.hasMany(GateComment, { inverse: (g) => g.ticket });
-      beforeUpdate(this: Model.Draft<this>, { changes }: Model.Update<this>) {
-        steps.push(`before:${changes.title}`);
-        if (changes.title === "boom") return Effect.fail(new Boom());
-        return;
-      }
-      validate() {
-        steps.push("validate");
-      }
-      afterUpdate(this: Model.RecordType<GateTicket>) {
-        steps.push(`after:${this.title}:${this.touched}`);
-      }
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            comments = Association.hasMany(GateComment, { inverse: (g) => g.ticket });
+          },
+      )
+      .hooks({
+        beforeUpdate: (draft, { changes }) => {
+          steps.push(`before:${changes.title}`);
+          if (changes.title === "boom") return Effect.fail(new Boom());
+          return;
+        },
+        validate: () => {
+          steps.push("validate");
+        },
+        afterUpdate: (record) => {
+          steps.push(`after:${record.title}:${record.touched}`);
+        },
+      })
+      .base() {}
     class GateComment extends Model.define("GateComment", "gate_comments", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ticketId: Column.Int32.pipe(Column.foreignKey(() => GateTicket)),
       body: Column.String,
-    }).base() {
-      ticket = Association.belongsTo(GateTicket);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            ticket = Association.belongsTo(GateTicket);
+          },
+      )
+      .base() {}
     const adapter = new FakeAdapter(
       {
         gate_tickets: [
@@ -503,23 +520,35 @@ describe("gate 3 regressions", () => {
     class GateOwner extends Model.define("GateOwner", "gate_owners", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      badge = Association.hasOne(GateBadge, { inverse: (g) => g.owner });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            badge = Association.hasOne(GateBadge, { inverse: (g) => g.owner });
+          },
+      )
+      .base() {}
     class GateBadge extends Model.define("GateBadge", "gate_badges", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ownerId: Column.Int32.pipe(Column.foreignKey(() => GateOwner)),
       label: Column.String,
-    }).base() {
-      owner = Association.belongsTo(GateOwner);
-      beforeUpdate(this: Model.Draft<this>, { changes }: Model.Update<this>) {
-        steps.push(`before:${JSON.stringify(changes)}`);
-        return this.patch({ label: "moved" });
-      }
-      afterUpdate(this: Model.RecordType<GateBadge>) {
-        steps.push(`after:${this.label}`);
-      }
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(GateOwner);
+          },
+      )
+      .hooks({
+        beforeUpdate: (draft, { changes }) => {
+          steps.push(`before:${JSON.stringify(changes)}`);
+          return draft.patch({ label: "moved" });
+        },
+        afterUpdate: (record) => {
+          steps.push(`after:${record.label}`);
+        },
+      })
+      .base() {}
     const adapter = new FakeAdapter(
       { gate_owners: [{ id: 1, name: "a" }], gate_badges: [{ id: 1, owner_id: 1, label: "b" }] },
       { models: [GateOwner, GateBadge] },
@@ -554,15 +583,25 @@ describe("gate 3 regressions", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       methodId: Column.Int32.pipe(Column.foreignKey(() => SplitMethod)),
       amount: Column.Int32,
-    }).base() {
-      method = Association.belongsTo(codeSplit(SplitMethod));
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            method = Association.belongsTo(codeSplit(SplitMethod));
+          },
+      )
+      .base() {}
     class SplitMethod extends Model.define("SplitMethod", "split_methods", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       kind: Column.String,
-    }).base() {
-      charges = Association.hasMany(codeSplit(SplitCharge), { inverse: (c) => c.method });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            charges = Association.hasMany(codeSplit(SplitCharge), { inverse: (c) => c.method });
+          },
+      )
+      .base() {}
     const adapter = new FakeAdapter({ split_charges: [], split_methods: [] }, { models: [SplitCharge, SplitMethod] });
     const charge = await SplitCharge.on(adapter).create({ amount: 1, method: { kind: "card" } });
     expect(charge.method.kind).toBe("card");
@@ -575,24 +614,39 @@ describe("gate 3 regressions", () => {
     class BigParent extends Model.define("BigParent", "big_parents", {
       id: Column.Int64.bigint.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      children = Association.hasMany(BigChild, { inverse: (b) => b.parent });
-      sticker = Association.hasOne(Sticker, { inverse: (s) => s.holder });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            children = Association.hasMany(BigChild, { inverse: (b) => b.parent });
+            sticker = Association.hasOne(Sticker, { inverse: (s) => s.holder });
+          },
+      )
+      .base() {}
     class BigChild extends Model.define("BigChild", "big_children", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       bigParentId: Column.Int64.bigint.pipe(Column.foreignKey(() => BigParent)),
       code: Column.String,
-    }).base() {
-      parent = Association.belongsTo(BigParent, { foreignKey: () => this.bigParentId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            parent = Association.belongsTo(BigParent, { foreignKey: () => this.bigParentId });
+          },
+      )
+      .base() {}
     class Sticker extends Model.define("Sticker", "stickers", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       holderRef: Column.Nullable(Column.PolymorphicRef.json(() => [BigParent])),
       label: Column.String,
-    }).base() {
-      holder = Association.belongsTo.polymorphic([BigParent]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            holder = Association.belongsTo.polymorphic([BigParent]);
+          },
+      )
+      .base() {}
     const adapter = new FakeAdapter(
       {
         big_parents: [{ id: 1, name: "p" }],
@@ -618,19 +672,31 @@ describe("gate 3 regressions", () => {
     class GateAudit extends Model.define("GateAudit", "gate_audits", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       line: Column.String,
-    }).base() {
-      entries = Association.hasMany(GateEntry, { inverse: (e) => e.gateAudit });
-      afterCreate(this: Model.RecordType<GateAudit>) {
-        seen = this;
-      }
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            entries = Association.hasMany(GateEntry, { inverse: (e) => e.gateAudit });
+          },
+      )
+      .hooks({
+        afterCreate: (record) => {
+          seen = record;
+        },
+      })
+      .base() {}
     class GateEntry extends Model.define("GateEntry", "gate_entries", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       gateAuditId: Column.Int32.pipe(Column.foreignKey(() => GateAudit)),
       note: Column.String,
-    }).base() {
-      gateAudit = Association.belongsTo(GateAudit);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            gateAudit = Association.belongsTo(GateAudit);
+          },
+      )
+      .base() {}
     const adapter = new FakeAdapter({ gate_audits: [], gate_entries: [] }, { models: [GateAudit, GateEntry] });
     const plain = await Effect.runPromise(
       Orm.transactionOver(adapter, (tx) => GateAudit.on(tx).create({ line: "a" })),

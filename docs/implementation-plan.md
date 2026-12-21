@@ -2932,3 +2932,293 @@ tags, the foreign-key list form); each was pinned RED, then fixed.
 7. **`Payload.ChildValues`/`ChildRows` lose the dead `Owner` parameter.**
 8. (Folded into 1: the stacked self forms keep `orm/owner`.)
 
+
+## 2026-10-28: Associations in the chain, refs by name (traits, Phase A)
+
+Ledger: `.superpowers/sdd/2026-10-27-traits/progress.md`. The first of
+three phases of the traits build (`docs/implemented/traits.md`, plan
+`docs/superpowers/plans/2026-10-27-traits.md`): the two changes the
+design makes to models themselves before any trait exists.
+
+1. **`.associations((Base) => class extends Base { ... })` is the one
+   home for associations.** A chain step before every `.scope`, so a
+   scope body filters through a member. Layers are class expressions
+   over the define base, applied inside `base()`; the host's prototype
+   chain is the base, the layers in order, then the class. Reflection
+   instantiates the outermost layer beside the class instance and
+   refuses an association declared in the class body (naming the step)
+   and a method, field, accessor or static declared in the step (naming
+   the body). Both refusals are runtime ones: a type-level check of the
+   step's members reads their types during base resolution and cycles
+   when two models each name the other in their steps, the topology the
+   step exists for. The lint rule `association-in-chain` covers both
+   directions (eslint-plugin.md). Every fixture, the sandbox models and
+   the README moved.
+2. **Every key filter over an instance tests the key's name against
+   chain-carried key sets** (`Record_.Keys` on the instance, written
+   fresh per step; `KeysOf`, `IsColumnKey`, `IsAssociationKey`), never
+   `Inst[K]`. The rule reaches further than the design's `as` clauses:
+   a kind or target test on an association member in a key filter, or
+   an index-mapped union over every key, cycles over a parent read from
+   its child's chain body just the same. Those tests moved to value
+   positions (the `Values` and `Changes` slot arms, where a plural
+   member's slot is `never`; the polymorphic exclusion in `WhereRefs`
+   and `PathRefs`, where a polymorphic member's ref is an
+   `Orm.TypeError`), the unions test the name before reading
+   (`RowUpdateColumns`, `GeneratorFailure`, `GeneratorRequirements`),
+   `RoutedMembers` ranges over the loaded branches only, and
+   `Scope.DefInst` reads the body's return type (inferring its parameter
+   type cycles). The D2 topology (parent pointing back, child scope
+   filtering through it) and the counter-cache shape (`updateAll` on the
+   parent and an include through it from the child's chain body) are
+   pinned in `tests/types/refs-by-name.test-d.ts`.
+3. **An instance type with no key sets is refused where a refs type is
+   built over it** (no fallback to value inspection): the mapped type's
+   `as` clause sends every key to `"~orm.typeError"` and the value
+   becomes the message, so the result is `Orm.TypeError` by shape and
+   the fine case adds nothing. Two shapes were tried and rejected with
+   evidence in the ledger: a conditional wrapper at the top of the alias
+   (a conditional contextual parameter type is re-instantiated under the
+   inference mapper and compared structurally, which cycles from a
+   parent's heritage) and an intersected refusal member (the fine case
+   stops being a weak type, so `where({ nope })` passes). `Includes`
+   carries the refusal on its symbol-keyed constituent, since a
+   conditional around its branch keys hides them from `Model.scoped`'s
+   target inference. `KeysOf<any>` is the empty sets, so the schema
+   seam over a generic static's `ReturnType` stays vacuous.
+4. **Two limits remain, both pinned in `refs-by-name.test-d.ts`**: a
+   child's heritage reaching the parent's has-many back to the child
+   (TS2506 at the child, TS7022 at the parent's member; the cure is a
+   scope on the parent), and `Parent.create(...)` from a child's chain
+   body (the required-slot arm and `ReferenceKeys` must read every
+   member's kind to find the required references; `insertAll`, which has
+   no slots, or a static on the parent is the cure).
+   `RecordType<Parent>.update(...)` from a child's chain body cycles
+   through the body-hook `this`-typed signatures that Phase B replaces
+   (`PatchOf`, `HookFailure`), and is pinned there; its other reader,
+   `NoDoubleReference`, now ranges over the payload's own keys.
+5. **Review fixes (Phase A gate)**: a later `.associations` step
+   redeclaring an earlier step's member, and a class-body association
+   shadowing a step's, are refused at first reflection (each layer's
+   wrapper snapshots the instance's own entries under reflection, and
+   reflection compares value identities across the snapshots and against
+   the class instance); the compiler already refuses the common case as
+   TS2416, the runtime catches a cast. `Object.hasOwn` replaces `in`
+   over the columns literal. A class passed in place of a factory meets
+   the step's own message. The definition is built after the layer
+   reduce (no placeholder). The implemented-doc examples moved to the
+   step form.
+
+## 2026-10-28: Hooks as a chain step, afterCommit, noImplicitOverride (traits, Phase B)
+
+Ledger: `.superpowers/sdd/2026-10-27-traits/progress.md`. The second
+phase of the traits build: writes.md §6 is reopened and amended.
+
+1. **`.hooks({...})` blocks on the chain** (`Define.hooks`), repeatable,
+   typed over the chain's instance at that step (`Payload.HookBlock`,
+   `HookFn`, `HookSubject`, `HookContext`, `HookResult`; a key that is
+   not a hook name is refused). The draft or record is the first
+   argument, the context second; a trait's parameters will ride third.
+   The chain carries its blocks on the instance as a tuple phantom
+   (`Record_.Hooks`, `HooksOf`), and `HookFailure`, `HookRequirements`
+   and `PatchOf` fold over it (the patch type across blocks is the union
+   of the blocks' patches). The seven optional methods left
+   `Payload.HookTypes`; the phantom stays. The hook names left the
+   reserved column names. `Model.HookBlock<T>` types a block outside the
+   chain. `.associations` is unavailable after a free step
+   (`FreeSteps`).
+2. **The runner walks the blocks in chain order** (`Reflect_.Meta.hooks`
+   is a map of name to functions; `Reflect_.hooksOf`): a before-hook's
+   patch merges over the draft before the next block sees it,
+   `validate` runs every block and concatenates `ValidationFailed`
+   issues into one failure naming the host (a failure of another kind
+   stops at the first), after-hooks run in order. `invoke` calls
+   `fn(subject, context)`; nothing binds `this`.
+3. **`afterCommit`**, the eighth hook: `Orm.transactionOver` keeps a
+   commit queue per opened transaction (`Orm.afterCommit(tx, run)`
+   enqueues; a joined call enqueues onto the opener's queue), run after
+   the commit in order and discarded on rollback. The verbs enqueue the
+   model's blocks with the record built over the adapter the
+   transaction was opened over; a failure is the hook's own on the
+   owning terminal. Its context is the update pair without `tx`.
+4. **`noImplicitOverride` is on.** Two test members gained `override`.
+5. **A finding for the user**: from a parent's chain body, an eager
+   reference to the child class or to the parent's own has-many cycles
+   (the child's heritage names the parent). Body hooks never had this.
+   The cures are an annotated return type or a promise hook with a
+   statement body, documented in writes.md §6 and pinned; the deeper
+   alternative (a lazy `Column.foreignKey` tag and a lazy inverse type)
+   is a separate design.
+6. **Review fixes (Phase B gate)**: afterCommit entries run with the
+   opener's adapter provided as `Orm.Adapter`, every entry runs and the
+   failures combine, the delete subject and the update's `previous` are
+   rebuilt over the opener's adapter; a block typed as
+   `Model.HookBlock<T>` contributes nothing to E and R (its declared
+   outcome reads as `any`) and an optional member is read through;
+   `Adapter.Transaction.joined` declares a driver transaction the ORM
+   did not open (the kysely adapter sets it inside a transaction), over
+   which a write with afterCommit is refused naming `Orm.transaction`;
+   `Payload.hookNames` is the one list; an entry set to `undefined` is
+   absent.
+
+## 2026-10-28: Traits (traits, Phase C)
+
+The trait itself, over the Phase A step and the Phase B hooks: plan
+`docs/superpowers/plans/2026-10-27-traits.md` Tasks 10 to 19; the record
+is [traits.md](implemented/traits.md) "As built"; 1589 tests, the
+registry programs compiling under upstream TypeScript as well as the
+fork.
+
+1. **`Model.trait(columns)`** and its chain (`src/model/Trait.ts`):
+   `.params<P>(defaults)`, `.extends<T.Abstract>()`, `.associations`,
+   `.with` (composition), `.scope`, `.generate`, `.hooks`, `.base()`.
+   Every chain body takes the parameters as its trailing argument. The
+   trait base carries the model statics at the trait's view (a query on
+   the trait class itself is refused: no host), `T.columns` as declared
+   (generate marks stripped), `T.scopes` refs, and a `Types` phantom the
+   readers (`ColumnsOf`, `ScopesOf`, `HooksOf`, `DeclaredOf`,
+   `ComposedOf`, `StaticsOf`, `AbstractOf`) index by field.
+2. **`.with(T, resolver?)` on a model** (`Define.ts`): columns matched by
+   constructor at `.with` (`ColumnsMismatch`), a trait member named like
+   a host column refused (composed traits included), collisions
+   (members, scopes, statics, generators) returning a pending value whose
+   `.override(picker)` lists every winner, compiler-checked as function
+   types; host hatches `Model.scope(body, { override: true })` and
+   `Model.generate(fn, { override: true })`; a host static over a trait
+   static refused at reflection. Application is layering by copy: the
+   trait's `.associations` layers, then one layer per trait with its
+   prototype members and statics by descriptor, instance fields
+   constructed per record, the parameter cell registered on the layer.
+   `Model.traits(cls)`, `Host.params(T)`, `record instanceof T`.
+3. **Parameters**: `Model.Trait.Params`, `Defaulted<T, Needs<...>>`,
+   `Required`, `Resolver`, `ResolverArgs` (the resolver is optional
+   exactly when nothing is owed); cells resolve lazily over the real
+   class, forced by the first reader; `record.params` answers on a
+   one-trait host and refuses on a host applying several.
+4. **Statics**: a non-generic trait static runs at the trait's view; a
+   generic `this: T extends Model.Trait.With<I>` static returns the
+   host's record through `Trait.HostQueries<I>` (arguments at the
+   trait's view, results at the host's); `order` and the aggregates
+   are not on the view.
+5. **Composition**: a trait's `.with(C, resolver?)` merges `C`'s
+   requirements, scopes, generators and hooks; the host applies `C`
+   once, binds `C`'s scopes and generators to `C`'s own cell, keeps the
+   composer's resolver unless the host resolves `C` itself, and the
+   composer's `super.member()` reaches `C`'s through the trait base's
+   prototype chain.
+6. **The gates**: the rename harness (`tests/rename`, trait fixtures),
+   the babel transform inside a trait's `.associations` and code-split
+   targets at runtime, the registry programs (trait handles and scope
+   relations carry the native anchor and the seam-checked filter), the
+   FakeAdapter and kysely agreement on a trait include.
+7. **Final review fixes** (traits.md "As built"): composed-trait
+   parameters and resolvers, afterCommit refused before the first
+   statement inside a blind driver transaction, the composed-member
+   shadowing check, the collision wording, `pending.collisions` as
+   names, the `Types` phantom's `Scopes` constraint (a parameterized
+   trait scope read as `{}` through `ScopesOf`), the rename-gate
+   homomorphism fixes (`Resolver`, `Picker`, the hook phantom's
+   precedence and `NoExcessPatch`).
+
+## 2026-11-14: After-commit from application code
+
+The first of four additions drawn from a survey of dire (the Rails
+backend the sandbox models come from), which enqueues jobs after commit
+from services in 4 places and before commit in about 24. Record:
+[writes.md](implemented/writes.md) §6 "After-commit from application
+code".
+
+1. **`tx.afterCommit(fn)`** on the guarded transaction adapter (`guard`
+   in `src/Orm.ts`), typed through `Orm.TransactionAdapter`, which
+   `Orm.transaction`'s promise callback and its `tx.transaction(fn)` now
+   receive. `fn` receives the adapter the transaction was opened over.
+   An Effect it returns must be `Effect<A, never, never>`
+   (`Orm.AfterCommitOutcome`).
+2. **`Orm.afterCommit(effect)`**, the Effect form: takes an effect that
+   cannot fail, reads the ambient adapter, captures the services at the
+   call, and runs the effect after the commit with the opener's adapter
+   as `Orm.Adapter`, a scope of its own and the caller's parent span.
+   It returns an `EffectPromise`, so `R` reaches the transaction's type
+   and a dropped or awaited call is caught.
+3. Both queue onto the commit queue the `afterCommit` hook uses, so
+   application and hook entries interleave in queue order. Outside an
+   open transaction, and inside a driver transaction the ORM did not
+   open, both are refused naming the cure.
+4. The internal enqueue is renamed `Orm.queueAfterCommit`. The hook
+   call lift moved to `Execute.callback`, shared by both.
+5. Tests: `tests/runtime/after-commit.test.ts`, the type pins in
+   `tests/types/effect.test-d.ts`, and `driverTransaction` in
+   `tests/helpers/FakeAdapter.ts` (the blind driver transaction stub,
+   shared with the hooks tests).
+6. **Review findings left for the user** (both predate this feature and
+   are shared with the hook): an interruption after the commit drops the
+   queue (writes.md §6), and a nested write whose child model alone has
+   an `afterCommit` hook is refused inside a blind driver transaction
+   only after its statements ran, since `Write.transactional` checks the
+   root model.
+
+## 2026-11-14: Batch iteration, `relation.batches({ size })`
+
+The third dire-driven addition (dire uses `find_each` in 6 places and
+plain `.each` over unbounded scopes in its scheduler jobs). Record:
+[effect.md](implemented/effect.md) §14 "The dual stream"; gaps.md "Batch
+iteration" updated.
+
+1. **`relation.batches({ size })`** in `src/model/Relation.ts`: keyset
+   pagination over `id`, one `runAll` per batch, no new IR and no
+   adapter change. It yields arrays typed as `all()`'s result.
+2. **`Orm.StreamIterable<A, E, R>`** (`src/query/StreamIterable.ts`):
+   the dual value, an Effect `Stream` that is also an `AsyncIterable`.
+   The probe found one value can be both in effect 4.0.4.
+3. Mirrored as a model static (`relationMethods`, which also reserves
+   the scope name) and on `Trait.HostQueries`.
+4. Refused at the call: no `size`, and a relation with an order, a limit
+   or an offset.
+5. Tests: `tests/runtime/batches.test.ts`, type pins in
+   `tests/types/effect.test-d.ts`, and one PGlite case in
+   `tests/integration/kysely.test.ts`.
+
+## 2026-11-14: Preloading a list, `SomeModel.include(records, spec)`
+
+The fourth dire-driven addition. Record:
+[immutable-records.md](implemented/immutable-records.md) "As built: a
+list of records".
+
+1. **`Record_.includeMany`** groups the records by adapter and loaded
+   state (by identity) and runs one `id in (...)` select per group with
+   the merged include nodes. One memo per statement.
+2. **`SomeModel.include`** is a getter static returning the door
+   (`Record_.ListIncludeDoor`), with `keepColumns` on it. The types read
+   `Inst`, `I`, `N` and the mode from the list's element type.
+3. Refusals: not a record, another model's record, no `id`, missing
+   rows (all ids named).
+4. Tests: runtime, types, rename harness, PGlite.
+
+## 2026-11-14: `Derivation.startOf`, built and waiting on a ruling
+
+The second dire-driven addition is built in code and tests
+(`Derived.startOf` and `Derivation.startOf`, name `orm.time.startOf`,
+bound in kysely's `coreDerivations` on Postgres only as the
+three-argument `date_trunc`; tests in tests/runtime/start-of.test.ts,
+tests/runtime/derived-builtins.test.ts, tests/types/derivation.test-d.ts
+and "Derivation.startOf on real SQL" in the integration suite, which
+pins parity with the matcher across five units and five zones).
+The zone must be an IANA `Area/Location` name or "UTC": offsets and bare
+abbreviations are refused, because Postgres reads `+05:00` with the
+opposite sign and `CET` as a fixed offset. A rehydrated node with bad
+arguments is UNKNOWN in the matcher and an `Adapter.Refusal` in the
+binding. Known limit: the matcher's zone rules come from
+temporal-polyfill, which a review probe found wrong for years in which
+a zone changed its clocks more than twice (Africa/Cairo 2010,
+America/Argentina/San_Luis 2008).
+
+It is not recorded in [derived-values.md](implemented/derived-values.md)
+because it contradicts two rulings there, and that is the user's call:
+first principle 3 ("Core's own derivations must work on every supported
+dialect"), and "Derivations worth considering next", which names
+`date_trunc` as "the shape plugins exist for ... not core's business".
+The precedent the build followed is `orm.json.at`, a core derivation
+bound on Postgres only. The alternatives are a plugin export
+(`@repo/orm/plugins/...` carrying the definition and the Postgres
+binding), or amending principle 3 to "computable by the matcher, bound
+where the dialect can".

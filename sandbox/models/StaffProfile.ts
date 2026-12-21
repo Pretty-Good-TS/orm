@@ -7,10 +7,15 @@ import User from "./User.ts";
 
 class StaffProfile extends Model.define("StaffProfile", "staff_profiles", {
   publicId: Column.String,
-}).base() {
-  user = Association.belongsTo(User);
-  organization = Association.belongsTo(Organization);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(User);
+        organization = Association.belongsTo(Organization);
+      },
+  )
+  .base() {}
 export default StaffProfile;
 
 namespace StaffProfile {

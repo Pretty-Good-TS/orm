@@ -14,44 +14,69 @@ describe("inverse declarations", () => {
     class Writer extends Model.define("Writer", "writers", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      docs = Association.hasMany(Doc, { inverse: (d) => d.author });
-      reviewed = Association.hasMany(Doc, { inverse: (d) => d.reviewer });
-      card = Association.hasOne(Card, { inverse: (c) => c.writer });
-      badge = Association.hasOne.required(Card, { inverse: (c) => c.writer });
-      notes = Association.hasMany(Note, { inverse: (n) => n.subject });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            docs = Association.hasMany(Doc, { inverse: (d) => d.author });
+            reviewed = Association.hasMany(Doc, { inverse: (d) => d.reviewer });
+            card = Association.hasOne(Card, { inverse: (c) => c.writer });
+            badge = Association.hasOne.required(Card, { inverse: (c) => c.writer });
+            notes = Association.hasMany(Note, { inverse: (n) => n.subject });
+          },
+      )
+      .base() {}
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       authorId: Column.Int32.pipe(Column.foreignKey(() => Writer)),
       reviewedBy: Column.Int32.pipe(Column.foreignKey(() => Writer)),
       title: Column.String,
-    }).base() {
-      author = Association.belongsTo(Writer);
-      reviewer = Association.belongsTo(Writer, { foreignKey: () => this.reviewedBy });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            author = Association.belongsTo(Writer);
+            reviewer = Association.belongsTo(Writer, { foreignKey: () => this.reviewedBy });
+          },
+      )
+      .base() {}
     class Card extends Model.define("Card", "cards", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       writerRef: Column.Int32.pipe(Column.foreignKey(() => Writer)),
       code: Column.String,
-    }).base() {
-      writer = Association.belongsTo(Writer, { foreignKey: () => this.writerRef });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            writer = Association.belongsTo(Writer, { foreignKey: () => this.writerRef });
+          },
+      )
+      .base() {}
     class Note extends Model.define("Note", "notes", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Writer]),
       body: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Writer]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Writer]);
+          },
+      )
+      .base() {}
     class Book extends Model.define("Book", "books", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       sequelOfId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
       title: Column.String,
-    }).base() {
-      sequels = Association.hasMany(Book, { inverse: (b) => b.sequelOf });
-      sequelOf = Association.belongsTo(Book, { foreignKey: () => this.sequelOfId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            sequels = Association.hasMany(Book, { inverse: (b) => b.sequelOf });
+            sequelOf = Association.belongsTo(Book, { foreignKey: () => this.sequelOfId });
+          },
+      )
+      .base() {}
     // the descriptor carries the named member
     expectTypeOf<Writer["docs"]["inverse"]>().toEqualTypeOf<"author">();
     expectTypeOf<Writer["reviewed"]["inverse"]>().toEqualTypeOf<"reviewer">();
@@ -84,37 +109,47 @@ describe("inverse declarations", () => {
     class A extends Model.define("A", "as", {
       id: Column.Int32,
       email: Column.String,
-    }).base() {
-      ok = Association.hasMany(B, { inverse: (b) => b.a });
-      // @ts-expect-error a has side names its inverse; there is no default
-      bare = Association.hasMany(B);
-      // @ts-expect-error hasOne too
-      bareOne = Association.hasOne(B);
-      // @ts-expect-error hasOne.required too
-      bareRequired = Association.hasOne.required(B);
-      // @ts-expect-error a hasMany on the child is not an inverse
-      wrongKind = Association.hasMany(B, { inverse: (b) => b.children });
-      // @ts-expect-error a column is not an inverse
-      column = Association.hasMany(B, { inverse: (b) => b.label });
-      // @ts-expect-error a method is not an inverse
-      method = Association.hasMany(B, { inverse: (b) => b.toString });
-      // @ts-expect-error `as` is gone: a polymorphic member is named through `inverse`
-      retiredAs = Association.hasMany(B, { as: (b) => b.a });
-      // @ts-expect-error the has side has no picker: the key lives on the belongsTo
-      retiredPicker = Association.hasMany(B, { inverse: (b) => b.a, foreignKey: (b) => b.aId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            ok = Association.hasMany(B, { inverse: (b) => b.a });
+            // @ts-expect-error a has side names its inverse; there is no default
+            bare = Association.hasMany(B);
+            // @ts-expect-error hasOne too
+            bareOne = Association.hasOne(B);
+            // @ts-expect-error hasOne.required too
+            bareRequired = Association.hasOne.required(B);
+            // @ts-expect-error a hasMany on the child is not an inverse
+            wrongKind = Association.hasMany(B, { inverse: (b) => b.children });
+            // @ts-expect-error a column is not an inverse
+            column = Association.hasMany(B, { inverse: (b) => b.label });
+            // @ts-expect-error a method is not an inverse
+            method = Association.hasMany(B, { inverse: (b) => b.toString });
+            // @ts-expect-error `as` is gone: a polymorphic member is named through `inverse`
+            retiredAs = Association.hasMany(B, { as: (b) => b.a });
+            // @ts-expect-error the has side has no picker: the key lives on the belongsTo
+            retiredPicker = Association.hasMany(B, { inverse: (b) => b.a, foreignKey: (b) => b.aId });
+          },
+      )
+      .base() {}
     class B extends Model.define("B", "bs", {
       id: Column.Int32,
       aId: Column.Int32.pipe(Column.foreignKey(() => A)),
       parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
       label: Column.String,
-    }).base() {
-      a = Association.belongsTo(A);
-      // @ts-expect-error a belongsTo takes no inverse
-      aNamed = Association.belongsTo(A, { inverse: (a) => a.ok });
-      children = Association.hasMany(B, { inverse: (b) => b.parent });
-      parent = Association.belongsTo(B, { foreignKey: () => this.parentId });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            a = Association.belongsTo(A);
+            // @ts-expect-error a belongsTo takes no inverse
+            aNamed = Association.belongsTo(A, { inverse: (a) => a.ok });
+            children = Association.hasMany(B, { inverse: (b) => b.parent });
+            parent = Association.belongsTo(B, { foreignKey: () => this.parentId });
+          },
+      )
+      .base() {}
     // the wrong-kind pick errors at the definition by name
     expectTypeOf<Association.InverseNames<B, "belongsTo" | "polymorphicBelongsTo">["children"]>().toEqualTypeOf<{
       invalidInverse: "children";
@@ -125,15 +160,20 @@ describe("inverse declarations", () => {
 
   test("targets are the class itself; thunks are the runtime-only form", () => {
     class A extends Model.define("A", "as", { id: Column.Int32 }).base() {}
-    class B extends Model.define("B", "bs", { id: Column.Int32 }).base() {
-      // @ts-expect-error pass the class, not a thunk (the babel transform
-      // emits thunks; authored code doesn't write them)
-      bad1 = Association.hasMany(() => A, { inverse: (a: never) => a });
-      // @ts-expect-error same for belongsTo
-      bad2 = Association.belongsTo(() => A);
-      // @ts-expect-error and for polymorphic target arrays
-      bad3 = Association.belongsTo.polymorphic([() => A]);
-    }
+    class B extends Model.define("B", "bs", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            // @ts-expect-error pass the class, not a thunk (the babel transform
+            // emits thunks; authored code doesn't write them)
+            bad1 = Association.hasMany(() => A, { inverse: (a: never) => a });
+            // @ts-expect-error same for belongsTo
+            bad2 = Association.belongsTo(() => A);
+            // @ts-expect-error and for polymorphic target arrays
+            bad3 = Association.belongsTo.polymorphic([() => A]);
+          },
+      )
+      .base() {}
     void [A, B];
   });
 });

@@ -21,6 +21,7 @@ import Adapter from "../../src/query/Adapter.js";
 import Statements from "../helpers/statements.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
+import { Album, Photo, Post, Tagging } from "../helpers/traits.js";
 import Condition from "../../src/model/Condition.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
@@ -127,6 +128,30 @@ beforeAll(async () => {
     label jsonb not null,
     settings jsonb
   )`.execute(db);
+  // the trait fixtures (tests/helpers/traits.ts)
+  await sql`create table albums (
+    id integer primary key generated always as identity,
+    public boolean not null
+  )`.execute(db);
+  await sql`create table photos (
+    id integer primary key generated always as identity,
+    album_id integer not null references albums(id),
+    title text not null,
+    deleted_at timestamptz,
+    slug text not null
+  )`.execute(db);
+  await sql`create table posts (
+    id integer primary key generated always as identity,
+    headline text not null,
+    deleted_at timestamptz,
+    slug text not null
+  )`.execute(db);
+  await sql`create table taggings (
+    id integer primary key generated always as identity,
+    label text not null,
+    taggable_type text not null,
+    taggable_id integer not null
+  )`.execute(db);
   adapter = new KyselyAdapter(db, { dialect: "postgres" });
   await resetTables();
 }, 60000);
@@ -170,6 +195,19 @@ describe("kysely + PGlite integration", () => {
       .where((pm) => Model.or(pm.status.eq("expired"), pm.chargesCount.gte(10)))
       .all();
     expect(grouped.map((m) => m.id).sort()).toEqual([1, 2, 4]);
+  });
+
+  test("batches: keyset pages over id, includes on every batch", async () => {
+    const seen: number[][] = [];
+    for await (const batch of PaymentMethod.on(adapter).includes({ charges: {} }).batches({ size: 3 })) {
+      seen.push(batch.map((method) => method.id));
+      expect(batch.every((method) => Array.isArray(method.charges))).toBe(true);
+    }
+    expect(seen).toEqual([[1, 2, 3], [4]]);
+    const cards = [];
+    for await (const batch of PaymentMethod.on(adapter).where({ kind: "card" }).batches({ size: 1 }))
+      cards.push(...batch.map((method) => method.id));
+    expect(cards).toEqual((await PaymentMethod.on(adapter).where({ kind: "card" }).ids()).sort((a, b) => a - b));
   });
 
   test("batched includes: nested tree in level-batched queries", async () => {
@@ -497,21 +535,30 @@ describe("kysely + PGlite integration", () => {
   test("SQL and the in-memory matcher agree on NOT over NULL columns", async () => {
     class TagUser extends Model.define("TagUser", "tag_users", {
       id: Column.Int32,
-    }).base() {
-      notes = Association.hasMany(TagNote, { inverse: (n) => n.user });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            notes = Association.hasMany(TagNote, { inverse: (n) => n.user });
+          },
+      )
+      .base() {}
     class TagNote extends Model.define("TagNote", "tag_notes", {
       id: Column.Int32,
       userId: Column.Int32,
       tag: Column.Nullable(Column.String),
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            user = Association.belongsTo(TagUser);
+          },
+      )
       .scope({
         notX: (q) => q.where((n) => Model.not(n.tag.eq("x"))),
         untagged: (q) => q.where({ tag: null }),
       })
-      .base() {
-      user = Association.belongsTo(TagUser);
-    }
+      .base() {}
     await sql`create table tag_users (id integer primary key)`.execute(db);
     await sql`create table tag_notes (
       id integer primary key,
@@ -542,6 +589,37 @@ describe("kysely + PGlite integration", () => {
     expect(loadedUser!.notes.untagged().map((n) => n.id)).toEqual([3]);
   });
 
+  test("traits on real SQL: a trait association loads and writes, a trait scope and generator run, a trait method updates", async () => {
+    const album = await Album.on(adapter).create({ public: true });
+    const photo = await Photo.on(adapter).create({ albumId: album.id, title: "Sunset Over Water" });
+    expect(photo.slug).toBe("sunset-over-water");
+    const post = await Post.on(adapter).create({ headline: "A Rather Long Headline That Keeps Going On And On" });
+    expect(post.slug).toHaveLength(40);
+    // the trait association, written through the host and loaded through it
+    await Tagging.on(adapter).create({ label: "sky", taggableType: "Photo", taggableId: photo.id });
+    await Tagging.on(adapter).create({ label: "sky", taggableType: "Post", taggableId: post.id });
+    const loaded = (await Photo.on(adapter).includes({ taggings: {}, album: {} }).find(photo.id))!;
+    expect(loaded.taggings.map((t) => t.label)).toEqual(["sky"]);
+    expect(loaded.album.public).toBe(true);
+    expect((await loaded.taggings[0]!.taggable).constructor).toBe(Photo);
+    // trait scopes chained with the host's on real SQL
+    expect((await Photo.on(adapter).fresh().all()).map((p) => p.id)).toEqual([photo.id]);
+    expect((await Photo.on(adapter).deleted().all())).toEqual([]);
+    // a trait method updating through the record, and a trait static over the host
+    const gone = await loaded.update({ deletedAt: Temporal.Now.instant() });
+    expect(gone.isDeleted()).toBe(true);
+    expect((await Photo.on(adapter).active().all())).toEqual([]);
+    const back = await gone.restore();
+    expect(back.isDeleted()).toBe(false);
+    expect((await Photo.on(adapter).active().all()).map((p) => p.id)).toEqual([photo.id]);
+    Orm.configure({ adapter });
+    expect((await Photo.tagged("sky").all()).length).toBe(1);
+    await db.deleteFrom("taggings").execute();
+    await db.deleteFrom("photos").execute();
+    await db.deleteFrom("posts").execute();
+    await db.deleteFrom("albums").execute();
+  });
+
   test("polymorphic belongsTo round-trips lazily and preloaded", async () => {
     const notes = await Note.on(adapter)
       .includes({ subject: {} })
@@ -563,24 +641,39 @@ describe("kysely + PGlite integration", () => {
     class PolyOwner extends Model.define("PolyOwner", "poly_owners", {
       id: Column.Int32,
       name: Column.String,
-    }).base() {
-      stickers = Association.hasMany(PolySticker, { inverse: (s) => s.subject });
-      badges = Association.hasMany(PolyBadge, { inverse: (b) => b.subject });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            stickers = Association.hasMany(PolySticker, { inverse: (s) => s.subject });
+            badges = Association.hasMany(PolyBadge, { inverse: (b) => b.subject });
+          },
+      )
+      .base() {}
     class PolySticker extends Model.define("PolySticker", "poly_stickers", {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [PolyOwner])),
       label: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([PolyOwner]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([PolyOwner]);
+          },
+      )
+      .base() {}
     class PolyBadge extends Model.define("PolyBadge", "poly_badges", {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [PolyOwner])),
       label: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([PolyOwner]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([PolyOwner]);
+          },
+      )
+      .base() {}
     await sql`create table poly_owners (id integer primary key, name text not null)`.execute(
       db
     );
@@ -662,16 +755,26 @@ describe("kysely + PGlite integration", () => {
     class BigOwner extends Model.define("BigOwner", "big_owners", {
       id: Column.Int64.bigint,
       name: Column.String,
-    }).base() {
-      badges = Association.hasMany(BigBadge, { inverse: (b) => b.subject });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            badges = Association.hasMany(BigBadge, { inverse: (b) => b.subject });
+          },
+      )
+      .base() {}
     class BigBadge extends Model.define("BigBadge", "big_badges", {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [BigOwner])),
       label: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([BigOwner]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([BigOwner]);
+          },
+      )
+      .base() {}
     const big = "9007199254740993"; // 2^53 + 1: a JSON number would round it
     await sql`create table big_owners (id bigint primary key, name text not null)`.execute(db);
     await sql`create table big_badges (
@@ -1003,18 +1106,28 @@ describe("kysely + PGlite integration", () => {
       id: Column.Int32,
       email: Column.String,
       role: Column.String,
-    }).base() {
-      methods = Association.hasMany(codeSplit(SplitPM), { inverse: (pm) => pm.user });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            methods = Association.hasMany(codeSplit(SplitPM), { inverse: (pm) => pm.user });
+          },
+      )
+      .base() {}
     class SplitPM extends Model.define("SplitPM", "payment_methods", {
       id: Column.Int32,
       userId: Column.Int32,
       kind: Column.Literal("card", "bank"),
       status: Column.Literal("ok", "expired"),
       chargesCount: Column.Int32,
-    }).base() {
-      user = Association.belongsTo(SplitUser);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            user = Association.belongsTo(SplitUser);
+          },
+      )
+      .base() {}
     const user = (await SplitUser.on(adapter).find(1))!;
     expect(() => user.methods.query).toThrow(/code-split target/);
     await user.methods; // resolves the dynamic import
@@ -1062,6 +1175,12 @@ class FtsPaymentMethod extends Model.define(
     chargesCount: Column.Int32,
   }
 )
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(NativeOwner);
+      },
+  )
   .scope({
     heavy: (q) =>
       q.where(
@@ -1080,17 +1199,20 @@ class FtsPaymentMethod extends Model.define(
     // through a mounted binding — the serving-matrix test below
     vip: (q) => q.where(vip({})),
   })
-  .base() {
-  user = Association.belongsTo(NativeOwner);
-}
+  .base() {}
 
 class NativeOwner extends Model.define("NativeOwner", "users", {
   id: Column.Int32,
   email: Column.String,
   role: Column.String,
-}).base() {
-  paymentMethods = Association.hasMany(FtsPaymentMethod, { inverse: (f) => f.user });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        paymentMethods = Association.hasMany(FtsPaymentMethod, { inverse: (f) => f.user });
+      },
+  )
+  .base() {}
 
 describe("NULL placement on real SQL", () => {
   afterEach(async () => {
@@ -2137,6 +2259,124 @@ describe("temporal columns on real SQL", () => {
   });
 });
 
+class Happening extends Model.define("Happening", "happenings", {
+  id: Column.Int32,
+  at: Column.Nullable(Column.Instant),
+}).base() {}
+
+describe("Derivation.startOf on real SQL", () => {
+  // America/Chicago in 2026: clocks go forward on 2026-03-08 at 08:00Z
+  // (02:00 CST becomes 03:00 CDT) and back on 2026-11-01 at 07:00Z (02:00
+  // CDT becomes 01:00 CST). 2026-01-01 is a Thursday.
+  const happenings: readonly (readonly [number, string | null])[] = [
+    [1, "2026-03-08T07:30:00Z"], // 01:30 CST, before the forward change
+    [2, "2026-03-08T08:30:00Z"], // 03:30 CDT, after it
+    [3, "2026-11-01T06:30:00Z"], // 01:30 CDT, the first 01:30 of the day
+    [4, "2026-11-01T07:30:00Z"], // 01:30 CST, the second
+    [5, "2026-01-01T12:00:00Z"], // a Thursday whose week began last year
+    [6, "2026-01-01T03:00:00Z"], // still 2025 in Chicago
+    [7, "2026-03-08T12:00:00Z"], // Havana's midnight did not occur this day
+    [8, null],
+    [9, "2026-10-03T15:45:00Z"], // Lord Howe's clocks go forward by half an hour
+    [10, "2026-04-04T15:15:00Z"], // and back by half an hour
+  ];
+  const fake = () =>
+    new FakeAdapter(
+      { happenings: happenings.map(([id, at]) => ({ id, at: at === null ? null : Temporal.Instant.from(at) })) },
+      { models: [Happening] },
+    );
+  const zones = ["America/Chicago", "America/Havana", "Asia/Kolkata", "Australia/Lord_Howe", "UTC"] as const;
+  const starts = async (on: Adapter, unit: Derived.StartOfUnit, timeZone: string) =>
+    (
+      await Happening.on(on)
+        .select((h) => ({ id: h.id, start: Derivation.startOf(h.at, { unit, timeZone }) }))
+        .order((h) => h.id)
+        .all()
+    ).map((row) => [row.id, row.start?.toString() ?? null]);
+
+  beforeAll(async () => {
+    await sql`create table happenings (id integer primary key, at timestamptz)`.execute(db);
+    for (const [id, at] of happenings)
+      await sql`insert into happenings values (${id}, ${at}::timestamptz)`.execute(db);
+  });
+
+  test("the database and the matcher agree for every unit in every zone", async () => {
+    for (const timeZone of zones)
+      for (const unit of Derived.startOfUnits)
+        expect(await starts(adapter, unit, timeZone), `${unit} in ${timeZone}`).toEqual(
+          await starts(fake(), unit, timeZone),
+        );
+  });
+
+  test("a daylight-saving change day in both directions, and a week that spans a year boundary", async () => {
+    const chicago = async (unit: Derived.StartOfUnit) =>
+      Object.fromEntries(await starts(adapter, unit, "America/Chicago")) as { [id: number]: string | null };
+    const day = await chicago("day");
+    // the day the clocks go forward is 23 hours long, and starts at 00:00 CST
+    expect([day[1], day[2]]).toEqual(["2026-03-08T06:00:00Z", "2026-03-08T06:00:00Z"]);
+    // the day they go back starts at 00:00 CDT
+    expect([day[3], day[4]]).toEqual(["2026-11-01T05:00:00Z", "2026-11-01T05:00:00Z"]);
+    const hour = await chicago("hour");
+    expect([hour[1], hour[2]]).toEqual(["2026-03-08T07:00:00Z", "2026-03-08T08:00:00Z"]);
+    // each 01:30 of the day the clocks go back starts its own hour
+    expect([hour[3], hour[4]]).toEqual(["2026-11-01T06:00:00Z", "2026-11-01T07:00:00Z"]);
+    const week = await chicago("week");
+    // a Monday start: the week of Thursday 2026-01-01 began on 2025-12-29
+    expect([week[5], week[6]]).toEqual(["2025-12-29T06:00:00Z", "2025-12-29T06:00:00Z"]);
+    expect(week[1]).toBe("2026-03-02T06:00:00Z");
+    expect((await chicago("month"))[6]).toBe("2025-12-01T06:00:00Z");
+    const year = await chicago("year");
+    expect([year[5], year[6], year[8]]).toEqual(["2026-01-01T06:00:00Z", "2025-01-01T06:00:00Z", null]);
+    // an hour stays on the grid of the offset the instant has
+    const lordHowe = Object.fromEntries(await starts(adapter, "hour", "Australia/Lord_Howe"));
+    expect([lordHowe[9], lordHowe[10]]).toEqual(["2026-10-03T15:00:00Z", "2026-04-04T14:30:00Z"]);
+  });
+
+  test("where, order, group keys with aggregate, and annotations", async () => {
+    const day = (h: { at: Parameters<typeof Derivation.startOf>[0] }) =>
+      Derivation.startOf(h.at, { unit: "day", timeZone: "America/Chicago" });
+    for (const on of [adapter, fake()]) {
+      const filtered = await Happening.on(on)
+        .where((h) => day(h).eq(Temporal.Instant.from("2026-11-01T05:00:00Z")))
+        .order((h) => h.id)
+        .all();
+      expect(filtered.map((h) => h.id)).toEqual([3, 4]);
+      const ordered = await Happening.on(on)
+        .where((h) => h.at.isNotNull())
+        .order((h) => day(h), "desc")
+        .order((h) => h.id)
+        .all();
+      expect(ordered.map((h) => h.id)).toEqual([3, 4, 9, 10, 1, 2, 7, 5, 6]);
+      const groups = await Happening.on(on)
+        .groupBy((h) => day(h))
+        .aggregate((g) => ({ n: g.count() }))
+        .all();
+      expect(groups.get(Temporal.Instant.from("2026-03-08T06:00:00Z"))).toEqual({ n: 3 });
+      expect(groups.get(Temporal.Instant.from("2025-12-31T06:00:00Z"))).toEqual({ n: 1 });
+      expect(groups.get(null)).toEqual({ n: 1 });
+      const annotated = await Happening.on(on)
+        .annotate((h) => ({ day: day(h) }))
+        .order((h) => h.id)
+        .all();
+      expect(annotated.map((h) => h.day?.toString() ?? null).slice(4, 8)).toEqual([
+        "2026-01-01T06:00:00Z",
+        "2025-12-31T06:00:00Z",
+        "2026-03-08T06:00:00Z",
+        null,
+      ]);
+    }
+  });
+
+  test("a MySQL-declared adapter carries no binding and refuses by name", async () => {
+    const mysql = new KyselyAdapter(db, { dialect: "mysql" });
+    await expect(
+      Happening.on(mysql)
+        .where((h) => Derivation.startOf(h.at, { unit: "day", timeZone: "UTC" }).isNotNull())
+        .all(),
+    ).rejects.toThrow(/no binding mounted for the derivation "orm\.time\.startOf"/);
+  });
+});
+
 describe("translate-driver-dates against real driver Dates", () => {
   // The shared `db` configures PGlite's parsers to text (the blessed route).
   // Here we use a DEFAULT-parser PGlite — a real Date-minting driver — and
@@ -2303,14 +2543,25 @@ describe("forwarded scopes on real SQL", () => {
       id: Column.Int32,
       paymentMethodId: Column.Int32,
       amount: Column.Int32,
-    }).base() {
-      paymentMethod = Association.belongsTo(ScopedPM);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            paymentMethod = Association.belongsTo(ScopedPM);
+          },
+      )
+      .base() {}
     class ScopedPM extends Model.define("ScopedPM", "payment_methods", {
       id: Column.Int32,
       kind: Column.Literal("card", "bank"),
       chargesCount: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            charges = Association.hasMany(TwinCharge, { inverse: (c) => c.paymentMethod });
+          },
+      )
       .scope({
         heavy: (q) =>
           q.where(
@@ -2325,9 +2576,7 @@ describe("forwarded scopes on real SQL", () => {
             pm.charges.some((c: any) => c.amount.gt(pm.chargesCount))
           ),
       })
-      .base() {
-      charges = Association.hasMany(TwinCharge, { inverse: (c) => c.paymentMethod });
-    }
+      .base() {}
     // a native inside an annexed group: the gate sees it, kysely compiles it
     expect((await ScopedPM.on(adapter).heavy().all()).map((m) => m.id)).toEqual(
       [1, 4]
@@ -2771,9 +3020,14 @@ describe("json columns", () => {
   });
 
   test("at through a singular path pushes the leaf inside the scalar subquery, agreeing with the matcher", async () => {
-    class Holder extends Model.define("Holder", "holders", { id: Column.Int32, docId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Doc))) }).base() {
-      doc = Association.belongsTo(Doc, { foreignKey: () => this.docId });
-    }
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32, docId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Doc))) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            doc = Association.belongsTo(Doc, { foreignKey: () => this.docId });
+          },
+      )
+      .base() {}
     await sql`create table if not exists holders (id integer primary key, doc_id integer)`.execute(db);
     await db.deleteFrom("holders").execute();
     await insert([
@@ -3097,6 +3351,25 @@ describe("lower-projection over kysely's shared belongsTo children", () => {
   });
 });
 
+describe("SomeModel.include over a list on real SQL", () => {
+  test("one statement for a list from one query; shared children; keepColumns keeps columns", async () => {
+    const charges = await Charge.on(capturing).order((c) => c.id).all();
+    capturedSql.length = 0;
+    const loaded = await Charge.include(charges, { paymentMethod: { user: {} } });
+    // the root statement, then one per include level
+    expect(capturedSql.filter((statement) => /from "charges"/.test(statement))).toHaveLength(1);
+    expect(loaded.map((charge) => [charge.id, charge.paymentMethod.id, charge.paymentMethod.user.email])).toEqual([
+      [1, 1, "a@x.com"],
+      [2, 1, "a@x.com"],
+      [3, 3, "a@x.com"],
+    ]);
+    expect(loaded[0]!.paymentMethod).toBe(loaded[1]!.paymentMethod);
+    const admins = await User.on(adapter).admins().all();
+    const kept = await User.include.keepColumns(admins, { paymentMethods: {} });
+    expect(kept.map((user) => [user.role, user.paymentMethods.length])).toEqual([["admin", 3]]);
+  });
+});
+
 describe("lower-includes on kysely", () => {
   test("dropping the default set refuses an include tree by name", async () => {
     const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
@@ -3136,9 +3409,14 @@ describe("lower-includes on kysely", () => {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [DriftOwner])),
       label: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([DriftOwner]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([DriftOwner]);
+          },
+      )
+      .base() {}
     await sql`create table drift_owners (id integer primary key, name text not null)`.execute(db);
     await sql`create table drift_stickers (id integer primary key, subject_ref text, label text not null)`.execute(db);
     try {
@@ -3298,18 +3576,28 @@ describe("write statements on real SQL", () => {
     class NestParent extends Model.define("NestParent", "nest_parents", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       name: Column.String,
-    }).base() {
-      children = Association.hasMany(NestChild, { inverse: (n) => n.parent });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            children = Association.hasMany(NestChild, { inverse: (n) => n.parent });
+          },
+      )
+      .base() {}
     class NestChild extends Model.define("NestChild", "nest_children", {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       parentId: Column.Int32.pipe(Column.foreignKey(() => NestParent)),
       code: Column.String,
-    }).base() {
-      // the inverse names the key column the parent's hasMany injects
-      // (`parentId`, not the owner-name convention `nestParentId`)
-      parent = Association.belongsTo(NestParent);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            // the inverse names the key column the parent's hasMany injects
+            // (`parentId`, not the owner-name convention `nestParentId`)
+            parent = Association.belongsTo(NestParent);
+          },
+      )
+      .base() {}
     beforeAll(async () => {
       await sql`create table nest_parents (id serial primary key, name text not null)`.execute(db);
       await sql`create table nest_children (

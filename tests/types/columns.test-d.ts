@@ -109,14 +109,24 @@ describe("column metadata types", () => {
       id: Column.Int32,
       jobId: Column.Int32,
       span: Column.Duration,
-    }).base() {
-      job = Association.belongsTo(Job);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            job = Association.belongsTo(Job);
+          },
+      )
+      .base() {}
     class Job extends Model.define("Job", "jobs", {
       id: Column.Int32,
-    }).base() {
-      detail = Association.hasOne(Detail, { inverse: (d) => d.job });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            detail = Association.hasOne(Detail, { inverse: (d) => d.job });
+          },
+      )
+      .base() {}
     // under the postgres registration a path-reached duration scalar
     // compares and orders (the scalar side of the gate), same as an own
     // column — the mysql program pins the negative half

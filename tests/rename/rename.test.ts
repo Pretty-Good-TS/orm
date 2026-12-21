@@ -18,6 +18,8 @@ const FILES = [
   "Book.ts",
   "Tag.ts",
   "Tagging.ts",
+  "SoftDelete.ts",
+  "Taggable.ts",
   "usage.ts",
   "columns.ts",
   "queries.ts",
@@ -94,6 +96,65 @@ const expectSite = (
   expect(hit!.text).toBe(needle);
 };
 
+const expectNoSite = (targets: ReturnType<typeof renameTargets>, file: string, search: string, needle: string) => {
+  const start = positionOf(file, search, needle);
+  expect(
+    targets.find((target) => target.file === file && target.start === start),
+    `rename reached ${file} @ "${search}" (offset ${start}), which is not linked`,
+  ).toBeUndefined();
+};
+
+describe("rename propagation through traits", () => {
+  test("trait scope ↔ host scope calls, Model.scopes refs, scoped preload refs; and back", () => {
+    const targets = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "deleted: (q) =>", "deleted"));
+    expectSite(targets, fixture("usage.ts"), "Book.deleted().all()", "deleted");
+    expectSite(targets, fixture("usage.ts"), "= Book.scopes.deleted;", "deleted");
+    expectSite(targets, fixture("usage.ts"), "Model.scoped(Book.scopes.deleted, {})", "deleted");
+    // the trait's own static calls it
+    expectSite(targets, fixture("SoftDelete.ts"), "this.deleted().updateAll", "deleted");
+    const back = renameTargets(fixture("usage.ts"), positionOf(fixture("usage.ts"), "Book.deleted().all()", "deleted"));
+    expectSite(back, fixture("SoftDelete.ts"), "deleted: (q) =>", "deleted");
+  });
+
+  test("trait association ↔ host include literal; join member ↔ the trait's inverse selector", () => {
+    const targets = renameTargets(fixture("Taggable.ts"), positionOf(fixture("Taggable.ts"), "taggings = Association.hasMany", "taggings"));
+    expectSite(targets, fixture("usage.ts"), "Author.includes({ taggings: {} })", "taggings");
+    const inverse = renameTargets(fixture("Tagging.ts"), positionOf(fixture("Tagging.ts"), "taggable = Association.belongsTo.polymorphic", "taggable"));
+    expectSite(inverse, fixture("Taggable.ts"), "inverse: (t) => t.taggable", "taggable");
+  });
+
+  test("parameter slot ↔ the resolver literal at .with", () => {
+    const targets = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "readonly cascade?: boolean", "cascade"));
+    expectSite(targets, fixture("Book.ts"), "() => ({ cascade: true })", "cascade");
+  });
+
+  test("trait member ↔ the override picker, host record calls; trait static ↔ host static call", () => {
+    // the picker's keys are the later trait's members
+    const targets = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "isDeleted() {\n    return this.archivedAt", "isDeleted"));
+    expectSite(targets, fixture("Book.ts"), "[a.isDeleted, a.scopes.active]", "isDeleted");
+    expectSite(targets, fixture("usage.ts"), "book.isDeleted() ? book.restore()", "isDeleted");
+    const scope = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "active: (q) => q.where({ archivedAt: null })", "active"));
+    expectSite(scope, fixture("Book.ts"), "a.scopes.active]", "active");
+    const method = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "restore() {", "restore"));
+    expectSite(method, fixture("usage.ts"), "book.restore() : undefined", "restore");
+    const stat = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "static restoreAll() {", "restoreAll"));
+    expectSite(stat, fixture("usage.ts"), "Book.restoreAll()", "restoreAll");
+  });
+
+  test("a required column key is not linked between the trait and a host declaring it by hand (drift is a .with error)", () => {
+    const fromTrait = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "{ deletedAt: Column.Nullable(Column.Instant) }", "deletedAt"));
+    expectNoSite(fromTrait, fixture("Book.ts"), "deletedAt: Column.Nullable(Column.Instant),", "deletedAt");
+    const fromHost = renameTargets(fixture("Book.ts"), positionOf(fixture("Book.ts"), "deletedAt: Column.Nullable(Column.Instant),", "deletedAt"));
+    expectNoSite(fromHost, fixture("SoftDelete.ts"), "{ deletedAt: Column.Nullable(Column.Instant) }", "deletedAt");
+  });
+
+  test("an abstract member is not linked across .extends (drift is TS2654); the trait's own use is", () => {
+    const targets = renameTargets(fixture("SoftDelete.ts"), positionOf(fixture("SoftDelete.ts"), "abstract trashName(): string", "trashName"));
+    expectSite(targets, fixture("SoftDelete.ts"), "this.trashName()", "trashName");
+    expectNoSite(targets, fixture("Author.ts"), "trashName() {", "trashName");
+  });
+});
+
 describe("rename propagation", () => {
   test("association declaration ↔ include literals ↔ demand literals", () => {
     const targets = renameTargets(
@@ -118,6 +179,15 @@ describe("rename propagation", () => {
     );
     // the second element of the include door's array form
     expectSite(targets, fixture("queries.ts"), "Author.includes([{ latestBook: {} }, { books: {} }])", "books");
+    // the list form of record.include: the tree door, and the second
+    // element of the array door on the keepColumns surface
+    expectSite(targets, fixture("usage.ts"), "Author.include(await Author.all(), { books: { author: {} } })", "books");
+    expectSite(
+      targets,
+      fixture("usage.ts"),
+      "Author.include.keepColumns(await Author.all(), [{ latestBook: {} }, { books: {} }])",
+      "books",
+    );
     // an existence filter in the expression builder (WhereRefs projection)
     expectSite(targets, fixture("usage.ts"), "a.books.some", "books");
     // NOT asserted: the hand-written TYPE-literal demand (`Preloaded<...,
@@ -754,7 +824,7 @@ describe("rename propagation", () => {
     );
     // the block key, the hook's patch literal, and a payload key
     expectSite(slug, fixture("Author.ts"), "slug: (draft) =>", "slug");
-    expectSite(slug, fixture("Author.ts"), "this.patch({ slug:", "slug");
+    expectSite(slug, fixture("Author.ts"), "draft.patch({ slug:", "slug");
     expectSite(slug, fixture("writes.ts"), '{ slug: "a" }', "slug");
     const fullName = renameTargets(
       fixture("Author.ts"),

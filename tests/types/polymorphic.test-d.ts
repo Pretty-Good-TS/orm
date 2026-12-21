@@ -87,22 +87,32 @@ describe("polymorphic associations", () => {
       id: Column.Int32,
       ownerId: Column.Int32,
       parentRef: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
-    }).base() {
-      owner = Association.belongsTo(Owner);
-      pinned = Association.hasOne(Plain, { inverse: (p) => p.parent });
-      parent = Association.belongsTo(Plain, { foreignKey: () => this.parentRef });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+            pinned = Association.hasOne(Plain, { inverse: (p) => p.parent });
+            parent = Association.belongsTo(Plain, { foreignKey: () => this.parentRef });
+          },
+      )
+      .base() {}
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32,
-    }).base() {
-      // a plain belongsTo and a polymorphic member are both inverses
-      plains = Association.hasMany(Plain, { inverse: (p) => p.owner });
-      notes = Association.hasMany(Note, { inverse: (n) => n.subject });
-      // @ts-expect-error — a column is not an association at all
-      plains2 = Association.hasMany(Plain, { inverse: (p) => p.ownerId });
-      // @ts-expect-error a has-side member on the child is not an inverse
-      plains3 = Association.hasMany(Plain, { inverse: (p) => p.pinned });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            // a plain belongsTo and a polymorphic member are both inverses
+            plains = Association.hasMany(Plain, { inverse: (p) => p.owner });
+            notes = Association.hasMany(Note, { inverse: (n) => n.subject });
+            // @ts-expect-error — a column is not an association at all
+            plains2 = Association.hasMany(Plain, { inverse: (p) => p.ownerId });
+            // @ts-expect-error a has-side member on the child is not an inverse
+            plains3 = Association.hasMany(Plain, { inverse: (p) => p.pinned });
+          },
+      )
+      .base() {}
     void Owner;
   });
 
@@ -185,36 +195,41 @@ describe("polymorphic associations", () => {
       plainId: Column.Int32,
       halfId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
       label: Column.String,
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Owner, Widget]);
-      byPair = Association.belongsTo.polymorphic([Owner, Widget], {
-        type: () => this.subjectType,
-        id: () => this.subjectId,
-      });
-      byPreset = Association.belongsTo.polymorphic([Owner, Widget], {
-        type: () => this.kind,
-        id: () => this.subjectId,
-      });
-      byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.ref });
-      // @ts-expect-error the discriminator's targets must equal the member's
-      bad1 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.wrongKind, id: () => this.subjectId });
-      // @ts-expect-error a plain string column is not a discriminator
-      bad2 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.plain, id: () => this.subjectId });
-      // @ts-expect-error a plain literal column is not a discriminator either: the preset is the one form
-      bad7 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.literal, id: () => this.subjectId });
-      // @ts-expect-error the id column must carry every target's tag (the list form)
-      bad8 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.plainId });
-      // @ts-expect-error one target's tag is not every target's
-      bad9 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.halfId });
-      // @ts-expect-error the ref must carry the preset brand
-      bad3 = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.plain });
-      // @ts-expect-error the id must be an id-kinded column
-      bad4 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.label as unknown as boolean });
-      // @ts-expect-error the layout options are gone
-      bad5 = Association.belongsTo.polymorphic([Owner, Widget], { layout: "json" });
-      // @ts-expect-error a class list in the plain door points at .polymorphic
-      bad6 = Association.belongsTo([Owner, Widget]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Owner, Widget]);
+            byPair = Association.belongsTo.polymorphic([Owner, Widget], {
+              type: () => this.subjectType,
+              id: () => this.subjectId,
+            });
+            byPreset = Association.belongsTo.polymorphic([Owner, Widget], {
+              type: () => this.kind,
+              id: () => this.subjectId,
+            });
+            byRef = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.ref });
+            // @ts-expect-error the discriminator's targets must equal the member's
+            bad1 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.wrongKind, id: () => this.subjectId });
+            // @ts-expect-error a plain string column is not a discriminator
+            bad2 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.plain, id: () => this.subjectId });
+            // @ts-expect-error a plain literal column is not a discriminator either: the preset is the one form
+            bad7 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.literal, id: () => this.subjectId });
+            // @ts-expect-error the id column must carry every target's tag (the list form)
+            bad8 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.plainId });
+            // @ts-expect-error one target's tag is not every target's
+            bad9 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.halfId });
+            // @ts-expect-error the ref must carry the preset brand
+            bad3 = Association.belongsTo.polymorphic([Owner, Widget], { ref: () => this.plain });
+            // @ts-expect-error the id must be an id-kinded column
+            bad4 = Association.belongsTo.polymorphic([Owner, Widget], { type: () => this.kind, id: () => this.label as unknown as boolean });
+            // @ts-expect-error the layout options are gone
+            bad5 = Association.belongsTo.polymorphic([Owner, Widget], { layout: "json" });
+            // @ts-expect-error a class list in the plain door points at .polymorphic
+            bad6 = Association.belongsTo([Owner, Widget]);
+          },
+      )
+      .base() {}
     // ref carries the matched target's id in every layout: under a picked
     // pair the picked id column provably holds it, under a single-column
     // layout the id is restored through the matched target's id kind

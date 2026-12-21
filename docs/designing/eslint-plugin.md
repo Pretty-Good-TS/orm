@@ -70,21 +70,33 @@ hand-written parameter type, and criteria `where({ col })` or a scope's
 flagged. Low frequency by design (those idioms are the common paths), so
 a warning, not an error.
 
-**`hook-this-is-draft`** (added 2026-10-22, cited by
-[writes.md](../implemented/writes.md) §6) — a `validate`, `beforeCreate`
-or `beforeUpdate` method on a model class written WITHOUT the `this:
-Model.Draft<this>` parameter. The base declares every hook as an
-optional method with that `this` type, so the method still typechecks
-against it, but inside the body an unannotated `this` is the full
-instance type: `this.id` reads as present on a create draft (the
-database has not assigned it), association members read as handles a
-draft cannot load, and `this.patch` is missing, so the author reaches
-for `return { ... }` and loses the patch's literal types. Probed
-2026-10-21: a `this` parameter is the only way to retype a method's own
-`this`, and the type system cannot require one. Pure syntax check on a
-class whose heritage traces to `Model.define(...).base()`; autofixable by
-inserting the parameter. The after-hooks and `beforeDelete` are not
-flagged: their `this` is the record, as the base declares.
+**`association-in-chain`** (added 2026-10-28, cited by
+[traits.md](../implemented/traits.md) ".associations: the one home" and the traits
+build plan) — two directions of one rule. A class whose heritage traces
+to `Model.define(...).base()` and whose body declares a property
+initialized with `Association.hasMany`, `hasOne`, `belongsTo` or
+`belongsTo.polymorphic`: reported at the property; autofixable by moving
+the initializer into a new or existing
+`.associations((Base) => class extends Base { ... })` step placed before
+the first `.scope`. And a class expression inside an `.associations`
+step that declares a method, an accessor, a static, or a field whose
+initializer is not one of those four calls: reported at the member,
+naming the class body after `.base()` as its home (an autofix moves a
+method or static into the body; a field is left to the author, since its
+meaning there differs). Both are the lint-time twins of runtime refusals
+that fire at first reflection (the build found no type-level form: a
+check of the step's members reads their types during base resolution and
+cycles when two models each name the other in their steps). Pure syntax
+checks; no type information needed.
+
+**`hook-this-is-draft`** (added 2026-10-22, withdrawn 2026-10-27). It
+flagged a `validate`, `beforeCreate` or `beforeUpdate` body method
+written without the `this: Model.Draft<this>` parameter.
+[traits.md](../implemented/traits.md) "Hooks: a chain step" moves hooks out of the
+class body into `.hooks` blocks whose first argument is the draft, so
+there is no `this` to retype and nothing for the rule to catch. Struck
+rather than kept, since the trap it guarded no longer exists once that
+builds.
 
 ## Tier 2 — better errors for known cryptic failures
 

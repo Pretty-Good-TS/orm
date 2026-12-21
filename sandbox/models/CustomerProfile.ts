@@ -10,16 +10,20 @@ export default class CustomerProfile extends Model.define(
   "customer_profiles",
   {}
 )
+  .associations(
+    (Base) =>
+      class extends Base {
+        user = Association.belongsTo(User);
+        organization = Association.belongsTo(Organization);
+        bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
+        // many-to-many: bookables reached through the bookings join model
+        bookables = Association.hasMany(Bookable, {
+          through: Association.via(Booking, (b) => [b.customerProfile, b.bookable]),
+        });
+      },
+  )
   .scope({ scope1: (q) => q })
   .base() {
-  user = Association.belongsTo(User);
-  organization = Association.belongsTo(Organization);
-  bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
-  // many-to-many: bookables reached through the bookings join model
-  bookables = Association.hasMany(Bookable, {
-    through: Association.via(Booking, (b) => [b.customerProfile, b.bookable]),
-  });
-
   static test() {
     return this;
   }

@@ -159,16 +159,23 @@ The placement is forced in both directions, not just this one:
   ones; `.base()` closes the loop), while a flat class body is one mutually
   visible stratum — each scope's inferred type would depend on itself, the
   same re-entrant inference documented above, aimed at the containing class.
-- **Associations cannot move to the chain.** Heritage expressions are eagerly
-  checked (`min9`, TS2506), so a sibling-model reference there forces the
-  sibling's type mid-definition and cycles; lazy member types are the one
-  place cross-model references resolve.
+- **Associations cannot move to the chain as a literal.** Heritage
+  expressions are eagerly checked (`min9`, TS2506), so a sibling-model
+  reference there forces the sibling's type mid-definition and cycles;
+  lazy member types are the one place cross-model references resolve.
+  (Superseded 2026-10-28 by the `.associations` chain step, a class
+  expression over the chain's base: the members keep their lazy types,
+  and the chain position lets scopes see them. The refs types filter
+  keys by name so a scope through a parent that points back does not
+  cycle; see `docs/implemented/traits.md`, "`.associations`".)
 
 ```ts
 class User extends Model.define("User", "users", { id: Column.Int32, email: Column.String })
+  .associations((Base) => class extends Base {
+    customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user }); // names the belongsTo on the child
+  })
   .scope({ scope1: (q) => q })
   .base() {
-  customerProfiles = Association.hasMany(CustomerProfile, { inverse: (c) => c.user }); // names the belongsTo on the child
   static test() { return this; }   // real static `this`
   test3() { return this; }         // real instance `this`
 }
@@ -292,16 +299,20 @@ never a through form) now NAMES the belongsTo or polymorphic belongsTo on
 the child that points back, and the option is required:
 
 ```ts
-class Writer extends Model.define("Writer", "writers", { ... }).base() {
-  docs = Association.hasMany(Doc, { inverse: (d) => d.author });
-  notes = Association.hasMany(Note, { inverse: (n) => n.subject }); // a polymorphic member
-}
+class Writer extends Model.define("Writer", "writers", { ... })
+  .associations((Base) => class extends Base {
+    docs = Association.hasMany(Doc, { inverse: (d) => d.author });
+    notes = Association.hasMany(Note, { inverse: (n) => n.subject }); // a polymorphic member
+  })
+  .base() {}
 class Doc extends Model.define("Doc", "docs", {
   authorId: Column.Int32.pipe(Column.foreignKey(() => Writer)),
   ...
-}).base() {
-  author = Association.belongsTo(Writer); // binds to authorId by name, or to a picked column
-}
+})
+  .associations((Base) => class extends Base {
+    author = Association.belongsTo(Writer); // binds to authorId by name, or to a picked column
+  })
+  .base() {}
 ```
 
 Why, from first principles: the key has one home, the belongsTo, which

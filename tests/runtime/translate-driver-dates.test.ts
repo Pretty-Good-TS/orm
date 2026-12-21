@@ -135,15 +135,25 @@ describe("translate-driver-dates", () => {
       id: Column.Int32,
       conferenceId: Column.Int32.pipe(Column.foreignKey(() => Conference)),
       startsAt: Column.Instant,
-    }).base() {
-      conference = Association.belongsTo(Conference);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            conference = Association.belongsTo(Conference);
+          },
+      )
+      .base() {}
     class Conference extends Model.define("Conference", "conferences", {
       id: Column.Int32,
       openedAt: Column.Instant,
-    }).base() {
-      sessions = Association.hasMany(Session, { inverse: (s) => s.conference });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            sessions = Association.hasMany(Session, { inverse: (s) => s.conference });
+          },
+      )
+      .base() {}
     const adapter = new FakeAdapter(
       {
         conferences: [

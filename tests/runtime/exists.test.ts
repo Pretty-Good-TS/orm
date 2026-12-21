@@ -97,15 +97,25 @@ describe("existence filters", () => {
     class Owner extends Model.define("Owner", "owners", {
       id: Column.Int32,
       vip: Column.Boolean,
-    }).base() {
-      docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
+          },
+      )
+      .base() {}
     class Doc extends Model.define("Doc", "docs", {
       id: Column.Int32,
       ownerId: Column.Nullable(Column.Int32),
-    }).base() {
-      owner = Association.belongsTo(Owner);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Owner);
+          },
+      )
+      .base() {}
     const fake = new FakeAdapter({
       owners: [
         { id: 1, vip: true },
@@ -211,15 +221,25 @@ describe("existence filters", () => {
   test("single-column polymorphic layouts refuse (computed refs, no raw column)", async () => {
     class Photo extends Model.define("Photo", "photos", {
       id: Column.Int32,
-    }).base() {
-      stamps = Association.hasMany(Stamp, { inverse: (s) => s.subject });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            stamps = Association.hasMany(Stamp, { inverse: (s) => s.subject });
+          },
+      )
+      .base() {}
     class Stamp extends Model.define("Stamp", "stamps", {
       id: Column.Int32,
       subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Photo])),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Photo]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Photo]);
+          },
+      )
+      .base() {}
     void Stamp;
     const fake = new FakeAdapter({ photos: [{ id: 1 }], stamps: [] });
     // conditions are plain data, so the refusal is synchronous — at .where
@@ -275,13 +295,25 @@ describe("existence filters", () => {
   test("scopes may use existence filters; serving degrades without an evaluator", async () => {
     class Mall extends Model.define("Mall", "malls", {
       id: Column.Int32,
-    }).base() {
-      shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shops = Association.hasMany(Shop, { inverse: (s) => s.mall });
+          },
+      )
+      .base() {}
     class Shop extends Model.define("Shop", "shops", {
       id: Column.Int32,
       mallId: Column.Int32,
     })
+      .associations(
+        (Base) =>
+          class extends Base {
+            mall = Association.belongsTo(Mall);
+            items = Association.hasMany(Item, { inverse: (i) => i.shop });
+          },
+      )
       .scope({
         // scope bodies are typed over COLUMNS only (the definition chain
         // runs before the class body exists — the same constraint that puts
@@ -289,16 +321,18 @@ describe("existence filters", () => {
         // names its refs explicitly; query-site builders are fully typed.
         stocked: (q) => q.where((s: any) => s.items.some()),
       })
-      .base() {
-      mall = Association.belongsTo(Mall);
-      items = Association.hasMany(Item, { inverse: (i) => i.shop });
-    }
+      .base() {}
     class Item extends Model.define("Item", "items", {
       id: Column.Int32,
       shopId: Column.Int32,
-    }).base() {
-      shop = Association.belongsTo(Shop);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shop = Association.belongsTo(Shop);
+          },
+      )
+      .base() {}
     void Item;
     const tables = () => ({
       malls: [{ id: 1 }],

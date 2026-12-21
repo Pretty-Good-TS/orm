@@ -9,6 +9,7 @@ import type * as Serialize_ from "./model/Serialize.js";
 import Reflect_ from "./model/Reflect.js";
 import Scope_ from "./model/Scope.js";
 import * as Self_ from "./model/Self.js";
+import Trait_ from "./model/Trait.js";
 import Write_ from "./model/Write.js";
 
 // The behavior namespace. Models are class declarations whose heritage
@@ -30,6 +31,36 @@ namespace Model {
    * `Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Model.self, User])`.
    * One token, no per-site sugar. */
   export const self: Self_.Self = Self_.self;
+
+  // ------------------------------- traits --------------------------------
+
+  /** The start of a trait chain (traits.md): a model without a name or a
+   * table, its required columns as the one argument, applied to a host
+   * by `.with(T)`. `class SoftDelete extends Model.trait({ ... }).scope({ ... }).base() { ... }`. */
+  export const trait: typeof Trait_.trait = Trait_.trait;
+
+  /** The traits a model applied, for tooling (`Model.traits(Photo)`);
+   * `record instanceof SoftDelete` asks the same table. */
+  export const traits = (model: Class): ReadonlySet<Class> => Trait_.applied(model);
+
+  export namespace Trait {
+    /** The base of a trait's parameter interface (traits.md "Parameters"):
+     * `interface P extends Model.Trait.Params { ... }`, slots reading the
+     * host through `Model.Trait.Instance<this["host"]>` and
+     * `this["host"]["scopes"]`. */
+    export type Params = Trait_.Params;
+    /** A slot with a default and the bound its default needs. */
+    export type Defaulted<T, N extends Class> = Trait_.Defaulted<T, N>;
+    /** A bound as a class type: `Needs<{ title: string }>`,
+     * `Needs<{}, { scopes: { published: Scope.Ref<...> } }>`. */
+    export type Needs<Inst, Statics = {}> = Trait_.Needs<Inst, Statics>;
+    /** The instance of a class type (the host's record so far). */
+    export type Instance<C> = Trait_.Instance<C>;
+    /** Two bounds merged at the instance level. */
+    export type Merge<A, B> = Trait_.Merge<A, B>;
+    /** A host of the trait, for a trait static's generic `this`. */
+    export type With<T> = Trait_.With<T>;
+  }
 
   // ----------------------------- scopes ----------------------------------
 
@@ -76,7 +107,14 @@ namespace Model {
   /** The would-be row a before-hook or `validate` sees as `this`
    * (writes.md §6): the columns (those `create` may leave out possibly
    * undefined), the class's methods, and `patch`. */
-  export type Draft<T extends Payload_.WithPhantom> = Payload_.Draft<T>;
+  export type Draft<T> = [T] extends [Payload_.WithPhantom] ? Payload_.Draft<T> : never;
+  export namespace Draft {
+    /** The would-be row's columns alone, as a `.generate` entry sees them
+     * (writes.md §5): every column, the ones `create` may leave out
+     * possibly `undefined`. A hook's draft is assignable to it, so a
+     * function over this type serves generators and hooks alike. */
+    export type Columns<T> = Payload_.DraftColumns<T>;
+  }
   /** The update-side hooks' context: `tx`, `previous`, and the resolved
    * `changes` (writes.md §6). */
   export type Update<T extends Payload_.WithPhantom> = Payload_.Update<T>;
@@ -86,6 +124,9 @@ namespace Model {
     /** `validate`'s context: the update pair, or neither on create. */
     export type Validate<T extends Payload_.WithPhantom> = Payload_.Hook.Validate<T>;
   }
+  /** A `.hooks` block typed outside the chain (traits.md "Hooks: a chain
+   * step"): `const block: Model.HookBlock<Ticket> = { beforeCreate: (draft) => ... }`. */
+  export type HookBlock<T extends Payload_.WithPhantom> = Payload_.HookBlock<T>;
 
   /** Enumerate a model's columns for data-driven tooling:
    * `Model.columns(User)` → `[{ name, column, meta }, ...]` — the property

@@ -26,7 +26,12 @@
   mounts; the collapse ladder is an exploration), writes (the persistence
   lifecycle: `create`/`update`/`delete` on immutable records, nested
   payloads, `insertAll`/`upsert`/`findOrCreateBy`, generation, hooks as
-  body methods, presence, `ValidationFailed` and `StaleRecord`).
+  chain blocks, presence, `ValidationFailed` and `StaleRecord`), traits
+  (reusable bundles of model behavior: the `.associations` step as the
+  one home for associations, requirement-checked columns, parameters,
+  scopes and generators with override hatches, hooks as chain blocks on
+  models and traits with `afterCommit`, collisions resolved by a pending
+  override, `Model.Trait.With` for generic statics, composition).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -35,12 +40,13 @@
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
     grain 2 (annotations) is [annotations](implemented/annotations.md)'s,
     built 2026-10-14.
-- **[designing/](designing/)** — designs awaiting build (concerns,
-  typed capabilities, the eslint plugin,
+- **[designing/](designing/)** — designs awaiting build (typed
+  capabilities, the eslint plugin,
   the plugin matcher, narrowed where-refs, and adapter authoring).
   Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
-  build (preloadable annotations, the include collapse ladder). Deliberately standalone: nothing links
+  build (preloadable annotations, the include collapse ladder, required
+  scope groups). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.
 - **Root** — the two LIVING documents, not status-bound:
   [implementation-plan.md](implementation-plan.md) (the dated ledger —

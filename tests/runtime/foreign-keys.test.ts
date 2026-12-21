@@ -15,27 +15,42 @@ import { FakeAdapter } from "../helpers/FakeAdapter.js";
 class Account extends Model.define("Account", "accounts", {
   id: Column.Int32,
   label: Column.String,
-}).base() {
-  cards = Association.hasMany(Card, { inverse: (c) => c.holder });
-  primaryCard = Association.hasOne(Card, { inverse: (c) => c.holder });
-  notes = Association.hasMany(Memo, { inverse: (m) => m.account });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        cards = Association.hasMany(Card, { inverse: (c) => c.holder });
+        primaryCard = Association.hasOne(Card, { inverse: (c) => c.holder });
+        notes = Association.hasMany(Memo, { inverse: (m) => m.account });
+      },
+  )
+  .base() {}
 
 class Card extends Model.define("Card", "cards", {
   id: Column.Int32,
   holderId: Column.Int32.pipe(Column.foreignKey(() => Account)),
   number: Column.String,
-}).base() {
-  holder = Association.belongsTo(Account, { foreignKey: () => this.holderId });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        holder = Association.belongsTo(Account, { foreignKey: () => this.holderId });
+      },
+  )
+  .base() {}
 
 class Memo extends Model.define("Memo", "memos", {
   id: Column.Int32,
   accountId: Column.Int32,
   text: Column.String,
-}).base() {
-  account = Association.belongsTo(Account);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        account = Association.belongsTo(Account);
+      },
+  )
+  .base() {}
 
 const seeded = () =>
   new FakeAdapter({
@@ -78,60 +93,100 @@ describe("the belongsTo key and the has side's named inverse", () => {
   });
 
   test("an undeclared belongsTo default is refused by name", () => {
-    class Loose extends Model.define("Loose", "looses", { id: Column.Int32 }).base() {
-      owner = Association.belongsTo(Account);
-    }
+    class Loose extends Model.define("Loose", "looses", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(Account);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Loose)).toThrow(
       /"owner" on Loose: the default foreign key "ownerId" is not a declared column of Loose; declare it, or pick the column with foreignKey: \(\) => this\.<column>/,
     );
   });
 
   test("a has side with no inverse is refused by name at reflection", () => {
-    class Holder extends Model.define("Holder", "holders", { id: Column.Int32 }).base() {
-      memos = (Association.hasMany as unknown as (target: unknown) => Association.HasMany<typeof Memo>)(Memo);
-    }
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            memos = (Association.hasMany as unknown as (target: unknown) => Association.HasMany<typeof Memo>)(Memo);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Holder)).toThrow(
       /"memos" on Holder: a hasMany names the belongsTo or polymorphic member on Memo that points back, \{ inverse: \(m\) => m\.<member> \}; none was declared/,
     );
   });
 
   test("an inverse naming a missing member, a has-side member, a belongsTo to another class, or a polymorphic member that does not list the owner is refused by name", () => {
-    class Missing extends Model.define("Missing", "missings", { id: Column.Int32 }).base() {
-      memos = Association.hasMany(Memo, { inverse: ((m: any) => m.nope) as never });
-    }
+    class Missing extends Model.define("Missing", "missings", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            memos = Association.hasMany(Memo, { inverse: ((m: any) => m.nope) as never });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Missing)).toThrow(
       /"memos" on Missing: inverse names "nope", which is not an association member of Memo/,
     );
-    class WrongKind extends Model.define("WrongKind", "wrong_kinds", { id: Column.Int32 }).base() {
-      accounts = Association.hasMany(Account, { inverse: ((a: any) => a.cards) as never });
-    }
+    class WrongKind extends Model.define("WrongKind", "wrong_kinds", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            accounts = Association.hasMany(Account, { inverse: ((a: any) => a.cards) as never });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(WrongKind)).toThrow(
       /"accounts" on WrongKind: inverse names "cards" on Account, which is a hasMany, not a belongsTo or polymorphic belongsTo/,
     );
-    class Stranger extends Model.define("Stranger", "strangers", { id: Column.Int32 }).base() {
-      memos = Association.hasMany(Memo, { inverse: (m) => m.account });
-    }
+    class Stranger extends Model.define("Stranger", "strangers", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            memos = Association.hasMany(Memo, { inverse: (m) => m.account });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Stranger)).toThrow(
       /"memos" on Stranger: "account" on Memo targets Account, not Stranger/,
     );
     class Tag extends Model.define("Tag", "tags", {
       id: Column.Int32,
       ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Account]),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Account]);
-    }
-    class Unlisted extends Model.define("Unlisted", "unlisteds", { id: Column.Int32 }).base() {
-      tags = Association.hasMany(Tag, { inverse: (t) => t.subject });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Account]);
+          },
+      )
+      .base() {}
+    class Unlisted extends Model.define("Unlisted", "unlisteds", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            tags = Association.hasMany(Tag, { inverse: (t) => t.subject });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Unlisted)).toThrow(
       /"tags" on Unlisted: "subject" on Tag targets \[Account\], not Unlisted/,
     );
   });
 
   test("a picker that reaches a non-column is refused by name", () => {
-    class Odd extends Model.define("Odd", "odds", { id: Column.Int32 }).base() {
-      account = Association.belongsTo(Account, { foreignKey: (() => this.account) as never });
-    }
+    class Odd extends Model.define("Odd", "odds", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            account = Association.belongsTo(Account, { foreignKey: (() => this.account) as never });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Odd)).toThrow(
       /"account" on Odd: foreignKey picked something that is not a declared column of Odd/,
     );
@@ -140,12 +195,22 @@ describe("the belongsTo key and the has side's named inverse", () => {
   test("an inverse named before its split target settles routes by the member's key and is checked once the target settles", async () => {
     let settle: (cls: unknown) => void = () => {};
     const pending = new Promise<unknown>((resolve) => (settle = resolve));
-    class Thing extends Model.define("Thing", "things", { id: Column.Int32, otherId: Column.Int32 }).base() {
-      other = Association.belongsTo((() => pending) as unknown as typeof Holder);
-    }
-    class Holder extends Model.define("Holder", "holders", { id: Column.Int32 }).base() {
-      things = Association.hasMany(Thing, { inverse: (t) => t.other });
-    }
+    class Thing extends Model.define("Thing", "things", { id: Column.Int32, otherId: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            other = Association.belongsTo((() => pending) as unknown as typeof Holder);
+          },
+      )
+      .base() {}
+    class Holder extends Model.define("Holder", "holders", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            things = Association.hasMany(Thing, { inverse: (t) => t.other });
+          },
+      )
+      .base() {}
     class Elsewhere extends Model.define("Elsewhere", "elsewheres", { id: Column.Int32 }).base() {}
     const things = Reflect_.of(Holder).associations.get("things")! as Association.HasMany<any>;
     // the named member's key needs no target: it routes while the import is in flight
@@ -166,9 +231,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Split extends Model.define("Split", "splits", {
       id: Column.Int32,
       textId: Column.Int32.pipe(Column.foreignKey((() => pending) as unknown as () => typeof Text)) as never,
-    }).base() {
-      text = Association.belongsTo((() => pending) as unknown as typeof Text);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            text = Association.belongsTo((() => pending) as unknown as typeof Text);
+          },
+      )
+      .base() {}
     const a = new FakeAdapter({ splits: [{ id: 1, text_id: 7 }], texts: [{ id: "t" }] }, { models: [Split, Text] });
     // before the import settles nothing can be compared: the write lands
     await Split.on(a).create({ id: 2, textId: 8 } as never);
@@ -191,9 +261,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
         subjectType: typeof Column.String;
         subjectId: typeof Column.Int32;
       }),
-    }).base() {
-      subject = Association.belongsTo.polymorphic([Small, Big]);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Small, Big]);
+          },
+      )
+      .base() {}
     const a = new FakeAdapter({ bigs: [{ id: 1n }], smalls: [], notes: [] }, { models: [Note, Small, Big] });
     const big = (await Big.on(a).find(1n))!;
     const refusal = /"subject" on Note: the id column "subjectId" is a Column\.Int32 column but Big's id is a Column\.Int64\.bigint column/;
@@ -209,9 +284,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Wrong extends Model.define("Wrong", "wrongs", {
       id: Column.Int32,
       textId: Column.Int32.pipe(Column.foreignKey(() => Text)) as never,
-    }).base() {
-      text = Association.belongsTo(Text);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            text = Association.belongsTo(Text);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Wrong)).toThrow(
       /"text" on Wrong: the foreign-key column "textId" is a Column\.Int32 column but Text's id is a Column\.String column; a foreign key holds its target's id, so declare the column with Text's id constructor\./,
     );
@@ -220,9 +300,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Mode extends Model.define("Mode", "modes", {
       id: Column.Int32,
       bigId: Column.Int64.bigint.pipe(Column.foreignKey(() => Big)) as never,
-    }).base() {
-      big = Association.belongsTo(Big);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            big = Association.belongsTo(Big);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Mode)).toThrow(
       /"big" on Mode: the foreign-key column "bigId" is a Column\.Int64\.bigint column but Big's id is a Column\.Int64\.number column/,
     );
@@ -230,9 +315,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Narrow extends Model.define("Narrow", "narrows", {
       id: Column.Int32,
       accountId: Column.Int16.pipe(Column.foreignKey(() => Account)) as never,
-    }).base() {
-      account = Association.belongsTo(Account);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            account = Association.belongsTo(Account);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Narrow)).toThrow(
       /"account" on Narrow: the foreign-key column "accountId" is a Column\.Int16 column but Account's id is a Column\.Int32 column/,
     );
@@ -240,9 +330,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Tree extends Model.define("Tree", "trees", {
       id: Column.Int32,
       parentId: Column.Nullable(Column.String.pipe(Column.foreignKey(Model.self))) as never,
-    }).base() {
-      parent = Association.belongsTo(Tree);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            parent = Association.belongsTo(Tree);
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Tree)).toThrow(
       /"parent" on Tree: the foreign-key column "parentId" is a Column\.String column but Tree's id is a Column\.Int32 column/,
     );
@@ -252,11 +347,16 @@ describe("the belongsTo key and the has side's named inverse", () => {
       textId: Column.Nullable(Column.String.pipe(Column.foreignKey(() => Text))),
       bigId: Column.Int64.number.pipe(Column.foreignKey(() => Big), Column.generated),
       parentId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(Model.self))),
-    }).base() {
-      text = Association.belongsTo(Text);
-      big = Association.belongsTo(Big);
-      parent = Association.belongsTo(Fine);
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            text = Association.belongsTo(Text);
+            big = Association.belongsTo(Big);
+            parent = Association.belongsTo(Fine);
+          },
+      )
+      .base() {}
     expect(Model.columns(Fine).map((c) => c.name)).toEqual(["id", "textId", "bigId", "parentId"]);
   });
 
@@ -265,9 +365,14 @@ describe("the belongsTo key and the has side's named inverse", () => {
     class Wrong extends Model.define("Wrong", "wrongs", {
       id: Column.Int32,
       otherId: Column.Int32.pipe(Column.foreignKey(() => Other)),
-    }).base() {
-      account = Association.belongsTo(Account, { foreignKey: () => this.otherId as never });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            account = Association.belongsTo(Account, { foreignKey: () => this.otherId as never });
+          },
+      )
+      .base() {}
     expect(() => Model.columns(Wrong)).toThrow(/foreign-key column "other_id" on Wrong is tagged \[Other\.id\]/);
   });
 });

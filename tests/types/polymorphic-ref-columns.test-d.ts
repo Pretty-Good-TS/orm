@@ -17,10 +17,15 @@ class Note extends Model.define("Note", "notes", {
   ownerRef: Column.PolymorphicRef.json(() => [User, Team]),
   ...Column.PolymorphicRef.columns({ targetType: "type", targetId: "id" }, () => [User, Team]),
   ...Column.PolymorphicRef.columns.nullable.id(Column.Int64.number)({ parentType: "type", parentId: "id" }, () => [Model.self, Big]),
-}).base() {
-  parent = Association.belongsTo.polymorphic([Note, Big]);
-  children = Association.hasMany(Note, { inverse: (n) => n.parent });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        parent = Association.belongsTo.polymorphic([Note, Big]);
+        children = Association.hasMany(Note, { inverse: (n) => n.parent });
+      },
+  )
+  .base() {}
 
 describe("Column.PolymorphicRef types", () => {
   test("the presets brand the value; the spread's discriminator is the targets' name union with Model.self rewritten", async () => {
@@ -147,14 +152,19 @@ describe("Column.PolymorphicRef types", () => {
       uuid: Column.String.pipe(Column.foreignKey(() => [Doc])),
       hugeKind: Column.PolymorphicRef.discriminator(() => [Huge, Vast]),
       big: Column.Int64.bigint.pipe(Column.foreignKey(() => [Huge, Vast])),
-    }).base() {
-      byText = Association.belongsTo.polymorphic([Doc], { type: () => this.docKind, id: () => this.uuid });
-      byBig = Association.belongsTo.polymorphic([Huge, Vast], { type: () => this.hugeKind, id: () => this.big });
-      // @ts-expect-error a boolean is not an id
-      byFlag = Association.belongsTo.polymorphic([Switch], { type: () => this.switchKind, id: () => this.on });
-      // @ts-expect-error a float is not an id
-      byWeight = Association.belongsTo.polymorphic([Scale], { type: () => this.scaleKind, id: () => this.weight });
-    }
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            byText = Association.belongsTo.polymorphic([Doc], { type: () => this.docKind, id: () => this.uuid });
+            byBig = Association.belongsTo.polymorphic([Huge, Vast], { type: () => this.hugeKind, id: () => this.big });
+            // @ts-expect-error a boolean is not an id
+            byFlag = Association.belongsTo.polymorphic([Switch], { type: () => this.switchKind, id: () => this.on });
+            // @ts-expect-error a float is not an id
+            byWeight = Association.belongsTo.polymorphic([Scale], { type: () => this.scaleKind, id: () => this.weight });
+          },
+      )
+      .base() {}
     void Flagged;
   });
 

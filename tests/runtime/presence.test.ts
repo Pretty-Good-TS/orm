@@ -17,27 +17,41 @@ import { layerOf } from "../helpers/registry.js";
 class Owner extends Model.define("Owner", "owners", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   name: Column.String,
-}).base() {
-  badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
-  sticker = Association.hasOne(Sticker, { inverse: (s) => s.owner });
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        badge = Association.hasOne.required(Badge, { inverse: (b) => b.owner });
+        sticker = Association.hasOne(Sticker, { inverse: (s) => s.owner });
+      },
+  )
+  .base() {}
 
 class Badge extends Model.define("Badge", "badges", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
   code: Column.String,
 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
   .scope({ gold: (q) => q.where({ code: "gold" }) })
-  .base() {
-  owner = Association.belongsTo(Owner);
-}
+  .base() {}
 
 class Sticker extends Model.define("Sticker", "stickers", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
   ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
-}).base() {
-  owner = Association.belongsTo(Owner);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
+  .base() {}
 
 class Task extends Model.define("Task", "tasks", {
   id: Column.Int32.pipe(Column.primaryKey, Column.generated),
@@ -45,12 +59,17 @@ class Task extends Model.define("Task", "tasks", {
   assigneeId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Owner))),
   ...Column.PolymorphicRef.columns({ subjectType: "type", subjectId: "id" }, () => [Owner, Badge]),
   ...Column.PolymorphicRef.columns.nullable({ topicType: "type", topicId: "id" }, () => [Owner, Badge]),
-}).base() {
-  owner = Association.belongsTo(Owner);
-  assignee = Association.belongsTo(Owner);
-  subject = Association.belongsTo.polymorphic([Owner, Badge]);
-  topic = Association.belongsTo.polymorphic([Owner, Badge]);
-}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+        assignee = Association.belongsTo(Owner);
+        subject = Association.belongsTo.polymorphic([Owner, Badge]);
+        topic = Association.belongsTo.polymorphic([Owner, Badge]);
+      },
+  )
+  .base() {}
 
 const seeded = () =>
   new FakeAdapter({

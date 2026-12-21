@@ -6,8 +6,10 @@ import Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
 import Column from "./Column.js";
+import Payload_ from "./Payload.js";
 import type Payload from "./Payload.js";
 import Scope from "./Scope.js";
+import Trait from "./Trait.js";
 import type Write from "./Write.js";
 
 // Runtime model metadata. `define(...).base()` stashes its definition under a
@@ -25,7 +27,32 @@ namespace Reflect_ {
     readonly scopeDefs: Scope.AnyScopes;
     /** The `.generate` blocks in chain order (writes.md §5). */
     readonly generators: readonly Write.GenerateBlock[];
+    /** The `.associations` and `.with` steps in chain order (traits.md). */
+    readonly steps: readonly Step[];
+    /** The `.hooks` blocks in chain order (traits.md "Hooks: a chain
+     * step"), a trait's with the trait whose parameters it reads. */
+    readonly hooks: readonly HookEntry[];
+    /** The define base the layers extend. */
+    readonly base: Class;
+    /** The outermost layer `base()` returned: what a model class extends.
+     * Reflection compares the class instance against an instance of this
+     * to refuse an association declared in the class body. */
+    readonly layered: Class;
   };
+
+  /** One `.associations` step: a class expression over the previous layer. */
+  export type Layer = (base: any) => any;
+  /** One chain step that builds layers: an `.associations` factory, or a
+   * `.with` application with its resolver. */
+  export type Step =
+    | { readonly kind: "associations"; readonly factory: Layer }
+    | { readonly kind: "with"; readonly trait: Trait.AnyClass; readonly resolver: ((host: any) => object) | undefined };
+  /** One `.hooks` block, with the trait whose parameters its functions
+   * take as their trailing argument, when a trait declared it. */
+  export type HookEntry = { readonly block: Payload.HookBlock<any, any>; readonly trait?: Trait.AnyClass };
+  /** One hook as the runner calls it: the subject, the context, and a
+   * trait's parameters as the trailing argument. */
+  export type HookFn = (subject: any, context: unknown, params?: unknown) => unknown;
 
   export type Meta = {
     readonly name: string;
@@ -33,9 +60,9 @@ namespace Reflect_ {
     readonly columns: { readonly [prop: string]: Column.Any };
     readonly scopeDefs: Scope.AnyScopes;
     readonly generators: readonly Write.GenerateBlock[];
-    /** The hooks the class declares, by reserved name, read off the
-     * prototype chain once (writes.md §6). */
-    readonly hooks: ReadonlySet<Payload.HookName>;
+    /** The hook functions by name, in chain order across the `.hooks`
+     * blocks (traits.md "Hooks: a chain step"). */
+    readonly hooks: ReadonlyMap<Payload.HookName, readonly HookFn[]>;
     readonly associations: ReadonlyMap<string, Association.Any>;
     /** property name → database column name */
     readonly columnNames: ReadonlyMap<string, string>;
@@ -106,6 +133,7 @@ namespace Reflect_ {
     }
     for (const [key, value] of Object.entries(instance))
       if (Association.is(value)) associations.set(key, value);
+    verifyLayers(cls, definition, instance);
     const columnNames = new Map(
       Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
     );
@@ -125,7 +153,7 @@ namespace Reflect_ {
       columns: definition.columns,
       scopeDefs: definition.scopeDefs,
       generators: definition.generators,
-      hooks: new Set(hookNames.filter((name) => typeof cls.prototype?.[name] === "function")),
+      hooks: hooksByName(cls, definition.hooks),
       associations,
       columnNames,
       propNames,
@@ -148,8 +176,99 @@ namespace Reflect_ {
     // After caching, so the cross-model lookups below can re-enter `of`
     // on mutual topologies without cycling.
     verifyAssociationTags(cls, meta);
+    // Every applied trait's parameter cell is forced here, then its fields
+    // detected (an initializer may read `super.params`): a resolver may
+    // query the host, which reflects, so this follows the caching too.
+    for (const trait of Trait.applied(cls)) {
+      Trait.force(cls, trait);
+      Trait.construct(trait, {}, cls, definition.name);
+    }
     return meta;
   };
+
+  // Each `.associations` layer's wrapper (Define.ts) records, under
+  // reflection, the instance's own entries as that layer left them, one
+  // snapshot per layer in chain order.
+  const snapshots = new WeakMap<object, Map<string, unknown>[]>();
+  /** The layers a `.with` built (Define.ts marks them): they carry a
+   * trait body's members, which the one-home rule does not concern. */
+  export const traitLayers = new WeakSet<object>();
+  export const snapshot = (instance: object): void => {
+    const list = snapshots.get(instance) ?? [];
+    list.push(new Map(Object.entries(instance)));
+    snapshots.set(instance, list);
+  };
+
+  // The `.associations` steps are the one home for associations and hold
+  // nothing else (traits.md "`.associations`: the one home"). The rules
+  // are checked here, at first reflection, because a type-level check of
+  // the step's members would read their types during base resolution and
+  // cycle on two models naming each other in their steps. A layer
+  // prototype member other than `constructor`, or an own property a
+  // layer defined that is neither a column echo nor an association, is a
+  // body member written in the wrong place; a key whose value a later
+  // layer replaced is declared twice (the compiler refuses the common
+  // case as TS2416, this catches a cast around it); an association on
+  // the class instance that the outermost layer did not define, or whose
+  // value the class body replaced, is a body association.
+  const verifyLayers = (cls: any, definition: Definition, instance: any): void => {
+    const home =
+      `is declared in an .associations step but is not an association; ` +
+      `methods, fields and accessors belong in the class body, after .base().`;
+    // A trait's layer carries the trait body's members by design; only the
+    // `.associations` steps' classes are held to the one-home rule.
+    for (
+      let proto = definition.layered.prototype;
+      proto !== definition.base.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      if (traitLayers.has(proto.constructor)) continue;
+      for (const key of Reflect.ownKeys(proto))
+        if (key !== "constructor")
+          throw new Error(`"${String(key)}" on model ${definition.name} ${home}`);
+    }
+    // Statics the step's class expressions declared, likewise.
+    for (let ctor = definition.layered; ctor !== definition.base; ctor = Object.getPrototypeOf(ctor)) {
+      if (traitLayers.has(ctor)) continue;
+      for (const key of Reflect.ownKeys(ctor))
+        if (!layerStatics.has(key))
+          throw new Error(`static "${String(key)}" on model ${definition.name} ${home}`);
+    }
+    // A host static named like a copied trait static (traits.md
+    // "Collisions", statics host versus trait): the compiler cannot see a
+    // mapped static side, so both are named here.
+    for (let ctor = definition.layered; ctor !== definition.base; ctor = Object.getPrototypeOf(ctor)) {
+      if (!traitLayers.has(ctor)) continue;
+      for (const key of Reflect.ownKeys(ctor))
+        if (!layerStatics.has(key) && Object.hasOwn(cls, key))
+          throw new Error(
+            `static "${String(key)}" on model ${definition.name} is also declared by an applied trait; ` +
+              `a host static cannot shadow a trait's (rename one, or call the trait's through the class).`,
+          );
+    }
+    const layers = snapshots.get(instance) ?? [];
+    snapshots.delete(instance);
+    for (let index = 1; index < layers.length; index += 1)
+      for (const [key, value] of layers[index - 1]!)
+        if (layers[index]!.get(key) !== value)
+          throw new Error(
+            `Association "${key}" on model ${definition.name} is declared twice ` +
+              `across .associations steps; a member has one declaration.`,
+          );
+    const last = layers[layers.length - 1] ?? new Map<string, unknown>();
+    for (const [key, value] of last)
+      if (!Object.hasOwn(definition.columns, key) && !Association.is(value))
+        throw new Error(`"${key}" on model ${definition.name} ${home}`);
+    for (const [key, value] of Object.entries(instance))
+      if (Association.is(value) && last.get(key) !== value)
+        throw new Error(
+          `Association "${key}" on model ${definition.name} is declared in the ` +
+            `class body; associations are declared in the .associations chain ` +
+            `step so scopes can see them.`,
+        );
+  };
+  /** The own statics every class expression carries. */
+  const layerStatics: ReadonlySet<PropertyKey> = new Set<PropertyKey>(["length", "name", "prototype"]);
 
   export const scopeDefs = (cls: any): Scope.AnyScopes => of(cls).scopeDefs;
 
@@ -157,17 +276,34 @@ namespace Reflect_ {
    * (`Model.generators`). */
   export const generators = (cls: any): readonly Write.GenerateBlock[] => of(cls).generators;
 
-  const hookNames: readonly Payload.HookName[] = [
-    "validate",
-    "beforeCreate",
-    "beforeUpdate",
-    "beforeDelete",
-    "afterCreate",
-    "afterUpdate",
-    "afterDelete",
-  ];
-  /** The hooks a model declares, for tooling (`Model.hooks`). */
-  export const hooks = (cls: any): ReadonlySet<Payload.HookName> => of(cls).hooks;
+  const hooksByName = (cls: any, entries: readonly HookEntry[]): ReadonlyMap<Payload.HookName, readonly HookFn[]> => {
+    const byName = new Map<Payload.HookName, HookFn[]>();
+    // a block reached twice (a trait applied directly and through a
+    // composing trait) runs once
+    const seen = new Set<unknown>();
+    for (const { block, trait } of entries) {
+      if (seen.has(block)) continue;
+      seen.add(block);
+      for (const name of Payload_.hookNames) {
+        const fn = (block as { readonly [name: string]: unknown })[name];
+        if (typeof fn !== "function") continue;
+        const list = byName.get(name) ?? [];
+        // a trait's function takes the trait's parameters at this model third
+        list.push(
+          trait === undefined
+            ? (fn as HookFn)
+            : (subject, context) => (fn as HookFn)(subject, context, Trait.force(cls, trait)),
+        );
+        byName.set(name, list);
+      }
+    }
+    return byName;
+  };
+  /** The hooks a model declares (the names with at least one block), for
+   * tooling (`Model.hooks`). */
+  export const hooks = (cls: any): ReadonlySet<Payload.HookName> => new Set(of(cls).hooks.keys());
+  /** The functions behind one hook name, in chain order. */
+  export const hooksOf = (cls: any, name: Payload.HookName): readonly HookFn[] => of(cls).hooks.get(name) ?? [];
 
   /** Whether a singular member must find a row (writes.md §7), the runtime
    * twin of `Association.IsRequired`: a belongsTo from its foreign-key

@@ -2,6 +2,7 @@ import type { Kysely } from "kysely";
 import type Adapter from "../../../src/query/Adapter.js";
 import { Column, Condition, Model, Orm } from "../../../src/index.js";
 import { User } from "../../helpers/models.js";
+import { Account } from "../traits.js";
 
 // What an app sees BEFORE registering an adapter type: every Registry-driven
 // surface is the explanatory error type — present (so hovers explain
@@ -62,5 +63,13 @@ async function handles() {
   void user.paymentMethods.query.select;
   // @ts-expect-error — through handles included: same surface, same gate
   void user.organizations.query.select;
+  // trait-declared surfaces see the same gate (traits.md, gate 9)
+  const account = (await Account.find(1))!;
+  // @ts-expect-error — a trait association's handle anchor
+  void account.likes.query.select;
+  // @ts-expect-error — a trait scope's relation anchor
+  void Account.popular().query.select;
+  // @ts-expect-error — ...and its filterAs
+  void Account.popular().filterAs("a");
 }
 void handles;

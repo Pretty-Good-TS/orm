@@ -1,9 +1,10 @@
-import { Effect } from "effect";
+import { Context, Effect, type Stream } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expectTypeOf, test } from "vitest";
 import Adapter from "../../src/query/Adapter.js";
 import Orm from "../../src/Orm.js";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
 import Association from "../../src/model/Association.js";
 import Preload from "../../src/model/Preload.js";
 import { Charge, PaymentMethod, User } from "../helpers/models.js";
@@ -219,5 +220,82 @@ describe("aggregate and load types", () => {
     expectTypeOf(program).toMatchTypeOf<
       Effect.Effect<Model.RecordType.Strict<PaymentMethod>[], Orm.ReadError, never>
     >();
+  });
+});
+
+describe("afterCommit from application code", () => {
+  class Late extends Error {
+    readonly _tag = "Late";
+  }
+
+  test("only the transaction adapter carries tx.afterCommit", async () => {
+    await Orm.transaction(async (tx) => {
+      expectTypeOf(tx).toEqualTypeOf<Orm.TransactionAdapter>();
+      // the callback receives the registered adapter, not a transaction
+      tx.afterCommit((adapter) => {
+        expectTypeOf(adapter).toEqualTypeOf<Orm.DefaultAdapter>();
+      });
+      // still the registered adapter for routing
+      void User.on(tx).all();
+    });
+    expectTypeOf<"afterCommit" extends keyof Orm.DefaultAdapter ? true : false>().toEqualTypeOf<false>();
+    // @ts-expect-error the registered adapter is not a transaction
+    Orm.adapter().afterCommit(() => {});
+  });
+
+  test("an Effect returned to tx.afterCommit must not fail or need services", async () => {
+    await Orm.transaction(async (tx) => {
+      tx.afterCommit(() => 1);
+      tx.afterCommit(async () => {});
+      tx.afterCommit(() => Effect.void);
+      // @ts-expect-error nothing after the commit could type this failure
+      tx.afterCommit(() => Effect.fail(new Late()));
+      // @ts-expect-error nothing after the commit could provide the adapter
+      tx.afterCommit(() => User.all());
+    });
+  });
+
+  test("Orm.afterCommit takes an effect that cannot fail and carries its requirements", () => {
+    class Mailer extends Context.Service<Mailer, { readonly send: () => void }>()("test/Mailer") {}
+    const entry = Orm.afterCommit(
+      Effect.gen(function* () {
+        (yield* Mailer).send();
+      }),
+    );
+    expectTypeOf(entry).toEqualTypeOf<Orm.EffectPromise<void, never, Mailer | Orm.Adapter>>();
+    const program = Orm.transaction(entry);
+    expectTypeOf(program).toEqualTypeOf<Effect.Effect<void, Orm.WriteError, Orm.Adapter | Mailer>>();
+    // @ts-expect-error like a finalizer, the entry handles its own failures
+    void Orm.afterCommit(Effect.fail(new Late()));
+  });
+});
+
+describe("relation.batches", () => {
+  test("a stream of batches and an async iterable, each batch typed as all()'s result", async () => {
+    const relation = User.where({ role: "admin" }).includes({ paymentMethods: {} });
+    const batches = relation.batches({ size: 100 });
+    type Batch = Awaited<ReturnType<typeof relation.all>>;
+    expectTypeOf(batches).toEqualTypeOf<Orm.StreamIterable<Batch, Orm.ReadError>>();
+    expectTypeOf(batches).toMatchTypeOf<Stream.Stream<Batch, Orm.ReadError, Orm.Adapter>>();
+    for await (const batch of batches) {
+      expectTypeOf(batch).toEqualTypeOf<Batch>();
+      // the include and the narrowing carry through
+      expectTypeOf(batch[0]!.role).toEqualTypeOf<Column.Branded<"admin", "text">>();
+      expectTypeOf(batch[0]!.paymentMethods).toMatchTypeOf<Model.RecordType.Strict<PaymentMethod>[]>();
+    }
+    expectTypeOf(User.batches({ size: 100 })).toEqualTypeOf<
+      Orm.StreamIterable<Model.RecordType.Strict<User>[], Orm.ReadError>
+    >();
+  });
+
+  test("the size is required, and projected and grouped relations have no batches", () => {
+    // @ts-expect-error size is required
+    void User.where({ role: "admin" }).batches({});
+    // @ts-expect-error size is required
+    void User.batches();
+    // @ts-expect-error a projection has no records to batch
+    void User.select((u) => ({ id: u.id })).batches({ size: 1 });
+    // @ts-expect-error neither has a grouping
+    void User.groupBy((u) => u.role).batches({ size: 1 });
   });
 });
