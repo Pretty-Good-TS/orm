@@ -688,7 +688,7 @@ type Merged<
 > = FreeSteps<
   Name,
   Table,
-  Trait.WithGenerated<Columns, Trait.ColumnsOf<T>>,
+  Trait.WithGenerated<Columns, T>,
   Omit<Scopes, keyof Trait.ScopesOf<T>> & Trait.BoundScopes<Trait.ScopesOf<T>>,
   Members,
   [...Hooks, ...Trait.HooksOf<T>],

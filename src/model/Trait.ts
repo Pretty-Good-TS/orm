@@ -502,20 +502,27 @@ namespace Trait {
     [K in keyof S]: (S[K] extends (q: infer Q, params: never) => infer R ? (q: Q) => R : never) &
       (S[K] extends { readonly [Scope.optionsKey]: infer O } ? { readonly [Scope.optionsKey]: O } : {});
   };
-  /** The host's columns with the trait's generate marks carried over; the
-   * columns as they were when the trait generates nothing. */
-  export type WithGenerated<HostColumns, TraitColumns> = [GeneratedKeys<TraitColumns>] extends [never]
+  /** The host's columns with the trait's own generate marks carried over;
+   * the columns as they were when the trait generates nothing. */
+  export type WithGenerated<HostColumns, T> = [OwnGeneratedKeys<T>] extends [never]
     ? HostColumns
-    : Marked<HostColumns, TraitColumns>;
+    : Marked<HostColumns, ColumnsOf<T>, OwnGeneratedKeys<T>>;
   // The brand readers take a column's VALUE type (`C["Type"]`), as the
   // payload types read them off an instance.
   type ValueOf<C> = C extends Column.Any ? C["Type"] : never;
   type GeneratedKeys<TraitColumns> = {
     [K in keyof TraitColumns]-?: Column.IsGenerate<ValueOf<TraitColumns[K]>> extends true ? K : never;
   }[keyof TraitColumns];
-  type Marked<HostColumns, TraitColumns> = {
+  /** The columns the trait's own `.generate` steps fill: generated in its
+   * columns and not in its declared ones (`T.columns`). A generator piped
+   * on a required column (`Column.generate`) is the column's: it rides
+   * `...T.columns` into the host, which then generates it itself, and a
+   * host declaring the column without it has none. Counted as the trait's,
+   * it collided with itself once the host spread the columns. */
+  export type OwnGeneratedKeys<T> = Exclude<GeneratedKeys<ColumnsOf<T>>, GeneratedKeys<DeclaredOf<T>>>;
+  type Marked<HostColumns, TraitColumns, Own> = {
     [K in keyof HostColumns]: K extends keyof TraitColumns
-      ? Column.IsGenerate<ValueOf<TraitColumns[K]>> extends true
+      ? K extends Own
         ? HostColumns[K] extends Column.Any
           ? Column.Generate<
               HostColumns[K],
@@ -584,7 +591,7 @@ namespace Trait {
   // (`never`) contributes no keys.
   type ComposedScopeKeys<C> = C extends unknown ? keyof ScopesOf<C> : never;
   type ComposedStaticKeys<C> = C extends unknown ? keyof OwnStatics<C> : never;
-  type ComposedGeneratedKeys<C> = C extends unknown ? GeneratedKeys<ColumnsOf<C>> : never;
+  type ComposedGeneratedKeys<C> = C extends unknown ? OwnGeneratedKeys<C> : never;
   export type ScopeCollisions<T, Scopes> = Exclude<
     Extract<keyof ScopesOf<T>, keyof Scopes>,
     ComposedScopeKeys<ComposedOf<T>[number]>
@@ -594,7 +601,7 @@ namespace Trait {
     ComposedStaticKeys<ComposedOf<T>[number]>
   >;
   export type GenerateCollisions<T, Columns> = Exclude<
-    Extract<GeneratedKeys<ColumnsOf<T>>, GeneratedColumns<Columns>>,
+    Extract<OwnGeneratedKeys<T>, GeneratedColumns<Columns>>,
     ComposedGeneratedKeys<ComposedOf<T>[number]>
   >;
   export type Collisions<T, Columns, Members, Traits, Scopes, Statics, Required extends PropertyKey> =

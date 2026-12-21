@@ -3319,3 +3319,22 @@ rule and the per-kind wire types. README "Registering the adapter type".
    KyselyAdapter.Database"), including equality with the suite's
    hand-written `TestDatabase` and an adapter over the derived schema
    passing the seam.
+
+## 2026-12-21: A trait column's own generator no longer collides
+
+Record: [traits.md](implemented/traits.md) "Collisions", amended
+2026-12-21.
+
+1. **Defect** (found while checking the consumer's shape): a trait whose
+   required column carries `Column.generate` collided with itself once
+   the host spread `...T.columns`; `.with` returned the pending value.
+   Type only: the runtime counts `.generate` blocks alone.
+2. **Fix**: `Trait.OwnGeneratedKeys<T>` (generated in the trait's columns,
+   not in `Declared`) replaces the full generated set in
+   `GenerateCollisions`, the composed-trait exclusion and `WithGenerated`.
+3. Tests: `tests/types/traits.test-d.ts` (the spread host compiles, the
+   column is optional, a `.generate` trait still collides) and
+   `tests/runtime/traits.test.ts` (the column's generator fills it).
+4. Left: a host declaring the column without the generator is typed as
+   generating it (through the trait's instance type); recorded in
+   traits.md.

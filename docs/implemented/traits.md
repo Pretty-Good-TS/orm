@@ -904,6 +904,22 @@ refused like the trait's own, naming the owner. The trait's scope
 statics are not its own statics (`OwnStatics` excludes them): the host
 rebuilds every scope static from its own `Scopes`.
 
+*Amended 2026-12-21.* A generator piped on a required column
+(`Model.trait({ code: Column.String.pipe(Column.generate(make)) })`) is
+the column's, not the trait's: it is in `Declared`, so `...T.columns`
+carries it into the host, which then generates the column itself. The
+collision check counted every generated column of the trait, so such a
+trait collided with itself once the host spread its columns (`.with`
+returned the pending value naming `code`). The trait's own generators
+are now `Trait.OwnGeneratedKeys<T>`, the columns generated in its columns
+and not in `Declared`, which is what its `.generate` steps add; the
+collision check, the composed-trait exclusion and the marks `.with`
+carries onto the host read that. The runtime only ever counted the
+`.generate` blocks. Known leftover, type only: a host that declares the
+column itself, without the generator, is still typed as generating it,
+because the host instance is intersected with the trait's instance, whose
+column carries the brand; nothing fills it at runtime.
+
 **Statics and `Model.Trait.With<I>`.** Over the trait's INSTANCE type,
 as `.extends<T>` is. The design's candidate (the model statics minus
 `scopes`) accepts a host but types no body: a by-name refs type over a
