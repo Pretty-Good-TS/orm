@@ -814,7 +814,7 @@ function serializeUser(
 ) { ... }
 
 serializeUser(await User.first());
-// ❌ type error: customerProfiles is Promise<...>, not loaded
+// ❌ type error: customerProfiles is lazy (an EffectPromise), not loaded
 
 serializeUser(await User.includes({ customerProfiles: { bookings: {} } }).first());
 // ✓
@@ -822,12 +822,52 @@ serializeUser(await User.includes({ customerProfiles: { bookings: {} } }).first(
 serializeUser(
   await User.includes({ customerProfiles: { bookings: {} }, paymentMethods: {} }).first()
 );
-// ✓ over-preloading is fine — loaded members are subtypes of lazy ones
+// ✓ over-preloading is fine — the accepting form takes either state
 ```
 
-Preloaded members are typed `Loaded & Promise<Loaded>`, which is what makes
-that last case work: code that demands less accepts records that loaded more,
-and preload-agnostic code can still `await record.assoc` uniformly.
+A loaded association is the plain value (`R[]`, `R | undefined`); an
+unloaded one is a lazy `Orm.EffectPromise` of it. The two forms differ only
+in the members the tree does not serve:
+
+| | a served member | a member the tree does not serve |
+|---|---|---|
+| `Model.RecordType.Strict<Inst, Tree>` (what a query returns) | `R[]` | `Orm.EffectPromise<R[], Orm.ReadError, never>`, lazy |
+| `Model.RecordType<Inst, Tree>` (what a parameter accepts) | `R[]` | `R[]` or that `EffectPromise`, a union |
+
+(A singular association reads `R | undefined` in place of `R[]`.)
+
+That union is what makes the last case work: code that demands less accepts
+records that loaded more. `await record.assoc` reads the value in every form,
+since awaiting a value that is not a promise returns it.
+
+#### Holding a record in Effect code
+
+`yield*` needs an Effect, so it compiles on a `Strict` record's lazy member
+and not on the accepting form's union. Effect code that holds a record by a
+type you wrote, such as a service, a parameter or a field, has two ways to
+load a member the tree does not serve:
+
+- Type the holder `Model.RecordType.Strict<Inst, Tree>` when it always holds a
+  query's result with exactly that tree. `yield* record.assoc` then works
+  directly.
+- Keep the accepting `Model.RecordType<Inst, Tree>` when it may hold a record
+  loaded further, and lift the member with `Association.load`, which
+  returns the loaded value as is and runs the lazy one:
+
+```ts
+// a service holding the record a middleware loaded with no associations
+class CurrentOrganization extends Context.Service<
+  CurrentOrganization,
+  Model.RecordType.Strict<Organization>
+>()("api/CurrentOrganization") {}
+
+const organization = yield* CurrentOrganization;
+const taxSettings = yield* organization.taxSettings; // Strict: lazy, yieldable
+
+// a helper taking any Organization record, loaded or not
+const taxSettingsOf = (organization: Model.RecordType<Organization>) =>
+  Association.load(organization.taxSettings); // Effect<TaxSettings | undefined>
+```
 
 ### Preloading after the fact: `record.include` and `SomeModel.include`
 
