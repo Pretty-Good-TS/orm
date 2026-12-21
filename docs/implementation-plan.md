@@ -3294,7 +3294,8 @@ The fourth consumer item (a gap): the consumer derived its registered
 Kysely schema from its models by hand, re-implementing the snake_case
 rule and the per-kind wire types. README "Registering the adapter type".
 
-1. **`KyselyAdapter.Row<M, W>`** (`src/adapters/kysely.ts`): one key per
+1. **`KyselyAdapter.Row<M, W>`** (renamed `Table` the same day, see the
+   next record) (`src/adapters/kysely.ts`): one key per
    column under its stored name, read off the model's `cols` static
    (`${table}.${name}`), so it follows the naming rule wherever that rule
    is stated; typed by kind through `Naming.WireOf` (now exported), the
@@ -3338,3 +3339,29 @@ Record: [traits.md](implemented/traits.md) "Collisions", amended
 4. Left: a host declaring the column without the generator is typed as
    generating it (through the trait's instance type); recorded in
    traits.md.
+
+## 2026-12-21: `KyselyAdapter.Table`, with Kysely's `Generated`
+
+Decided by the user after the first report: the derived schema follows
+Kysely's conventions, and `int64` keeps the driver-agnostic default
+`number | bigint | string`.
+
+1. **`KyselyAdapter.Row` is renamed `KyselyAdapter.Table`**: it is a
+   Kysely table interface, and Kysely spells the row
+   `Selectable<Table>` and the insert payload `Insertable<Table>`, so no
+   row type of the ORM's own is needed.
+2. **`Generated<T>`** wraps a column the database fills
+   (`Column.generated`, `Column.defaultTo`); `Insertable` then makes it
+   optional. A column the app generates (`Column.generate`, the
+   timestamp presets) is not wrapped: a native insert bypasses its
+   generator. The seam check reads `Selectable`, so it still passes.
+3. Two models on one table that disagree on whether the database fills
+   a column intersect `Generated<T>` with `T`; not handled, since such
+   models describe the column differently.
+4. Tests: `tests/types/kysely-compose.test-d.ts` ("KyselyAdapter.Table
+   and KyselyAdapter.Database"): the `Generated` columns, `Selectable`
+   rows equal to the hand-written `TestDatabase`, and an `Insertable`
+   that leaves out the database-filled columns and refuses to leave out
+   an app-generated one.
+5. Merging with `conic/column-name-override`: as before, `Table` reads
+   its keys from `cols`; the test with `Column.name` belongs to the merge.

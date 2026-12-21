@@ -69,7 +69,7 @@ type ColumnCompatible<M, D> = [Column.KindOf<M>] extends [never]
     : false;
 
 /** A kind's wire type as a kysely schema spells it: what the seam accepts,
- * and what `KyselyAdapter.Row` writes for the kind by default. */
+ * and what `KyselyAdapter.Table` writes for the kind by default. */
 export type WireOf<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
   ? number
   : K extends "int64"

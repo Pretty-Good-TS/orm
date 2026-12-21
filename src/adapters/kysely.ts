@@ -4,6 +4,7 @@ import type {
   DeleteResult,
   Expression,
   ExpressionBuilder,
+  Generated,
   InsertQueryBuilder,
   InsertResult,
   Kysely,
@@ -1120,12 +1121,12 @@ export namespace KyselyAdapter {
     readonly dialect: D;
   } & Declared;
 
-  /** A wire form per column kind, overriding `Row`'s default for a driver
-   * that reads one form: `{ int64: string }` for node-postgres, which
-   * hands `bigint` columns back as text. */
+  /** A wire form per column kind, overriding `Table`'s default for a
+   * driver that reads one form: `{ int64: string }` for node-postgres,
+   * which hands `bigint` columns back as text. */
   export type Wire = { readonly [K in Column.Kind]?: unknown };
 
-  /** A model class as `Row` reads it: its table and its column
+  /** A model class as `Table` reads it: its table and its column
    * references (`Model.cols`). */
   export type ModelClass = (abstract new (...args: any) => any) & {
     readonly table: string;
@@ -1133,35 +1134,48 @@ export namespace KyselyAdapter {
   };
 
   /**
-   * A model's table row as a Kysely schema types it, what a select reads:
-   * one key per column, under its stored name (the name `Model.cols`
-   * qualifies, so it follows the ORM's naming rule wherever that rule is
-   * stated), typed by the column's kind as the ORM's wire contract has
-   * it (`Naming.WireOf`: text for text, numeric, json and the temporal
-   * kinds, numbers for the integer and float kinds, `boolean`, and
-   * `number | bigint | string` for int64, whose form is the driver's), or
-   * by `W` where it names the kind. A nullable column adds `null`; a
-   * column without a kind (a literal union of numbers) is its own value
-   * type. The model ↔ schema seam accepts every row it produces.
+   * A model's table as a Kysely schema declares it (Kysely's table
+   * interface; the row a select reads is `Selectable<Table<M>>`, the
+   * insert payload `Insertable<Table<M>>`). One key per column, under its
+   * stored name (the name `Model.cols` qualifies, so it follows the ORM's
+   * naming rule wherever that rule is stated), typed by the column's kind
+   * as the ORM's wire contract has it (`Naming.WireOf`: text for text,
+   * numeric, json and the temporal kinds, numbers for the integer and
+   * float kinds, `boolean`, and `number | bigint | string` for int64, whose
+   * form is the driver's), or by `W` where it names the kind. A nullable
+   * column adds `null`; a column without a kind (a literal union of
+   * numbers) is its own value type. A column the database fills
+   * (`Column.generated`, `Column.defaultTo`) is Kysely's `Generated<T>`,
+   * so a native insert may leave it out; an app-side generator
+   * (`Column.generate`) runs only through the ORM, so a native insert must
+   * supply that column. The model ↔ schema seam reads `Selectable`, so it
+   * accepts every table this produces.
    *
-   *     type GadgetRow = KyselyAdapter.Row<typeof Gadget, { int64: string }>;
+   *     type Gadgets = KyselyAdapter.Table<typeof Gadget, { int64: string }>;
+   *     type GadgetRow = Selectable<Gadgets>;
    */
-  export type Row<M extends ModelClass, W extends Wire = {}> = {
-    -readonly [K in keyof M["cols"] as StoredName<M, K>]: RowValue<InstanceType<M>[K & keyof InstanceType<M>], W>;
+  export type Table<M extends ModelClass, W extends Wire = {}> = {
+    -readonly [K in keyof M["cols"] as StoredName<M, K>]: TableColumn<InstanceType<M>[K & keyof InstanceType<M>], W>;
   };
   type StoredName<M extends ModelClass, K extends keyof M["cols"]> = M["cols"][K] extends `${M["table"]}.${infer Name}`
     ? Name
     : never;
-  type RowValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
+  type TableColumn<V, W extends Wire> = Column.IsGenerated<V> extends true
+    ? Generated<WireValue<V, W>>
+    : Column.IsDefaulted<V> extends true
+      ? Generated<WireValue<V, W>>
+      : WireValue<V, W>;
+  type WireValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
     ? Column.Untagged<V>
     : WireIn<Column.KindOf<V>, W> | (null extends V ? null : never);
   type WireIn<K extends Column.Kind, W extends Wire> = K extends keyof W ? W[K] : WireOf<K>;
 
   /**
-   * The Kysely schema of a list of models: each model's `Row`, keyed by
-   * its table. Models sharing a table (single-table inheritance, a
-   * narrower model over the same rows) merge their columns into one row.
-   * Register the adapter over it instead of writing the schema by hand:
+   * The Kysely schema of a list of models: each model's `Table`, keyed by
+   * its table name. Models sharing a table (single-table inheritance, a
+   * narrower model over the same rows) merge their columns into one
+   * table. Register the adapter over it instead of writing the schema by
+   * hand:
    *
    *     const models = [Organization, TaxSettings] as const;
    *     declare module "@pretty-good/orm" {
@@ -1171,14 +1185,14 @@ export namespace KyselyAdapter {
    *     }
    */
   export type Database<Models extends readonly ModelClass[], W extends Wire = {}> = {
-    -readonly [T in Models[number]["table"]]: Merged<RowsOn<Extract<Models[number], { readonly table: T }>, W>>;
+    -readonly [T in Models[number]["table"]]: Merged<TablesOn<Extract<Models[number], { readonly table: T }>, W>>;
   };
-  // One row per model on the table, intersected: mapping the union of the
-  // models straight to `Row` would keep only the columns all of them have.
-  type RowsOn<M, W extends Wire> = (M extends ModelClass ? (row: Row<M, W>) => void : never) extends (
-    row: infer Rows,
+  // One table per model on the name, intersected: mapping the union of the
+  // models straight to `Table` would keep only the columns all of them have.
+  type TablesOn<M, W extends Wire> = (M extends ModelClass ? (table: Table<M, W>) => void : never) extends (
+    table: infer Tables,
   ) => void
-    ? Rows
+    ? Tables
     : never;
-  type Merged<Rows> = { [K in keyof Rows]: Rows[K] };
+  type Merged<Tables> = { [K in keyof Tables]: Tables[K] };
 }
