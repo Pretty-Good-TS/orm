@@ -158,3 +158,28 @@ describe("the chain step's declaration", () => {
     ]);
   });
 });
+
+describe("a .generate entry over a column's own generator", () => {
+  // Not supported yet (docs/gaps.md §1): refused by name, override included,
+  // rather than accepted and never run.
+  const columns = () => ({
+    id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+    code: Column.String.pipe(Column.generate(() => "column")),
+  });
+
+  test("is refused at the step, naming the column", () => {
+    expect(() =>
+      Model.define("Piped", "pipeds", columns())
+        // @ts-expect-error `code` already has a generator
+        .generate({ code: () => "block" }),
+    ).toThrow(/\.generate on model Piped: "code" has a generator piped on its column \(Column\.generate\)/);
+  });
+
+  test("is refused with { override: true } too, pointing at the gaps entry", () => {
+    expect(() =>
+      Model.define("Piped", "pipeds", columns()).generate({
+        code: Model.generate(() => "block", { override: true }),
+      }),
+    ).toThrow(/not supported yet; declare the generator in one place.*docs\/gaps\.md/);
+  });
+});

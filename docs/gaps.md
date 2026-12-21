@@ -82,7 +82,10 @@ sole write paths, bulk, criteria-driven, returning counts.
   at its block's position, where earlier blocks see the column
   `undefined` instead of the column generator's value, or with the
   column generators, where it does not see the draft as earlier blocks
-  left it. *Fit: tension; needs a ruling on (2).*
+  left it. *Fit: tension; needs a ruling on (2).* Interim (2026-12-21):
+  the runtime refuses such an entry at `.generate` by name, with or
+  without `override`, pointing here; the types refuse it without
+  `override` only.
 - ~~**`create` / `insert` (single + bulk)**~~ — shipped: `Query.Insert`,
   `returning` (emulated on MySQL), `create` materializes the returned
   row, database-generated columns declared with `Column.generated`.

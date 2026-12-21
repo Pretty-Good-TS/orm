@@ -1177,6 +1177,16 @@ const defineChain = (state: ChainState): any => {
             `.generate on model ${name}: the entry for "${prop}" is not a function; ` +
               `an entry is (draft, q) => value, or Model.generate(fn, options).`,
           );
+        // A column's own generator runs before every block and fills the
+        // column, so an entry over it would never run. Replacing it is not
+        // built yet (docs/gaps.md §1): refused, override included.
+        if (Column.info(columns[prop]!).generate !== undefined)
+          throw new Error(
+            `.generate on model ${name}: "${prop}" has a generator piped on its column (Column.generate); ` +
+              `a .generate entry for it, with or without { override: true }, is not supported yet; ` +
+              `declare the generator in one place. See docs/gaps.md §1, "A host .generate entry on a ` +
+              `column that pipes its own generator".`,
+          );
         if (state.generated.has(prop)) {
           if (generator[Write.generateOptionsKey]?.override !== true)
             throw new Error(
