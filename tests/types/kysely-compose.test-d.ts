@@ -204,6 +204,13 @@ describe("kysely composition types", () => {
     void Dynamic.query.select;
   });
 
+  test("a relation type with no table named accepts every model's relation", () => {
+    // Model.Relation and the trait views default their table to Adapter.UnknownTable
+    const take = (relation: Model.Relation<User, {}>) => relation;
+    void take(User.where({ id: 1 }));
+    void take(User.relation());
+  });
+
   test("the Registry types the ambient surface suite-wide (reference adapter)", async () => {
     // tests/helpers/registry.ts registers KyselyAdapter<TestDatabase> for
     // the whole test program — the reference implementation. (What an app

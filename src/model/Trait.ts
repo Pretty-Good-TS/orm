@@ -243,7 +243,7 @@ namespace Trait {
     readonly [K in keyof Columns]?: GenerateEntry<
       Columns[K],
       Payload.DraftColumns<ChainInstance<Columns, Members>>,
-      Relation_.Relation<ChainInstance<Columns, Members>, Scopes, {}, {}, string>,
+      Relation_.Relation<ChainInstance<Columns, Members>, Scopes, {}, {}, Adapter.UnknownTable>,
       P
     >;
   };
@@ -349,7 +349,7 @@ namespace Trait {
       S extends Record<
         string,
         ScopeDef<
-          FilterRelation<ChainInstance<Columns, Members, Instances<Composed>> & Abstract, Scopes, {}, string>,
+          FilterRelation<ChainInstance<Columns, Members, Instances<Composed>> & Abstract, Scopes, {}, Adapter.UnknownTable>,
           OwnParams<P, Columns, Members, Abstract, Scopes>
         >
       >,
@@ -450,7 +450,7 @@ namespace Trait {
     Statics = {},
   > = (abstract new () => BodyInstance<Columns, Members, Instances<Composed>> &
     Abstract & { readonly params: OwnParams<P, Columns, Members, Abstract, Scopes> }) &
-    ModelStatics<string, string, Columns, Scopes> &
+    ModelStatics<string, Adapter.UnknownTable, Columns, Scopes> &
     Statics & {
       /** The required columns as declared, without the trait's own
        * generate marks, for `...T.columns` in a host's `define`: the

@@ -3374,8 +3374,12 @@ whose table name is not a literal lost the error explaining why it has no
 `query`. `Adapter.UnknownTable` (`string & {}`) is now the table of
 `Model.Trait.With` and its `HostQueries`, and `QueryEntry` gives
 `unknown` only there (an exact-type test, since `string & {}` and
-`string` accept the same names). The trait's own view stays at `string`,
-as before the fix. Record: [traits.md](implemented/traits.md), the
+`string` accept the same names). Every place that means "no table known"
+uses it too (the review of this change found the rest): the default
+table of `Relation`, `FilterRelation` and `Model.Relation`, and the
+trait's own view (its statics, scope bodies and `.generate` entries).
+Without that, a parameter typed `Model.Relation<User, {}>` refused
+`User.where(...)`. Record: [traits.md](implemented/traits.md), the
 2026-12-21 amendment under "Statics and `Model.Trait.With<I>`". Test:
 `tests/types/kysely-compose.test-d.ts` ("a model whose table is typed
 string keeps the explanatory error"); the trait-static pins and the

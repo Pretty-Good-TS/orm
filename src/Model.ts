@@ -1,3 +1,4 @@
+import type Adapter from "./query/Adapter.js";
 import type Class from "./model/Class.js";
 import * as Define_ from "./model/Define.js";
 // A value import (aggKey — the aggregate-demand symbol, for scoped's
@@ -249,7 +250,7 @@ namespace Model {
     Scopes extends Scope_.AnyScopes,
     I = {},
     N = {},
-    Table extends string = string
+    Table extends string = Adapter.UnknownTable
   > = Relation_.Relation<Inst, Scopes, I, N, Table>;
 
   /** A record of the model with at least `I` loaded, narrowed by `N`: the

@@ -948,7 +948,7 @@ types its table as `Adapter.UnknownTable` (`string & {}`, which every
 table name is assignable to and the compiler keeps distinct from
 `string`), and `QueryEntry` gives `unknown` there: every table's surface
 is assignable to it and nothing can be read from it. A model whose table
-is typed `string` keeps the explanatory error (a first cut typed every
+is typed `string` keeps the explanatory error; the trait's own view and the default table of `Relation` and `Model.Relation` use the marker too (a first cut typed every
 `string` table `unknown`; corrected the same day). Inside a generic
 static, `this.query` and
 `this.relation().query` are `unknown`: a typed native query belongs on

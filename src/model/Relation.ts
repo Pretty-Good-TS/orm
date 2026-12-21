@@ -1815,7 +1815,7 @@ export type Relation<
   Scopes extends Scope.AnyScopes,
   I = {},
   N = {},
-  T extends string = string,
+  T extends string = Adapter.UnknownTable,
 > = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
   [K in keyof Scopes]: (...args: Scope.Params<Scopes[K]>) => Relation<
     Inst,
@@ -1886,7 +1886,7 @@ export type FilterRelation<
   Inst,
   Scopes extends Scope.AnyScopes,
   N = {},
-  T extends string = string,
+  T extends string = Adapter.UnknownTable,
 > = { readonly [relTypes]?: { inst: Inst; n: N; table: T } } & {
   [K in keyof Scopes]: (
     ...args: Scope.Params<Scopes[K]>
