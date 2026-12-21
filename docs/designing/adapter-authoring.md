@@ -47,7 +47,7 @@ shouldn't own it.
 
 ## The levers
 
-1. **The include plan** — BUILT 2026-10-17 as `@repo/orm/plugins/lower-includes`
+1. **The include plan** — BUILT 2026-10-17 as `@pretty-good/orm/plugins/lower-includes`
    ([include-execution.md](../implemented/include-execution.md) "The
    reference plan as a plugin"). An adapter mounts it in its default set
    and never writes the walk: polymorphic ref parsing and grouping, `via`

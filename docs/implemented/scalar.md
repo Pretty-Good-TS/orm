@@ -117,7 +117,7 @@ honest forwarding adapters).
 - **The lower-uncorrelated-subqueries plugin's walkers must descend scalar conditions.** An
   uncorrelated `subquery` nested inside a scalar's conditions (an
   aggregate's `some()`-style filter, on an adapter that mounts
-  `@repo/orm/plugins/lower-uncorrelated-subqueries`) is context-free and lowers in place, exactly as
+  `@pretty-good/orm/plugins/lower-uncorrelated-subqueries`) is context-free and lowers in place, exactly as
   inside `exists` — `hasSubquery`/`condition` in the plugin gain a
   scalar-arm branch when this ships. The scalar node itself passes
   through unlowered.

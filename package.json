@@ -1,55 +1,63 @@
 {
-  "name": "@repo/orm",
-  "version": "0.0.0",
+  "name": "@pretty-good/orm",
+  "version": "0.1.0-alpha.0",
+  "description": "An ActiveRecord-flavored, TypeScript-first ORM core that builds serializable queries and hands them to an adapter.",
   "type": "module",
   "packageManager": "pnpm@12.3.4",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
   "exports": {
     ".": {
-      "types": "./dist/index.d.mts",
+      "types": "./dist/types/index.d.ts",
       "import": "./dist/index.mjs"
     },
     "./adapters/kysely": {
-      "types": "./dist/adapters/kysely.d.mts",
+      "types": "./dist/types/adapters/kysely.d.ts",
       "import": "./dist/adapters/kysely.mjs"
     },
     "./plugins/lower-uncorrelated-subqueries": {
-      "types": "./dist/plugins/lower-uncorrelated-subqueries.d.mts",
+      "types": "./dist/types/plugins/lower-uncorrelated-subqueries.d.ts",
       "import": "./dist/plugins/lower-uncorrelated-subqueries.mjs"
     },
     "./plugins/lower-projection": {
-      "types": "./dist/plugins/lower-projection.d.mts",
+      "types": "./dist/types/plugins/lower-projection.d.ts",
       "import": "./dist/plugins/lower-projection.mjs"
     },
     "./plugins/lower-scalar-aggregates": {
-      "types": "./dist/plugins/lower-scalar-aggregates.d.mts",
+      "types": "./dist/types/plugins/lower-scalar-aggregates.d.ts",
       "import": "./dist/plugins/lower-scalar-aggregates.mjs"
     },
     "./plugins/flatten-scopes": {
-      "types": "./dist/plugins/flatten-scopes.d.mts",
+      "types": "./dist/types/plugins/flatten-scopes.d.ts",
       "import": "./dist/plugins/flatten-scopes.mjs"
     },
     "./plugins/forward-scopes": {
-      "types": "./dist/plugins/forward-scopes.d.mts",
+      "types": "./dist/types/plugins/forward-scopes.d.ts",
       "import": "./dist/plugins/forward-scopes.mjs"
     },
     "./plugins/lower-scopes": {
-      "types": "./dist/plugins/lower-scopes.d.mts",
+      "types": "./dist/types/plugins/lower-scopes.d.ts",
       "import": "./dist/plugins/lower-scopes.mjs"
     },
     "./plugins/translate-driver-dates": {
-      "types": "./dist/plugins/translate-driver-dates.d.mts",
+      "types": "./dist/types/plugins/translate-driver-dates.d.ts",
       "import": "./dist/plugins/translate-driver-dates.mjs"
     },
     "./plugins/lower-composite-comparisons": {
-      "types": "./dist/plugins/lower-composite-comparisons.d.mts",
+      "types": "./dist/types/plugins/lower-composite-comparisons.d.ts",
       "import": "./dist/plugins/lower-composite-comparisons.mjs"
     },
     "./plugins/lower-includes": {
-      "types": "./dist/plugins/lower-includes.d.mts",
+      "types": "./dist/types/plugins/lower-includes.d.ts",
       "import": "./dist/plugins/lower-includes.mjs"
     },
     "./babel": {
-      "types": "./dist/babel.d.mts",
+      "types": "./dist/types/babel.d.ts",
       "import": "./dist/babel.mjs"
     }
   },
@@ -57,7 +65,7 @@
     "lint": "eslint . --max-warnings 0",
     "typecheck": "node node_modules/@pretty-good/typescript/bin/tsc --noEmit",
     "test": "vitest run",
-    "build": "tsdown",
+    "build": "tsdown && node node_modules/@pretty-good/typescript/bin/tsc -p tsconfig.build.json",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {

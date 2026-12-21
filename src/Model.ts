@@ -284,7 +284,7 @@ namespace Model {
   export type Includes<Inst> = Record_.Includes<Inst>;
 
   // Preload (specs, fn, aggregate demands, Resolved) is its OWN public
-  // namespace — `import { Preload } from "@repo/orm"` — like Column and
+  // namespace — `import { Preload } from "@pretty-good/orm"` — like Column and
   // Association: a definition vocabulary, used directly, never forwarded
   // from here. See src/model/Preload.ts.
 

@@ -87,8 +87,8 @@ src/
     Matcher.ts             in-memory Condition evaluation — configurable evaluator registry
                            (subset serving; live queries later)
   adapters/
-    kysely.ts              subpath export "@repo/orm/adapters/kysely"
-  babel.ts                 association code-splitting transform (subpath "@repo/orm/babel")
+    kysely.ts              subpath export "@pretty-good/orm/adapters/kysely"
+  babel.ts                 association code-splitting transform (subpath "@pretty-good/orm/babel")
 ```
 
 Rules: `model/*` may import `query/*`; nothing in `src/` outside
@@ -681,7 +681,7 @@ still work; scope calls still chain).
   association code-splitting transform, Phase 1); core has zero Node-only
   imports (verify with a bundler check or `publint`/`arethetypeswrong`).
 - `kysely` becomes an optional peer dependency.
-- Decide the package's real name (currently `@repo/orm`).
+- Decide the package's real name (currently `@pretty-good/orm`).
 - README kept current (written now, updated per phase).
 
 ## Testing & regression strategy
@@ -832,7 +832,7 @@ decisions they forced:
   guarded adapter, and completion is tied to the OUTER transaction; the
   KyselyAdapter joins likewise when already transactional.
 - **The babel transform fires only when the receiver is the ORM's own
-  import** (`options.modules`, default `["@repo/orm"]`) — other libraries'
+  import** (`options.modules`, default `["@pretty-good/orm"]`) — other libraries'
   `.hasMany(...)` calls are untouched. It also handles namespace-import
   targets (`() => Models.Booking`) and string-named exports (computed member
   access) instead of crashing.
@@ -1039,7 +1039,7 @@ concrete adapter type once — the redux-`DefaultRootState` pattern — and ever
 adapter the library hands back carries it:
 
 ```ts
-declare module "@repo/orm" {
+declare module "@pretty-good/orm" {
   interface Registry {
     adapter: KyselyAdapter<Database>;
   }
@@ -1048,7 +1048,7 @@ declare module "@repo/orm" {
 
 - `Registry` is a TOP-LEVEL empty interface exported from the entry (declared
   in Orm.ts, re-exported by index.ts; tsdown rolls it into index.d.mts, so
-  consumers augment `"@repo/orm"` directly). Deliberately NOT a namespace
+  consumers augment `"@pretty-good/orm"` directly). Deliberately NOT a namespace
   member: interface merging through a re-export is the battle-tested shape
   (vue-router's RouteMeta, TanStack's Register); namespace-in-augmentation is
   not. Verified empirically by tests/registry/fixture.
@@ -1518,7 +1518,7 @@ subqueryConditions` means "you may receive subquery IR". Without it the
   target query). Same rows on both plans, pinned by tests. KyselyAdapter
   and FakeAdapter declare it; FakeAdapter takes `{ capabilities }` to
   exercise the lowered plan. *(Superseded 2026-07-09: the capability is
-  DELETED and the lowering moved into the `@repo/orm/plugins/lower-uncorrelated-subqueries` plugin —
+  DELETED and the lowering moved into the `@pretty-good/orm/plugins/lower-uncorrelated-subqueries` plugin —
   see "Adapter plugins" below.)*
 - **Through lazy loads** now emit the subquery form unconditionally (the
   bespoke two-query code is gone); capable adapters do one round trip,
@@ -1890,7 +1890,7 @@ exported from the package entry and used directly; `Model` no longer
 forwards `Number/String/Boolean/Date/Literal/Nullable` or
 `hasMany/hasOne/belongsTo/via` (+ the association member types). The entry
 has NO default export — `Model` is a named export like its siblings
-(`import { Model, Association, Column } from "@repo/orm"`); the internal
+(`import { Model, Association, Column } from "@pretty-good/orm"`); the internal
 module-level default exports (src/Model.ts etc.) are module plumbing, not
 public surface. `Model`
 keeps behavior: `define`, scope tagging/enumeration, combinators
@@ -1899,7 +1899,7 @@ keeps behavior: `define`, scope tagging/enumeration, combinators
 it matches any receiver imported from the ORM (`options.modules`) plus the
 method-name set, so `Association.hasMany(...)` splits exactly like the old
 spelling; its tests now spell the public form (`import { Model,
-Association } from "@repo/orm"`). Scope tagging (`Model.scope`) and the
+Association } from "@pretty-good/orm"`). Scope tagging (`Model.scope`) and the
 expression combinators were deliberately NOT moved: they are cross-domain
 behavior (where-exprs + preload-spec exprs), not a definition vocabulary.
 
@@ -1975,7 +1975,7 @@ matching the old async entry points.
 **Capabilities are gates only.** `subqueryConditions` is DELETED — it was
 the one plan-picking flag, and its two roles dissolved: (1) statement
 execution needs no declaration, because every outcome is already correct —
-an adapter compiles subqueries inline, or mounts `@repo/orm/plugins/lower-uncorrelated-subqueries`
+an adapter compiles subqueries inline, or mounts `@pretty-good/orm/plugins/lower-uncorrelated-subqueries`
 (mounting IS the declaration), or must THROW on IR it can't execute (now
 an explicit Adapter contract: execute every condition kind or throw,
 never skip — required anyway as the IR grows); (2) the through-anchor
@@ -2185,7 +2185,7 @@ array serving both worlds, multi-demand builder returns).
 
 `Preload` moved out of `Model` into `src/model/Preload.ts`, exported from
 the index like the other definition vocabularies:
-`import { Model, Association, Column, Preload } from "@repo/orm"` —
+`import { Model, Association, Column, Preload } from "@pretty-good/orm"` —
 `Preload.spec/fn/aggregate/Spec/Resolved`, no `Model.Preload` forwarding
 (the same no-forwarding rule as the 2026-07-07 Column/Association move).
 `Model.Aggregate.Loaded` STAYS on Model (it types record surfaces, not
@@ -2495,9 +2495,9 @@ width-poisoning pins re-ran green with the new surfaces.
 The three lowering plugins relocate from the src/ root to
 `src/plugins/`, and — the adapters/kysely precedent: the directory IS
 the public path — their subpath exports follow:
-`@repo/orm/plugins/lower-uncorrelated-subqueries`,
-`@repo/orm/plugins/lower-projection`,
-`@repo/orm/plugins/lower-scalar-aggregates` (package.json exports +
+`@pretty-good/orm/plugins/lower-uncorrelated-subqueries`,
+`@pretty-good/orm/plugins/lower-projection`,
+`@pretty-good/orm/plugins/lower-scalar-aggregates` (package.json exports +
 tsdown entries now emit `dist/plugins/*`). Plugin NAME strings (the
 `name:` identity, error prefixes) are unchanged — the name is the
 plugin's identity, not its address. Unpublished package, so no
@@ -2572,18 +2572,18 @@ recorded in its status header. What shipped, in the design's five steps:
    out. Existing-pin sweep: 13 pins across 9 suites gained the `and`
    level through the JSON-normalize helper (`tests/helpers/ir.ts` —
    the wire view, annex shed).
-3. **`@repo/orm/plugins/flatten-scopes`** — annex strip + single-member
+3. **`@pretty-good/orm/plugins/flatten-scopes`** — annex strip + single-member
    unwrap (`{ and: [c] } ≡ c`), full statement surface (conditions,
    includes + aggregate scalars, order/projection scalars);
    multi-member and empty groups stay.
-4. **`@repo/orm/plugins/forward-scopes`** — the outermost-first swap
+4. **`@pretty-good/orm/plugins/forward-scopes`** — the outermost-first swap
    across every condition position; contributes `nativeConditions` and
    owns the native story per the partial-cure rule (bare native →
    "wrap it in a scope"; native under an unsendable-args group → loud,
    naming the arg — kept groups DESCEND with context so inner calls
    still swap); args serializability = JSON round-trip fidelity
    (undefined counts as unsendable).
-5. **`@repo/orm/plugins/lower-scopes`** — the name→class registry (the
+5. **`@pretty-good/orm/plugins/lower-scopes`** — the name→class registry (the
    `modelName` static, never eager reflection — the module-scope TDZ
    hazard), arm resolution through `scopeChainConditions` (arms
    resolve to exactly the group a local call emits), unknown
@@ -3219,6 +3219,6 @@ dialect"), and "Derivations worth considering next", which names
 `date_trunc` as "the shape plugins exist for ... not core's business".
 The precedent the build followed is `orm.json.at`, a core derivation
 bound on Postgres only. The alternatives are a plugin export
-(`@repo/orm/plugins/...` carrying the definition and the Postgres
+(`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".

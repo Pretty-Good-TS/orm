@@ -256,7 +256,7 @@ The rest of Vite's composition vocabulary, surveyed and DECLINED:
 
 ## The lower-uncorrelated-subqueries plugin (worked v1)
 
-`@repo/orm/plugins/lower-uncorrelated-subqueries`, its own subpath export and build entry — in no
+`@pretty-good/orm/plugins/lower-uncorrelated-subqueries`, its own subpath export and build entry — in no
 bundle that doesn't mount it. Behavior relocated from core verbatim
 (both plans select identical rows; the isomorphism tests moved with it):
 
@@ -299,7 +299,7 @@ tuple-typed `plugins` member) — is its own design:
 
 *(Update 2026-07-12: the forwarded-scopes trio shipped —
 [forwarded-scopes.md](forwarded-scopes.md) — and
-`@repo/orm/plugins/forward-scopes` is the second live example of the
+`@pretty-good/orm/plugins/forward-scopes` is the second live example of the
 partial-cure rule: it contributes `nativeConditions`, CURES natives
 inside annexed scope groups by swapping the group for its by-name arm
 (the function never travels), and intercept-and-throws what it cannot
@@ -315,10 +315,10 @@ OUTERMOST of the projection plugin and owns `distinct` itself). The
 hydrate-and-filter fallback remains unscheduled.)*
 
 *(Update 2026-07-11, later: BUILT, same day — BOTH projection plugins
-shipped: `@repo/orm/plugins/lower-projection` (the column-only cure: strip the
+shipped: `@pretty-good/orm/plugins/lower-projection` (the column-only cure: strip the
 field, SELECT \*, map by index, dedupe raw tuples for `distinct`; scalar
 entries backstop-throw — the partial-cure rule below, live) and
-`@repo/orm/plugins/lower-scalar-aggregates` (the bullet's v1, the first real
+`@pretty-good/orm/plugins/lower-scalar-aggregates` (the bullet's v1, the first real
 capability-CONTRIBUTING plugin — it declares `scalarSubqueries`). Two
 refusal shapes landed beyond the sizing: a scalar under NOT — the
 spliced in-list is two-valued, and NOT of UNKNOWN ≠ NOT of FALSE; under
@@ -327,7 +327,7 @@ nested inside a subquery/exists filter (correlated to that filter's own
 scope). The distinct hoist also hoists limit/offset (SQL bounds AFTER
 distinct). Record: [projection.md](projection.md)'s status header.)*
 
-*(Update 2026-10-13: `@repo/orm/plugins/lower-composite-comparisons` shipped
+*(Update 2026-10-13: `@pretty-good/orm/plugins/lower-composite-comparisons` shipped
 with custom-columns slice 2 ([custom-columns.md](custom-columns.md) "As
 built, slice 2"): the cure for the `compositeComparisons` gate, a
 row-value comparison rewritten as its or-tree, equivalent under
@@ -352,7 +352,7 @@ refusal (v1); translate-driver-dates converts the aliases by the entry's
 kind at every level. An adapter that returns rows without the aliases is
 also caught on the decode side (`Relation.annotationValue`).)*
 
-*(Update 2026-10-17: `@repo/orm/plugins/lower-includes` shipped, the
+*(Update 2026-10-17: `@pretty-good/orm/plugins/lower-includes` shipped, the
 reference include plan as statement middleware
 ([include-execution.md](include-execution.md) "The reference plan as a
 plugin"). It passes the admission test on all three clauses: a cure (an

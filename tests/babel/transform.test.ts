@@ -8,7 +8,7 @@ const transform = async (code: string) =>
 describe("association code-splitting transform", () => {
   test("rewrites a default-import association target and removes the import", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Booking from "./Booking.js";
       export default class Bookable extends Model.define("Bookable", "bookables", {}).base() {
         bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
@@ -23,7 +23,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites a target inside the .associations class expression, like a body member", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Booking from "./Booking.js";
       export default class Bookable extends Model.define("Bookable", "bookables", {})
         .associations((Base) => class extends Base {
@@ -40,7 +40,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites a target inside a trait's .associations class expression", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Tagging from "./Tagging.js";
       export class Taggable extends Model.trait()
         .associations((Base) => class extends Base {
@@ -55,7 +55,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites named imports through m.<name>", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import { Booking } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
         bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
@@ -67,7 +67,7 @@ describe("association code-splitting transform", () => {
 
   test("covers hasOne and belongsTo, preserving the options argument", async () => {
     const out = await transform(`
-      import { Model, Association, Column } from "@repo/orm";
+      import { Model, Association, Column } from "@pretty-good/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", { userId: Column.Int32 }).base() {
         user = Association.belongsTo(User, { foreignKey: () => this.userId });
@@ -82,7 +82,7 @@ describe("association code-splitting transform", () => {
 
   test("keeps the import when other references remain (spec sites consume data)", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Booking from "./Booking.js";
       class CustomerProfile extends Model.define("CustomerProfile", "cps", {}).base() {
         bookings = Association.hasMany(Booking, { inverse: (b) => b.customerProfile });
@@ -96,7 +96,7 @@ describe("association code-splitting transform", () => {
 
   test("only strips the rewritten specifier from multi-specifier imports", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import { Booking, helper } from "./models.js";
       class Bookable extends Model.define("Bookable", "bookables", {}).base() {
         bookings = Association.hasMany(Booking, { inverse: (b) => b.bookable });
@@ -109,7 +109,7 @@ describe("association code-splitting transform", () => {
 
   test("only rewrites calls whose receiver is the ORM's own import", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import EventEmitter from "events";
       import { collection } from "other-lib";
       collection.hasMany(() => EventEmitter);
@@ -149,7 +149,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites namespace-import targets", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import * as Models from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
         bookings = Association.hasMany(Models.Booking, { inverse: (b) => b.x });
@@ -161,7 +161,7 @@ describe("association code-splitting transform", () => {
 
   test("handles string-named imports via computed access instead of crashing", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import { "weird name" as B } from "./models.js";
       class X extends Model.define("X", "xs", {}).base() {
         bookings = Association.hasMany(B, { inverse: (b) => b.x });
@@ -173,7 +173,7 @@ describe("association code-splitting transform", () => {
 
   test("leaves non-association thunks, local classes, and other calls alone", async () => {
     const source = `
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       const lazy = () => Something;
       class Something {}
       class Widget extends Model.define("Widget", "widgets", {}).base() {
@@ -193,7 +193,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites every target of a polymorphic array independently", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Post from "./Post.js";
       import { Photo } from "./models.js";
       class Comment extends Model.define("Comment", "comments", {}).base() {
@@ -207,7 +207,7 @@ describe("association code-splitting transform", () => {
     expect(out).not.toContain("import { Photo }");
     // mixed arrays: local classes in the array stay untouched
     const mixed = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Post from "./Post.js";
       class Local {}
       class Comment extends Model.define("Comment", "comments", {}).base() {
@@ -220,7 +220,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites Association.via hop models alongside the target", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Organization from "./Organization.js";
       import Membership from "./Membership.js";
       class User extends Model.define("User", "users", {}).base() {
@@ -240,7 +240,7 @@ describe("association code-splitting transform", () => {
     // every hop of a multi-hop path is its own split point; local hop
     // models (no import) stay as-is
     const multi = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Feature from "./Feature.js";
       import Membership from "./Membership.js";
       class User extends Model.define("User", "users", {}).base() {
@@ -261,7 +261,7 @@ describe("association code-splitting transform", () => {
     );
     // a via on some other library's object is untouched
     const foreign = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import { router } from "other-lib";
       import Membership from "./Membership.js";
       router.via(Membership, "somewhere");
@@ -272,7 +272,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites the class thunk of Column.foreignKey and drops the import", async () => {
     const out = await transform(`
-      import { Model, Column } from "@repo/orm";
+      import { Model, Column } from "@pretty-good/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", {
         id: Column.Int32,
@@ -287,7 +287,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites every class in a Column.foreignKey list thunk, leaving Model.self", async () => {
     const out = await transform(`
-      import { Model, Column } from "@repo/orm";
+      import { Model, Column } from "@pretty-good/orm";
       import User from "./User.js";
       import { Team } from "./models.js";
       class Note extends Model.define("Note", "notes", {
@@ -306,7 +306,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites every class in a PolymorphicRef.columns thunk, through the modifiers, leaving Model.self", async () => {
     const out = await transform(`
-      import { Model, Column, Association } from "@repo/orm";
+      import { Model, Column, Association } from "@pretty-good/orm";
       import User from "./User.js";
       import { Team } from "./models.js";
       class Note extends Model.define("Note", "notes", {
@@ -336,7 +336,7 @@ describe("association code-splitting transform", () => {
 
   test("rewrites the classes in a single-column preset's targets thunk, through the delimiter modifier", async () => {
     const out = await transform(`
-      import { Model, Column } from "@repo/orm";
+      import { Model, Column } from "@pretty-good/orm";
       import User from "./User.js";
       import { Team } from "./models.js";
       class Note extends Model.define("Note", "notes", {
@@ -373,7 +373,7 @@ describe("association code-splitting transform", () => {
 
   test("leaves a block-bodied or parameterized Column.foreignKey thunk alone, unsplit", async () => {
     const out = await transform(`
-      import { Model, Column } from "@repo/orm";
+      import { Model, Column } from "@pretty-good/orm";
       import User from "./User.js";
       class Profile extends Model.define("Profile", "profiles", {
         id: Column.Int32,
@@ -387,7 +387,7 @@ describe("association code-splitting transform", () => {
 
   test("matches the ORM through a namespace import for the association sites", async () => {
     const out = await transform(`
-      import * as Orm from "@repo/orm";
+      import * as Orm from "@pretty-good/orm";
       import Booking from "./Booking.js";
       class X extends Orm.Model.define("X", "xs", {}).base() {
         bookings = Orm.Association.hasMany(Booking, { inverse: (b) => b.x });
@@ -399,7 +399,7 @@ describe("association code-splitting transform", () => {
 
   test("leaves hand-written thunks alone — they are not a supported form", async () => {
     const out = await transform(`
-      import { Model, Association } from "@repo/orm";
+      import { Model, Association } from "@pretty-good/orm";
       import Booking from "./Booking.js";
       class X extends Model.define("X", "xs", {}).base() {
         bookings = Association.hasMany(() => Booking);

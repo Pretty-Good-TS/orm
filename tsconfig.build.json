@@ -1,0 +1,23 @@
+{
+  // The published declarations: one .d.ts per source module under
+  // dist/types, emitted by the fork compiler after tsdown builds the
+  // JavaScript (see tsdown.config.ts for why they are not bundled).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "src",
+    "outDir": "dist/types",
+    // the vendored utils name NodeJS.Timeout in function bodies; nothing
+    // emitted refers to it, so consumers need no @types/node
+    "types": ["node"]
+  },
+  "include": [
+    "src/index.ts",
+    "src/adapters/kysely.ts",
+    "src/babel.ts",
+    "src/plugins/*.ts"
+  ],
+  "exclude": []
+}

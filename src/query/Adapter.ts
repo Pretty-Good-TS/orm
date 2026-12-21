@@ -19,7 +19,7 @@ import type Query from "./Query.js";
 // or THROW — never silently skip one (a dropped condition mis-selects rows
 // with no error, and the IR grows over time). An adapter that cannot compile
 // uncorrelated subqueries inline mounts the lower-uncorrelated-subqueries plugin
-// (`@repo/orm/plugins/lower-uncorrelated-subqueries`) — see `plugins`; the statement then arrives with a
+// (`@pretty-good/orm/plugins/lower-uncorrelated-subqueries`) — see `plugins`; the statement then arrives with a
 // literal `in` list where the subquery was. IR kinds with NO client-side
 // plan (correlated exists, forwarded native predicates) are declared via
 // `capabilities` instead, and core refuses up front when they're absent.
@@ -29,7 +29,7 @@ interface Adapter {
    * Include trees come back nested: each row carries its loaded associations
    * under the IncludeNode's `key` (an array for hasMany, a row or null for
    * hasOne/belongsTo). An adapter that cannot nest an include tree mounts
-   * `@repo/orm/plugins/lower-includes` in its default set (the kysely
+   * `@pretty-good/orm/plugins/lower-includes` in its default set (the kysely
    * adapter does); one with neither must throw `Adapter.Refusal` on a
    * non-empty tree, never return rows without the associations.
    *
@@ -38,7 +38,7 @@ interface Adapter {
    * entry) instead of column names, `includes` is empty by the field's
    * contract, and `distinct` means SQL DISTINCT over the projected tuples.
    * An adapter that cannot project natively mounts the lower-projection
-   * plugin (`@repo/orm/plugins/lower-projection`); one with neither must THROW on
+   * plugin (`@pretty-good/orm/plugins/lower-projection`); one with neither must THROW on
    * the field — never return unprojected rows.
    *
    * Every method returns an `Adapter.Outcome` (effect.md §6): a promise, or
@@ -157,7 +157,7 @@ interface Adapter {
    * `compositeComparisons`: the adapter compiles `(a, b) <op> (x, y)` row
    * comparisons (`Condition.composite`); absent, core refuses the arm
    * before any round trip, and
-   * `@repo/orm/plugins/lower-composite-comparisons` cures it.
+   * `@pretty-good/orm/plugins/lower-composite-comparisons` cures it.
    *
    * `conflictTargets`: the dialect names the unique index an insert's
    * conflict clause resolves against (`ON CONFLICT (cols)`, Postgres and
@@ -179,7 +179,7 @@ interface Adapter {
     readonly scalarSubqueries?: boolean;
     readonly orderableDurations?: boolean;
     /** Row-value comparison (`Condition.composite`) compiles natively.
-     * Cured by @repo/orm/plugins/lower-composite-comparisons. */
+     * Cured by @pretty-good/orm/plugins/lower-composite-comparisons. */
     readonly compositeComparisons?: boolean;
     readonly conflictTargets?: boolean;
     readonly jsonEquality: boolean;
@@ -187,7 +187,7 @@ interface Adapter {
   /**
    * The plugin stack, outermost first — THE extension entrypoint, for
    * statement middleware and declarative contributions alike: client-side
-   * plans (`@repo/orm/plugins/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round
+   * plans (`@pretty-good/orm/plugins/lower-uncorrelated-subqueries` splits uncorrelated subqueries into round
    * trips for adapters that can't compile them inline), observability,
    * caching, routing, capability contributions, custom-condition bindings
    * (`Plugin.conditions`). Core drives every portable statement through the
@@ -813,7 +813,7 @@ namespace Adapter {
    * an explanatory error type when no adapter type is registered (or it is
    * registered as `any`), or the adapter declares no native surface. */
   type NoSurface<A> = {
-    "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@repo/orm\" { interface Registry { adapter: ... } })": A;
+    "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@pretty-good/orm\" { interface Registry { adapter: ... } })": A;
   };
   export type QueryEntry<A, T extends string> = IsAny<A> extends true
     ? NoSurface<A>

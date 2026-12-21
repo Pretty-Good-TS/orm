@@ -27,13 +27,17 @@ export default defineConfig({
     "./src/plugins/lower-includes.ts",
   ],
   format: ["esm"],
-  dts: true,
+  // Declarations are NOT bundled here: the dts bundler renamed colliding
+  // namespace members into self-referencing aliases (`type Includes =
+  // Includes<…>`), so every consumer saw `any` for the model surface. They
+  // are emitted file-per-module by the fork compiler instead
+  // (tsconfig.build.json, the second half of `pnpm build`) into dist/types.
+  dts: false,
   outDir: "dist",
   inlineOnly: false,
-  // TODO(dts plugin): Reflect's type-only utils/Case import makes the dts
-  // bundler inline the utils type graph — including UString/UObject's
+  // TODO(declarations): Naming's type-only utils/Case import pulls the utils
+  // type graph into dist/types — including UString/UObject's
   // `declare global` blocks (String.split / Object.* overrides), which leak
-  // into consumers' programs, plus ~27kB of unused declarations. Accepted
-  // for now; strip `declare global` blocks (and tree-shake the dead utils
-  // types) from emitted .d.mts here with a build plugin.
+  // into consumers' programs. Accepted for now; strip `declare global`
+  // blocks from the emitted declarations with a post-build step.
 });

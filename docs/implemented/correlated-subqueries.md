@@ -92,7 +92,7 @@ native anchor, where kysely aliases fix it).
 - **Lowering**: exists nodes pass through UNLOWERED (their truth varies
   per outer row — no literal to splice), but the walkers descend into them
   so a nested uncorrelated subquery still lowers in place. *(Update
-  2026-07-09: lowering moved out of core into the `@repo/orm/plugins/lower-uncorrelated-subqueries`
+  2026-07-09: lowering moved out of core into the `@pretty-good/orm/plugins/lower-uncorrelated-subqueries`
   PLUGIN — `plugins: [lowerUncorrelatedSubqueries()]`, statement middleware; see
   [plugins.md](plugins.md). The `subqueryConditions` capability was
   deleted with it: mounting the plugin IS the declaration, and adapters

@@ -653,7 +653,7 @@ SQLite (3.15+) and MySQL define the same rule for row value comparison.
 
 **The plugin.** All three dialects have native row values, so the kysely
 adapter declares a `compositeComparisons` capability true for each.
-`@repo/orm/plugins/lower-composite-comparisons` is the portable cure for
+`@pretty-good/orm/plugins/lower-composite-comparisons` is the portable cure for
 an adapter that lacks it: it rewrites the arm to the or-tree, `a > x OR
 (a = x AND b > y) OR ...`, which is equivalent under three-valued logic,
 and contributes the capability, following the lower-uncorrelated-subqueries

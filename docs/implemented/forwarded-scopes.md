@@ -3,8 +3,8 @@
 Status: **BUILT 2026-07-12** — the full sequencing: the conditions-only
 contract (the first-application probe + the `FilterRelation` body type),
 the `Query.scope` annex and group emission at both call sites, and all
-three plugins (`@repo/orm/plugins/flatten-scopes`,
-`@repo/orm/plugins/forward-scopes`, `@repo/orm/plugins/lower-scopes`),
+three plugins (`@pretty-good/orm/plugins/flatten-scopes`,
+`@pretty-good/orm/plugins/forward-scopes`, `@pretty-good/orm/plugins/lower-scopes`),
 with the two-edge round trip simulated over a JSON wire hop in tests
 (the HTTP adapter itself remains unbuilt — gaps.md §7). Implementation
 record: implementation-plan.md "Forwarded scopes". Deviations and
@@ -662,13 +662,13 @@ forgot-the-plugin silence loud for apps that care.
    grouping; the test-pin sweep (the JSON-normalize helper, every
    scope-derived conditions pin).
    The convenience opt-out ships alongside, the same day the shape
-   changes: `flattenScopes` (`@repo/orm/plugins/flatten-scopes`, subpath + build
+   changes: `flattenScopes` (`@pretty-good/orm/plugins/flatten-scopes`, subpath + build
    entry) — annex strip + single-member unwrap.
-3. **`forwardScopes` plugin** (`@repo/orm/plugins/forward-scopes`, subpath +
+3. **`forwardScopes` plugin** (`@pretty-good/orm/plugins/forward-scopes`, subpath +
    build entry): the outermost-first swap across all condition
    positions; the `nativeConditions` contribution + partial-cure
    refusals; the args-serializability skip.
-4. **`lowerScopes` plugin** (`@repo/orm/plugins/lower-scopes`, subpath + build
+4. **`lowerScopes` plugin** (`@pretty-good/orm/plugins/lower-scopes`, subpath + build
    entry): the models registry, name resolution via
    `scopeCallConditions`, refusals, `context.run` observability.
 5. **Tests**: the conditions-only refusal (order/limit/offset/includes

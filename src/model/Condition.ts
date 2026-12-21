@@ -38,7 +38,7 @@ namespace Condition {
    * refs, association scalars, declaration-ordered columns, sort-keyed json
    * columns; values are decoded values per position; `in` takes rows.
    * Gated by the `compositeComparisons` capability; cured on an adapter
-   * without it by @repo/orm/plugins/lower-composite-comparisons. */
+   * without it by @pretty-good/orm/plugins/lower-composite-comparisons. */
   export const composite: typeof composite_ = composite_;
   export type Composite<Refs extends readonly unknown[]> = Relation_.Composite<Refs>;
 

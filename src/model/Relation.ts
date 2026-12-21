@@ -955,7 +955,7 @@ export type ScalarRef<T> = {
  * (for belongsTo, a NULL foreign key counts as none). Compiles to an
  * uncorrelated semi-join (`id IN (subquery)`, see Query.Subquery); through
  * associations nest one subquery per hop. Adapters that can't compile the
- * subquery inline mount the lower-uncorrelated-subqueries plugin (`@repo/orm/plugins/lower-uncorrelated-subqueries`), which
+ * subquery inline mount the lower-uncorrelated-subqueries plugin (`@pretty-good/orm/plugins/lower-uncorrelated-subqueries`), which
  * splits it client-side. */
 /** An opaque exists filter makes the whole existence condition opaque —
  * the subquery's conditions contain it, so the matcher cannot evaluate the

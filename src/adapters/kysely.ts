@@ -254,7 +254,7 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // once `Plugin.matcher` exists (docs/designing/plugin-matcher.md).
 //
 // `DB` is the app's kysely schema. Register the instantiated type once
-// (`declare module "@repo/orm" { interface Registry { adapter:
+// (`declare module "@pretty-good/orm" { interface Registry { adapter:
 // KyselyAdapter<Database> } }`) and `Orm.adapter().db` / `.filter(...)` are
 // fully typed everywhere without threading generics.
 /** The database dialects the kysely adapter drives. Declared at
@@ -637,7 +637,7 @@ export class KyselyAdapter<
         `KyselyAdapter: a by-name scope arm ("${condition.scope.name}" on ` +
           `${condition.model}) reached the executor unresolved. Arms are ` +
           `wire-only — mount the lower-scopes plugin ` +
-          `(@repo/orm/plugins/lower-scopes) on the executing adapter.`
+          `(@pretty-good/orm/plugins/lower-scopes) on the executing adapter.`
       );
     if ("composite" in condition) {
       // kysely's tuple builders are variadic at runtime; their overloads
@@ -847,7 +847,7 @@ export class KyselyAdapter<
       throw new Adapter.Refusal(
         `KyselyAdapter: this select carries an include tree, and the plan ` +
           `that lowers it into flat statements did not run. Mount ` +
-          `@repo/orm/plugins/lower-includes: it is in this adapter's default ` +
+          `@pretty-good/orm/plugins/lower-includes: it is in this adapter's default ` +
           `plugin set, so either the function form of the \`plugins\` option ` +
           `returned a stack without it, or the statement reached this method ` +
           `without going through the plugin stack.`,

@@ -1,4 +1,4 @@
-# @repo/orm
+# @pretty-good/orm
 
 An ActiveRecord-flavored, TypeScript-first ORM core that **never talks to a
 database** — it builds serializable query descriptions and hands them to an
@@ -21,6 +21,39 @@ on the server and in the browser.
 4. **Execution is someone else's job.** Queries compile to plain JSON data and
    go to an adapter. Swap kysely for an HTTP adapter and the frontend queries
    the backend with the same model code.
+
+## Installing
+
+Prereleases are published under the `alpha` dist-tag:
+
+```bash
+pnpm add @pretty-good/orm@alpha record-tuple
+pnpm add kysely                      # only for @pretty-good/orm/adapters/kysely
+pnpm add -D @babel/core              # only for @pretty-good/orm/babel (association code splitting)
+pnpm add -D @pretty-good/typescript@7.0.3-pg.1
+```
+
+The package is ESM only (`import`, never `require`). `record-tuple` is a
+required peer dependency; `kysely` and `@babel/core` are optional ones.
+Importing the package installs the `Temporal` global through its own
+`temporal-polyfill` dependency.
+
+**Type-checking needs the forked compiler.** `@pretty-good/typescript`
+7.0.3-pg.1 is a fork of TypeScript 7 carrying the fix for TypeScript
+#39752. Without it, one trait check is lost silently: two traits that
+require the same member on one model no longer fail to compile, and the
+model calls a missing method at run time (see
+[traits](docs/implemented/traits.md), "Compiler constraint"). Both the fork
+and `typescript` install a `tsc` command, so run the fork by its path:
+
+```bash
+node node_modules/@pretty-good/typescript/bin/tsc --noEmit
+```
+
+Upstream TypeScript 6 compiles code that uses the ORM, apart from that one
+check. TypeScript 5.x has no `Temporal` types, so every Temporal column
+type becomes `any` under `skipLibCheck` (and an error without it): use the
+fork, or TypeScript 6 or later, for the packages that use the ORM.
 
 ## Status
 
@@ -49,7 +82,7 @@ A model is a class whose heritage clause carries the definition chain
 (columns, associations, scopes) and whose body carries methods:
 
 ```ts
-import { Model, Association, Column } from "@repo/orm";
+import { Model, Association, Column } from "@pretty-good/orm";
 import CustomerProfile from "./CustomerProfile.js";
 import PaymentMethod from "./PaymentMethod.js";
 
@@ -262,7 +295,7 @@ Model.columns(SomeModel);
 ```
 
 Note the import shape: everything is a named export —
-`import { Model, Association, Column, Preload, Condition } from "@repo/orm"`.
+`import { Model, Association, Column, Preload, Condition } from "@pretty-good/orm"`.
 `Model` carries behavior (defining, querying, combinators); the definition
 vocabularies `Column`, `Association`, `Preload` (specs, `fn`, aggregate
 demands, `Resolved`), and `Condition` (authoring beyond the criteria
@@ -600,7 +633,7 @@ everywhere conditions travel: scopes, `relation.filter` into hand-written
 kysely queries, `count`, `updateAll`/`deleteAll`. Adapters that compile
 subqueries inline (the kysely adapter does) execute it as one statement; an
 adapter that can't mounts the **lower-uncorrelated-subqueries plugin**
-(`import { lowering } from "@repo/orm/lower-uncorrelated-subqueries"` → `plugins: [lowerUncorrelatedSubqueries()]`),
+(`import { lowering } from "@pretty-good/orm/lower-uncorrelated-subqueries"` → `plugins: [lowerUncorrelatedSubqueries()]`),
 statement middleware that runs the inner select as its own round trip and
 splices the values in as a literal `in` list before the statement reaches
 the adapter. Same rows either way; mounting only trades round trips for
@@ -1225,7 +1258,7 @@ Configure one adapter per app (or bind one per chain with `.on(adapter)`)
 and the same model code runs anywhere:
 
 ```ts
-import { KyselyAdapter } from "@repo/orm/adapters/kysely";
+import { KyselyAdapter } from "@pretty-good/orm/adapters/kysely";
 
 Orm.configure({ adapter: new KyselyAdapter(db) }); // server
 // Orm.configure({ adapter: new HttpAdapter("/api/query") });   // browser, later
@@ -1239,7 +1272,7 @@ HTTP adapter is just `POST`ing it; a wrapper adapter around an existing ORM
 enables incremental adoption. The contract: execute every condition kind
 you receive or **throw** — never skip one. An adapter that can't compile
 uncorrelated subqueries inline composes the cure in instead of implementing
-it: `plugins: [lowerUncorrelatedSubqueries()]` (from `@repo/orm/lower-uncorrelated-subqueries`) mounts statement
+it: `plugins: [lowerUncorrelatedSubqueries()]` (from `@pretty-good/orm/lower-uncorrelated-subqueries`) mounts statement
 middleware that core drives around every statement — the general seam
 (`Adapter.Plugin`) for machinery shared across adapter families, from
 client-side plans to tracing.
@@ -1309,7 +1342,7 @@ carries it, with no generics threading:
 
 ```ts
 // once, in the app (e.g. next to Orm.configure)
-declare module "@repo/orm" {
+declare module "@pretty-good/orm" {
   interface Registry {
     adapter: KyselyAdapter<Database>; // your kysely-codegen schema
   }
@@ -1328,7 +1361,7 @@ The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:
 
 ```ts
-declare module "@repo/orm" {
+declare module "@pretty-good/orm" {
   interface Registry {
     scopeMeta: { title?: string; expose?: boolean };
     columnMeta: { label?: string; expose?: boolean };

@@ -333,7 +333,7 @@ keys on `kind`, not `dbType`. `meta` gained `kind` and a structured
 ## The translation plugin — BUILT 2026-07-28
 
 `src/plugins/translate-driver-dates.ts`, subpath
-`@repo/orm/plugins/translate-driver-dates`. Statement middleware for
+`@pretty-good/orm/plugins/translate-driver-dates`. Statement middleware for
 adapters whose drivers cannot be configured to pass temporal text through.
 What landed matches the design below, with two scope notes:
 

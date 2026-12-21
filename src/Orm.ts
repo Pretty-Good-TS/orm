@@ -12,7 +12,7 @@ import type Matcher from "./query/Matcher.js";
  * everything the library hands back (`Orm.adapter()`, the `tx` in
  * `Orm.transaction`) carries it, no generics threading:
  *
- *     declare module "@repo/orm" {
+ *     declare module "@pretty-good/orm" {
  *       interface Registry {
  *         adapter: KyselyAdapter<Database>;
  *       }
@@ -104,7 +104,7 @@ namespace Orm {
    * second use of the declaration-merge pattern after the adapter, and the
    * home for any future setting that loadedness types must see:
    *
-   *     declare module "@repo/orm" {
+   *     declare module "@pretty-good/orm" {
    *       interface Registry { settings: { matcher: { enabled: false } } }
    *     }
    */
@@ -120,7 +120,7 @@ namespace Orm {
    * ORM never interprets a key of it; core's own scope vocabulary is
    * `narrows`, which lives beside `meta`, not in it:
    *
-   *     declare module "@repo/orm" {
+   *     declare module "@pretty-good/orm" {
    *       interface Registry {
    *         scopeMeta: { title?: string; expose?: boolean };
    *       }

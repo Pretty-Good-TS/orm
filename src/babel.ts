@@ -20,7 +20,7 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // those sites are about to consume the class's data.
 //
 // The transform only fires when the RECEIVER of `.hasMany/.hasOne/.belongsTo`
-// is an import from this ORM (`options.modules`, default ["@repo/orm"]) —
+// is an import from this ORM (`options.modules`, default ["@pretty-good/orm"]) —
 // same-named methods on other libraries' objects are never touched.
 //
 // Two more sites name classes inside `Model.define`'s columns object, as
@@ -37,7 +37,7 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
 const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo", "via"]);
-const DEFAULT_MODULES = ["@repo/orm"];
+const DEFAULT_MODULES = ["@pretty-good/orm"];
 
 export type Options = {
   /** Module specifiers whose imports count as the ORM's `Model` binding. */

@@ -182,7 +182,7 @@ namespace Execute {
         `This query carries a row-value comparison (\`Condition.composite\`), ` +
           `and neither the adapter nor a mounted plugin declares the ` +
           `\`compositeComparisons\` capability. Mount ` +
-          `@repo/orm/plugins/lower-composite-comparisons to rewrite it into ` +
+          `@pretty-good/orm/plugins/lower-composite-comparisons to rewrite it into ` +
           `the equivalent or-tree, or execute through a capable adapter ` +
           `(the kysely adapter is one).`,
       );

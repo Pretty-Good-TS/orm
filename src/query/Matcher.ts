@@ -529,7 +529,7 @@ namespace Matcher {
           `A by-name scope arm ("${condition.scope.name}" on ` +
             `${condition.model}) reached in-memory evaluation unresolved. ` +
             `Arms are wire-only — mount the lower-scopes plugin ` +
-            `(@repo/orm/plugins/lower-scopes) on the executing adapter.`,
+            `(@pretty-good/orm/plugins/lower-scopes) on the executing adapter.`,
         );
       if ("composite" in condition) {
         const table = stack[stack.length - 1]!.table;

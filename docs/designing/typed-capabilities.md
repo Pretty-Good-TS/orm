@@ -106,7 +106,7 @@ The second consumer of the settings channel (after
 `settings.matcher.enabled`):
 
 ```ts
-declare module "@repo/orm" {
+declare module "@pretty-good/orm" {
   interface Registry {
     adapter: SomeAdapter;
     settings: { capabilities: { scalarSubqueries: false } };

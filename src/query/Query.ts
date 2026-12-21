@@ -64,7 +64,7 @@ namespace Query {
    * Uncorrelated on purpose: nothing inside references the outer table, so
    * alias-qualification (`filterAs`) never has to rewrite it, and a
    * client-side plan always exists — an adapter that can't compile one
-   * inline mounts the lower-uncorrelated-subqueries plugin (`@repo/orm/plugins/lower-uncorrelated-subqueries`), which
+   * inline mounts the lower-uncorrelated-subqueries plugin (`@pretty-good/orm/plugins/lower-uncorrelated-subqueries`), which
    * executes the inner select as its own round trip and splices the
    * projected values as a literal `in` list.
    *
@@ -412,7 +412,7 @@ namespace Query {
      * would reorder across a JSON wire hop and desynchronize positional
      * aliasing. Scalar entries gate on `scalarSubqueries` like every scalar
      * position. An adapter that cannot project natively mounts the
-     * lower-projection plugin (`@repo/orm/plugins/lower-projection`); one with
+     * lower-projection plugin (`@pretty-good/orm/plugins/lower-projection`); one with
      * neither must THROW on the field (the Adapter IR contract), never
      * return unprojected rows. `distinct` is SQL DISTINCT over the
      * projected tuples (NULLs equal; jsonb semantic equality).

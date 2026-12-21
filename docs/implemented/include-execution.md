@@ -1,6 +1,6 @@
 # Include execution: the reference plan as a plugin
 
-Status: BUILT 2026-10-17 as `@repo/orm/plugins/lower-includes`; the
+Status: BUILT 2026-10-17 as `@pretty-good/orm/plugins/lower-includes`; the
 "Implementation" section below is the record. Dated 2026-07-11; the
 plugin decision 2026-10-16; moved here 2026-10-17 when the collapse
 ladder (rungs 2 and 3, unscheduled and low priority) split off into
@@ -181,7 +181,7 @@ rig) and the three kysely pins in tests/integration/kysely.test.ts.
 
 - `src/plugins/lower-includes.ts`, exporting `lowerIncludes(): Adapter.Plugin`
   with `name: "lower-includes"` and no `capabilities` contribution.
-  Subpath `@repo/orm/plugins/lower-includes`: add the entry to
+  Subpath `@pretty-good/orm/plugins/lower-includes`: add the entry to
   package.json `exports` and to `tsdown.config.ts` beside the other
   plugins. Imports: `Adapter` (for `Refusal` and types), `Query`,
   `Polymorphic` from src/query. Nothing Node-only (plugins are their
@@ -197,7 +197,7 @@ rig) and the three kysely pins in tests/integration/kysely.test.ts.
   (the other two are binding-only plugins, order among defaults is
   irrelevant). Delete `attachIncludes` and the `attachIncludes` call
   in `select`; `select` throws `Adapter.Refusal` when `includes` is
-  non-empty ("mount @repo/orm/plugins/lower-includes"), reachable only
+  non-empty ("mount @pretty-good/orm/plugins/lower-includes"), reachable only
   through the function form of the `plugins` option. `selectRows`
   stays: child statements carry their node's annotations at root level
   and it compiles them under `$a:<index>` as today.

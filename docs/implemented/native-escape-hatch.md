@@ -509,7 +509,7 @@ encoded in both layers:
   for any future type-affecting setting:
 
   ```ts
-  declare module "@repo/orm" {
+  declare module "@pretty-good/orm" {
     interface Registry { settings: { matcher: { enabled: false } } }
   }
   ```

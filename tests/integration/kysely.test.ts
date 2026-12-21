@@ -3374,7 +3374,7 @@ describe("lower-includes on kysely", () => {
   test("dropping the default set refuses an include tree by name", async () => {
     const bare = new KyselyAdapter(db, { dialect: "postgres", plugins: () => [] });
     await expect(User.on(bare).includes({ profile: {} }).all()).rejects.toThrow(
-      /@repo\/orm\/plugins\/lower-includes/,
+      /@pretty-good\/orm\/plugins\/lower-includes/,
     );
   });
 
