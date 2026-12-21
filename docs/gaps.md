@@ -265,6 +265,41 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   obligation per operator; open points are element types JSON cannot
   carry losslessly (bigint, numeric, instants) and null-element
   semantics.*
+- **Array columns: left out by the design** — each item below is a
+  ticket of its own, recorded 2026-12-21 with the Postgres design
+  ([array-columns.md](designing/array-columns.md), not built). None is
+  designed or started.
+  - **Nested arrays** (`Column.Array(Column.Array(...))`, Postgres'
+    multi-dimensional arrays). Refused at the declaration. Postgres
+    requires rectangular shapes and subscripts across dimensions, which
+    the operators, the codec and the matcher would each have to model.
+    Until built: `Column.Json` with a nested array schema.
+  - **Json elements** (`Column.Array(Column.Json(...))`, `jsonb[]`).
+    Refused at the declaration; a json array column (`Column.Json` with
+    an array schema) covers the need with json's operators.
+  - **Arrays of foreign keys as associations** (a `tagIds` array
+    behaving as a hasMany). Out of scope by decision; the column works as
+    a plain array, and `some`/`every` over its elements work.
+  - **Ordering by a whole array** (and `gt`/`lt` on arrays, `min`/`max`
+    over whole arrays, `Column.sortKey` on an array). Refused by
+    decision. Postgres orders arrays element by element; the matcher
+    would mirror it with each element kind's order and the text-order
+    rule. Until built: order by `length()` or `at(0)`.
+  - **`distinct` with an order over another pick in `pluck`**. Postgres
+    requires a DISTINCT aggregate's ORDER BY to use only the aggregated
+    value; the general case needs a subquery that deduplicates first.
+  - **More than one `element()` key in one grouping** (the cross product
+    of two arrays). Refused by name.
+  - **A client-side cure for `arrayAggregates`** (a plugin computing a
+    per-record or per-group `pluck` from one extra fetch, for an adapter
+    without the capability).
+  - **A client-side cure for `elementGroupKeys`** (a plugin fanning out
+    and aggregating in memory; design C in the record).
+  - **Arrays whose lower bound is not 1** (`'[0:1]={1,2}'`). Text with a
+    bounds decoration is refused at decode; a parsed one loses its bound
+    (a pinned divergence for `eq` and `at`).
+  - **Array slicing** (Django's `tags__0_2`, Postgres' `col[a:b]`), a
+    derivation not yet designed.
 - **Operator breadth** — missing vs the field: `notIn`, `between` sugar,
   case-insensitive match (`ilike`), string sugar (`startsWith`/`contains`),
   array-column ops, JSON path ops (we have JSON *equality* with matcher
@@ -289,8 +324,9 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   designed for Postgres in [array-columns.md](designing/array-columns.md)
   (three slices: `Column.Array` with `has`/`contains`/`containedBy`/
   `overlaps`/`length`/`at` as derivations; element predicates, derived
-  arrays and the `collect` aggregate; grouping by element), behind the
-  `arrayColumns` dialect capability.*
+  arrays, element aggregates and `pluck` per record and per group;
+  grouping by element), behind the `arrayColumns`, `arrayAggregates` and
+  `elementGroupKeys` capabilities.*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
@@ -392,6 +428,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   readonly at the type level since 2026-10-22 (`update` returns a new
   record). **`dup`/`clone`** semantics remain open (a copy is
   `Model.create({ ...record })` minus the generated columns by hand).
+  **Decoded json values are not frozen at run time** (ticketed
+  2026-12-21): records are shared per row object within one load, so a
+  json value mutated through a cast changes every holder of that row.
+  The array design ([array-columns.md](designing/array-columns.md))
+  freezes decoded arrays; json values should follow (a deep freeze, so
+  its cost on large documents is the open point).
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
   and untested as a public path, and two of its seams are silently wrong

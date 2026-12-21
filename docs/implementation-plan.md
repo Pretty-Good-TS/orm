@@ -3254,3 +3254,41 @@ Fifteen choices are listed for Patrick in the record's "Choices for
 Patrick". Every cited Postgres behaviour was probed on PGlite and the
 type surface was probed in a scratch program; neither probe is kept.
 
+## 2026-12-21 (later): Array columns, revised after review
+
+[array-columns.md](designing/array-columns.md) revised after the design
+review in session b4eaab82 and Patrick's rulings; still DESIGN, nothing
+built. This entry amends the previous one.
+
+1. **No new aggregate verb.** The first draft's `collect` is gone:
+   `pluck` extends to per record (a plural ref, a handle, an aggregate
+   preload) and per group, keeping NULLs, with `order` taking the
+   arguments `order()` takes and `distinct` as projection spells it.
+   Zero rows give `[]`; every IR order entry carries explicit `nulls`.
+2. **NULL arrays in `append`/`concat` act as empty, as in Postgres**
+   (`remove` stays NULL in, NULL out, also as in Postgres), through a
+   "called on NULL input" flag on core definitions; `length()` and the
+   other total derivations are nullable only when their input is. Both
+   amend derived-values.md's contract at build time; neither changes
+   the IR.
+3. **Three capability flags** (`arrayColumns`, `arrayAggregates`,
+   `elementGroupKeys`), one per arm a plugin could cure; an unregistered
+   program reads as capable.
+4. **Built in rather than refused**: parent-column references inside
+   element predicates, `having` over an aggregate operand, derived arrays
+   as group keys, element aggregates (`min`/`max`/`sum`/`avg`). Json
+   `has`/`contains` move to boolean derivations so they reach through a
+   path like the array predicates.
+5. **Settled**: criteria narrowing of literal-element arrays, frozen
+   decoded arrays, change detection (none, as for every column),
+   introspection (`element` in `Column.info`), traits (the existing
+   value-type rule), driver `Date` arrays (identity parsers and
+   `translate-driver-dates`), and a text-order rule (SQL uses the
+   collation; the matcher reports a text-ordered value unsupported
+   unless the adapter's matcher extension supplies a comparison).
+6. **Renamed**: `each()` to `element()`, one IR word for both new arms;
+   helpers moved from new top-level exports onto `Column.Array`.
+7. **Tickets**: one gaps.md §4 entry per item left out, and a §6 note
+   that decoded json values are not frozen. Eight IR questions are
+   listed for Patrick in the record.
+
