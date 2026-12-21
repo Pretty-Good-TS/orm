@@ -79,12 +79,26 @@ namespace Reflect_ {
     readonly rowOf: (record: any) => { [column: string]: unknown };
   };
 
-  /** Database column name for a model property. */
+  /** The snake_case rule: the database column name for a model property
+   * whose column states no name of its own. */
   export const snakeCase = (name: string): string =>
     name
       .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
       .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
       .toLowerCase();
+
+  /** The database column name for one model property: the name the column
+   * states (`Column.name`), else the snake_case rule. Every place that
+   * turns a property into a column name goes through this or through
+   * `Meta.columnNames`, which is built from it. */
+  export const columnName = (prop: string, column: Column.Any | undefined): string =>
+    (column === undefined ? undefined : Column.info(column).columnName) ?? snakeCase(prop);
+
+  /** The database column name for a property of a model class: its entry
+   * in `columnNames`, else the snake_case rule (a property that is not a
+   * column, which the statement then names as written). */
+  export const columnOf = (cls: any, prop: string): string =>
+    of(cls).columnNames.get(prop) ?? snakeCase(prop);
 
   const cache = new WeakMap<object, Meta>();
 
@@ -135,12 +149,22 @@ namespace Reflect_ {
       if (Association.is(value)) associations.set(key, value);
     verifyLayers(cls, definition, instance);
     const columnNames = new Map(
-      Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
+      Object.entries(definition.columns).map(([prop, column]) => [prop, columnName(prop, column)]),
     );
-    const propNames = new Map([...columnNames].map(([prop, column]) => [column, prop]));
+    const propNames = new Map<string, string>();
+    for (const [prop, column] of columnNames) {
+      const taken = propNames.get(column);
+      if (taken !== undefined)
+        throw new Error(
+          `Model ${definition.name}: properties "${taken}" and "${prop}" both map to ` +
+            `the column "${column}". State a different column name on one of them ` +
+            `with Column.name(...).`,
+        );
+      propNames.set(column, prop);
+    }
     const declaredByName: { readonly [column: string]: Column.Any } = Object.fromEntries(
       Object.entries(definition.columns).map(([prop, column]) => [
-        snakeCase(prop),
+        columnNames.get(prop)!,
         column,
       ]),
     );
@@ -1179,7 +1203,8 @@ namespace Reflect_ {
   export type ColumnInfo = {
     /** Property name on the record. */
     readonly name: string;
-    /** Database column name (the snake_cased property name). */
+    /** Database column name: the name `Column.name` stated, else the
+     * snake_cased property name. */
     readonly column: string;
   } & Column.Info;
 

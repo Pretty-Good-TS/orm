@@ -57,6 +57,11 @@ export const selfTitledAuthors = () =>
 export const titleRef = Book.cols.title;
 export const aliasedNameRef = Author.alias("a").cols.fullName;
 
+// A column with a stated name (Column.name): its criteria key, ref and cols
+// entry are the property, so they co-rename; the stored name is the column's.
+export const shelfMarkRef = Book.cols.shelfMark;
+export const byShelfMark = () => Book.where({ shelfMark: "A1" }).where((b) => b.shelfMark.isNull()).all();
+
 // Json path pickers: property accesses over the schema's own fields, so a
 // struct field renames through every picker (a path string never would).
 export const longBooks = () => Book.where((b) => b.stats.at((f) => f.pages).gt(300)).all();

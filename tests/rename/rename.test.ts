@@ -280,6 +280,17 @@ describe("rename propagation", () => {
     expectSite(fullName, fixture("queries.ts"), "({ d: a.fullName, n: a.books.count() })", "fullName");
   });
 
+  test("a column with a stated name (Column.name): the property co-renames, the stored name stays", () => {
+    const shelfMark = renameTargets(
+      fixture("Book.ts"),
+      positionOf(fixture("Book.ts"), "shelfMark: Column.Nullable", "shelfMark"),
+    );
+    expectSite(shelfMark, fixture("usage.ts"), "Book.cols.shelfMark", "shelfMark");
+    expectSite(shelfMark, fixture("usage.ts"), '{ shelfMark: "A1" }', "shelfMark");
+    expectSite(shelfMark, fixture("usage.ts"), "b.shelfMark.isNull", "shelfMark");
+    expect(shelfMark.some((target) => target.text.includes("shelf_mark_v2"))).toBe(false);
+  });
+
   test("a nested array branch value links every element", () => {
     const targets = renameTargets(
       fixture("Book.ts"),

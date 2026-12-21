@@ -3222,3 +3222,23 @@ bound on Postgres only. The alternatives are a plugin export
 (`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
+
+## 2026-12-21: Per-column name override, `Column.name`
+
+The first of the ORM changes crux-warden's TypeScript backend design asks
+for. Record: [column-names.md](implemented/column-names.md).
+
+1. **`Column.name("address_line_1")`** in `src/model/Column.ts`: the
+   `orm/columnName` annotation for the runtime (`Info.columnName`) and the
+   `orm/column:<name>` brand for the types (`Column.ColumnNameOf`).
+2. **`Reflect_.columnName`** decides every column name; `Meta.columnNames`,
+   `propNames` and `columnsByName` are built from it, and the five direct
+   `snakeCase` callers (`Model.cols`, the ref builder, the path scalar,
+   the criteria door, the scalar decoder) go through it.
+3. **`Naming.StoredName`** replaces `SnakeCase` in `ColumnRefs` and the
+   schema seam.
+4. Refusals: a non-literal name (type error), an empty name (throws at
+   the pipe), two properties on one column (throws at reflection).
+5. Tests: `tests/integration/column-names.test.ts` (PGlite and the
+   FakeAdapter compared), type pins in
+   `tests/types/kysely-compose.test-d.ts`, the rename harness.

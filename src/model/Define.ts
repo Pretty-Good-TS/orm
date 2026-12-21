@@ -1197,7 +1197,7 @@ const buildBase = (state: ChainState): any => {
     Object.fromEntries(
       Object.keys(columns).map((prop) => [
         prop,
-        `${qualifier}.${Reflect_.snakeCase(prop)}`,
+        `${qualifier}.${Reflect_.columnName(prop, columns[prop])}`,
       ]),
     );
   const statics: any = {

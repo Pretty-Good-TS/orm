@@ -212,7 +212,8 @@ rewritten.
 
 A column **is** an [effect Schema](https://effect.website) — the record's
 property type is the schema's decoded `Type`, and the database column name is
-the snake_cased property name. `Column` provides the common constructors
+the snake_cased property name unless the column states its own with
+`Column.name(...)` (below). `Column` provides the common constructors
 (`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Literal(...)`,
 `Column.Nullable(...)`), but any effect schema works; hydration decodes rows
 through it.
@@ -272,6 +273,14 @@ class SomeModel extends Model.define("SomeModel", "some_models", {
 - `Column.defaultTo(value)` — the database-side default, as data.
 - `Column.dbType("uuid")` — the physical column type where the schema alone
   is ambiguous. Free-form: it is DDL tooling's vocabulary, not the ORM's.
+- `Column.name("address_line_1")` — the stored column name, where the
+  snake_case rule does not produce it (`addressLine1` becomes `address_line1`
+  under the rule). The property keeps its name on the record, in criteria,
+  payloads and `toJSON`; every statement, row read, foreign key, polymorphic
+  layout and `Model.cols` entry uses the stored name, and the kysely schema
+  seam checks the table for it. The name must be a string literal. Two
+  properties that map to one column are refused when the model is first
+  reflected.
 - `Column.meta({ ... })` — your own metadata, in whatever shape you declared
   as `Registry["columnMeta"]` (see [Registering the adapter
   type](#registering-the-adapter-type)). Carried, never read by the ORM;
@@ -1454,7 +1463,7 @@ unselected column then fails at SQL time, loudly.)
 
 The model ↔ schema seam is verified at every filter site: each model column
 must exist on the DB table (through a type-level twin of the snake_case
-mapping) with a compatible type (compared via kysely's `Selectable`, so
+mapping, or under the name `Column.name` stated) with a compatible type (compared via kysely's `Selectable`, so
 codegen wrappers like `Generated<...>` compare by their read type) — if the
 model and your schema drift apart, the filter refuses to compile instead of
 failing in SQL. The `.query` anchors don't carry this check (they hand you a

@@ -145,6 +145,45 @@ describe("kysely composition types", () => {
     void adapter.filter(PaymentMethod.busy());
   });
 
+  test("Column.name: Model.cols and the column seam read the stored name", () => {
+    // `addressLine1` snake-cases to `address_line1`; the table has `address_line_1`
+    interface Branches {
+      branches: { id: number; address_line_1: string; address_line_2: string | null; owner_id: number };
+    }
+    const branchDb = null as unknown as Kysely<Branches>;
+    const branchAdapter = null as unknown as KyselyAdapter<Branches>;
+    class Branch extends Model.define("TypedBranch", "branches", {
+      id: Column.Int32,
+      addressLine1: Column.String.pipe(Column.name("address_line_1")),
+      addressLine2: Column.Nullable(Column.String).pipe(Column.name("address_line_2")),
+      ownerId: Column.Int32.pipe(Column.name("owner_id")),
+    }).base() {}
+    expectTypeOf(Branch.cols.addressLine1).toEqualTypeOf<"branches.address_line_1">();
+    expectTypeOf(Branch.cols.addressLine2).toEqualTypeOf<"branches.address_line_2">();
+    // a stated name equal to the rule's output is the same literal
+    expectTypeOf(Branch.cols.ownerId).toEqualTypeOf<"branches.owner_id">();
+    expectTypeOf(Branch.alias("b").cols.addressLine1).toEqualTypeOf<"b.address_line_1">();
+    void branchDb.selectFrom(Branch.table).select([Branch.cols.addressLine1, Branch.cols.addressLine2]);
+    // the record keeps the property name and the plain value type
+    expectTypeOf<Column.Untagged<Branch["addressLine1"]>>().toEqualTypeOf<string>();
+    void Branch.where({ addressLine1: "x" });
+    void branchAdapter.filter(Branch.relation());
+
+    // without the override the seam reports the snake_case name as missing
+    class Unnamed extends Model.define("TypedUnnamed", "branches", {
+      id: Column.Int32,
+      addressLine1: Column.String,
+    }).base() {}
+    expectTypeOf(Unnamed.cols.addressLine1).toEqualTypeOf<"branches.address_line1">();
+    // @ts-expect-error — address_line1 is missing from the DB schema's table
+    void branchAdapter.filter(Unnamed.relation());
+
+    // a name that is not a string literal is refused at the pipe
+    const wide: string = "address_line_1";
+    // @ts-expect-error — Column.name: the stored column name must be a string literal
+    void Column.String.pipe(Column.name(wide));
+  });
+
   test("Case's type-level snake-casing mirrors the runtime snakeCase", () => {
     type SnakeCase<S extends string> = Case.FromCamel<S> extends infer Words
       extends string[]
