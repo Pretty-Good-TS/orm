@@ -146,7 +146,10 @@ Everything else is reuse:
   type predicate reads the owner's row, so semi-joins carry it beside the
   subquery (no IR change), and scalars need one new condition arm (an
   enclosing scope's column compared with a literal); Patrick accepted the
-  arm on 2026-12-21.*
+  arm on 2026-12-21. The same day Patrick reversed the single-column
+  refusal above ("having a JSON polymorphic column isn't uncommon"): `is`
+  works on every layout, by comparing the stored reference with one built
+  from the target id.*
 
 A scalar's truth varies per outer row, so like `exists` it has **no
 client-side lowering** — the capability **GATES**. It gets its own flag,

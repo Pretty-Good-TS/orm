@@ -180,9 +180,35 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     are computed — no semi-join over a raw column). *Update 2026-12-21:
     designed — [polymorphic-narrowing.md](designing/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
-    refs (pair layout only; the single-column refusal stands, now also at
-    `is`), and include trees take one entry per model,
-    `Preload.is(Model, value)` (every layout).*
+    refs, on every layout (the single-column layouts compare a reference
+    built from the target id, `orm.polymorphic.ref`), and include trees
+    take one entry per target, `Preload.is(Target, value)`; the member
+    answers `is(Target)` loaded or not. Has sides and through doors over
+    polymorphic members, every layout, are designed in
+    [polymorphic-doors.md](designing/polymorphic-doors.md), which lifts
+    the single-column refusal above. What both records leave out:*
+    - **Reading one column from whichever target the member names**
+      (`order((b) => b.template.name)` across targets): needs a value
+      read from every target, `COALESCE` of one scalar per target, which
+      the operand tree cannot express (one leaf per operand). Native
+      anchor meanwhile.
+    - **Nested write payloads through a narrowed polymorphic member**
+      (creating the template inline with the row that references it).
+    - **Narrowing to the targets that apply a trait** (`is(Taggable)`):
+      `is` takes one declared target.
+    - **Single-column `is` filters need `correlatedSubqueries`**: the
+      filter is a correlated `exists`, so an adapter that only runs
+      uncorrelated subqueries (lowered client-side) cannot run it. An
+      operand in `Subquery.select` would lift it
+      (polymorphic-narrowing.md, IR question 2).
+    - **Non-canonical single-column references read and compare
+      differently**: the read path parses `Owner:01` (or a JSON id
+      stored as text) leniently and loads the record, while queries
+      compare the whole reference exactly and do not match it. Only
+      references the ORM never writes are affected.
+    - **The has side's include batch on MySQL** compares delimited
+      references as literals under the column's collation, which is
+      case-insensitive by default; the matcher compares bytes.
   - **Correlation limits** — outer references reach exactly one level;
     same-builder column-vs-column comparisons have no IR form; and
     self-referential correlation (the outer table reappearing anywhere
@@ -194,6 +220,13 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     is a SEPARATE planned plugin (lower-scalar-aggregates, decorrelation
     via one `group` round trip — keeps count/writes native), never one
     monolithic fallback — plugins.md "Planned plugins".*
+- **Criteria narrowing skips nullable literal columns** — `CriteriaNarrow`
+  tests `IsLiteralUnion`, which fails once `null` is in the column's type,
+  so `where({ kind: "a" })` on a nullable `Column.Literal` column (or a
+  nullable polymorphic type column) does not narrow the record, although
+  the filter excludes null. Found 2026-12-21 by a probe for
+  polymorphic-narrowing.md, where it limits the type-column narrowing to
+  non-nullable pairs.
 - **Projection** — `select`/`pluck`/`distinct`/`ids`. Adapters always
   `SELECT *`; there is no way to fetch two columns or a distinct set.
   *Fit: natural (IR field + typed pick), with one wrinkle: partially

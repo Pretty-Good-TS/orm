@@ -3265,3 +3265,36 @@ Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
    a language-service rename of the class, the member and a child. It
    showed the helper needs `Preload.spec`'s parameter shape to refuse a
    wrong child. Choices 4–8 stay open.
+
+## 2026-12-21: Polymorphic narrowing revised after review; polymorphic doors designed
+
+Records: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+(revised) and [polymorphic-doors.md](designing/polymorphic-doors.md)
+(new). Design only; nothing built. Driven by Patrick's second batch of
+rulings and the review of 2026-12-21 (session b4eaab82, "Record 2" and
+section F).
+
+1. **Scoped entries** follow the scoped-singular rule: any scoped entry
+   leaves the bare member unloaded, and the scoped result is read as
+   `row.template.is(Target).someScope()`. `is` on the member (served
+   view and unloaded handle) moves into the include-tree slice; `is`
+   becomes a reserved member name.
+2. **Only `Preload.is`/`Preload.Is`**: the result carries a brand; a
+   hand-written model-name-keyed object is refused.
+3. **`is` on the delimited and JSON layouts** (Patrick reversed the
+   2026-10-27 refusal): the stored reference is compared whole with one
+   built from the target id by a core derivation, `orm.polymorphic.ref`,
+   bound on all three dialects; JSON follows `jsonEquality`; the matcher
+   uses `Polymorphic.refValue`. Filters are a correlated `exists`;
+   scalars use the existing `outerColumn` arm.
+4. **Per-target include fields** gate on a new capability,
+   `polymorphicTargetIncludes`, contributed by lower-includes; its
+   `attachLevel` becomes exhaustive (it executed unknown node kinds as has
+   nodes).
+5. **Serialization, traits**, the type-column narrowing (decided, probed
+   at +0.9% instantiations), "target" kept as the word, `Model.modelName`
+   in examples, and one gaps.md entry per thing left out.
+6. **Polymorphic doors**: has sides and through entry and exit doors
+   over polymorphic members, every layout, in their own record.
+7. Open: three IR questions in the narrowing record and two in the doors
+   record.
