@@ -48,6 +48,41 @@ The single largest gap was: **the ORM could not INSERT anything.** The
 IR had `Select`/`Update`/`Delete` only; `updateAll`/`deleteAll` were the
 sole write paths, bulk, criteria-driven, returning counts.
 
+- **A trait's piped generator on a host that declares the column itself**
+  (type only, found 2026-12-21). A trait may pipe a generator on a
+  required column: `Model.trait({ code: Column.String.pipe(Column.generate(make)) })`.
+  A host that spreads `...T.columns` gets the generator, which is stored
+  on the column schema. A host that declares `code: Column.String` itself
+  passes `.with` (the requirement check compares kind and value type,
+  not generators) and has no generator at runtime, so a `create` without
+  `code` writes no value. Its types still say the column is generated
+  (`Model.Values` makes it optional), because `.with` intersects the
+  host's instance type with the trait's (`InstanceType<T> & Traits` in
+  Define.ts), and the trait's `code` carries the `orm/generate` brand.
+  Leaving the trait's column keys out of that intersection (`Omit`) turns
+  the trait's methods into properties, which breaks host overrides
+  (TS2425) and the abstract-member checks. Options: build the trait's
+  instance type from columns without generator brands; or have `.with`
+  copy the trait column's generator onto the host's column at runtime.
+  *Fit: natural; needs the first option's type work or a decision for
+  the second.*
+- **A host `.generate` entry on a column that pipes its own generator**
+  (found 2026-12-21). The types refuse it (user ruling 2026-10-27); the
+  runtime does not, and with `{ override: true }` the entry never runs,
+  because column generators run before every block and fill the column.
+  The intended fix (user decision 2026-12-21, option A) is a runtime
+  refusal by name, with `override` making the entry replace the column's
+  generator. Not built, because two parts have no clean form yet: (1) a
+  column's generator record (E, R, `onUpdate`) is a phantom on its value
+  type, and a second generator intersects the two records, so the entry's
+  E and R are lost (`never & Boom` is `never`) and `IsUpdateGenerated`
+  stays the column's; replacing the record needs a phantom-replacing
+  step beside `Column.Untagged`'s brand splitting (two blocks with
+  `override` share this flaw today); (2) the replacing entry either runs
+  at its block's position, where earlier blocks see the column
+  `undefined` instead of the column generator's value, or with the
+  column generators, where it does not see the draft as earlier blocks
+  left it. *Fit: tension; needs a ruling on (2).*
 - ~~**`create` / `insert` (single + bulk)**~~ — shipped: `Query.Insert`,
   `returning` (emulated on MySQL), `create` materializes the returned
   row, database-generated columns declared with `Column.generated`.

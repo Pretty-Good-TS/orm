@@ -3417,3 +3417,14 @@ runtime reports. Record: [traits.md](implemented/traits.md)
    methods into properties, which breaks host overrides (TS2425) and the
    abstract-requirement checks, so it stays recorded.
 5. Tests: `tests/types/traits.test-d.ts` (the review's two scenarios).
+
+## 2026-12-21: Option A for a `.generate` entry over a piped generator, not built
+
+User decision: option A (a runtime refusal by name; `{ override: true }`
+makes the entry replace the column's generator), on condition that it
+satisfies the 2026-10-27 ruling and the four problems of the withdrawn
+attempt. It satisfies the ruling. It does not satisfy the entry's E and
+R, the `Column.updatedAt` refresh typing, and the earlier blocks'
+visibility cleanly, so it stopped before code. Why, and the options:
+[gaps.md](gaps.md) §1, "A host `.generate` entry on a column that pipes
+its own generator". The not-fixed trait case has its own entry there too.
