@@ -97,6 +97,15 @@ sole write paths, bulk, criteria-driven, returning counts.
   — blocked on single-record writes), association-level default ordering
   (we deliberately exclude order from *preloads*, but AR also orders lazy
   loads), `readonly`, `strict` FK constraint declarations.
+- ~~`has_one` with a scope and an order (`has_one :primary_branch, -> {
+  order(:id) }`)~~ — shipped 2026-12-21 as a `hasOne` whose target is a
+  query ([has-one-query-target.md](implemented/has-one-query-target.md)):
+  the first row per parent in one preload statement, where AR's preload
+  loads every candidate row and keeps the first. Residuals, all recorded
+  there: the same through a `through` path; scope calls on the member
+  and scoped includes of it; a client-side plan for adapters without
+  window functions; a lateral-join or `DISTINCT ON` compilation. An
+  ordered **hasMany** is still absent: preloads carry no order.
 - **Single Table Inheritance / delegated types** — AR STI (`type` column
   dispatching to subclasses), delegated types, Prisma/TypeORM inheritance
   patterns. Our polymorphic machinery covers the *reference* side but not

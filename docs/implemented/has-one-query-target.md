@@ -1,13 +1,15 @@
 # A `hasOne` whose target is a query
 
-Status: DESIGN, not implemented. Date: 2026-12-21. First consumer:
-crux-warden's organization endpoint (`primary_branch`). The declaration
-form was decided by Patrick on 2026-12-21 and is not open. The type probe
-that preceded this record is
-[has-one-relation-target.patch](has-one-relation-target.patch); the build
-starts from it and deletes it.
+Status: IMPLEMENTED, designed and built 2026-12-21; the "As built" section
+at the end is the record. First consumer: crux-warden's organization
+endpoint (`primary_branch`). The declaration form was decided by Patrick
+on 2026-12-21 and is not open. The type probe that preceded this record
+(`docs/designing/has-one-relation-target.patch`) was folded into the build
+and deleted.
 
-Examples use four models. `Organization` has many `Branch` rows, and
+Examples use four models (the test cast in tests/helpers/picks.ts has
+the same shape under the names `Company`, `Branch`, `Template` and
+`Version`). `Organization` has many `Branch` rows, and
 `Branch` has `organization = Association.belongsTo(Organization)`.
 `Template` has many `Version` rows, `Version` has
 `template = Association.belongsTo(Template)`, a nullable `savedAt`, a
@@ -103,10 +105,10 @@ record them, so this one is a compile error.
 | `hasOne.required(query, ...)` | yes: no picked row is decode drift, as for any required member |
 | nested write slot (`Template.create({ draftVersion: {...} })`) | no: compile error, and refused by name |
 | `template.draftVersion.create(...)` | no: compile error, and refused by name |
-| scope call on the member (`template.draftVersion.drafts()`) | no: refused by name (residual) |
-| scoped include (`Model.scoped(Version.scopes.x, {})`) | no: refused by name (residual) |
-| `.query` (the native anchor) on the member | no: refused by name |
-| through (`Association.via`) with a query target | no (residual) |
+| scope call on the member (`template.draftVersion.drafts()`) | no: refused by name when called; the type still offers it (residual) |
+| scoped include (`Model.scoped(Version.scopes.x, {})`) | no: refused by name when the query runs; the type still accepts it (residual) |
+| `.query` (the native anchor) on the member | no: refused by name when read; the type still offers it |
+| through (`Association.via`) with a query target | no: compile error, and refused at the declaration (residual) |
 
 **Why no writes.** A write through a `hasOne` means "this row is the
 member". For a query-target member that cannot be promised: a row created
@@ -131,7 +133,7 @@ any import settles.
 
 The relation itself is read when the target is known (at once for a
 relation written in place, after the import for a split one):
-`Reflect_.pick(owner, key, association, target)` checks the rules above
+`Reflect_.pick(owner, key, association)` checks the rules above
 and returns the member's conditions and its order with the `id` entry
 appended. It is memoized per descriptor and also runs at first reflection
 when the target is already known, so a refused target is loud before any
@@ -267,7 +269,7 @@ chain whose root is an imported model** (`Branch.order(...)`,
 Association.hasOne(Branch.order((b) => b.id), { inverse: (b) => b.organization })
 // emitted
 Association.hasOne(
-  { query: () => import("./Branch.js").then((m) => m.default.order((b) => b.id)) },
+  { query: () => import("./Branch.js").then((_m) => _m.default.order((b) => b.id)) },
   { inverse: (b) => b.organization },
 )
 ```
@@ -276,7 +278,8 @@ The wrapper object is what lets the runtime know the member is a
 query-target member before the import settles. It is a build artifact,
 not an authored form. The chain is moved as written, so another imported
 binding used inside it (a second model in a `where` callback) stays a
-static import of the declaring file.
+static import of the declaring file. The continuation's parameter is a
+generated name (`_m`), so it cannot capture a binding the chain reads.
 
 ## Types
 
@@ -296,6 +299,64 @@ From the probe, reviewed:
   `query: Q`. The record and payload types read it: no `create` on the
   handle and no create or update slot when it is `true`.
 
+## As built
+
+Built 2026-12-21, in one pass after this record. What differs from the
+design above, and what the design did not say:
+
+1. **Building the target once, not once per record.** A record is built
+   with `new Model()`, which runs the field initializers again, so
+   `Branch.order((b) => b.id)` ran for every loaded `Organization`:
+   measured at 10 to 16 µs per query-target member per record (63 µs per
+   record for a model with five). Only the reflection instance's
+   descriptors are ever read. So while an `.associations` step's
+   initializers run for a record, a model's query statics answer with an
+   inert value and build nothing (`Reflect_.discarding`, set around the
+   step's `super()` in `Define.ts`; `discardedRelation` in
+   `RelationState.ts`). After the change the same model costs 0.7 µs per
+   record. A relation built in the class body, in a trait's fields, or
+   anywhere outside a step's initializers is unaffected.
+2. **`Reflect_.of` is re-entrant**, as designed: a model being reflected
+   answers with its metadata so far, and a has-side check against a
+   target in that state waits for the routing's first use. Two models
+   that pick from each other reflect once each.
+3. **The probe's type parameter was shadowed.** The probe named the new
+   `Relation` parameter `C`; the criteria overload of `where` already has
+   a type parameter `C`, so a relation built through `where({...})`
+   carried the criteria type in place of the class. It is `Cls` now, and
+   `Model.Relation` and the trait host view pass it.
+4. **`hasOne.required` is split by the transform now**, for a bare class
+   too. Before this build the transform only looked at `hasOne(...)`,
+   so a `hasOne.required(Target)` kept its static import.
+5. **A hand-written thunk that resolves to a relation** is refused when
+   it resolves, by name. The transform's `{ query }` wrapper is the only
+   deferred form.
+6. **`Matcher.Extension.dialect`** and **`Matcher.Instance.sorted`** are
+   new public surface, as designed. The in-memory test adapter passes its
+   dialect and uses `sorted` for both picks.
+7. **Lint.** `pnpm lint` reports one error on `.codex/hooks/icons.ts`,
+   a tracked file outside every tsconfig program. It fails the same way
+   on the commit this branch was cut from and is not part of this change;
+   every file this change touches lints clean.
+
+Where it lives: `Association.hasOne` and `Association.queryOf`
+(`src/model/Association.ts`); `Reflect_.pick`, `Reflect_.reflecting`
+(`src/model/Reflect.ts`); `buildScalar`, `stepLevels`, `existsRef` and
+the include node (`src/model/Relation.ts`); the lazy load and the
+refusals (`src/model/Record.ts`, `src/model/Write.ts`); the IR
+(`src/query/Query.ts`); the gate (`src/query/Execute.ts`); the matcher
+(`src/query/Matcher.ts`); the plan (`src/plugins/lower-includes.ts`); the
+SQL (`src/adapters/kysely.ts`); the transform (`src/babel.ts`).
+
+Tests: `tests/runtime/has-one-query-target.test.ts` (in-memory, every
+form and every refusal), `tests/types/has-one-query-target.test-d.ts`,
+"a hasOne whose target is a query" in `tests/integration/kysely.test.ts`
+(every form on Postgres through PGlite, compared with the in-memory
+adapter, with the SQL pinned), "a hasOne target written as a query" in
+`tests/babel/transform.test.ts`, and "rename propagation through a
+hasOne whose target is a query" in `tests/rename/rename.test.ts` (two
+model files that import each other).
+
 ## Residuals
 
 - **Through with a query target** (`hasOne(query, { through })`). A
@@ -307,7 +368,15 @@ From the probe, reviewed:
   those in the scope") and they select different rows. Not built;
   refused by name. The first reading is the one the loaded handle would
   give, and building it needs conditions that apply after the pick in
-  `Select.pick`.
+  `Select.pick`. The types do not refuse these two yet, nor the member's
+  `.query`: the handle and include types would have to read the
+  descriptor's `query` field in three more places.
+- **A correlated reference inside the target** (a target whose `where`
+  compares with the parent's columns) cannot be written: the target is
+  built on the target model alone.
+- **Self-referential members** (a model picking from its own table) load
+  and preload, but a `where`/`order` path through one is refused like
+  every chain that names the outer table again.
 - **A client-side plan for `Select.pick`** (load every candidate row and
   pick in memory) for adapters without window functions. Not built; the
   flag gates.
@@ -346,3 +415,17 @@ costs.
    builders filtered to the picked row (`id = <picked id>`). Cost: a
    scalar inside the anchor's conditions, which the anchor's contract
    allows.
+7. **A model's query statics build nothing while a record's association
+   step is being constructed** ("As built", item 1). Alternative: leave
+   the statics alone and pay 10 to 16 µs per query-target member per
+   loaded record. Switching back is deleting the two `discarding` checks
+   in `Define.ts`. The risk taken: code in an `.associations` step that
+   builds a relation for another purpose than a hasOne target would get
+   the inert value on records; the step is documented to hold
+   associations only, and reflection refuses any other field there.
+8. **`some(filter)` on the member means "the picked row passes the
+   filter".** Alternative: "some candidate row passes it", which is what
+   the `hasMany` over the same table already says. No switch is
+   proposed; it is listed because the two differ and the first is what a
+   column read through the member (`t.draftVersion.body`) already
+   means.

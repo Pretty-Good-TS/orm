@@ -3222,3 +3222,47 @@ bound on Postgres only. The alternatives are a plugin export
 (`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
+
+## 2026-12-21: A `hasOne` whose target is a query
+
+The first ORM change crux-warden's backend design asks for that touches
+the IR. Record:
+[has-one-query-target.md](implemented/has-one-query-target.md), written
+and committed before the build, moved to `implemented/` after it.
+
+1. **Declaration.** `Association.hasOne` and `hasOne.required` take a
+   relation as the target. `Relation` carries its model class as a sixth
+   type parameter (`Cls`), which is what the overload infers the target
+   class from. The descriptor gains `query: boolean`.
+2. **`Reflect_.pick`** reads the relation once the target is known:
+   conditions, and the order with `id` ascending appended. A `limit`, an
+   `offset`, includes, a bound adapter and an order over an association
+   value are refused by name at first reflection. An ad hoc `where` is
+   accepted (the record says why).
+3. **IR.** `Scalar.pick`, `IncludeNode.pick`, `Select.pick`, and the
+   capability flag `rowPicks`, which gates all three before any round
+   trip.
+4. **Emission.** A column through the member is a scalar with `pick`.
+   `some(filter)`, a deeper path and an aggregate beneath the member tie
+   an `exists` level to the picked row by id. The lazy load is an
+   ordinary ordered select with `limit 1`.
+5. **Executors.** `lower-includes` sends the node as one child statement
+   with `Select.pick`; the kysely adapter compiles it as
+   `row_number() OVER (PARTITION BY fk ORDER BY …)` in a derived table
+   and `Scalar.pick` as `ORDER BY … LIMIT 1`. The matcher evaluates
+   `Scalar.pick` and exposes `sorted`; `Matcher.Extension` gains
+   `dialect` for default NULL placement.
+6. **Reflection is re-entrant** (`Reflect_.reflecting`), and a model's
+   query statics build nothing while a record's association step is
+   constructed (`Reflect_.discarding`), so the target is built once.
+7. **Writes.** No create slot, no update slot, no `create` on the handle,
+   in the types and at runtime.
+8. **Transform.** A call chain rooted at an imported model becomes
+   `{ query: () => import(...).then((_m) => _m.default.<chain>) }`.
+   `hasOne.required` is split now, for a bare class too.
+9. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
+
+Not built, each recorded as a residual in the design record: a query
+target with `through`; scope calls on the member and scoped includes of
+it; a client-side plan for `Select.pick`; lateral-join or `DISTINCT ON`
+compilation.
