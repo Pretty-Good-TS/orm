@@ -3,7 +3,9 @@ import type Class from "./Class.js";
 import type Column from "./Column.js";
 import {
   type BodyInstance,
+  type GenerateReturn,
   type Generated,
+  type GeneratorsFit,
   type Instance as ChainInstance,
   type ModelStatics,
   type NewMembers,
@@ -230,9 +232,6 @@ namespace Trait {
   type NoReservedScopes = { readonly [K in ReservedScopeName | "params"]?: never };
   /** A trait scope body: the filter relation and the parameters. */
   type ScopeDef<Rel, P> = (relation: Rel, params: P) => Scope.BodyReturn | ((...args: never[]) => Scope.BodyReturn);
-  type GenerateReturn<C> = C extends Column.Any
-    ? Column.Untagged<C["Type"]> | import("effect").Effect.Effect<Column.Untagged<C["Type"]>, any, any>
-    : never;
   type GenerateEntry<C, Draft, Rel, P> = ((draft: Draft, q: Rel, params: P) => GenerateReturn<C>) & {
     readonly [Write.generateOptionsKey]?: Write.GenerateOptions;
   };
@@ -355,11 +354,14 @@ namespace Trait {
     ): FreeSteps<Columns, P, Abstract, Members, Scopes & S, Hooks, Declared, Composed, Statics>;
     /** Generators over the trait's required columns, each entry taking
      * the parameters third. */
-    generate<G extends GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>>>(
+    generate<
+      G extends GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
+        GeneratorsFit<G, Columns>,
+    >(
       block: G &
         GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
         NoExcessKeys<G, Columns>,
-    ): FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
+    ):FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
     /** Hook blocks, each function taking the parameters third. */
     hooks<
       B extends Payload.HookBlock<

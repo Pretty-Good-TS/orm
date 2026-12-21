@@ -520,11 +520,42 @@ type NoReservedScopes = { readonly [K in ReservedScopeName]?: never };
 
 // ---- the .generate chain step (writes.md §5) --------------------------------
 
-/** What one `.generate` entry returns: the column's decoded type (untagged)
- * or an Effect of it, with any E and R. */
-type GenerateReturn<C> = C extends Column.Any
-  ? Column.Untagged<C["Type"]> | Effect.Effect<Column.Untagged<C["Type"]>, any, any>
-  : never;
+/** What one `.generate` entry may return, as its contextual type: the
+ * column's decoded type (untagged) or an Effect of it, with any E and R,
+ * and an open arm (`{} | null | undefined`). `GeneratorsFit` is the
+ * check; this type only types the entry. Its literal members keep a
+ * returned literal from widening (`() => "draft"` on a literal column);
+ * the open arm leaves the decision to the check, which decides also when
+ * the column's type depends on a type parameter (a column built inside a
+ * trait factory), where `Untagged` does not resolve and a return checked
+ * against it alone would be refused. The column is read by intersection,
+ * not by a conditional, for the same reason. Shared by the model's step
+ * and the trait's. */
+export type GenerateReturn<C> =
+  | Column.Untagged<(C & Column.Any)["Type"]>
+  | Effect.Effect<Column.Untagged<(C & Column.Any)["Type"]>, any, any>
+  | {}
+  | null
+  | undefined;
+/** The `.generate` step's return check, per entry: the entry's value
+ * (`Column.GeneratorValue`) must be its column's decoded type
+ * (`Column.GeneratorFits`), else a named error at the entry.
+ *
+ * It rides the block's type parameter as its constraint
+ * (`G extends GenerateBlock<...> & GeneratorsFit<G, Columns>`), never the
+ * parameter's type: a conditional over `G[K]` in the parameter's type is
+ * consulted while the untyped parameters of an entry (`(draft) => ...`)
+ * are typed, which fixes `G` to its constraint before it is inferred
+ * (probed 2026-12-21). As a constraint it is checked once `G` is
+ * inferred; an entry that fails it makes the compiler check the block
+ * against the constraint, so the named error lands on that entry. */
+export type GeneratorsFit<G, Columns> = {
+  readonly [K in keyof G as K extends keyof Columns ? K : never]: Column.GeneratorFits<
+    (Columns[K & keyof Columns] & Column.Any)["Type"],
+    Column.GeneratorValue<G[K]>,
+    `.generate: the entry for "${K & string}" does not return its column's type`
+  >;
+};
 /** One entry: `(draft, q) => value`, or `Model.generate(fn, options)`. */
 type GenerateEntry<C, Draft, Rel> = ((draft: Draft, q: Rel) => GenerateReturn<C>) & {
   readonly [Write.generateOptionsKey]?: Write.GenerateOptions;
@@ -785,7 +816,7 @@ export type FreeSteps<
    * `orm/generate`, so `Model.Values` makes them optional and their E and
    * R reach the write's terminal. Repeatable.
    */
-  generate<G extends GenerateBlock<Columns, Scopes, Table, Members, Traits>>(
+  generate<G extends GenerateBlock<Columns, Scopes, Table, Members, Traits> & GeneratorsFit<G, Columns>>(
     // the block type rides the argument too (the `where` door's shape), so
     // the literal's keys are contextually linked to the columns for rename
     block: G & GenerateBlock<Columns, Scopes, Table, Members, Traits> & NoExcessKeys<G, Columns> & NoGenerateCollision<G, Columns>,

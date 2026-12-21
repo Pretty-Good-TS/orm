@@ -2045,11 +2045,48 @@ namespace Column {
     "orm/generate"
   >;
 
-  /** The door check for a generator: its value must be the column's own
-   * decoded type (untagged), named as a type error at the column. */
-  type GenerateAccepts<S extends Any, T> = [T] extends [Untagged<S["Type"]>]
+  /** The check every generator door makes (`Column.generate`, the model's
+   * and the trait's `.generate` step): `T`, the generator's value, must be
+   * the column's own decoded type `V` (untagged), else the named error.
+   *
+   * It must decide while `T` or `V` depends on a type parameter (a column
+   * built per prefix inside a trait factory, `${Prefix}${string}`).
+   * `Untagged` strips the brands with an `infer` conditional, which the
+   * compiler leaves unresolved over a generic `V`, and nothing is
+   * assignable to an unresolved conditional. So the first test copies the
+   * column's brand map onto `T` instead (`Rebranded`, an indexed `Pick`
+   * with no conditional) and compares the result with `V` as it stands:
+   * when the comparison is unresolved, the compiler accepts it if it
+   * holds with the type parameters held fixed (its rule for relating to a
+   * deferred conditional), which is exactly "`T` is the column's type".
+   * Over concrete types the two tests agree on every column the suite
+   * declares; the `Untagged` test stays second as a floor, so a concrete
+   * column accepts at least what it accepted before, whatever its brand
+   * layout (the `Pick` merges the brand maps of a union's members). */
+  export type GeneratorFits<V, T, Message extends string> = [Rebranded<T, V>] extends [V]
     ? unknown
-    : Orm.TypeError<"Column.generate: the generator does not return this column's type">;
+    : [T] extends [Untagged<V>]
+      ? unknown
+      : Orm.TypeError<Message>;
+  // null and undefined stay as they are: branding them would intersect to
+  // never and pass every column.
+  type Rebranded<T, V> =
+    | (T & Pick<NonNullable<V>, typeof brandTypeId & keyof NonNullable<V>>)
+    | (T & null)
+    | (T & undefined);
+  /** The value a generator function produces: its return, or the success
+   * type of the Effect it returns. Read by inference over both arms at
+   * once, which resolves over a generic return where a conditional on
+   * the return would not. */
+  export type GeneratorValue<F> = F extends (...args: never[]) => infer T | Effect.Effect<infer T, any, any>
+    ? T
+    : never;
+
+  type GenerateAccepts<S extends Any, T> = GeneratorFits<
+    S["Type"],
+    T,
+    "Column.generate: the generator does not return this column's type"
+  >;
 
   /** Declares an app-side generator for the column:
    * `Column.String.pipe(Column.generate(() => crypto.randomUUID()))`.

@@ -3222,3 +3222,31 @@ bound on Postgres only. The alternatives are a plugin export
 (`@pretty-good/orm/plugins/...` carrying the definition and the Postgres
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
+
+## 2026-12-21: Generators on a column typed by a type parameter
+
+The first of four items the first consumer (crux-warden, its
+`PublicId.trait(prefix)`) found. Record:
+[writes.md](implemented/writes.md) §5 "Columns typed by a type
+parameter".
+
+1. **Defect**: `Column.generate` and the `.generate` step refused every
+   generator on a column whose type depends on a type parameter
+   (TS2345/TS2322), because the check compared with `Column.Untagged`,
+   an `infer` conditional that stays unresolved over a generic type.
+2. **`Column.GeneratorFits<V, T, Message>`** is the one check for all
+   three doors: the column's brand map copied onto the value and
+   compared with the branded type, the `Untagged` test second as a
+   floor. **`Column.GeneratorValue<F>`** reads an entry's value by
+   inference over both arms.
+3. The `.generate` step (Define.ts, Trait.ts, one shared
+   `GenerateReturn` and `GeneratorsFit` in Define.ts) carries the check
+   as the block type parameter's constraint; in the parameter's type it
+   fixed `G` to its constraint before entries with untyped parameters
+   were inferred. A wrong entry is refused at the entry, by name.
+4. Tests: `tests/types/writes.test-d.ts` ("the check holds across column
+   shapes", "a column whose type depends on a type parameter ...") and
+   `tests/types/traits.test-d.ts` ("a trait built per type parameter
+   ..."). Every existing `@ts-expect-error` pin still fires.
+5. Left: `Model.define` inside a generic function still fails at its
+   `SelfIdAgrees` check (same cause); not the consumer's case.

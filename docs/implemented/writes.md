@@ -560,6 +560,42 @@ class Post extends Model.define("Post", "posts", { ... })
 The name is `generate`, not `derive`: "derived" already names the
 query-side operand tree ([derived-values.md](derived-values.md)).
 
+### Columns typed by a type parameter (2026-12-21)
+
+A column built inside a generic function has a type that depends on the
+function's type parameter: a trait factory `PublicId.trait(prefix)`
+declares `publicId` typed `${Prefix}${string}`. Both generator doors
+must accept a generator on such a column and still refuse a wrong one
+(`() => "abc"` typed `string` is not `${Prefix}${string}`).
+
+The check used to be `[T] extends [Column.Untagged<V>]`, the generator's
+value `T` against the column's value type `V` with its brands stripped.
+`Untagged` strips them with an `infer` conditional, which the compiler
+leaves unresolved while `V` is generic, and nothing is assignable to an
+unresolved conditional, so every generator on such a column was refused.
+
+The one check now is `Column.GeneratorFits<V, T, Message>`: it copies
+the column's brand map onto `T` (an indexed `Pick`, no conditional) and
+compares that with `V` as it stands. Over concrete types it agrees with
+the `Untagged` test, which stays second as a floor. Over generic types
+the compiler accepts it when it holds with the type parameters held
+fixed, its rule for relating to an unresolved conditional. The `.generate`
+step (model and trait) reads each entry's value by inference
+(`Column.GeneratorValue`, `infer T | Effect<infer T>`) and carries the
+check as the block type parameter's constraint
+(`G extends GenerateBlock<...> & GeneratorsFit<G, Columns>`). In the
+parameter's type, a conditional over `G[K]` fixed `G` to its constraint
+before an entry with an untyped `(draft) => ...` was inferred. The
+entry's contextual return type keeps the column's literals (so
+`() => "draft"` stays a literal) beside an open arm, and leaves the
+decision to the check. A wrong entry is refused at the entry, naming
+it: `.generate: the entry for "slug" does not return its column's type`.
+
+Not covered: `Model.define` itself inside a generic function. Its
+`SelfIdAgrees` check has the same unresolved-conditional shape, so a
+whole model with a generic column cannot be defined there; a trait
+factory, the case that occurs, is unaffected.
+
 ## 6. Hooks
 
 *As built 2026-10-28 (the traits build, Phase B; design record

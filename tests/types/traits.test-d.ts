@@ -1,4 +1,5 @@
 import { describe, expectTypeOf, test } from "vitest";
+import { Effect, Schema } from "effect";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
@@ -96,6 +97,43 @@ describe("the trait chain", () => {
       })
       .scope({ short: (q, params) => q.where((r) => r.slug.like(`%${params.maxLength}`)) });
     expectTypeOf(Sluggable.slugFor).toBeFunction();
+  });
+
+  test("a trait built per type parameter generates its generic column, checked against that type", async () => {
+    // the consumer's public-id trait: the prefix is part of the column's type
+    const prefixed = <const Prefix extends string>(prefix: Prefix) => {
+      const is = (value: unknown): value is `${Prefix}${string}` =>
+        typeof value === "string" && value.startsWith(prefix);
+      const code = Column.String.pipe(
+        Column.decodeTo(Schema.declare(is), {
+          decode: (text) => {
+            if (is(text)) return text;
+            throw new Error("unprefixed");
+          },
+          encode: (id) => id,
+        }),
+      );
+      void Model.trait({ code })
+        // @ts-expect-error a plain string is not the prefixed type
+        .generate({ code: (): string => "abc" });
+      void Model.trait({ code })
+        // @ts-expect-error an Effect of a plain string is not the prefixed type
+        .generate({ code: () => Effect.succeed<string>("abc") });
+      return class Prefixed extends Model.trait({ code })
+        .generate({ code: (): `${Prefix}${string}` => `${prefix}abc` })
+        .base() {};
+    };
+    const Effectful = <const Prefix extends string>(prefix: Prefix) =>
+      Model.trait({ code: Column.Literal(prefix) }).generate({ code: () => Effect.succeed(prefix) }).base();
+    void Effectful;
+    const Coded = prefixed("c_");
+    class Thing extends Model.define("Thing", "things", { id: Column.Int32.pipe(Column.generated), ...Coded.columns })
+      .with(Coded)
+      .base() {}
+    expectTypeOf<Column.IsGenerate<Thing["code"]>>().toEqualTypeOf<true>();
+    expectTypeOf<Model.Values<Thing>["code"]>().toEqualTypeOf<`c_${string}` | undefined>();
+    const thing = await Thing.create({});
+    expectTypeOf(thing.code).toExtend<`c_${string}`>();
   });
 
   test("the chain order is fixed for the first four steps", () => {
