@@ -1,5 +1,6 @@
 import type { Kysely } from "kysely";
 import { describe, expectTypeOf, test } from "vitest";
+import { Schema } from "effect";
 import {
   KyselyAdapter,
   type ScopedTableQuery,
@@ -214,5 +215,85 @@ describe("kysely composition types", () => {
     void User.query.select.selectAll().where("payment_methods.kind", "=", "x");
     // @ts-expect-error — a scoped anchor has no insert
     void User.admins().query.insert;
+  });
+});
+
+// The models' Kysely schema, derived (KyselyAdapter.Row / Database): each
+// column under its stored name (the name `Model.cols` qualifies), typed by
+// its kind's wire form (the seam check's `Naming.WireOf`), null when
+// nullable. What an app registers instead of writing the schema by hand.
+describe("KyselyAdapter.Row and KyselyAdapter.Database", () => {
+  const Shape = Schema.Struct({ x: Schema.Number });
+  class Gadget extends Model.define("Gadget", "gadgets", {
+    id: Column.Int64.number.pipe(Column.primaryKey, Column.generated),
+    ownerId: Column.Int32.pipe(Column.foreignKey(() => User)),
+    serialNumber: Column.String,
+    status: Column.Literal("ok", "retired"),
+    priority: Column.Literal(1, 2),
+    price: Column.Numeric(12, 2),
+    weight: Column.Float64,
+    active: Column.Boolean,
+    retiredAt: Column.Nullable(Column.Instant),
+    madeOn: Column.PlainDate,
+    specs: Column.Json(Shape),
+    notes: Column.Nullable(Column.Json(Shape)),
+    addressLine1: Column.Nullable(Column.String),
+    createdAt: Column.createdAt,
+  }).base() {}
+
+  test("a model's row: stored names, wire types by kind, null when nullable", () => {
+    expectTypeOf<KyselyAdapter.Row<typeof Gadget>>().toEqualTypeOf<{
+      id: number | bigint | string;
+      owner_id: number;
+      serial_number: string;
+      status: string;
+      priority: 1 | 2;
+      price: string;
+      weight: number;
+      active: boolean;
+      retired_at: string | null;
+      made_on: string;
+      specs: string;
+      notes: string | null;
+      address_line1: string | null;
+      created_at: string;
+    }>();
+  });
+
+  test("a driver's wire form per kind overrides the default", () => {
+    type Row = KyselyAdapter.Row<typeof Gadget, { int64: string; numeric: number }>;
+    expectTypeOf<Row["id"]>().toEqualTypeOf<string>();
+    expectTypeOf<Row["price"]>().toEqualTypeOf<number>();
+    expectTypeOf<Row["serial_number"]>().toEqualTypeOf<string>();
+    // @ts-expect-error a kind the ORM does not have
+    type Unknown = KyselyAdapter.Row<typeof Gadget, { int128: string }>;
+  });
+
+  test("a list of models: rows keyed by table, trait columns included", () => {
+    class Stamped extends Model.trait({ stampedAt: Column.Nullable(Column.Instant) }).base() {}
+    class Ticket extends Model.define("Ticket", "tickets", {
+      id: Column.Int32.pipe(Column.generated),
+      ...Stamped.columns,
+    })
+      .with(Stamped)
+      .base() {}
+    type Database = KyselyAdapter.Database<[typeof User, typeof PaymentMethod, typeof Ticket]>;
+    expectTypeOf<keyof Database>().toEqualTypeOf<"users" | "payment_methods" | "tickets">();
+    expectTypeOf<Database["tickets"]>().toEqualTypeOf<{ id: number; stamped_at: string | null }>();
+    // the suite's hand-written reference schema is what the models derive
+    expectTypeOf<Database["users"]>().toEqualTypeOf<TestDatabase["users"]>();
+    expectTypeOf<Database["payment_methods"]>().toEqualTypeOf<TestDatabase["payment_methods"]>();
+    // a readonly list (`as const`) reads the same
+    const list = [User, Ticket] as const;
+    expectTypeOf<keyof KyselyAdapter.Database<typeof list>>().toEqualTypeOf<"users" | "tickets">();
+  });
+
+  test("an adapter over the derived schema passes the model ↔ schema seam", () => {
+    const derived = null as unknown as KyselyAdapter<KyselyAdapter.Database<[typeof Gadget]>>;
+    void derived.filter(Gadget.where({ status: "ok" }));
+    const overridden = null as unknown as KyselyAdapter<
+      KyselyAdapter.Database<[typeof Gadget], { int64: string }>
+    >;
+    void overridden.filter(Gadget.relation());
   });
 });

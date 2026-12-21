@@ -3287,3 +3287,33 @@ whether a column is nullable. Record: [gaps.md](gaps.md) §3.
 3. Tests: `tests/runtime/columns.test.ts` (`Model.columns` with a
    nullable column; the `Column.info` expectations over `Nullable`).
    README "Everything declared is introspectable" shows the key.
+
+## 2026-12-21: The models' Kysely schema, `KyselyAdapter.Database`
+
+The fourth consumer item (a gap): the consumer derived its registered
+Kysely schema from its models by hand, re-implementing the snake_case
+rule and the per-kind wire types. README "Registering the adapter type".
+
+1. **`KyselyAdapter.Row<M, W>`** (`src/adapters/kysely.ts`): one key per
+   column under its stored name, read off the model's `cols` static
+   (`${table}.${name}`), so it follows the naming rule wherever that rule
+   is stated; typed by kind through `Naming.WireOf` (now exported), the
+   seam check's own vocabulary, so the derived schema passes the seam;
+   `null` added when nullable; a column without a kind is its own value
+   type. **`KyselyAdapter.Database<Models, W>`** keys the rows by table
+   over a list (`as const` or a tuple). **`KyselyAdapter.Wire`** overrides
+   the form per kind (`{ int64: string }` for node-postgres).
+2. **Decision taken here, open to the user**: `int64` defaults to the
+   seam's `number | bigint | string`, since its form is the driver's; the
+   consumer passes `{ int64: string }`. The row is the select shape:
+   database-filled columns are not wrapped in Kysely's `Generated`, so a
+   native `insertInto` still asks for them.
+3. **Merging with `conic/column-name-override`** (`Column.name`): that
+   branch routes `Naming.ColumnRefs`, and so `Model.cols`, through
+   `Naming.StoredName`, and `Row` reads its keys from `cols`, so the
+   override reaches `Row` without an edit. A test with `Column.name` on a
+   `Row` belongs to the merge.
+4. Tests: `tests/types/kysely-compose.test-d.ts` ("KyselyAdapter.Row and
+   KyselyAdapter.Database"), including equality with the suite's
+   hand-written `TestDatabase` and an adapter over the derived schema
+   passing the seam.

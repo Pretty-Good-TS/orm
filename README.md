@@ -1362,6 +1362,34 @@ checks the promise where it is made: configuring an adapter that doesn't match
 the registration is a type error. Unregistered, everything falls back to plain
 `Adapter`.
 
+Without a codegen schema, derive it from the models. `KyselyAdapter.Database`
+maps a list of models to their tables' rows: each column under its stored
+name (the name `Model.cols` qualifies), typed by its kind's wire form — text
+for text, numeric, json and the temporal kinds, numbers for the integer and
+float kinds, `boolean`, and `number | bigint | string` for `int64` — with
+`null` added for a `Column.Nullable` column. Name the forms your driver reads
+where they differ (node-postgres reads `int8` as text):
+
+```ts
+import { KyselyAdapter } from "@pretty-good/orm/adapters/kysely";
+
+const models = [Organization, TaxSettings] as const;
+type Database = KyselyAdapter.Database<typeof models, { int64: string }>;
+// one table's row: KyselyAdapter.Row<typeof Organization, { int64: string }>
+
+declare module "@pretty-good/orm" {
+  interface Registry {
+    adapter: KyselyAdapter<Database, "postgres">;
+  }
+}
+```
+
+With the default wire forms, or overrides the seam accepts (`int64` as
+`string`), the derived schema passes the model ↔ schema seam: it is the
+seam's own vocabulary. It types what a select reads: a column the database fills
+(`Column.generated`, `Column.defaultTo`) is not marked optional for a native
+`insertInto`.
+
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:
 

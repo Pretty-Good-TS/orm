@@ -137,7 +137,10 @@ constraints, composite keys) and the generator itself. Update 2026-12-21:
 `Model.columns` (and `Column.info`) report `nullable: true` for a
 `Column.Nullable` column, which a schema-drift check against
 `information_schema` needs beside `kind` (asked for by the first consumer,
-whose test compares both ways).*
+whose test compares both ways). The other direction, models to the query
+builder's schema type, is built too: `KyselyAdapter.Database<Models, Wire>`
+and `KyselyAdapter.Row<M, Wire>` derive the Kysely schema an app registers,
+so a codegen step is optional.*
 
 - **Column naming overrides** — `Reflect_.snakeCase` is applied
   unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`

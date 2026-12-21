@@ -25,7 +25,7 @@ import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
-import type { ColumnsMatch } from "../model/Naming.js";
+import type { ColumnsMatch, WireOf } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
@@ -1119,4 +1119,57 @@ export namespace KyselyAdapter {
   > = Adapter.Base.Options<NativePredicate<any, any>, NativeExpression<any, any>> & {
     readonly dialect: D;
   } & Declared;
+
+  /** A wire form per column kind, overriding `Row`'s default for a driver
+   * that reads one form: `{ int64: string }` for node-postgres, which
+   * hands `bigint` columns back as text. */
+  export type Wire = { readonly [K in Column.Kind]?: unknown };
+
+  /** A model class as `Row` reads it: its table and its column
+   * references (`Model.cols`). */
+  export type ModelClass = (abstract new (...args: any) => any) & {
+    readonly table: string;
+    readonly cols: object;
+  };
+
+  /**
+   * A model's table row as a Kysely schema types it, what a select reads:
+   * one key per column, under its stored name (the name `Model.cols`
+   * qualifies, so it follows the ORM's naming rule wherever that rule is
+   * stated), typed by the column's kind as the ORM's wire contract has
+   * it (`Naming.WireOf`: text for text, numeric, json and the temporal
+   * kinds, numbers for the integer and float kinds, `boolean`, and
+   * `number | bigint | string` for int64, whose form is the driver's), or
+   * by `W` where it names the kind. A nullable column adds `null`; a
+   * column without a kind (a literal union of numbers) is its own value
+   * type. The model ↔ schema seam accepts every row it produces.
+   *
+   *     type GadgetRow = KyselyAdapter.Row<typeof Gadget, { int64: string }>;
+   */
+  export type Row<M extends ModelClass, W extends Wire = {}> = {
+    -readonly [K in keyof M["cols"] as StoredName<M, K>]: RowValue<InstanceType<M>[K & keyof InstanceType<M>], W>;
+  };
+  type StoredName<M extends ModelClass, K extends keyof M["cols"]> = M["cols"][K] extends `${M["table"]}.${infer Name}`
+    ? Name
+    : never;
+  type RowValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
+    ? Column.Untagged<V>
+    : WireIn<Column.KindOf<V>, W> | (null extends V ? null : never);
+  type WireIn<K extends Column.Kind, W extends Wire> = K extends keyof W ? W[K] : WireOf<K>;
+
+  /**
+   * The Kysely schema of a list of models: each model's `Row`, keyed by
+   * its table. Register the adapter over it instead of writing the schema
+   * by hand:
+   *
+   *     const models = [Organization, TaxSettings] as const;
+   *     declare module "@pretty-good/orm" {
+   *       interface Registry {
+   *         adapter: KyselyAdapter<KyselyAdapter.Database<typeof models, { int64: string }>, "postgres">;
+   *       }
+   *     }
+   */
+  export type Database<Models extends readonly ModelClass[], W extends Wire = {}> = {
+    -readonly [M in Models[number] as M["table"]]: Row<M, W>;
+  };
 }
