@@ -3258,3 +3258,24 @@ Record: [renamable-references.md](implemented/renamable-references.md),
 3. The columns and json layouts accept any name; a two-column end-to-end
    test with `Booking::BookableTemplate` pins it.
 
+## 2026-12-21: Review fixes for `Column.name` and the delimiter guard
+
+An independent review of the two changes above found:
+
+1. A `Column.name` on `id` broke includes, belongsTo loads, dedupe and the
+   MySQL returning emulation, which address the literal "id" column.
+   `define` now refuses a stated name on `id` other than "id", and "id"
+   stated for another property.
+2. The delimiter guard ran only at reflection and resolution while the
+   delimiter is read per use; `polymorphicRef` now re-checks per member
+   and delimiter.
+3. The guard tested `name.includes(delimiter)`, which misses `Foo:`
+   under `::`; it now tests that the delimiter first appears where it was
+   appended. An empty delimiter is refused with its own message.
+4. Two kysely adapter comments still said column names are always
+   snake_case.
+
+Not changed: MySQL compares column names case-insensitively, so two
+stated names differing only in case are one column there; the
+duplicate-column check compares exactly, as Postgres does.
+

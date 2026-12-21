@@ -606,6 +606,69 @@ describe("model names containing the delimited layout's delimiter", () => {
     expect(() => Model.columns(Pin)).toThrow(/contains the delimiter "::"/);
   });
 
+  test("a name ending in the start of a self-overlapping delimiter is refused (\"Foo:\" under \"::\")", () => {
+    class Foo extends Model.define("Foo:", "foos", { id: Column.Int32 }).base() {}
+    class Pin extends Model.define("OverlapPin", "overlap_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("::")(() => [Foo])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Foo]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(/the target model "Foo:" contains the delimiter "::"/);
+  });
+
+  test("an empty delimiter is refused with its own message", () => {
+    class Pin extends Model.define("EmptyPin", "empty_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("")(() => [Owner])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Owner]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(
+      '"subject" on EmptyPin: the delimited reference column "subjectRef" has an empty delimiter',
+    );
+  });
+
+  test("a default delimiter configured after first reflection is checked when the reference is used", async () => {
+    Orm.configure({ polymorphic: { delimiter: "|" } });
+    class Pin extends Model.define("LatePin", "late_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    // reflected, and the targets resolved and checked, under "|", which
+    // the name does not contain
+    const piped = new FakeAdapter({
+      late_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate|1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    expect((await Pin.on(piped).includes({ subject: {} }).find(1))!.subject?.name).toBe("Yoga");
+    Orm.configure({ polymorphic: { delimiter: ":" } });
+    const adapter = new FakeAdapter({
+      late_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate:1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    await expect(Pin.on(adapter).includes({ subject: {} }).all()).rejects.toThrow(
+      /"subject" on LatePin: the target model "Booking::BookableTemplate" contains the delimiter ":"/,
+    );
+  });
+
   test("a split target is checked when it resolves", async () => {
     class Pin extends Model.define("SplitPin", "split_pins", {
       id: Column.Int32,

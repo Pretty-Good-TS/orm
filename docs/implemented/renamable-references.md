@@ -687,14 +687,27 @@ design, "ORM changes").
 - **The other layouts are unchanged**: the columns layout stores the name
   whole in the type column and the json layout in the `type` field, so
   both accept any model name.
-- Known limit: the reflection-time check reads the configured default
-  delimiter at reflection. A model reflected before `Orm.configure`
-  changes the default (a module-scope query, which the record above
-  already advises against) is checked against the earlier default.
+- **Per use too.** The delimiter is read per use, so `polymorphicRef`
+  runs the check again whenever the delimiter differs from the ones
+  already checked for that member (a default configured after first
+  reflection), memoized per member and delimiter. A delimiter set later
+  can therefore never let a name through that it would split. The one
+  leftover: the first reflection checks against the default as it reads
+  then, so a model reflected before `Orm.configure` changes the default
+  can be refused once at that reflection (the refusal is not cached;
+  the next use checks the current delimiter).
+- **The test is "the delimiter first appears where it was appended"**:
+  `(name + delimiter).indexOf(delimiter) === name.length`, not
+  `name.includes(delimiter)`, so a name ending in the start of a
+  self-overlapping delimiter (`Foo:` under `::` stores `Foo:::7`, read as
+  `Foo`) is refused too. An empty delimiter is refused with its own
+  message. (Both from the review of 2026-12-21.)
 - Tests: "model names containing the delimited layout's delimiter" in
   `tests/runtime/polymorphic-layouts.test.ts` (refused at reflection, the
-  configured default, a split target refused at resolution, an accepted
-  "|" delimiter, the json layout accepting the name), and
+  configured default, a default changed after first reflection, a
+  self-overlapping delimiter, an empty delimiter, a split target refused
+  at resolution, an accepted "|" delimiter, the json layout accepting the
+  name), and
   `tests/integration/polymorphic-model-names.test.ts`, the two-column
   layout end to end against PGlite and the FakeAdapter (includes and lazy
   loads both ways, `some`, per-record counts, a discriminator filter, a

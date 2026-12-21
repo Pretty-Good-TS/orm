@@ -682,9 +682,18 @@ namespace Reflect_ {
     targets: readonly unknown[],
   ): void => {
     const delimiter = delimiterOf(binding);
+    if (delimiter.length === 0)
+      throw new Error(
+        `"${key}" on ${ownerName}: the delimited reference column "${binding.prop}" has an empty ` +
+          `delimiter; declare a non-empty one (Column.PolymorphicRef.delimited.delimiter("|") or ` +
+          `Orm.configure({ polymorphic: { delimiter } })).`,
+      );
     for (const target of targets) {
       const name = (target as { readonly modelName?: unknown }).modelName;
-      if (typeof name === "string" && name.includes(delimiter))
+      // The first delimiter in "<name><delimiter>" must be the one appended:
+      // this also catches a name ending in the start of a self-overlapping
+      // delimiter ("Foo:" under "::" stores "Foo:::7", read as "Foo").
+      if (typeof name === "string" && (name + delimiter).indexOf(delimiter) !== name.length)
         throw new Error(
           `"${key}" on ${ownerName}: the target model "${name}" contains the delimiter ` +
             `"${delimiter}" of the delimited reference column "${binding.prop}". The column stores ` +
@@ -694,6 +703,10 @@ namespace Reflect_ {
         );
     }
   };
+
+  /** The delimiters each delimited member's target names were checked
+   * against in `polymorphicRef`. */
+  const delimitersChecked = new WeakMap<Association.PolymorphicBelongsTo<any>, ReadonlySet<string>>();
 
   /** The member's storage layout as the IR speaks it, from its binding:
    * database column names, and for the delimited layout the delimiter
@@ -714,12 +727,21 @@ namespace Reflect_ {
         };
       case "json":
         return { layout: "json", column: column(binding.prop) };
-      case "delimited":
-        return {
-          layout: "delimited",
-          column: column(binding.prop),
-          delimiter: delimiterOf(binding),
-        };
+      case "delimited": {
+        // The delimiter is read per use, so the name check runs again
+        // whenever it differs from the last one checked for this member
+        // (a delimiter configured after first reflection).
+        const delimiter = delimiterOf(binding);
+        const checked = delimitersChecked.get(association);
+        if (checked === undefined || !checked.has(delimiter)) {
+          const targets = Association.peekPolymorphicTargets(association);
+          if (targets !== undefined) {
+            checkDelimitedNames(of(ownerCls).name, key, binding, targets);
+            delimitersChecked.set(association, new Set(checked).add(delimiter));
+          }
+        }
+        return { layout: "delimited", column: column(binding.prop), delimiter };
+      }
     }
   };
 
