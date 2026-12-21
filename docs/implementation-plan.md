@@ -3365,3 +3365,18 @@ Kysely's conventions, and `int64` keeps the driver-agnostic default
    an app-generated one.
 5. Merging with `conic/column-name-override`: as before, `Table` reads
    its keys from `cols`; the test with `Column.name` belongs to the merge.
+
+## 2026-12-21: A `string`-typed table keeps its explanatory error
+
+Asked for by the user after the first report. The fix for trait statics
+(above) typed every `string` table's native surface `unknown`, so a model
+whose table name is not a literal lost the error explaining why it has no
+`query`. `Adapter.UnknownTable` (`string & {}`) is now the table of
+`Model.Trait.With` and its `HostQueries`, and `QueryEntry` gives
+`unknown` only there (an exact-type test, since `string & {}` and
+`string` accept the same names). The trait's own view stays at `string`,
+as before the fix. Record: [traits.md](implemented/traits.md), the
+2026-12-21 amendment under "Statics and `Model.Trait.With<I>`". Test:
+`tests/types/kysely-compose.test-d.ts` ("a model whose table is typed
+string keeps the explanatory error"); the trait-static pins and the
+registry programs still pass.

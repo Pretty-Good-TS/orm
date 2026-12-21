@@ -943,11 +943,14 @@ literal table missing from the schema, as an explanatory error type, and
 no host whose table the adapter types has a surface assignable to it:
 every call of a generic static failed with TS2684. The suite missed it
 because its hosts sat on tables absent from the registered
-`TestDatabase`, whose error type does match. `QueryEntry` now types the
-wide `string` table, which names no table, as `unknown`: every table's
-surface is assignable to it and nothing can be read from it, the
-degrade-to-loose a `string`-table context already gets for
-`Condition.native`. Inside a generic static, `this.query` and
+`TestDatabase`, whose error type does match. `Model.Trait.With` now
+types its table as `Adapter.UnknownTable` (`string & {}`, which every
+table name is assignable to and the compiler keeps distinct from
+`string`), and `QueryEntry` gives `unknown` there: every table's surface
+is assignable to it and nothing can be read from it. A model whose table
+is typed `string` keeps the explanatory error (a first cut typed every
+`string` table `unknown`; corrected the same day). Inside a generic
+static, `this.query` and
 `this.relation().query` are `unknown`: a typed native query belongs on
 the host, which knows its table. Pinned in
 `tests/types/traits.test-d.ts` (a host on `users`) and in the

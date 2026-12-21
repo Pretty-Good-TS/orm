@@ -1,3 +1,4 @@
+import type Adapter from "../query/Adapter.js";
 import type Association from "./Association.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
@@ -140,11 +141,11 @@ namespace Trait {
    * over no columns and any table: a host's column-shaped statics
    * (`cols`, the `instanceof` predicate) are assignable to the empty
    * shape, and its table-shaped ones (`query`, a relation's `query` and
-   * `filter`) to the `string` table, at which the native surface is
-   * `unknown` (`Adapter.QueryEntry`). */
+   * `filter`) to `Adapter.UnknownTable`, at which the native surface is
+   * `unknown`. */
   export type With<I> = (abstract new () => I) &
     HostQueries<I> &
-    Omit<ModelStatics<string, string, {}, {}>, "scopes" | keyof HostQueries<any>>;
+    Omit<ModelStatics<string, Adapter.UnknownTable, {}, {}>, "scopes" | keyof HostQueries<any>>;
   /** The query entry points a trait static reaches through a host,
    * arguments at the trait's view and results at the host's record. A
    * refs callback cannot be here: the host's `(refs: WhereRefs<InstanceType<This>>)`
@@ -156,17 +157,17 @@ namespace Trait {
    * a generic criteria parameter, a host's own signature is not
    * assignable to the view's. */
   export interface HostQueries<I> {
-    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
+    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable>;
     where<This extends abstract new () => I, R extends Relation_.WhereExpr>(
       this: This,
       build: (refs: Relation_.WhereRefs<I>) => R,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, string>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, Adapter.UnknownTable>;
     where<This extends abstract new () => I>(
       this: This,
       criteria: Relation_.Criteria<I>,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
-    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
-    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable>;
+    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable>;
+    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable>;
     find<This extends abstract new () => I, V extends Relation_.IdOf<I>>(
       this: This,
       id: V & Relation_.ValidId<I, V>,

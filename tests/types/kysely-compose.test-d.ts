@@ -194,6 +194,16 @@ describe("kysely composition types", () => {
     void adapter.query("missing_table");
   });
 
+  test("a model whose table is typed string keeps the explanatory error on its native surface", () => {
+    const tableName: string = "dynamic";
+    class Dynamic extends Model.define("Dynamic", tableName, { id: Column.Int32 }).base() {}
+    expectTypeOf(Dynamic.query).toEqualTypeOf<{
+      "the registered adapter declares no native query surface for this table": string;
+    }>();
+    // @ts-expect-error no native surface is typed for a table the type does not name
+    void Dynamic.query.select;
+  });
+
   test("the Registry types the ambient surface suite-wide (reference adapter)", async () => {
     // tests/helpers/registry.ts registers KyselyAdapter<TestDatabase> for
     // the whole test program — the reference implementation. (What an app
