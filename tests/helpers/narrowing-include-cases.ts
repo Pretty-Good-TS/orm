@@ -159,6 +159,22 @@ export const merges: readonly Merge[] = [
     parts: () => [links(), {}],
     expected: { ...plain, 1: onTemplate("Yoga(classTagLinks: [1, 2])") },
   },
+  // a whole load asked for every target whole, so it absorbs a scope
+  {
+    name: "a whole load, then a scoped entry",
+    parts: () => [{}, Preload.is(Service, Model.scoped(Service.scopes.active, { teacher: {} }))],
+    expected: { ...plain, 3: onService("Massage(teacher: Ada)", "active") },
+  },
+  {
+    name: "a scoped entry, then a whole load",
+    parts: () => [Preload.is(Service, Service.scopes.active), {}],
+    expected: plain,
+  },
+  {
+    name: "a whole load, an entry, then another target's scoped entry",
+    parts: () => [{}, links(), Preload.is(Service, Service.scopes.active)],
+    expected: { ...plain, 1: onTemplate("Yoga(classTagLinks: [1, 2])") },
+  },
   // 2. two entries for one target
   {
     name: "one target, different children",
@@ -344,6 +360,19 @@ export const includeCases: readonly IncludeCase[] = [
       [undefined, undefined],
       ["Pilates", undefined],
     ],
+  },
+  {
+    name: "arrays of entries on a member below the root merge with a later include",
+    read: async (adapter) => {
+      const rows = await Enrollment.on(adapter)
+        .where({ id: [1, 2] })
+        .order((r) => r.id)
+        .includes({ bookable: { template: [Preload.is(BookableTemplate, { classTagLinks: {} }), Preload.is(Service, {})] } })
+        .includes({ bookable: { template: [Preload.is(BookableTemplate, { studio: {} }), Preload.is(Service, { teacher: {} })] } })
+        .all();
+      return rows.map((row) => seen(row.bookable?.template));
+    },
+    expected: ["Yoga(classTagLinks: [1, 2], studio: Downtown)", "Massage(teacher: Ada)"],
   },
   {
     name: "a scoped read of a target loaded whole filters in memory",

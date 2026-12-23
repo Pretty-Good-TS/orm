@@ -885,6 +885,8 @@ narrowing can only drop top-level constituents. Includes value for a poly
 member is `PolymorphicIncludeValue` (only `{}` is assignable): scopes and
 children are per-model, so branches load whole or not at all (also enforced
 at runtime for dynamic specs). No scope-call surface on the handle.
+(Superseded 2026-12-22: `Preload.is(Target, value)` gives one target its
+children and scope, [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md).)
 
 **Narrowing.** `Model.is(record, User)` is the precise guard (user-defined
 predicates filter unions by the SUBTYPE relation, which works). Plain

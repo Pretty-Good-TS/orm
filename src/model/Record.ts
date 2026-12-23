@@ -199,6 +199,12 @@ export type ResolvedAnnotation = AnnotationDefinition & { readonly key: string }
  * names as ordinary keys. An object keyed by hand has no mark and is
  * refused. */
 export const entriesKey = Symbol("orm.preload.entries");
+/** The name the mark holds once a whole load (`{}`) is among what was
+ * merged: every target was asked for whole, so an entry's scope, merged
+ * before or after, no longer filters. No model can have this name: model
+ * names are identifiers, `::` paths included. */
+export const everyTarget = "*";
+export type EveryTarget = typeof everyTarget;
 
 declare const annotationType: unique symbol;
 /** A definition carrying its value type as a phantom (the spec's typing). */
@@ -1317,7 +1323,7 @@ export type WholeLoad = {
  * entries are for, so an entry of a model that is not a target fails
  * there. */
 type Entries<T extends Class> = {
-  readonly [entriesKey]: readonly ModelNameOf<T>[];
+  readonly [entriesKey]: readonly (ModelNameOf<T> | EveryTarget)[];
 } & {
   readonly [C in T as ModelNameOf<C>]?: SingleIncludeValue<InstanceType<C>, false>;
 };
@@ -1425,7 +1431,20 @@ type MergeValue<A, B> = A extends Scopedish
     : MergeIncludes<ChildrenOfValue<A>, B> // plain B absorbs scoped A
   : B extends Scopedish
     ? MergeIncludes<A, ChildrenOfValue<B>> // plain A absorbs scoped B
-    : MergeIncludes<A, B>;
+    : typeof entriesKey extends keyof A | keyof B
+      ? MergeEntries<A, B>
+      : MergeIncludes<A, B>;
+
+// A polymorphic member's values. A whole load on either side asked for
+// every target whole, so it absorbs each entry's scope, as a plain entry
+// absorbs a scoped one of the same target.
+type EntryNames<V> = V extends { readonly [entriesKey]: readonly (infer N)[] } ? N : EveryTarget;
+type MergeEntries<A, B> = EveryTarget extends EntryNames<A> | EntryNames<B>
+  ? WholeEntries<MergeIncludes<A, B>, EntryNames<A> | EntryNames<B>>
+  : MergeIncludes<A, B> & { readonly [entriesKey]: readonly (EntryNames<A> | EntryNames<B>)[] };
+type WholeEntries<M, N> = {
+  readonly [K in Exclude<keyof M, typeof entriesKey>]: MergeValueTop<{}, M[K]>;
+} & { readonly [entriesKey]: readonly N[] };
 
 // Aggregate entries merge by UNION (never OR — each entry is its own value
 // over its own row set), record parts by the record rules above; a combined
@@ -1446,17 +1465,11 @@ type MergeValueTop<A, B> = [AggsOfValue<A> | AggsOfValue<B>] extends [never]
       AggsOfValue<A> | AggsOfValue<B>
     >;
 
-type EntryNames<Mark> = Mark extends readonly (infer N)[] ? N : never;
 export type MergeIncludes<A, B> = {
-  [K in Exclude<keyof A | keyof B, typeof specKey | typeof annotationsKey>]: K extends keyof A
+  // the mark of a polymorphic member's entries is `MergeEntries`' to merge
+  [K in Exclude<keyof A | keyof B, typeof specKey | typeof annotationsKey | typeof entriesKey>]: K extends keyof A
     ? K extends keyof B
-      ? K extends typeof entriesKey
-        ? // the mark of a polymorphic member's entries: the targets of both
-          readonly (EntryNames<A[K]> | EntryNames<B[K]>)[]
-        : MergeValueTop<
-            NormalizeValue<NonNullable<A[K]>>,
-            NormalizeValue<NonNullable<B[K]>>
-          >
+      ? MergeValueTop<NormalizeValue<NonNullable<A[K]>>, NormalizeValue<NonNullable<B[K]>>>
       : A[K]
     : K extends keyof B
       ? B[K]
@@ -1682,7 +1695,7 @@ const matcherFor = (
 
 /** The `columns` hook for serving a scope chain over a loaded branch: the
  * branch target's columns, plus those of its directly reachable association
- * targets — the one level a correlated `exists` inside the chain can reach.
+ * targets (every target of a polymorphic member) — the one level a correlated `exists` inside the chain can reach.
  * Resolution is side-effect-free (`peekTarget`); an unresolved target is
  * simply unknown, which degrades comparison to the primitives' order. */
 const chainColumns = (target: any): Matcher.Extension["columns"] => {
@@ -1690,13 +1703,15 @@ const chainColumns = (target: any): Matcher.Extension["columns"] => {
   return (table) => {
     if (table === root.table) return root.columnsByName;
     for (const association of root.associations.values()) {
-      const cls =
-        "target" in association
-          ? Association.peekTarget(association as Association.Targeted)
-          : undefined;
-      if (cls === undefined) continue;
-      const meta = Reflect_.of(cls);
-      if (meta.table === table) return meta.columnsByName;
+      const targets =
+        association.kind === "polymorphicBelongsTo"
+          ? (Association.peekPolymorphicTargets(association) ?? [])
+          : [Association.peekTarget(association as Association.Targeted)];
+      for (const cls of targets) {
+        if (cls === undefined) continue;
+        const meta = Reflect_.of(cls);
+        if (meta.table === table) return meta.columnsByName;
+      }
     }
     return undefined;
   };

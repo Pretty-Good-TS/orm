@@ -317,6 +317,20 @@ describe("merging entries", () => {
     expectTypeOf(absorbed.template!.id).toExtend<number>();
   });
 
+  test("a whole load absorbs every scope, whenever it was merged", async () => {
+    const whole = (_: Preload.Resolved<typeof Bookable, { template: {} }>) => {};
+    whole((await Bookable.includes({ template: [{}, active] }).first())!);
+    whole((await Bookable.includes({ template: active }).includes({ template: {} }).first())!);
+    const both = (await Bookable.includes({ template: {} }).includes({ template: links }).includes({ template: active }).first())!;
+    whole(both);
+    expectTypeOf(both.template!.is(Service)!.teacher?.name).toExtend<string | undefined>();
+    void both.template!.is(BookableTemplate)!.classTagLinks[0];
+    const record = (await Bookable.includes({ template: {} }).first())!;
+    whole(await record.include({ template: streamed }));
+    // the merged spec is an include value like any other
+    whole((await Bookable.includes(Preload.spec(Bookable, { template: {} }, { template: active })).first())!);
+  });
+
   test("a merge serves each part's demand, and a part alone does not serve the merge", async () => {
     const wantsLinks = Preload.fn(Preload.spec(Bookable, { template: links }), (row) => {
       void row.template?.is(BookableTemplate)?.classTagLinks[0];
@@ -326,8 +340,11 @@ describe("merging entries", () => {
       return row;
     });
     const both = Preload.fn(Preload.spec(Bookable, wantsLinks.preloadSpec, wantsActive.preloadSpec), (row) => {
-      wantsLinks;
       wantsActive(row);
+      // one target's entry does not ask for the other targets whole once
+      // they have a scope: the member is unloaded, and links needs it loaded
+      // @ts-expect-error
+      wantsLinks(row);
       expectTypeOf(row.template).not.toBeAny();
     });
     const merged = (await Bookable.includes(both.preloadSpec).first())!;

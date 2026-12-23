@@ -833,6 +833,14 @@ namespace Reflect_ {
   ): void => {
     const meta = of(ownerCls);
     if (binding.layout === "delimited") checkDelimitedNames(meta.name, key, binding, targets);
+    // `is` on the loaded member is `member.is(Target)`, so a target's own
+    // method or getter of that name could not be called through it.
+    const shadowed = targets.find((cls) => "is" in (cls as { readonly prototype: object }).prototype);
+    if (shadowed !== undefined)
+      throw new Error(
+        `"${key}" on ${meta.name}: ${of(shadowed).name} has a method or getter named "is", which ` +
+          `${key}.is(Target) would hide on a loaded record; rename it on ${of(shadowed).name}.`,
+      );
     const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
     const column = binding.layout === "columns" ? "discriminator" : "reference";
     const names = declared.map((cls) => of(cls).name);

@@ -251,6 +251,47 @@ describe("reading the member", () => {
     expect(adapter.calls).toHaveLength(0);
   });
 
+  test("a scope that filters through is compares by the target's column kinds when it is served from memory", async () => {
+    class Shop extends Model.define("Shop", "shops", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            lines = Association.hasMany(Line, { inverse: (l) => l.shop });
+          },
+      )
+      .base() {}
+    class Product extends Model.define("Product", "products", { id: Column.Int32, price: Column.Numeric() }).base() {}
+    class Line extends Model.define("Line", "lines", {
+      id: Column.Int32,
+      shopId: Column.Int32.pipe(Column.foreignKey(() => Shop)),
+      ...Column.PolymorphicRef.columns({ itemType: "type", itemId: "id" }, () => [Product]),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shop = Association.belongsTo(Shop);
+            item = Association.belongsTo.polymorphic([Product]);
+          },
+      )
+      .scope({ pricey: (q) => q.where((l) => l.item.is(Product).some((p) => p.price.gt("9.00"))) })
+      .base() {}
+    const adapter = new FakeAdapter(
+      {
+        shops: [{ id: 1 }],
+        products: [{ id: 1, price: "10.00" }, { id: 2, price: "8.00" }],
+        lines: [
+          { id: 1, shop_id: 1, item_type: "Product", item_id: 1 },
+          { id: 2, shop_id: 1, item_type: "Product", item_id: 2 },
+        ],
+      },
+      { models: [Shop, Product, Line] },
+    );
+    const shop = (await Shop.on(adapter).includes({ lines: {} }).find(1))!;
+    const queried = (await Line.on(adapter).pricey().all()).map((l) => l.id);
+    expect(queried).toEqual([1]);
+    expect((await shop.lines.pricey()).map((l) => l.id)).toEqual(queried);
+  });
+
   test("a scoped entry: the member and the target without its scope still load on demand", async () => {
     const adapter = fake();
     const row = (await Bookable.on(adapter)
@@ -404,6 +445,29 @@ describe("refusals, by name", () => {
     ["an entry in place of a tree", Preload.is(Service, {}), /value of a polymorphic member, not an include tree/],
   ])("%s", async (_name, includes, message) => {
     await expect(load(includes)).rejects.toThrow(message as RegExp);
+  });
+
+  test("a target with a method named is", async () => {
+    class Judge extends Model.define("Judge", "judges", { id: Column.Int32 }).base() {
+      is(role: string) {
+        return role === "judge";
+      }
+    }
+    class Verdict extends Model.define("Verdict", "verdicts", {
+      id: Column.Int32,
+      ...Column.PolymorphicRef.columns({ byType: "type", byId: "id" }, () => [Judge]),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            by = Association.belongsTo.polymorphic([Judge]);
+          },
+      )
+      .base() {}
+    const adapter = new FakeAdapter({ judges: [], verdicts: [] }, { models: [Judge, Verdict] });
+    await expect(Verdict.on(adapter).includes({ by: {} }).all()).rejects.toThrow(
+      /"by" on Verdict: Judge has a method or getter named "is"/,
+    );
   });
 
   test("Preload.is without a class or a value", () => {

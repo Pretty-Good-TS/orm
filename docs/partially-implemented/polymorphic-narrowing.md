@@ -144,7 +144,18 @@ that building the reference was to be measured against parsing it first.
     target inline (`template: Service.values({…})`) and changing it
     (`Service.changes({…})`) were already built by writes.md. The
     docs/gaps.md entry is removed.
-13. **Type cost.** The loaded state is chosen by testing the include value
+13. **`{}` is remembered in a merge.** A whole load asks for every target
+    whole, so it absorbs the scope of any entry it is merged with, before
+    or after, and the bare member stays loaded. The mark records it as
+    `"*"`.
+14. **An entry alone does not ask for the other targets whole once another
+    entry scopes one of them.** Merge tests 4 and 6 below disagree here:
+    `Preload.is(BookableTemplate, {…})` merged with a scoped `Service`
+    entry leaves the bare member unloaded (test 4), so the merged record
+    does not satisfy a function that asked for the first entry alone
+    (test 6). Built as test 4 says; the compiler refuses the call, and
+    adding `{}` to the merge makes it valid.
+15. **Type cost.** The loaded state is chosen by testing the include value
     against a pattern (`UnscopedEntries`). Reading the entries by index
     instead made equal record types stop being identical and added 37%
     instantiations.
@@ -213,7 +224,7 @@ class Review extends Model.define("Review", "reviews", {
 
 (Column details are abbreviated.)
 
-## What exists today
+## What existed before the build
 
 - `WhereRefs` gives a polymorphic member the value
   `Orm.TypeError<"a polymorphic member spans several tables; filter per
@@ -432,8 +443,10 @@ record type (`Preload.Resolved`) use it.
 `is` becomes a reserved name: the member's view and handle answer it
 before the target's own members. `Model.define` already refuses scope
 names that would shadow handle members (`ReservedScopeName`) and column
-names that would shadow record members (`reservedColumnNames`); `is` joins
-both lists, and association names get the same check. A column,
+names that would shadow record members (now `Reflect_.reservedMemberNames`);
+`is` joins both lists, and association names get the same check. A target
+class with its own method or getter named `is` is refused when the member
+is resolved, since the member's `is` would hide it. A column,
 association or scope named `is` is refused by name at definition. `is` is
 an SQL keyword and an unusual member name, so this restricts nobody in
 practice.

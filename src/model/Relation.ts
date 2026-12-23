@@ -23,6 +23,7 @@ import {
   aggKey,
   annotationsKey,
   entriesKey,
+  everyTarget,
   includeNodesOf,
   materialize,
   recordsKey,
@@ -3969,7 +3970,9 @@ export const foldIncludeArgument = (
 export const mergeIncludes = (base: any, extra: any): any => {
   const merged: any = { ...base };
   for (const key of Object.keys(extra ?? {})) {
-    const previous = merged[key];
+    // Below the root neither side has been normalized yet: both may be
+    // arrays.
+    const previous = normalizeIncludeValue(merged[key]);
     const next = normalizeIncludeValue(extra[key]);
     merged[key] = previous === undefined ? next : mergeTop(previous, next);
   }
@@ -3981,10 +3984,15 @@ export const mergeIncludes = (base: any, extra: any): any => {
     merged[annotationsKey] = [...(base?.[annotationsKey] ?? []), ...slot];
   // The mark of a polymorphic member's entries (polymorphic-narrowing.md):
   // the targets named on either side. The entries themselves are string
-  // keys and merged above, target by target.
-  const entries = extra?.[entriesKey];
-  if (entries !== undefined)
-    merged[entriesKey] = [...new Set([...(base?.[entriesKey] ?? []), ...entries])];
+  // keys and merged above, target by target. A side with no mark is a
+  // whole load: it asked for every target whole, so it absorbs the scope
+  // of each entry, and the mark remembers it for entries merged later.
+  if (entriesKey in Object(base) || entriesKey in Object(extra)) {
+    const names = new Set([base, extra].flatMap((side) => side?.[entriesKey] ?? [everyTarget]));
+    merged[entriesKey] = [...names];
+    if (names.has(everyTarget))
+      for (const name of names) if (name in merged) merged[name] = mergeTop({}, merged[name]);
+  }
   return merged;
 };
 
@@ -4261,6 +4269,7 @@ export const resolveIncludes: (
  * names it. */
 const entryNames = (value: unknown): string =>
   (value as { readonly [entriesKey]: readonly string[] })[entriesKey]
+    .filter((name) => name !== everyTarget)
     .map((name) => `Preload.is(${name}, …)`)
     .join(", ");
 
@@ -4315,7 +4324,7 @@ const resolvePolymorphicEntry = (
       Reflect_.polymorphicTargets(model, key, association),
     );
     const names = targets.map((cls) => Reflect_.of(cls).name);
-    const marked = value[entriesKey] ?? [];
+    const marked = (value[entriesKey] ?? []).filter((name) => name !== everyTarget);
     const byHand = Object.keys(value).filter((name) => !marked.includes(name));
     if (isScopedValue(value) || annotationsKey in value || byHand.length > 0) {
       const named = byHand.find((name) => names.includes(name));
