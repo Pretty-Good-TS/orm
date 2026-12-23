@@ -1,7 +1,7 @@
 # Immutable records and record sharing
 
 Status: IMPLEMENTED, built 2026-10-17 from the plan at
-docs/superpowers/plans/2026-10-17-immutable-records.md; the "As built"
+docs/plans/2026-10-17-immutable-records.md; the "As built"
 section at the end is the record. Dated 2026-10-16, decisions closed
 2026-10-17. Amended 2026-10-22 by [writes.md](writes.md) §1: columns are
 `readonly` on `RecordType` now that `record.update(changes)` exists (it
@@ -251,7 +251,7 @@ never literal unions, so they are never in N and need nothing.
 A discriminator hand-written as a plain `Column.Literal(...)` has no
 phantom, so the type level could not drop it; until 2026-10-23 such a
 model was refused under `include.keepColumns` at runtime. Since then
-(docs/superpowers/plans/2026-10-23-foreign-key-list.md, decision 4) a
+(docs/plans/2026-10-23-foreign-key-list.md, decision 4) a
 polymorphic member's type column must be the discriminator preset,
 refused by name at reflection otherwise, so every discriminator carries
 the phantom and `keepColumns` has nothing to special-case.

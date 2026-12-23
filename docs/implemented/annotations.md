@@ -1,7 +1,7 @@
 # Annotations: records with computed members
 
 Status: BUILT 2026-10-14 (1080 tests; the plan was
-docs/superpowers/plans/2026-10-14-annotations.md, executed the same day;
+docs/plans/2026-10-14-annotations.md, executed the same day;
 "As built" at the end records the names and the deviations). Design
 decided 2026-10-14. (1) The
 **annotation arm** (a list of computed entries on each level's fetch,

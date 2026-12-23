@@ -36,7 +36,7 @@
 - Homomorphic mapped types; every key a user writes is a property key. The rename rig (`tests/rename`) must pass; Task 8 extends it.
 - Baseline 2026-10-23: 1430 tests, `mise exec -- pnpm typecheck` (slow: long timeout, redirect to a file, read the tail) and `mise exec -- pnpm lint` clean. Keep all three green at every task end. Quick loop: `mise exec -- pnpm vitest run <files> --typecheck=false`.
 - Re-read a region before editing it; the user edits between tasks and their edits are intentional.
-- Ledger: `.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md`, first line `# SDD ledger — plan: docs/superpowers/plans/2026-10-23-polymorphic-tags.md`. Every deviation as `Task N: Ruling: <what> — <why> — <cost if wrong>`; every task's completion line with the test command and result.
+- Ledger: `.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md`, first line `# SDD ledger — plan: docs/plans/2026-10-23-polymorphic-tags.md`. Every deviation as `Task N: Ruling: <what> — <why> — <cost if wrong>`; every task's completion line with the test command and result.
 
 ## Task 1: probes
 

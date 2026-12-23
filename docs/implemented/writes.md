@@ -1,7 +1,7 @@
 # Writes
 
 Status: IMPLEMENTED, built 2026-10-21/22 from the plan at
-docs/superpowers/plans/2026-10-21-writes.md; the "As built" section at
+docs/plans/2026-10-21-writes.md; the "As built" section at
 the end is the record of every deviation. Designed 2026-10-21. Closes
 gap #1 of [gaps.md](../gaps.md) (writes and the persistence lifecycle)
 and the design stance gap #5 asked for (validations and hooks), on the
@@ -1385,7 +1385,7 @@ section above holds as written except where this section says otherwise.
   table and §3 promised them.
 
 **Amended 2026-10-23 (polymorphic tags,
-docs/superpowers/plans/2026-10-23-polymorphic-tags.md):**
+docs/plans/2026-10-23-polymorphic-tags.md):**
 
 - **"Both" is refused on every door** (`Payload.NoDoubleReference`, §3):
   the member beside any of its key columns, required or optional, on the
@@ -1426,7 +1426,7 @@ docs/superpowers/plans/2026-10-23-polymorphic-tags.md):**
   `ref` arm and the duplicate disagreement helper are gone.
 
 **Amended 2026-10-23 (the foreign-key list form,
-docs/superpowers/plans/2026-10-23-foreign-key-list.md):**
+docs/plans/2026-10-23-foreign-key-list.md):**
 
 - **The polymorphic id column is the list form of `Column.foreignKey`**
   (`Column.foreignKey(() => [User, Team])`, one brand whose key is every
@@ -1498,7 +1498,7 @@ docs/superpowers/plans/2026-10-23-foreign-key-list.md):**
   demand, which the serves-phantom is supposed to decide.
 
 **Amended 2026-10-23 (the remaining minors,
-docs/superpowers/plans/2026-10-23-minors.md):**
+docs/plans/2026-10-23-minors.md):**
 
 - **The reference rules fold over the elements of a nested slot**
   (`Payload.NestedReferences`, intersected on every door that carries

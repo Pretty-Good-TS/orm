@@ -10,7 +10,7 @@
 
 **Tech Stack:** TypeScript 6, effect v4 (`Schema.decodeTo`, `Schema.declareConstructor`, `Schema.brand`), kysely 0.29 (`refTuple`, `tuple`), vitest (runtime and `test-d` type tests), PGlite for integration parity, tsc for the isolated registry programs.
 
-**Spec:** `docs/designing/custom-columns.md`, every section; sequencing steps 2 to 6 and the json column onto the primitive. Slice 1's record is the "As built, slice 1" section there and `docs/superpowers/plans/2026-10-13-custom-columns-slice-1.md`.
+**Spec:** `docs/designing/custom-columns.md`, every section; sequencing steps 2 to 6 and the json column onto the primitive. Slice 1's record is the "As built, slice 1" section there and `docs/plans/2026-10-13-custom-columns-slice-1.md`.
 
 ## Global Constraints
 
@@ -3339,13 +3339,13 @@ Report the test count.
 **Files:**
 - Move: `docs/designing/custom-columns.md` to `docs/implemented/custom-columns.md` (`git mv`)
 - Modify: `docs/implemented/custom-columns.md` (status line, "As built, slice 2" section, sequencing marks)
-- Modify: every doc that links `custom-columns.md` (`grep -rln "custom-columns.md" docs`): `docs/gaps.md:331-345`, `docs/designing/driver-dates.md`, `docs/implemented/json.md`, `docs/implemented/plugins.md`, `docs/implemented/derived-values.md` if it links, `docs/superpowers/plans/2026-10-13-custom-columns-slice-1.md`
+- Modify: every doc that links `custom-columns.md` (`grep -rln "custom-columns.md" docs`): `docs/gaps.md:331-345`, `docs/designing/driver-dates.md`, `docs/implemented/json.md`, `docs/implemented/plugins.md`, `docs/implemented/derived-values.md` if it links, `docs/plans/2026-10-13-custom-columns-slice-1.md`
 - Modify: `docs/implemented/plugins.md:263-310` (an update note recording the new plugin)
 - Modify: memory `custom-columns-derived-values.md` and `MEMORY.md`
 
 - [ ] **Step 1: Move the doc and fix every link**
 
-Run `git mv docs/designing/custom-columns.md docs/implemented/custom-columns.md`, then `grep -rn "custom-columns.md" docs` and rewrite each relative link so it resolves: from `docs/designing/*.md` the path is `../implemented/custom-columns.md`; from `docs/implemented/*.md` it is `custom-columns.md`; from `docs/gaps.md` it is `implemented/custom-columns.md`; from `docs/superpowers/plans/*.md` it is `../../implemented/custom-columns.md`. Change the gaps.md entry's lead (line 331) from `*Designed 2026-07-31, re-evaluated ...` to `*Built 2026-10-13 ([custom-columns.md](implemented/custom-columns.md)): a custom column is an effect codec piped onto a base column ...` keeping the rest of the sentence.
+Run `git mv docs/designing/custom-columns.md docs/implemented/custom-columns.md`, then `grep -rn "custom-columns.md" docs` and rewrite each relative link so it resolves: from `docs/designing/*.md` the path is `../implemented/custom-columns.md`; from `docs/implemented/*.md` it is `custom-columns.md`; from `docs/gaps.md` it is `implemented/custom-columns.md`; from `docs/plans/*.md` it is `../implemented/custom-columns.md`. Change the gaps.md entry's lead (line 331) from `*Designed 2026-07-31, re-evaluated ...` to `*Built 2026-10-13 ([custom-columns.md](implemented/custom-columns.md)): a custom column is an effect codec piped onto a base column ...` keeping the rest of the sentence.
 
 - [ ] **Step 2: The status line and the as-built section**
 

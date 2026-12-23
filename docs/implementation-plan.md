@@ -2655,7 +2655,7 @@ Four decisions from the Effect-first review list, folded in together
 
 Built from [docs/implemented/writes.md](implemented/writes.md) (designed
 2026-10-21, moved from docs/designing/ with its "As built" section) over
-the plan at docs/superpowers/plans/2026-10-21-writes.md, inline in one
+the plan at docs/plans/2026-10-21-writes.md, inline in one
 session with code reviews after Tasks 4, 7 and 9 and over the whole
 diff. Closes gaps.md §1 (writes) and §5 (validations and hooks).
 
@@ -2725,7 +2725,7 @@ with the homomorphic block type, the `where` door's shape).
 
 ## 2026-10-22: Has-side inverses, `Column.foreignKey`, the key-name stamp
 
-Plan: `docs/superpowers/plans/2026-10-22-has-side-inverses.md`. Built
+Plan: `docs/plans/2026-10-22-has-side-inverses.md`. Built
 inline in four tasks with a code review after Task 3 and over the whole
 diff at the end; the rulings are in the plan's ledger and summarized in
 docs/implemented/inverse-associations.md (the 2026-10-22 addendum),
@@ -2764,7 +2764,7 @@ renamable-references.md and writes.md §15.
 
 ## 2026-10-23: Polymorphic tags
 
-Plan: `docs/superpowers/plans/2026-10-23-polymorphic-tags.md`. Built
+Plan: `docs/plans/2026-10-23-polymorphic-tags.md`. Built
 inline in eight tasks with a code review after Task 6 and over the whole
 diff at the end; the rulings are in the plan's ledger
 (`.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md`) and
@@ -2815,7 +2815,7 @@ fold memo).
 
 ## 2026-10-23: The foreign-key list form (reversing the union id column)
 
-Plan: docs/superpowers/plans/2026-10-23-foreign-key-list.md; the ledger
+Plan: docs/plans/2026-10-23-foreign-key-list.md; the ledger
 under `.superpowers/sdd/2026-10-23-foreign-key-list/`. The same day's
 polymorphic-tags build typed the polymorphic id column as a runtime
 `Schema.Union` of one foreign key per target, which had to read the
@@ -2853,7 +2853,7 @@ deletes everything that existed only for the union.
 
 ## 2026-10-23: The remaining minors from the four October ledgers
 
-Plan: docs/superpowers/plans/2026-10-23-minors.md; the ledger under
+Plan: docs/plans/2026-10-23-minors.md; the ledger under
 `.superpowers/sdd/2026-10-23-minors/`. The deferred minors of the writes,
 has-side inverses, polymorphic tags and foreign-key list ledgers, closed
 in three tasks; everything else those ledgers deferred was either built
@@ -2939,7 +2939,7 @@ tags, the foreign-key list form); each was pinned RED, then fixed.
 
 Ledger: `.superpowers/sdd/2026-10-27-traits/progress.md`. The first of
 three phases of the traits build (`docs/implemented/traits.md`, plan
-`docs/superpowers/plans/2026-10-27-traits.md`): the two changes the
+`docs/plans/2026-10-27-traits.md`): the two changes the
 design makes to models themselves before any trait exists.
 
 1. **`.associations((Base) => class extends Base { ... })` is the one
@@ -3066,7 +3066,7 @@ phase of the traits build: writes.md §6 is reopened and amended.
 ## 2026-10-28: Traits (traits, Phase C)
 
 The trait itself, over the Phase A step and the Phase B hooks: plan
-`docs/superpowers/plans/2026-10-27-traits.md` Tasks 10 to 19; the record
+`docs/plans/2026-10-27-traits.md` Tasks 10 to 19; the record
 is [traits.md](implemented/traits.md) "As built"; 1589 tests, the
 registry programs compiling under upstream TypeScript as well as the
 fork.
@@ -3897,3 +3897,4 @@ real correctness issues for something that would matter in practice".
 3. **`order()` keeps leaving NULL placement to the database.** The gaps.md
    ticket for an ORM-wide NULLs-last default is now a recorded decision
    against it. `pluck` and the row a hasOne picks keep NULLs last.
+4. **Plans live in `docs/plans/`**, moved from `docs/superpowers/plans/`.
