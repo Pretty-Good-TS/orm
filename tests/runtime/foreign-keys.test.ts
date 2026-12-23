@@ -376,3 +376,50 @@ describe("the belongsTo key and the has side's named inverse", () => {
     expect(() => Model.columns(Wrong)).toThrow(/foreign-key column "other_id" on Wrong is tagged \[Other\.id\]/);
   });
 });
+
+describe("foreignKey piped outside Nullable", () => {
+  class Person extends Model.define("Person", "people", { id: Column.Int32.pipe(Column.generated) }).base() {}
+  class Letter extends Model.define("Letter", "letters", {
+    id: Column.Int32.pipe(Column.generated),
+    toId: Column.Nullable(Column.Int32).pipe(Column.foreignKey(() => Person)),
+    fromId: Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Person))),
+    replyToId: Column.Nullable(Column.Int32).pipe(Column.foreignKey(Model.self)),
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          to = Association.belongsTo(Person);
+          replyTo = Association.belongsTo(Letter);
+        },
+    )
+    .base() {}
+
+  test("builds the column the inner form builds: nullable, tagged, and the reference may be left out", async () => {
+    const byName = Object.fromEntries(Model.columns(Letter).map(({ name, column, ...rest }) => [name, rest]));
+    expect(byName["toId"]).toEqual({ nullable: true, kind: "int32", tags: ["Person.id"] });
+    expect(byName["toId"]).toEqual(byName["fromId"]);
+    expect(byName["replyToId"]).toEqual({ nullable: true, kind: "int32", tags: ["Letter.id"] });
+    const adapter = new FakeAdapter({ people: [], letters: [] }, { models: [Person, Letter] });
+    const none = await Letter.on(adapter).create({});
+    expect(none.toId).toBeNull();
+    const person = await Person.on(adapter).create({});
+    const letter = await Letter.on(adapter).create({ to: person });
+    expect(letter.toId).toBe(person.id);
+    expect(await letter.replyTo).toBeUndefined();
+  });
+
+  test("keeps what is piped on either side of it", () => {
+    const column = Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => Account))).pipe(
+      Column.meta({ label: "Owner" }),
+      Column.foreignKey(() => Person),
+      Column.dbType("bigint"),
+    );
+    expect(Column.info(column)).toEqual({
+      nullable: true,
+      kind: "int32",
+      dbType: "bigint",
+      meta: { label: "Owner" },
+      tags: ["Account.id", "Person.id"],
+    });
+  });
+});

@@ -304,3 +304,46 @@ describe("a foreign key's value type equals its target's id type", () => {
     });
   });
 });
+
+describe("foreignKey piped outside Nullable", () => {
+  class Person extends Model.define("Person", "people", { id: Column.Int64.number }).base() {}
+  class Crowd extends Model.define("Crowd", "crowds", { id: Column.Int64.number }).base() {}
+  class Letter extends Model.define("Letter", "letters", {
+    id: Column.Int32.pipe(Column.generated),
+    toId: Column.Nullable(Column.Int64.number).pipe(Column.foreignKey(() => Person)),
+    fromId: Column.Nullable(Column.Int64.number.pipe(Column.foreignKey(() => Person))),
+    replyToId: Column.Nullable(Column.Int32).pipe(Column.foreignKey(Model.self)),
+    anyId: Column.Nullable(Column.Int64.number).pipe(Column.foreignKey(() => [Person, Crowd])),
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          to = Association.belongsTo(Person);
+          from = Association.belongsTo(Person);
+          replyTo = Association.belongsTo(Letter);
+        },
+    )
+    .base() {}
+
+  test("means the same as inside: null stays, the tag is kept, the reference is optional", () => {
+    type Plain<V> = Column.Untagged<V>;
+    expectTypeOf<Plain<Letter["toId"]>>().toEqualTypeOf<Plain<Letter["fromId"]>>();
+    expectTypeOf<null extends Letter["toId"] ? true : false>().toEqualTypeOf<true>();
+    expectTypeOf<Column.TagOf<Letter["toId"]>>().toEqualTypeOf<"Person.id">();
+    expectTypeOf<Column.TagOf<Letter["replyToId"]>>().toEqualTypeOf<"Letter.id">();
+    const none: Model.Values<Letter> = {};
+    const some: Model.Values<Letter> = { toId: null, fromId: null, replyToId: null };
+    void none;
+    void some;
+    const letter = null as unknown as Model.RecordType.Strict<Letter>;
+    expectTypeOf(letter.to).toExtend<PromiseLike<Model.RecordType.Strict<Person> | undefined>>();
+  });
+
+  test("a target id of another constructor is still refused by name", () => {
+    void Model.define("Bad", "bads", {
+      id: Column.Int32,
+      // @ts-expect-error Person's id is int64 and this column is int32
+      personId: Column.Nullable(Column.Int32).pipe(Column.foreignKey(() => Person)),
+    });
+  });
+});

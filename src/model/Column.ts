@@ -1622,11 +1622,12 @@ namespace Column {
 
   /** Tags a column with the identity it stores:
    * `userId: Column.Int64.number.pipe(Column.foreignKey(() => User))`, or
-   * `Column.foreignKey(Model.self)` for the model's own id. For a nullable
-   * foreign key, tag the inner schema,
-   * `Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => User)))`, so the
-   * tag intersects the value type, not the union with null. A brand that
-   * is not a model's id tag is `Schema.brand` directly.
+   * `Column.foreignKey(Model.self)` for the model's own id. A nullable
+   * foreign key reads the same with the tag inside `Column.Nullable`
+   * (`Column.Nullable(Column.Int32.pipe(Column.foreignKey(() => User)))`)
+   * or piped after it: the tag is put on the value inside the union with
+   * null either way. A brand that is not a model's id tag is
+   * `Schema.brand` directly.
    *
    * The list form, `Column.foreignKey(() => [User, Team])`, is a column
    * storing the id of ONE of several models (a polymorphic id column):
@@ -1641,18 +1642,18 @@ namespace Column {
   export const foreignKey: {
     <C extends { readonly modelName: string }>(
       target: () => C,
-    ): <S extends Any>(column: S) => ForeignKeyChecked<S, C, Schema.brand<S["Rebuild"], `${C["modelName"]}.id`>>;
-    (self: Self): <S extends Any>(column: S) => Schema.brand<S["Rebuild"], "orm/self">;
+    ): <S extends Any>(column: S) => ForeignKeyChecked<S, C, Marked<S, `${C["modelName"]}.id`>>;
+    (self: Self): <S extends Any>(column: S) => Marked<S, "orm/self">;
     <const Targets extends readonly ({ readonly modelName: string } | Self)[]>(
       targets: () => Targets,
-    ): <S extends Any>(column: S) => ForeignKeyChecked<S, Targets[number], Schema.brand<S["Rebuild"], TagNames<Targets>>>;
+    ): <S extends Any>(column: S) => ForeignKeyChecked<S, Targets[number], Marked<S, TagNames<Targets>>>;
   } = (target: unknown) => {
     if (!isSelf(target) && typeof target !== "function")
       throw new Error(
         `Column.foreignKey takes a thunk of the model class (() => User) or Model.self; ` +
           `a brand that is not a model's id tag is Schema.brand.`,
       );
-    return (column: Any): any => {
+    const tagged = (column: Any): Any => {
       // The sentinel rides as an annotation (effect 4 keeps a brand on the
       // schema object only, never in the AST) and as the type-level brand.
       if (isSelf(target)) return column.annotate({ "orm/self": true }).pipe(Schema.brand("orm/self"));
@@ -1663,6 +1664,21 @@ namespace Column {
         "orm/tagTargets": [...(globalThis.Array.isArray(existing) ? existing : []), target],
       });
     };
+    return (column: Any): any => onNullableMember(column, tagged) ?? tagged(column);
+  };
+
+  /** A `Nullable` column with `apply` run on the schema inside the union
+   * and the wrapper's own annotations kept; undefined for a column that is
+   * no such union (a `Schema.brand` over one included). */
+  const onNullableMember = (column: Any, apply: (member: Any) => Any): Any | undefined => {
+    if (nullableMember(column.ast as Parameters<typeof nullableMember>[0]) === undefined) return undefined;
+    const member = (column as unknown as { readonly members?: readonly Any[] }).members?.find(
+      (candidate) => candidate.ast._tag !== "Null",
+    );
+    if (member === undefined) return undefined;
+    const applied = apply(member);
+    if (applied === member) return column;
+    return Schema.NullOr(applied).annotate(nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])) as Any;
   };
 
   /** A thunk's model names, resolved once per thunk: a class answers at
@@ -1825,24 +1841,17 @@ namespace Column {
     let owned = column;
     if (annotations["orm/tagTargets"] !== undefined) owned = owned.annotate({ "orm/owner": name });
     if (annotations["orm/self"] === true) owned = withTag(owned.annotate({ "orm/self": false }), `${name}.id`);
-    const memberAst = nullableMember(column.ast as Parameters<typeof nullableMember>[0]);
-    if (memberAst === undefined) return owned;
-    const shape = column as unknown as {
-      readonly members?: readonly Any[];
-      readonly schema?: Any;
-      readonly identifier?: string;
-    };
-    const ownAnnotations = nodeAnnotations(owned.ast as Parameters<typeof nodeAnnotations>[0]);
+    const nullable = onNullableMember(owned, (member) => own(member, name));
+    if (nullable !== undefined) return nullable;
+    if (nullableMember(column.ast as Parameters<typeof nullableMember>[0]) === undefined) return owned;
     // `Schema.brand` wraps the union without members of its own: the
     // brand's schema is owned and branded again
-    if (shape.members === undefined) {
-      if (shape.schema === undefined || typeof shape.identifier !== "string") return owned;
-      const inner = own(shape.schema, name);
-      return inner === shape.schema ? owned : rebrand(shape.identifier)(inner).annotate(ownAnnotations);
-    }
-    const member = shape.members.find((candidate) => candidate.ast._tag !== "Null")!;
-    const ownedMember = own(member, name);
-    return ownedMember === member ? owned : (Schema.NullOr(ownedMember).annotate(ownAnnotations) as Any);
+    const shape = column as unknown as { readonly schema?: Any; readonly identifier?: string };
+    if (shape.schema === undefined || typeof shape.identifier !== "string") return owned;
+    const inner = own(shape.schema, name);
+    return inner === shape.schema
+      ? owned
+      : rebrand(shape.identifier)(inner).annotate(nodeAnnotations(owned.ast as Parameters<typeof nodeAnnotations>[0]));
   };
 
   /** The tag names a value's type carries (`"User.id"`), `never` when
