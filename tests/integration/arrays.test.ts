@@ -7,12 +7,21 @@ import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Condition from "../../src/model/Condition.js";
+import { arrays } from "../../src/plugins/arrays.js";
+import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
+import { forwardScopes } from "../../src/plugins/forward-scopes.js";
+import { lowerCompositeComparisons } from "../../src/plugins/lower-composite-comparisons.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
+import { lowerScopes } from "../../src/plugins/lower-scopes.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import { pglite as preset, translateDriverDates } from "../../src/plugins/translate-driver-dates.js";
+import type Adapter from "../../src/query/Adapter.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
+import Statements from "../helpers/statements.js";
 import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
 
 // Array columns against real Postgres (array-columns.md): every operator on
@@ -54,7 +63,11 @@ class Thing extends Model.define("ArrayThing", "array_things", {
         owner = Association.belongsTo(Owner);
       },
   )
-  .scope({ carded: (q) => q.where((t) => t.methods.has("card")) })
+  .scope({
+    carded: (q) => q.where((t) => t.methods.has("card")),
+    tagged: (q) => (tags: readonly string[], count: number) =>
+      q.where((t) => t.tags.overlaps(tags)).where((t) => t.tags.length().eq(count)),
+  })
   .base() {}
 
 class Owner extends Model.define("ArrayOwner", "array_owners", {
@@ -371,6 +384,40 @@ describe("the other positions agree", () => {
     expect(await both((on) => Thing.on(on).min((t) => t.days.at(0)).then(String))).toBe("2025-01-01");
   });
 
+  test("having over an aggregate of length, and of an element", async () => {
+    const longest = (on: any, atLeast: number) =>
+      Thing.on(on)
+        .groupBy((t) => t.ownerId)
+        .aggregate((g) => ({ longest: g.max((t) => t.tags.length()), total: g.sum((t) => t.tags.length()) }))
+        .having((g) => g.max((t) => t.tags.length()).gte(atLeast))
+        .all()
+        .then((groups) => [...groups]);
+    expect(await both((on) => longest(on, 3))).toEqual([[1, { longest: 7, total: 9 }]]);
+    expect(await both((on) => longest(on, 8))).toEqual([]);
+    // owner 1's arrays start with 1, nothing and 1, owner 2's with NULL and 3
+    expect(
+      await both((on) =>
+        Thing.on(on)
+          .groupBy((t) => t.ownerId)
+          .aggregate((g) => ({ n: g.count() }))
+          .having((g) => g.min((t) => t.scores.at(0)).gt(1))
+          .all()
+          .then((groups) => [...groups]),
+      ),
+    ).toEqual([[2, { n: 2 }]]);
+    // length as the group key
+    expect(
+      await both((on) =>
+        Thing.on(on)
+          .groupBy((t) => t.tags.length())
+          .aggregate((g) => ({ n: g.count() }))
+          .having((g) => g.count().gte(2))
+          .all()
+          .then((groups) => [...groups]),
+      ),
+    ).toEqual([[2, { n: 3 }]]);
+  });
+
   test("a preload serves an array filter from loaded records, as the database answers it", async () => {
     const owner = (await Owner.on(adapter).includes({ things: {} }).find(1))!;
     statements.length = 0;
@@ -524,6 +571,133 @@ describe("drivers and plugins", () => {
     const projected = (on: any) =>
       Thing.on(on).order((t) => t.id).select((t) => ({ last: t.methods.at(-1), has: Column.Array.has(t.methods, { value: "card" }), one: Column.Array.has(t.amounts, { value: "1.00" }) })).all();
     expect(await projected(lowered)).toEqual(await projected(adapter));
+  });
+
+  describe("a plugin that rewrites statements carries array operands and values", () => {
+    const ids = (rows: readonly { id: number }[]) => rows.map((row) => row.id).sort((a, b) => a - b);
+    const withPlugins = (...plugins: Adapter.Plugin[]) =>
+      new KyselyAdapter(db, { dialect: "postgres", plugins: plugins as never });
+    /** The rows and the SQL of one run. */
+    const run = async <T>(query: (on: any) => PromiseLike<T>, on: unknown) => {
+      statements.length = 0;
+      const result = await query(on);
+      return { result, sql: statements.join("\n") };
+    };
+    /** The same rows with the plugin as without it, from SQL that differs. */
+    const rewritten = async <T>(query: (on: any) => PromiseLike<T>, on: unknown) => {
+      const plain = await run(query, adapter);
+      const lowered = await run(query, on);
+      expect(lowered.result).toEqual(plain.result);
+      expect(lowered.sql).not.toBe(plain.sql);
+      return { rows: plain.result, plain: plain.sql, sql: lowered.sql };
+    };
+
+    test("lower-composite-comparisons: derived components, beside predicates and whole arrays", async () => {
+      const on = withPlugins(lowerCompositeComparisons());
+      const ordered = await rewritten(
+        async (on) =>
+          ids(
+            await Thing.on(on)
+              .where((t) => Condition.composite(t.tags.length(), t.id).gt([2, 1]))
+              .where((t) => t.tags.overlaps(["a", "a,b"]))
+              .all(),
+          ),
+        on,
+      );
+      expect(ordered.rows).toEqual([3, 4, 5]);
+      const equal = await rewritten(
+        async (on) =>
+          ids(
+            await Thing.on(on)
+              .where((t) => Condition.composite(t.tags.at(0), t.methods.at(-1)).in([["a", "cash"], ["b", "card"]]))
+              .where((t) => t.methods.in([["card", "cash"], ["credits"]]))
+              .all(),
+          ),
+        on,
+      );
+      expect(equal.rows).toEqual([1]);
+    });
+
+    test("lower-uncorrelated-subqueries: predicates and values inside and beside the subquery", async () => {
+      const { rows, sql: sent } = await rewritten(
+        async (on) =>
+          ids(
+            await Owner.on(on)
+              .where((o) => o.things.some((t) => Model.and(t.tags.has("a"), t.methods.eq(["cash", "card"]))))
+              .where((o) => Model.not(o.tags.contains(["x"])))
+              .order((o) => o.tags.length())
+              .all(),
+          ),
+        withPlugins(lowerUncorrelatedSubqueries()),
+      );
+      expect(rows).toEqual([2]);
+      expect(sent.split("\n")).toHaveLength(2);
+    });
+
+    test("lower-includes: a scoped child and its array columns, as an in-memory tree loads them", async () => {
+      const load = async (on: any) =>
+        (await Owner.on(on).includes({ things: Thing.scopes.tagged(["a"], 2) }).order((o: any) => o.id).all()).map((o: any) => ({
+          tags: o.tags,
+          things: o.things
+            .tagged(["a"], 2)
+            .map((t: any) => [t.id, t.tags, t.methods, t.instants.map(String)])
+            .sort((a: any, b: any) => a[0] - b[0]),
+        }));
+      const { result, sql: sent } = await run(load, adapter);
+      expect(result).toEqual(await load(fake));
+      expect(result.map((o) => o.things.map((t: any) => t[0]))).toEqual([[1], [3, 4]]);
+      expect(sent.split("\n")).toHaveLength(2);
+      expect(sent).toContain(`"tags" && $`);
+    });
+
+    const scoped = async (on: any) => ids(await Thing.on(on).carded().tagged(["b", "z"], 2).all());
+
+    test("flatten-scopes: a scope's predicates and its array argument", async () => {
+      const captured: Query.Condition[][] = [];
+      const recorder: Adapter.Plugin = {
+        name: "recorder",
+        execute: (request: any, next: any) => {
+          captured.push(request.query.conditions);
+          return next(request);
+        },
+      };
+      const on = withPlugins(flattenScopes(), recorder);
+      expect(await scoped(on)).toEqual([1, 4]);
+      expect(await scoped(adapter)).toEqual([1, 4]);
+      // `carded` is one condition and is unwrapped; `tagged` keeps its two
+      expect(json(captured[0]!)[0]).toHaveProperty("predicate");
+      expect(json(captured[0]!)[1]).toHaveProperty("and");
+    });
+
+    test("forward-scopes and lower-scopes: the array argument and bare predicates cross JSON", async () => {
+      const sent: any[] = [];
+      const backend = withPlugins(lowerScopes({ models: [Thing, Owner] }));
+      const client = {
+        select: (query: Query.Select) => {
+          sent.push(json(query));
+          return Statements.select(backend, json(query));
+        },
+        classifyError: (error: unknown) => backend.classifyError(error),
+        capabilities: { correlatedSubqueries: true, scalarSubqueries: true, arrayColumns: true },
+        plugins: [forwardScopes(), arrays()],
+      };
+      expect(await scoped(client)).toEqual([1, 4]);
+      expect(sent[0].conditions).toEqual([
+        { scope: { name: "carded", args: [] }, model: "ArrayThing" },
+        { scope: { name: "tagged", args: [["b", "z"], 2] }, model: "ArrayThing" },
+      ]);
+      // beside a scope, and inside an existence filter
+      const mixed = async (on: any) =>
+        ids(
+          await Owner.on(on)
+            .where((o) => o.things.some(Thing.scopes.carded))
+            .where((o) => o.tags.containedBy(["x", "y"]))
+            .where((o) => o.tags.neq([]))
+            .all(),
+        );
+      expect(await mixed(client)).toEqual([1]);
+      expect(await mixed(adapter)).toEqual([1]);
+    });
   });
 
   test("without orm.arrays: reads, writes and equality work, each operator is refused by name", async () => {
