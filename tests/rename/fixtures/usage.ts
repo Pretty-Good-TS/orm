@@ -121,3 +121,6 @@ export const coveredByAuthor = () =>
   Book.where((b) => b.cover.is(Author).some((a) => a.fullName.eq("x")))
     .order((b) => b.cover.is(Author).slug)
     .all();
+export const pinnedOwner = async () =>
+  (await Book.where({ holderType: Tag.modelName, ownerType: Author.modelName }).includes({ owner: {} }).first())!.owner
+    .slug;

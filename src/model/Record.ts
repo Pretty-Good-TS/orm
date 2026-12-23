@@ -1051,20 +1051,44 @@ export type UnscopedEntries = {
  * signature, so that two include states of the member compare target by
  * target (a generic one would compare unresolved conditional types, which
  * TypeScript refuses). Always `| undefined` once loaded: the row may name
- * another target. */
-export type PolyIs<T extends Class, IV, L extends Loadedness> = {
+ * another target. On a loaded member whose type column is pinned
+ * (`PinnedTargets`), an excluded target is `undefined`. */
+export type PolyIs<T extends Class, IV, L extends Loadedness, Pinned extends Class = T> = {
   readonly is: Column.UnionToIntersection<
-    T extends Class ? (target: T) => SingularHandle<T, EntryOf<IV, T>, false, L> : never
+    T extends Class
+      ? (
+          target: T,
+        ) => ModelNameOf<T> extends ModelNameOf<Pinned> ? SingularHandle<T, EntryOf<IV, T>, false, L> : undefined
+      : never
   >;
 };
+/** The targets a polymorphic member can name under the chain's narrowing
+ * `N`: all of them, or those its type column was pinned to (criteria
+ * `where({ templateType: Service.modelName })`, a scope that narrows,
+ * `narrow()`). Only the type and id pair has a type column: the one the
+ * member picked, else `<member>Type`. */
+type PinnedTargets<T extends Class, V, K, N> = TypeColumnOf<V, K> extends infer C
+  ? C extends keyof N
+    ? T extends Class
+      ? ModelNameOf<T> extends Column.Untagged<N[C]>
+        ? T
+        : never
+      : never
+    : T
+  : never;
+type TypeColumnOf<V, K> = V extends { readonly typeKey?: infer TypeKey }
+  ? [Exclude<TypeKey, undefined>] extends [never]
+    ? `${K & string}Type`
+    : Column.NameOf<Exclude<TypeKey, undefined>>
+  : never;
 type PolyRecord<T extends Class, L extends Loadedness> = T extends Class
   ? RecordType<InstanceType<T>, {}, {}, L>
   : never;
 // The loaded handle distributes into a TOP-LEVEL union (not a union wrapped
 // in an intersection) so instanceof narrowing can drop constituents — the
 // else branch of `if (x instanceof Post)` must actually shrink.
-type PolyLoaded<T extends Class, IV, L extends Loadedness, Ts extends Class = T> = T extends Class
-  ? RecordType<InstanceType<T>, EntryOf<IV, T>, {}, L> & ServesPhantom<unknown> & PolyIs<Ts, IV, L>
+type PolyLoaded<T extends Class, IV, L extends Loadedness, Ts extends Class, Pinned extends Class = T> = T extends Class
+  ? RecordType<InstanceType<T>, EntryOf<IV, T>, {}, L> & ServesPhantom<unknown> & PolyIs<Ts, IV, L, Pinned>
   : never;
 // The unloaded polymorphic handle carries the stored reference as a
 // reader (`ref`, polymorphic-tags design point 4): `{ type, id }` per
@@ -1082,22 +1106,29 @@ type PolyUnloaded<T extends Class, L extends Loadedness, Required extends boolea
 // its absence outside the phantom intersection (the load's result lives
 // inside the lazy value; a loaded value of that type may be absent), as
 // `MaybeUnloaded` does for the singular handles.
+// `T` is the targets the member can name (`PinnedTargets`) and `Ts` all of
+// them, which `is` takes either way.
 export type PolymorphicHandle<
   T extends Class,
   IV,
   L extends Loadedness,
   Required extends boolean,
-> = PolymorphicBranch<T, NormalizeValue<IV>, L, Required>;
-type PolymorphicBranch<T extends Class, IV, L extends Loadedness, Required extends boolean> = [IV] extends [never]
-  ? PolymorphicUnloaded<T, IV, L, Required>
+  Ts extends Class = T,
+> = PolymorphicBranch<T, NormalizeValue<IV>, L, Required, Ts>;
+type PolymorphicBranch<T extends Class, IV, L extends Loadedness, Required extends boolean, Ts extends Class> = [
+  IV,
+] extends [never]
+  ? PolymorphicUnloaded<T, IV, L, Required, Ts>
   : IV extends UnscopedEntries
-    ? PolyLoaded<T, IV, L> | MaybeMissing<Required>
-    : PolymorphicUnloaded<T, IV, L, Required>;
-type PolymorphicUnloaded<T extends Class, IV, L extends Loadedness, Required extends boolean> = MaybeUnloaded<
-  Required,
-  L,
-  PolyUnloaded<T, L, Required> & ServesPhantom<never> & PolyIs<T, IV, L>
->;
+    ? PolyLoaded<T, IV, L, Ts> | MaybeMissing<Required>
+    : PolymorphicUnloaded<T, IV, L, Required, Ts>;
+type PolymorphicUnloaded<
+  T extends Class,
+  IV,
+  L extends Loadedness,
+  Required extends boolean,
+  Ts extends Class,
+> = MaybeUnloaded<Required, L, PolyUnloaded<T, L, Required> & ServesPhantom<never> & PolyIs<Ts, IV, L>>;
 
 /** The narrowing `include.keepColumns` keeps (immutable-records.md): every
  * key of N that names a column and is neither a polymorphic discriminator
@@ -1397,10 +1428,11 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
                   readonly targets: readonly (() => infer T extends Class)[];
                 }
               ? PolymorphicHandle<
-                  T,
+                  PinnedTargets<T, Inst[K], K, N>,
                   K extends keyof I ? NonNullable<I[K]> : never,
                   L,
-                  Association.IsRequired<Inst[K], Inst, K>
+                  Association.IsRequired<Inst[K], Inst, K>,
+                  T
                 >
               : K extends keyof N
                 ? Inst[K] & N[K]
