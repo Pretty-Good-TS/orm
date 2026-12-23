@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import type Adapter from "../query/Adapter.js";
 import EffectPromise from "../query/EffectPromise.js";
 import Execute from "../query/Execute.js";
@@ -1376,11 +1376,19 @@ export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
   /** Reads this row again and holds it until the transaction ends
    * (row-locking.md), as a NEW record of the row's current columns: nothing
    * is loaded on it and the receiver's narrowing is gone, since another
-   * transaction may have changed the row. For a record loaded inside the
-   * transaction. A row that is gone is `Orm.StaleRecord`. */
+   * transaction may have changed the row. A record loaded before the
+   * transaction is read in the one the calling Effect runs in; promise code
+   * names it, `record.on(tx).lock()`. The new record is the transaction's.
+   * A row that is gone is `Orm.StaleRecord`. */
   lock(
     options?: { readonly mode?: LockOptions["mode"]; readonly noWait?: boolean },
   ): Orm.EffectPromise<RecordType<Inst, {}, {}>, Orm.ReadError | Orm.StaleRecord, never>;
+  /** This record over another adapter, usually a transaction's:
+   * `account.on(tx).update(...)`, as `Account.on(tx)` is for a query. A new
+   * record with the same column values and nothing loaded; nothing is read.
+   * The receiver stays bound to the adapter it was loaded over, which is
+   * where a record's loads and writes run. */
+  on(adapter: Adapter): RecordType<Inst, {}, N, L>;
 } & AnnotationMembers<I> &
   Payload.RecordMark<Inst>;
 
@@ -2002,8 +2010,12 @@ export const materialize = (
     configurable: true,
     value: () => EffectPromise.make(() => Write.delete_(record)),
   });
-  // A class's own `lock()` method stays: the row lock is reached through
-  // the relation there, `Model.lock().find(id)`.
+  // A class's own `on()` or `lock()` method stays; `Model.on(tx).find(id)`
+  // and `Model.lock().find(id)` do the same through the relation.
+  if (!("on" in record)) Object.defineProperty(record, "on", {
+    configurable: true,
+    value: (to: Adapter) => materialize(cls, row, to, {}, new WeakMap()),
+  });
   if (!("lock" in record)) Object.defineProperty(record, "lock", {
     configurable: true,
     value: (options?: LockOptions) => {
@@ -3279,19 +3291,28 @@ const includeInto = Effect.fn("orm.Record.include")(function* (
 });
 
 /** The builder behind `record.lock()` (row-locking.md): one locked read of
- * the receiver's row over its own adapter. */
+ * the receiver's row, in the caller's transaction. */
 const lockRecord = Effect.fn("orm.Record.lock")(function* (record: any, lock: Query.RowLock) {
   const state = stateOf(record);
   const meta = Reflect_.of(state.cls);
   const id = record.id;
   if (id === undefined) throw new Error(`Cannot lock a ${meta.name} record with no "id" column value.`);
-  if (state.adapter.inTransaction !== true)
+  // The transaction the caller is in, when it is over the record's own
+  // database, else the record's own adapter, when that is a transaction. A
+  // record is usually loaded before the transaction that locks it.
+  const ambient = Option.getOrUndefined(yield* Effect.serviceOption(Orm.Adapter)) as Adapter | undefined;
+  const current = ambient?.inTransaction === true ? ambient : undefined;
+  const adapter = current !== undefined && Orm.sameSource(current, state.adapter) ? current : state.adapter;
+  if (adapter.inTransaction !== true)
     throw new Error(
-      `lock on a ${meta.name} record: a row lock lasts until its transaction ends, and this record was loaded ` +
-        `outside one, so its reads run outside it too. Inside Orm.transaction, read it there: ` +
-        `${meta.name}.lock().find(${typeof id === "bigint" ? `${id}n` : JSON.stringify(id)}).`,
+      `lock on a ${meta.name} record: a row lock lasts until its transaction ends, and ` +
+        (current === undefined
+          ? `there is no transaction here. Lock inside Orm.transaction; in its promise form, name the ` +
+            `transaction: record.on(tx).lock().`
+          : `this record was loaded over another adapter than the transaction here was opened over. To read it ` +
+            `in this one all the same, name it: record.on(tx).lock().`),
     );
-  const [row] = yield* Execute.select(state.adapter, {
+  const [row] = yield* Execute.select(adapter, {
     type: "select",
     model: meta.name,
     table: meta.table,
@@ -3302,7 +3323,7 @@ const lockRecord = Effect.fn("orm.Record.lock")(function* (record: any, lock: Qu
     lock,
   });
   if (row === undefined) return yield* Effect.fail(new Failure.StaleRecord({ model: meta.name, id }));
-  return yield* Failure.decoding(meta.name, () => materialize(state.cls, row, state.adapter, {}, new WeakMap()));
+  return yield* Failure.decoding(meta.name, () => materialize(state.cls, row, adapter, {}, new WeakMap()));
 });
 
 /** Whether two raw spec values are the same demand: the same value, or

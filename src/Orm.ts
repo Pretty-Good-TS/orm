@@ -311,6 +311,7 @@ namespace Orm {
             // naming the cure.
             const queue = joined ? undefined : { base, entries: [] as CommitEntry[], blind: tx.joined === true };
             if (queue) commitQueues.set(scoped, queue);
+            if (!joined) openedOver.set(scoped, base);
             return { tx, scoped, done, queue };
           }),
         ),
@@ -361,6 +362,13 @@ namespace Orm {
   type CommitEntry = (base: AdapterContract) => Effect.Effect<unknown, unknown, unknown>;
   type CommitQueue = { readonly base: AdapterContract; readonly entries: CommitEntry[]; readonly blind: boolean };
   const commitQueues = new WeakMap<object, CommitQueue>();
+  /** The adapter each transaction was opened over, kept after it completes:
+   * a record of an earlier transaction still names its database. */
+  const openedOver = new WeakMap<object, AdapterContract>();
+  /** Whether two adapters reach one database as far as core can tell: the
+   * same adapter, or transactions opened over it. */
+  export const sameSource = (a: AdapterContract, b: AdapterContract): boolean =>
+    (openedOver.get(a) ?? a) === (openedOver.get(b) ?? b);
 
   /** Enqueues an `afterCommit` run on the transaction `tx` belongs to: the
    * queue of the transaction's opener, run after its commit in order and

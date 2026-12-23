@@ -43,6 +43,20 @@ describe("lock()", () => {
     void user.lock({ skipLocked: true });
   });
 
+  test("record.on keeps the columns and their narrowing, and loads nothing", () => {
+    const user = null as unknown as Model.RecordType.Strict<User, { profile: {} }, { role: "admin" }>;
+    const tx = null as unknown as Orm.TransactionAdapter;
+    const bound = user.on(tx);
+    const same: Model.RecordType.Strict<User, {}, { role: "admin" }> = bound;
+    const back: typeof bound = same;
+    void back;
+    expectTypeOf(bound.role).toExtend<"admin">();
+    expectTypeOf(bound.profile).toExtend<PromiseLike<unknown>>();
+    // @ts-expect-error the loaded profile is not carried over
+    void bound.profile.id;
+    expectTypeOf(bound.lock()).toEqualTypeOf(user.lock());
+  });
+
   test("a generic trait static reaches it on its host", () => {
     class Held extends Model.trait({}).base() {
       static held<T extends Model.Trait.With<Held>>(this: T) {

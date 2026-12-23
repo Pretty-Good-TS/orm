@@ -44,8 +44,9 @@ key modes, so the Kysely adapter sends the stronger mode that covers each:
 
 `record.lock()` takes `mode` and `noWait`, not `skipLocked`: a skipped row
 would read as a missing one. `lock` is a reserved column, association and
-scope name, like `include`. A model or trait that has a `lock()` method of its
-own keeps it; the row lock is then `Model.lock().find(id)`.
+scope name, like `include`, and `on` a column and association name. A model or
+trait with a `lock()` or `on()` method of its own keeps it; `Model.lock().find(id)`
+and `Model.on(tx).find(id)` do the same.
 
 There is no `withLock(fn)` (Rails' `with_lock`). It is `Orm.transaction` with
 `record.lock()` as its first line, and one spelling keeps the transaction
@@ -102,9 +103,29 @@ Core knows the transactions `Orm.transaction` opened. For one the application
 opened on the driver, the adapter answers: `Adapter.inTransaction?: boolean`,
 which the Kysely adapter reads from `db.isTransaction`.
 
-A record keeps the adapter it was loaded over. So `record.lock()` on a record
-loaded before the transaction is refused, and the message gives the read to
-write instead: `Account.lock().find(1)`.
+## A record loaded before the transaction
+
+The usual order is to load a record, open a transaction, and lock it. A record
+keeps the adapter it was loaded over and runs its loads and writes there, so
+its own adapter would read on another connection, outside the transaction.
+Two spellings reach the transaction:
+
+- **`record.lock()` in Effect code** reads in the transaction the calling
+  Effect runs in, when that was opened over the record's adapter. (Built
+  first as a refusal; corrected the same day, 2026-12-23.)
+- **`record.on(tx).lock()` in promise code**, which has no ambient
+  transaction. `record.on(adapter)` is `Model.on(adapter)` for a record: a new
+  record with the same columns and narrowing, bound to that adapter, with
+  nothing loaded and nothing read. `record.on(tx).update(...)` puts a write
+  into the transaction the same way.
+
+The record that comes back is the transaction's, so what follows on it stays
+inside. The one it came from is unchanged: an `update` on THAT one still runs
+over its own adapter, outside.
+
+Refused: no transaction here at all; and a transaction opened over another
+adapter than the record's, which may be another database. `on(tx)` states
+that it is meant.
 
 ## SQLite
 
@@ -161,8 +182,9 @@ unlocked one, with the lock on the recorded call.
   dialect. `tests/types/row-locking.test-d.ts`: the types.
 - `tests/integration/row-locking.test.ts`: on PGlite, which rows a transaction
   holds, read from `xmax`; on SQLite, two connections on one file.
-- By hand on Postgres 18, two connections, since PGlite has one: the second
+- `tests/integration/row-locking-postgres.test.ts`, opt-in with
+  `ORM_TEST_POSTGRES_URL`, since PGlite has one connection: the second
   `lock()` waits and then reads the committed row, `skipLocked` leaves the held
   row out, `noWait` fails with `LockTimeoutError`, and a child insert waits on
-  `update` and not on `noKeyUpdate`.
+  `update` and not on `noKeyUpdate`. Run on Postgres 18. CI skips it.
 - Not run on a MySQL server: its SQL is pinned as text.

@@ -1,4 +1,5 @@
-import { Association, Column, Model } from "../../../src/index.js";
+import type { Expression, SqlBool } from "kysely";
+import { Association, Column, Condition, Model } from "../../../src/index.js";
 import { Note } from "./Note.js";
 
 export class Owner extends Model.define("Owner", "owners", {
@@ -16,4 +17,14 @@ export class Owner extends Model.define("Owner", "owners", {
       },
   )
   .scope({ a: (q) => q.where((o) => o.role.in(["a"])) })
+  .scope({
+    // raw SQL: the predicate reads no column type
+    raw: (q) => q.where(Condition.native("owners", (_eb, sql) => sql<SqlBool>`lower(owners.role) = ${"a"}`)),
+    withArgument: (q) => (zone: string) =>
+      q.where(Condition.native("owners", (_eb, sql) => sql<SqlBool>`now() at time zone ${zone} > now()`)),
+    // the builder over the model's own columns: the return type is written,
+    // so the body is checked once the class is known
+    built: (q) =>
+      q.where(Condition.native("owners", (eb): Expression<SqlBool> => eb(eb.fn("lower", ["owners.role"]), "=", "a"))),
+  })
   .base() {}

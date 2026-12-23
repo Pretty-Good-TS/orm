@@ -4066,3 +4066,23 @@ Record: [row-locking.md](implemented/row-locking.md), with the four decisions.
    3572 is `LockTimeoutError`.
 5. `lock` is now a reserved column, association and scope name. A class's own
    `lock()` method is kept.
+
+## 2026-12-23: Locking a record loaded earlier; native predicates with a derived schema
+
+1. **`record.lock()` finds the calling Effect's transaction**, and
+   **`record.on(adapter)`** binds a record to one by name, for promise code.
+   Record: [row-locking.md](implemented/row-locking.md), "A record loaded
+   before the transaction". `Orm.sameSource` compares what two adapters were
+   opened over. `on` is a reserved column and association name.
+2. **`Condition.native` in a scope of a model whose table is derived**
+   compiled in neither registry form. Three places asked for all the
+   schema's table names while the class was being resolved: the table
+   argument's constraint, the predicate's type, and inference from the
+   predicate. The table is now any string, checked against the relation at
+   `where`; the builder is `NativeBuilder`, an interface that looks its
+   table up when it is used; and the predicate takes no part in inference.
+   Lost: completion of the table name, and an error on an unknown name
+   outside `where` when the predicate is raw SQL. A predicate that uses the
+   builder writes its return type (README).
+3. **`tests/integration/row-locking-postgres.test.ts`**: two connections,
+   opt-in with `ORM_TEST_POSTGRES_URL`. `pg` is a dev dependency.

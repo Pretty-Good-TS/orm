@@ -9,7 +9,7 @@ import Orm from "../../src/Orm.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { capturingDialect } from "../helpers/PGliteDialect.js";
-import { layerOf } from "../helpers/registry.js";
+import { configureAdapter, layerOf } from "../helpers/registry.js";
 
 // Row locks (row-locking.md): `lock()` on a relation and on a record, the
 // refusals, and the statement each dialect gets. What a lock DOES is on
@@ -259,12 +259,67 @@ describe("record.lock", () => {
     expect(selects(adapter).at(-1)!.lock).toEqual({ mode: "update" });
   });
 
-  test("a record loaded outside the transaction is refused, naming the cure", async () => {
+  test("a record loaded before the transaction is locked in the one the code runs in", async () => {
     const adapter = fake();
     const account = (await Account.on(adapter).find(1))!;
-    await expect(inside(adapter, () => account.lock())).rejects.toThrow(
-      /Account\.lock\(\)\.find\(1\)/,
+    const seen: (boolean | undefined)[] = [];
+    const fresh = await inside(adapter, () =>
+      Effect.gen(function* () {
+        const tx = yield* Orm.Adapter;
+        adapter.tables["accounts"]![0]!["balance"] = 7;
+        const locked = yield* account.lock();
+        seen.push(tx.inTransaction);
+        // the new record is the transaction's: what follows runs inside it
+        yield* locked.update({ balance: locked.balance - 1 });
+        return locked;
+      }),
     );
+    expect(seen).toEqual([true]);
+    expect(fresh.balance).toBe(7);
+    expect(account.balance).toBe(10);
+    expect(adapter.tables["accounts"]![0]!["balance"]).toBe(6);
+    // the fresh record was the transaction's, which has completed
+    await expect(fresh.lock()).rejects.toThrow(/transaction has completed/);
+  });
+
+  test("a record of an earlier transaction is locked in the current one", async () => {
+    const adapter = fake();
+    const earlier = await inside(adapter, () => Account.find(1));
+    const fresh = await inside(adapter, () => earlier!.lock());
+    expect(fresh.id).toBe(1);
+  });
+
+  test("in promise code, record.on(tx) names the transaction", async () => {
+    const adapter = fake();
+    configureAdapter(adapter);
+    try {
+      const account = (await Account.includes({ entries: {} }).find(1))!;
+      await Orm.transaction(async (tx) => {
+        await expect(account.lock()).rejects.toThrow(/\.on\(tx\)\.lock\(\)/);
+        const fresh = await account.on(tx).lock();
+        expect(fresh.balance).toBe(10);
+        await fresh.update({ balance: 1 });
+      });
+    } finally {
+      configureAdapter(undefined);
+    }
+    expect(adapter.tables["accounts"]![0]!["balance"]).toBe(1);
+  });
+
+  test("with no transaction at all it is refused before any statement", async () => {
+    const adapter = fake();
+    const account = (await Account.on(adapter).find(1))!;
+    const before = adapter.calls.length;
+    await expect(account.lock()).rejects.toThrow(/lock on a Account record: .*no transaction/);
+    expect(adapter.calls).toHaveLength(before);
+  });
+
+  test("a transaction over another database is not taken for the record's own", async () => {
+    const adapter = fake();
+    const other = fake();
+    const account = (await Account.on(adapter).find(1))!;
+    await expect(inside(other, () => account.lock())).rejects.toThrow(/another adapter/);
+    expect(selects(other)).toEqual([]);
   });
 });
 
@@ -335,5 +390,36 @@ describe("the SQL of each dialect", () => {
       Statements.select(adapter, { ...base, projection: { entries: [{ key: "owner", value: { column: "owner" } }], distinct: true } }),
     ).rejects.toThrow(/lock/);
     await expect(Statements.count(adapter, base)).rejects.toThrow(/lock/);
+  });
+});
+
+describe("record.on", () => {
+  test("is the same record over another adapter: its columns, nothing loaded, no statement", async () => {
+    const adapter = fake();
+    const account = (await Account.on(adapter).includes({ entries: {} }).find(1))!;
+    const before = adapter.calls.length;
+    await adapterTransaction(adapter, async (tx) => {
+      const bound = account.on(tx);
+      expect(bound).toBeInstanceOf(Account);
+      expect(bound).not.toBe(account);
+      expect({ ...bound }).toEqual({ ...account });
+      expect(adapter.calls.filter((call) => call.query !== null)).toHaveLength(before);
+      // its lazy loads and writes run over the transaction
+      expect(await bound.entries).toHaveLength(1);
+      expect((await bound.update({ balance: 3 })).balance).toBe(3);
+    });
+    expect(account.balance).toBe(10);
+  });
+
+  test("a model's own on() method is kept", async () => {
+    class Lamp extends Model.define("Lamp", "lamps", { id: Column.Int32 }).base() {
+      on() {
+        return "lit";
+      }
+    }
+    const adapter = new FakeAdapter({ lamps: [{ id: 1 }] }, { models: [Lamp] });
+    const lamp = (await Lamp.on(adapter).find(1))!;
+    const lit: string = lamp.on();
+    expect(lit).toBe("lit");
   });
 });

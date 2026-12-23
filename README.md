@@ -1619,14 +1619,19 @@ await Orm.transaction(async (tx) => {
   const account = (await Account.on(tx).lock().find(id))!;
   await account.update({ balance: account.balance - 10 });
 
-  // a record read in this transaction: reads its row again, locked
-  const fresh = await otherRecord.lock();
+  // a record you already have, loaded before or inside the transaction:
+  // reads its row again, locked
+  const fresh = await user.on(tx).lock();
 
   // a job queue: take ten rows nobody else holds
   const jobs = await Job.on(tx).where({ state: "ready" }).limit(10).lock({ skipLocked: true }).all();
 });
 ```
 
+- `record.on(tx)` is the same record over the transaction, with nothing loaded,
+  so `user.on(tx).update(...)` runs inside it too. A record otherwise loads and
+  writes over the adapter it was loaded with. In Effect code `user.lock()` alone
+  finds the transaction it runs in; use the record it returns from there on.
 - Options: `skipLocked: true` leaves out rows another transaction holds,
   `noWait: true` fails instead of waiting, and `mode` is `"update"` (the
   default), `"share"`, `"noKeyUpdate"` or `"keyShare"`.
@@ -1783,10 +1788,12 @@ With the default wire forms, or overrides the seam accepts (`int64` as
 `string`), the derived schema passes the model ↔ schema seam: it is the
 seam's own vocabulary, and the seam reads the `Selectable` row.
 
-One limit of a derived schema, in either form: a `Condition.native` predicate
-inside a model's own `.scope` needs the columns of the model that is being
-defined, which is circular. Write that predicate in a static method, or
-register that table's columns by hand.
+With a derived schema, a `Condition.native` predicate in a model's own `.scope`
+that uses the expression builder must write its return type:
+`(eb): Expression<SqlBool> => eb("role", "=", "a")` (both types are kysely's).
+TypeScript would otherwise work the type out from the body, and so from the
+columns of the model that is still being defined (TS2506). A raw SQL
+predicate, ``(_eb, sql) => sql<SqlBool>`...` ``, needs nothing.
 
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:
@@ -2086,6 +2093,9 @@ names with your package name. Design record:
   [docs/implemented/inverse-associations.md](docs/implemented/inverse-associations.md) before touching
   `src/model/`**, and run the rename regression checks, not just `tsc`.
 - Core modules must never import a model (runtime import-cycle TDZ).
+- Row locks between two connections need a Postgres server, which the suite
+  does without. Run that test with a scratch database:
+  `ORM_TEST_POSTGRES_URL=postgres://user@localhost/scratch pnpm test row-locking-postgres`.
 - The test program registers the **kysely adapter as the reference
   implementation** (`tests/helpers/registry.ts` augments the Registry with
   `KyselyAdapter<TestDatabase>` program-wide), so type tests assert the real

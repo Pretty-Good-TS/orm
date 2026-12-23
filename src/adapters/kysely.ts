@@ -277,6 +277,14 @@ export type TableQuery<DB, T extends string> = ScopedTableQuery<DB, T> & {
   readonly insert: T extends Tables<DB> ? InsertQueryBuilder<DB, T, InsertResult> : Adapter.MissingTable<T>;
 };
 
+/** The expression builder a `Condition.native` predicate receives: kysely's
+ * own over the one table. An interface over it, not the type itself, so
+ * that the table is looked up in the schema when the predicate uses the
+ * builder and not when the predicate is declared: a scope declares one
+ * while its model's class is still being resolved, and a schema derived
+ * from the models has no table names until every class is. */
+export interface NativeBuilder<DB, T> extends ExpressionBuilder<DB, T & keyof DB> {}
+
 /** This adapter's native types for one table (`Adapter.QueryTypes`).
  * `filterAs` is a generic FUNCTION type, which is how the alias type
  * parameter survives projection. `row` is the table's read projection,
@@ -292,9 +300,7 @@ export interface QueryTypes<DB> extends Adapter.QueryTypes {
   readonly filterAs: this["table"] extends Tables<DB>
     ? <A extends string>(alias: A) => AliasedFilter<DB, this["table"], A>
     : Adapter.MissingTable<this["table"]>;
-  readonly native: this["table"] extends Tables<DB>
-    ? NativePredicate<DB, this["table"]>
-    : Adapter.MissingTable<this["table"]>;
+  readonly native: (eb: NativeBuilder<DB, this["table"]>, sql: Sql) => Expression<SqlBool>;
 }
 
 /** The predicate a composed filter compiles to: plugs into `.where(...)` /

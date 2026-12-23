@@ -1000,9 +1000,10 @@ namespace Adapter {
   type MemberOf<E, K extends string> = K extends keyof E ? E[K] : E;
 
   /** The table names the registered adapter types a native surface for —
-   * what constrains (and autocompletes) `Condition.native`'s table argument.
-   * `string` when no adapter type is registered: the error then surfaces on
-   * the predicate parameter (NativeOf), where it can explain itself. */
+   * `string` when no adapter type is registered. `Condition.native` does not
+   * constrain its table by it: a scope calls it while its model's class is
+   * still being resolved, when a schema derived from the models has no
+   * names yet. `where` checks the table against the relation's. */
   export type NativeTables<A> = IsAny<A> extends true
     ? string
     : A extends { readonly [queryTypes]: infer M }

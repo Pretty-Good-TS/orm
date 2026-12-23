@@ -1,5 +1,6 @@
+import type { Expression, SqlBool } from "kysely";
 import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
-import { Orm } from "../../../src/index.js";
+import { Condition, Orm } from "../../../src/index.js";
 import { Boss } from "./Boss.js";
 import { Note } from "./Note.js";
 import { Owner } from "./Owner.js";
@@ -35,3 +36,10 @@ void Orm.adapter().db.selectFrom("notes").where(Note.top().filter);
 const models = [Owner, Boss, Note] as const;
 type Listed = keyof KyselyAdapter.Database<typeof models>;
 export const complete: [Listed, keyof Tables] extends [keyof Tables, Listed] ? true : false = true;
+
+// native predicates in a scope of a model whose table is derived
+void Owner.raw().withArgument("America/Chicago").built();
+export const checked = Owner.where(
+  // @ts-expect-error the builder still knows the table's columns
+  Condition.native("owners", (eb): Expression<SqlBool> => eb("owners.nope", "=", "a")),
+);

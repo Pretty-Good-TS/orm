@@ -154,9 +154,11 @@ export type CustomWhereExpr = WhereExpr & {
  * adapter without the `nativeConditions` capability refuses the query up
  * front.
  */
-export const native = <T extends Adapter.NativeTables<Orm.DefaultAdapter>>(
+export const native = <T extends string>(
   table: T,
-  predicate: Adapter.NativeOf<Orm.DefaultAdapter, T>,
+  // the table argument alone says the table; inferring from the predicate
+  // too would walk every branch of its type, one of which lists all tables
+  predicate: NoInfer<Adapter.NativeOf<Orm.DefaultAdapter, T>>,
 ): NativeWhereExpr<T> =>
   ({
     native: predicate,
@@ -5832,7 +5834,7 @@ const resolveProjectionEntry = (
 
 // ------------------------------ annotations ------------------------------
 
-const RESERVED_RECORD_MEMBERS = new Set(["update", "delete", "include", "lock", "toJSON", "is"]);
+const RESERVED_RECORD_MEMBERS = new Set(["update", "delete", "include", "lock", "on", "toJSON", "is"]);
 
 /** An object pick is a plain object of refs: never a bare ref of any root
  * (column, scalar, derived), never an array. */

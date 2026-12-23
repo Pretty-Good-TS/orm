@@ -197,8 +197,11 @@ so a codegen step is optional.*
   alias. `interface Tables extends KyselyAdapter.Database<typeof list> {}`
   works and is the documented form (ledger, 2026-12-23). The compiler's own
   circularity errors cannot be replaced by one that names the cure, so the
-  README and the type's comment do. The same reason keeps `Condition.native`
-  out of a scope on a model whose table is derived. *Not fixable in the
+  README and the type's comment do. The same reason asks a
+  `Condition.native` predicate that uses the expression builder, in a scope of
+  a model whose table is derived, to write its return type (README): the
+  body's type comes from the columns of the class being resolved.
+  *Not fixable in the
   library.*
 - ~~**Column naming overrides**~~ — *Update 2026-12-21: BUILT as
   `Column.name("legacy_col")` ([column-names.md](implemented/column-names.md)).

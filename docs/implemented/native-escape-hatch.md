@@ -28,8 +28,11 @@ deliberate:
   without SQL simply types no such parameter. (Custom conditions — rung 1,
   the graduation path — were designed and BUILT 2026-07-10; next section.)
 - **The table is a named argument, not inferred**: `Condition.native("posts",
-  fn)`, typed `T extends Adapter.NativeTables<Orm.DefaultAdapter>`
-  (autocompletes; unknown names refused), with the callback typed
+  fn)`. (Built as `T extends Adapter.NativeTables<Orm.DefaultAdapter>`; since
+  2026-12-23 `T extends string`, because listing the schema's tables inside a
+  scope is circular when the schema is derived from the models. A name that
+  is not the relation's table is refused at `where`, and the builder of an
+  unknown table knows no columns.) The callback is typed
   `Adapter.NativeOf<Orm.DefaultAdapter, T>` (the `native` member of the
   adapter's `queryTypes`, since 2026-12-23 an interface applied to the table — kysely: `(eb: ExpressionBuilder<DB, T>, sql:
   Sql) => Expression<SqlBool>`). The sketch's `q.where(Condition.native(fn))`

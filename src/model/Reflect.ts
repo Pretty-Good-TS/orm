@@ -225,7 +225,7 @@ namespace Reflect_ {
   };
 
   /** Names a column or an association may not take: each would shadow a
-   * record member (the write verbs, `include`, `lock`, `toJSON`), a polymorphic
+   * record member (the write verbs, `include`, `lock`, `on`, `toJSON`), a polymorphic
    * member's `is(Target)`, or the draft's `patch` (writes.md §2). Hooks are
    * chain blocks, discovered by nothing, so their names are free. */
   export const reservedMemberNames: ReadonlySet<string> = new Set<string>([
@@ -233,6 +233,7 @@ namespace Reflect_ {
     "delete",
     "include",
     "lock",
+    "on",
     "toJSON",
     "patch",
     "is",
