@@ -99,12 +99,10 @@ sole write paths, bulk, criteria-driven, returning counts.
   over Effect's `Clock`; an explicit `touch` is `record.update({
   updatedAt: now })` (an empty update is a no-op, never a touch).
 - **Locking** — optimistic shipped (`Column.lockVersion`: compare-and-swap
-  on `update` and `delete`, `Orm.StaleRecord` on a mismatch); pessimistic
-  (`SELECT ... FOR UPDATE`) is designed, not built:
-  [row-locking.md](designing/row-locking.md), waiting on four answers: the
-  IR shape, how core knows it is inside a transaction, SQLite, and what
-  `record.lock()` keeps loaded. Until then, inside `Orm.transaction`:
-  `tx.query(User).select.selectAll().where(...).forUpdate()`.
+  on `update` and `delete`, `Orm.StaleRecord` on a mismatch). Row locks
+  shipped 2026-12-23: `lock()` on a relation and on a record
+  ([row-locking.md](implemented/row-locking.md)). Open: the MySQL form has
+  not run on a server.
 - **Counter caches** — no built-in; hooks and `.generate` now give an
   app the means (an `afterCreate` on the child updating the parent in
   the same transaction). *Fit: a trait. Update 2026-10-28: traits BUILT

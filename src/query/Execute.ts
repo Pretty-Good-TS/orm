@@ -360,6 +360,33 @@ namespace Execute {
       );
   };
 
+  /** The row lock's own gates (row-locking.md), before any round trip: a
+   * lock with nothing to hold it would be released as the statement ends,
+   * and rows read without it would look held. */
+  const assertLock = (adapter: Adapter, request: Adapter.Request): void => {
+    if ((request.kind !== "select" && request.kind !== "count") || request.query.lock === undefined) return;
+    const { model, projection, first } = request.query;
+    if (request.kind === "count" || projection?.distinct === true || first !== undefined)
+      throw new Error(
+        `${model}: a row lock holds the rows a read returns, and ` +
+          (request.kind === "count"
+            ? `a count returns none.`
+            : first === undefined
+              ? `distinct values are not rows of the table.`
+              : `the first row per group is computed, not a row of the table.`),
+      );
+    if (Adapter.effectiveCapabilities(adapter).rowLocks !== true)
+      throw new Error(
+        `${model}: this read locks its rows (\`lock()\`), and neither the adapter nor a mounted plugin ` +
+          `declares the \`rowLocks\` capability. Execute through a capable adapter (the kysely adapter is one).`,
+      );
+    if (adapter.inTransaction !== true)
+      throw new Error(
+        `${model}: a row lock lasts until its transaction ends, and this read is not inside one. ` +
+          `Run it inside Orm.transaction, over that transaction's adapter.`,
+      );
+  };
+
   // ---- the plugin stack ----------------------------------------------------
 
   /** Every failure the stack has emitted (`lift`, on either lane), so a
@@ -532,6 +559,7 @@ namespace Execute {
     Effect.gen(function* () {
       try {
         assertWrite(adapter, request);
+        assertLock(adapter, request);
         assertCapabilities(
           adapter,
           request.kind === "insert" ? [] : request.query.conditions,

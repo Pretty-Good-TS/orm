@@ -15,7 +15,7 @@ import Reflect_ from "./Reflect.js";
 import Scope from "./Scope.js";
 import type { Serialized } from "./Serialize.js";
 import type Payload from "./Payload.js";
-import type { ValidTags } from "./Relation.js";
+import type { LockOptions, ValidTags } from "./Relation.js";
 import Write from "./Write.js";
 // Function-level runtime cycle with Relation.ts (it materializes records; our
 // lazy handles compile scope chains through it). Safe: neither module touches
@@ -29,6 +29,7 @@ import {
   mergeIncludes,
   resolveAggregate,
   resolveIncludes,
+  rowLock,
   scopeChainConditions,
   type ColumnPick,
   type FoldIncludes,
@@ -1372,6 +1373,14 @@ export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
   /** Deletes this row (by id, and the lock version when declared); zero
    * affected rows is `Orm.StaleRecord`. */
   delete(): Orm.EffectPromise<void, Payload.DeleteError<Inst>, Payload.DeleteRequirements<Inst>>;
+  /** Reads this row again and holds it until the transaction ends
+   * (row-locking.md), as a NEW record of the row's current columns: nothing
+   * is loaded on it and the receiver's narrowing is gone, since another
+   * transaction may have changed the row. For a record loaded inside the
+   * transaction. A row that is gone is `Orm.StaleRecord`. */
+  lock(
+    options?: { readonly mode?: LockOptions["mode"]; readonly noWait?: boolean },
+  ): Orm.EffectPromise<RecordType<Inst, {}, {}>, Orm.ReadError | Orm.StaleRecord, never>;
 } & AnnotationMembers<I> &
   Payload.RecordMark<Inst>;
 
@@ -1992,6 +2001,18 @@ export const materialize = (
   Object.defineProperty(record, "delete", {
     configurable: true,
     value: () => EffectPromise.make(() => Write.delete_(record)),
+  });
+  Object.defineProperty(record, "lock", {
+    configurable: true,
+    value: (options?: LockOptions) => {
+      const lock = rowLock(options, `lock on a ${meta.name} record`);
+      if (lock.onLocked === "skip")
+        throw new Error(
+          `lock on a ${meta.name} record takes no skipLocked: a skipped row would read as a missing one. ` +
+            `Use ${meta.name}.lock({ skipLocked: true }).find(id).`,
+        );
+      return EffectPromise.make(() => lockRecord(record, lock));
+    },
   });
 
   // The door is built on first access and then replaces this getter, so a
@@ -3253,6 +3274,33 @@ const includeInto = Effect.fn("orm.Record.include")(function* (
     for (const [prop, column] of meta.columnNames)
       if (!routing.has(column)) next[prop] = record[prop];
   return next;
+});
+
+/** The builder behind `record.lock()` (row-locking.md): one locked read of
+ * the receiver's row over its own adapter. */
+const lockRecord = Effect.fn("orm.Record.lock")(function* (record: any, lock: Query.RowLock) {
+  const state = stateOf(record);
+  const meta = Reflect_.of(state.cls);
+  const id = record.id;
+  if (id === undefined) throw new Error(`Cannot lock a ${meta.name} record with no "id" column value.`);
+  if (state.adapter.inTransaction !== true)
+    throw new Error(
+      `lock on a ${meta.name} record: a row lock lasts until its transaction ends, and this record was loaded ` +
+        `outside one, so its reads run outside it too. Inside Orm.transaction, read it there: ` +
+        `${meta.name}.lock().find(${typeof id === "bigint" ? `${id}n` : JSON.stringify(id)}).`,
+    );
+  const [row] = yield* Execute.select(state.adapter, {
+    type: "select",
+    model: meta.name,
+    table: meta.table,
+    conditions: [{ operand: { column: "id" }, op: "eq", value: id }],
+    order: [],
+    limit: 1,
+    includes: [],
+    lock,
+  });
+  if (row === undefined) return yield* Effect.fail(new Failure.StaleRecord({ model: meta.name, id }));
+  return yield* Failure.decoding(meta.name, () => materialize(state.cls, row, state.adapter, {}, new WeakMap()));
 });
 
 /** Whether two raw spec values are the same demand: the same value, or

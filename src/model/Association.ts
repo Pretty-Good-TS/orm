@@ -253,6 +253,7 @@ namespace Association {
     readonly order: readonly Query.OrderEntry[];
     readonly limit: number | undefined;
     readonly offset: number | undefined;
+    readonly lock: Query.RowLock | undefined;
     readonly includes: object;
   };
   /** `Key` is the value type of the own foreign-key column when a picker

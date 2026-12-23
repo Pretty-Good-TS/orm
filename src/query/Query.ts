@@ -660,6 +660,27 @@ namespace Query {
      * aliases.
      */
     readonly annotations?: Annotations;
+    /** Hold the rows this statement returns until its transaction ends
+     * (row-locking.md, SQL's `FOR UPDATE`): the rows of `table`, never
+     * those of a table a condition, a scalar or an annotation reads. Never
+     * beside `first` or a distinct projection, whose rows are not rows of
+     * the table, and never on a count. Core sends it only to an adapter
+     * inside a transaction. Gates on `rowLocks`; an adapter without it must
+     * throw on the field, never return rows that look held. */
+    readonly lock?: RowLock;
+  };
+
+  /** How a select holds the rows it returns. */
+  export type RowLock = {
+    /** From strongest to weakest. `update`: nothing else may lock or change
+     * the row. `noKeyUpdate`: the same, but a row that references this one
+     * may be inserted. `share`: others may read it with `share`, nobody may
+     * change it. `keyShare`: others may change it, except its key. An
+     * adapter whose database lacks a mode takes the next stronger one. */
+    readonly mode: "update" | "noKeyUpdate" | "share" | "keyShare";
+    /** What to do with a row another transaction holds: leave it out, or
+     * fail the statement. Absent, wait for it. */
+    readonly onLocked?: "skip" | "fail";
   };
 
   /** One aggregate value to compute per group: `count` without a column is

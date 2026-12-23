@@ -63,6 +63,7 @@ describe("mysql classification", () => {
     [3819, "ConstraintError"],
     [1213, "DeadlockError"],
     [1205, "LockTimeoutError"],
+    [3572, "LockTimeoutError"],
     [3024, "StatementTimeoutError"],
     [2002, "ConnectionError"],
     [1045, "AuthenticationError"],

@@ -80,7 +80,8 @@ and generation runs on the fiber.
   The option is reserved; nothing reads it. Database foreign keys carry
   restrict semantics meanwhile.
 - Default scopes and soft delete: [traits.md](../implemented/traits.md).
-- Counter caches, pessimistic locking (`FOR UPDATE`), database-side
+- Counter caches, pessimistic locking (`FOR UPDATE`; built since,
+  [row-locking.md](row-locking.md)), database-side
   expressions in payloads (`now()` as a value). A write carries wire
   values only.
 - Declared virtual inputs (a `password` that becomes `passwordDigest`).

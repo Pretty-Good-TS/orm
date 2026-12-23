@@ -10,11 +10,11 @@ import {
   type QueryResult,
 } from "kysely";
 
-/** A kysely dialect over Node's own in-memory SQLite, to run the bindings
- * that only SQLite has. An integer past 2^53 comes back as a bigint, any
+/** A kysely dialect over Node's own SQLite, in memory or on a file, to run
+ * the bindings that only SQLite has. An integer past 2^53 comes back as a bigint, any
  * other as a number. */
-export const sqliteDialect = (): Dialect => {
-  const database = new DatabaseSync(":memory:");
+export const sqliteDialect = (path = ":memory:"): Dialect => {
+  const database = new DatabaseSync(path);
   const native = (value: unknown): unknown =>
     typeof value === "bigint" && Number.isSafeInteger(Number(value)) ? Number(value) : value;
   const connection: DatabaseConnection = {

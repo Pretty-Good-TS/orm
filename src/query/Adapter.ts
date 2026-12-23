@@ -87,6 +87,11 @@ interface Adapter {
    * transaction's own `begin` joins it (same adapter, no-op commit and
    * rollback). */
   begin?(): Adapter.Outcome<Adapter.Transaction>;
+  /** Whether this adapter's statements run inside a transaction. Core knows
+   * it for the transactions `Orm.transaction` opened; an adapter answers it
+   * for one the application opened on the driver itself, so that a row lock
+   * is not refused there (row-locking.md). Absent reads as no. */
+  readonly inTransaction?: boolean;
   /** The user-facing callback form, kept (it is what `tx.transaction(fn)`
    * reads as inside a transaction). `Adapter.Base` derives it from `begin`
    * (commit on return, roll back on throw); the guard's joins. An adapter
@@ -243,6 +248,11 @@ interface Adapter {
     readonly arrayColumns?: boolean;
     readonly timeDerivations?: boolean;
     readonly arrayAggregates?: boolean;
+    /** `Select.lock` (row-locking.md): the rows a locked select returns
+     * are held for the transaction, by row locks, or because the database
+     * lets one transaction write at a time (SQLite). Absent, core refuses
+     * a locked select before any round trip. */
+    readonly rowLocks?: boolean;
     readonly jsonEquality: boolean;
   };
   /**

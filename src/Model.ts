@@ -245,6 +245,9 @@ namespace Model {
 
   // ------------------------------- types ---------------------------------
 
+  /** What `lock()` takes on a relation (row-locking.md). */
+  export type LockOptions = Relation_.LockOptions;
+
   export type Relation<
     Inst,
     Scopes extends Scope_.AnyScopes,

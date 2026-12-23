@@ -167,6 +167,7 @@ namespace Trait {
       criteria: Relation_.Criteria<I>,
     ): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
     limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
+    lock<This extends abstract new () => I>(this: This, options?: Relation_.LockOptions): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
     offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
     find<This extends abstract new () => I, V extends Relation_.IdOf<I>>(
       this: This,

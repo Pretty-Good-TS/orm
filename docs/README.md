@@ -26,7 +26,8 @@
   mounts; the collapse ladder is an exploration), writes (the persistence
   lifecycle: `create`/`update`/`delete` on immutable records, nested
   payloads, `insertAll`/`upsert`/`findOrCreateBy`, generation, hooks as
-  chain blocks, presence, `ValidationFailed` and `StaleRecord`), traits
+  chain blocks, presence, `ValidationFailed` and `StaleRecord`), row-locking
+  (`lock()` on a relation and a record), traits
   (reusable bundles of model behavior: the `.associations` step as the
   one home for associations, requirement-checked columns, parameters,
   scopes and generators with override hatches, hooks as chain blocks on
@@ -64,7 +65,7 @@
     record and per group); slice 3 (grouping by element) is designed
     there and not built.
 - **[designing/](designing/)** — designs awaiting build (typed
-  capabilities, row locking, the eslint plugin,
+  capabilities, the eslint plugin,
   the plugin matcher, narrowed where-refs, adapter authoring, an ordered
   hasMany, and polymorphic doors).
   Implementation-ready or close; not started.

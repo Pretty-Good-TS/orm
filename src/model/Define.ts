@@ -26,6 +26,7 @@ import type {
   FoldIncludes,
   IncludeTrees,
   LinkIncludes,
+  LockOptions,
   RefusePick,
   NativeWhereExpr,
   NumericRef,
@@ -185,6 +186,12 @@ export type ModelStatics<
   limit<This extends Class>(
     this: This,
     count: number,
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
+  /** Holds the rows a read returns until the transaction ends:
+   * `User.lock().find(id)` (see `relation.lock`). */
+  lock<This extends Class>(
+    this: This,
+    options?: LockOptions,
   ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   offset<This extends Class>(
     this: This,
@@ -863,6 +870,7 @@ export const relationMethods = [
   "order",
   "limit",
   "offset",
+  "lock",
   "find",
   "findBy",
   "first",
@@ -900,6 +908,7 @@ const chainStarts: ReadonlySet<string> = new Set<(typeof relationMethods)[number
   "order",
   "limit",
   "offset",
+  "lock",
 ]);
 
 export const reservedScopeNames = new Set<string>([

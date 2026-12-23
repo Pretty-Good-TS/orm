@@ -1,0 +1,306 @@
+import { Effect } from "effect";
+import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "kysely";
+import { describe, expect, test } from "vitest";
+import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Orm from "../../src/Orm.js";
+import type Query from "../../src/query/Query.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { capturingDialect } from "../helpers/PGliteDialect.js";
+import { layerOf } from "../helpers/registry.js";
+
+// Row locks (row-locking.md): `lock()` on a relation and on a record, the
+// refusals, and the statement each dialect gets. What a lock DOES is on
+// real databases: tests/integration/row-locking.test.ts.
+
+class Account extends Model.define("Account", "accounts", {
+  id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+  owner: Column.String,
+  balance: Column.Int32,
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        entries = Association.hasMany(Entry, { inverse: (e) => e.account });
+      },
+  )
+  .scope({ funded: (q) => q.where((a) => a.balance.gt(0)) })
+  .base() {}
+
+class Entry extends Model.define("Entry", "entries", {
+  id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+  accountId: Column.Int32.pipe(Column.foreignKey(() => Account)),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        account = Association.belongsTo(Account);
+      },
+  )
+  .base() {}
+
+const seed = () => ({
+  accounts: [
+    { id: 1, owner: "a", balance: 10 },
+    { id: 2, owner: "b", balance: 0 },
+  ],
+  entries: [{ id: 1, account_id: 1 }],
+});
+const fake = (options?: ConstructorParameters<typeof FakeAdapter>[1]) =>
+  new FakeAdapter(seed(), { models: [Account, Entry], ...options });
+const selects = (adapter: FakeAdapter) =>
+  adapter.calls.filter((call) => call.method === "select").map((call) => call.query as Query.Select);
+/** Runs `use` inside a transaction over `adapter`. */
+const inside = <A, E>(adapter: FakeAdapter, use: () => Effect.Effect<A, E, Orm.Adapter>) =>
+  Effect.runPromise(Orm.transaction(Effect.suspend(use)).pipe(Effect.provide(layerOf(adapter))));
+
+describe("relation.lock", () => {
+  test("carries the lock on the statement, and reads as the unlocked relation does", async () => {
+    const adapter = fake();
+    const accounts = await inside(adapter, () => Account.funded().lock().order((a) => a.id).all());
+    expect(accounts.map((a) => a.id)).toEqual([1]);
+    expect(selects(adapter)).toHaveLength(1);
+    expect(selects(adapter)[0]!.lock).toEqual({ mode: "update" });
+  });
+
+  test("every option reaches the statement; a later lock replaces an earlier one", async () => {
+    const adapter = fake();
+    await inside(adapter, () =>
+      Effect.gen(function* () {
+        yield* Account.lock({ mode: "share" }).all();
+        yield* Account.lock({ skipLocked: true }).limit(1).all();
+        yield* Account.lock({ mode: "noKeyUpdate", noWait: true }).find(1);
+        yield* Account.lock({ skipLocked: true }).lock({ mode: "keyShare" }).first();
+        yield* Account.lock({ skipLocked: false, noWait: undefined }).findBy({ owner: "a" });
+      }),
+    );
+    expect(selects(adapter).map((query) => query.lock)).toEqual([
+      { mode: "share" },
+      { mode: "update", onLocked: "skip" },
+      { mode: "noKeyUpdate", onLocked: "fail" },
+      { mode: "keyShare" },
+      { mode: "update" },
+    ]);
+  });
+
+  test("goes with every read that returns rows", async () => {
+    const adapter = fake();
+    await inside(adapter, () =>
+      Effect.gen(function* () {
+        const locked = Account.lock();
+        yield* locked.last();
+        yield* locked.find(1, 2);
+        yield* locked.ids();
+        yield* locked.pluck((a) => a.owner);
+        yield* locked.select((a) => ({ owner: a.owner })).all();
+        yield* locked.groupBy((a) => a.owner).all();
+        yield* locked.exists();
+      }),
+    );
+    expect(selects(adapter)).toHaveLength(7);
+    for (const query of selects(adapter)) expect(query.lock).toEqual({ mode: "update" });
+  });
+
+  test("a relation without lock() sends no lock field", async () => {
+    const adapter = fake();
+    await Account.on(adapter).all();
+    expect("lock" in selects(adapter)[0]!).toBe(false);
+  });
+
+  test("both ways not to wait, or an unknown mode, are refused at the call", () => {
+    expect(() => Account.lock({ skipLocked: true, noWait: true } as never)).toThrow(/Account\.lock takes skipLocked or noWait, not both/);
+    expect(() => Account.lock({ mode: "exclusive" } as never)).toThrow(/Account\.lock: "exclusive" is no lock mode/);
+  });
+});
+
+describe("outside a transaction", () => {
+  test("is refused before the statement, naming the cure", async () => {
+    const adapter = fake();
+    await expect(Account.on(adapter).lock().all()).rejects.toThrow(
+      /Account: a row lock lasts until its transaction ends, and this read is not inside one\. Run it inside Orm\.transaction/,
+    );
+    expect(adapter.calls).toEqual([]);
+  });
+
+  test("the adapter bound with .on is the one that counts", async () => {
+    const adapter = fake();
+    await expect(inside(adapter, () => Account.on(adapter).lock().all())).rejects.toThrow(/not inside one/);
+    await adapterTransaction(adapter, (tx) => Account.on(tx).lock().all());
+    expect(selects(adapter)).toHaveLength(1);
+  });
+
+  test("an adapter over a transaction the application opened says so itself", async () => {
+    const adapter = Object.assign(fake(), { inTransaction: true });
+    expect(await Account.on(adapter).lock().all()).toHaveLength(2);
+  });
+});
+
+const adapterTransaction = <T>(adapter: FakeAdapter, use: (tx: never) => PromiseLike<T>) =>
+  Effect.runPromise(
+    Orm.transactionOver(adapter, (tx) => Effect.promise(() => Promise.resolve(use(tx as never)))),
+  );
+
+describe("where a lock has no meaning", () => {
+  test("reads that return no rows of the table are refused at the call", () => {
+    const locked = Account.on(fake()).lock();
+    expect(() => locked.count()).toThrow(/count on model Account: .*lock\(\)/);
+    for (const verb of ["sum", "avg", "min", "max"] as const)
+      expect(() => locked[verb]((a) => a.balance)).toThrow(new RegExp(`${verb} on model Account: .*lock\\(\\)`));
+    expect(() => locked.groupBy((a) => a.owner).aggregate((g) => ({ n: g.count() }))).toThrow(/aggregate on model Account: .*lock/);
+    expect(() => locked.select((a) => ({ owner: a.owner })).distinct()).toThrow(/distinct on model Account: .*lock/);
+    expect(() => locked.pluck((a) => a.owner, { distinct: true })).toThrow(/distinct on model Account: .*lock/);
+  });
+
+  test("updateAll and deleteAll lock what they write, so a plain lock changes nothing; not waiting is refused", async () => {
+    const adapter = fake();
+    expect(await Account.on(adapter).lock().where({ owner: "a" }).updateAll({ balance: 5 })).toBe(1);
+    expect(() => Account.on(adapter).lock({ skipLocked: true }).updateAll({ balance: 5 })).toThrow(/updateAll on model Account: .*skipLocked/);
+    expect(() => Account.on(adapter).lock({ noWait: true }).deleteAll()).toThrow(/deleteAll on model Account: .*noWait/);
+  });
+
+  test("a scope body and an association's target cannot carry one", () => {
+    class Locking extends Model.define("Locking", "lockings", { id: Column.Int32 })
+      .scope({ held: (q) => (q as any).lock() })
+      .base() {}
+    expect(() => Locking.held()).toThrow(/Scope "held" on model Locking sets a lock/);
+    class Parent extends Model.define("LockParent", "lock_parents", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            children = Association.hasMany(Child.lock(), { inverse: (c) => c.parent });
+          },
+      )
+      .base() {}
+    class Child extends Model.define("LockChild", "lock_children", { id: Column.Int32, parentId: Column.Int32.pipe(Column.foreignKey(() => Parent)) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            parent = Association.belongsTo(Parent);
+          },
+      )
+      .base() {}
+    expect(() => Parent.includes({ children: {} })).toThrow(/the hasMany target carries a lock/);
+  });
+
+  test("an adapter that does not declare rowLocks is refused, never read unlocked", async () => {
+    const adapter = fake({ capabilities: { rowLocks: false } });
+    await expect(inside(adapter, () => Account.lock().all())).rejects.toThrow(/`rowLocks`/);
+    expect(selects(adapter)).toEqual([]);
+  });
+});
+
+describe("record.lock", () => {
+  test("reads the row again, locked, as a new record with nothing loaded", async () => {
+    const adapter = fake();
+    await inside(adapter, () =>
+      Effect.gen(function* () {
+        const account = (yield* Account.includes({ entries: {} }).find(1))!;
+        adapter.tables["accounts"]![0]!["balance"] = 7;
+        const fresh = yield* account.lock();
+        expect(fresh).toBeInstanceOf(Account);
+        expect(fresh.balance).toBe(7);
+        expect(account.balance).toBe(10);
+        const before = selects(adapter).length;
+        expect(yield* fresh.entries).toHaveLength(1);
+        expect(selects(adapter)).toHaveLength(before + 1);
+        yield* fresh.update({ balance: fresh.balance - 1 });
+        yield* account.lock({ noWait: true });
+      }),
+    );
+    const locks = selects(adapter).map((query) => query.lock);
+    expect(locks.filter((lock) => lock !== undefined)).toEqual([{ mode: "update" }, { mode: "update", onLocked: "fail" }]);
+    expect(adapter.tables["accounts"]![0]!["balance"]).toBe(6);
+  });
+
+  test("a row that is gone fails with Orm.StaleRecord", async () => {
+    const adapter = fake();
+    const failure = await inside(adapter, () =>
+      Effect.gen(function* () {
+        const account = (yield* Account.find(1))!;
+        adapter.tables["accounts"] = [];
+        return yield* Effect.flip(account.lock());
+      }),
+    );
+    expect(failure).toBeInstanceOf(Orm.StaleRecord);
+  });
+
+  test("a record loaded outside the transaction is refused, naming the cure", async () => {
+    const adapter = fake();
+    const account = (await Account.on(adapter).find(1))!;
+    await expect(inside(adapter, () => account.lock())).rejects.toThrow(
+      /Account\.lock\(\)\.find\(1\)/,
+    );
+  });
+});
+
+describe("the SQL of each dialect", () => {
+  const over = (dialect: "postgres" | "mysql" | "sqlite") => {
+    const sql: string[] = [];
+    const base = {
+      createAdapter: () => (dialect === "mysql" ? new MysqlAdapter() : new PostgresAdapter()),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (db: Kysely<any>) => (dialect === "mysql" ? new MysqlIntrospector(db) : new PostgresIntrospector(db)),
+      createQueryCompiler: () => (dialect === "mysql" ? new MysqlQueryCompiler() : new PostgresQueryCompiler()),
+    };
+    const db = new Kysely<any>({ dialect: capturingDialect(base, sql) });
+    return { sql, adapter: new KyselyAdapter(db, { dialect, collation: "C" }) };
+  };
+  const locks = async (dialect: "postgres" | "mysql" | "sqlite") => {
+    const { sql, adapter } = over(dialect);
+    await Effect.runPromise(
+      Orm.transactionOver(adapter as never, (tx) =>
+        Effect.promise(async () => {
+          const accounts = Account.on(tx);
+          await accounts.lock().all();
+          await accounts.lock({ mode: "noKeyUpdate" }).all();
+          await accounts.lock({ mode: "share" }).all();
+          await accounts.lock({ mode: "keyShare" }).all();
+          await accounts.lock({ skipLocked: true }).all();
+          await accounts.lock({ noWait: true }).all();
+          await accounts.lock().includes({ entries: {} }).order((a) => a.id).limit(2).all();
+        }),
+      ),
+    );
+    return sql.map((text) => /( for .*)?$/.exec(text)![0].trim());
+  };
+
+  test("Postgres sends the mode as asked", async () => {
+    expect(await locks("postgres")).toEqual([
+      "for update",
+      "for no key update",
+      "for share",
+      "for key share",
+      "for update skip locked",
+      "for update nowait",
+      "for update",
+    ]);
+  });
+
+  test("MySQL has two modes: the key modes take the stronger one that covers them", async () => {
+    expect(await locks("mysql")).toEqual([
+      "for update",
+      "for update",
+      "for share",
+      "for share",
+      "for update skip locked",
+      "for update nowait",
+      "for update",
+    ]);
+  });
+
+  test("SQLite sends the read without a lock clause", async () => {
+    expect(await locks("sqlite")).toEqual(["", "", "", "", "", "", ""]);
+  });
+
+  test("a hand-built lock beside distinct or the first row per group is refused", async () => {
+    const adapter = Object.assign(fake(), { inTransaction: true });
+    const base: Query.Select = { type: "select", model: "Account", table: "accounts", conditions: [], order: [], includes: [], lock: { mode: "update" } };
+    const { default: Statements } = await import("../helpers/statements.js");
+    await expect(
+      Statements.select(adapter, { ...base, projection: { entries: [{ key: "owner", value: { column: "owner" } }], distinct: true } }),
+    ).rejects.toThrow(/lock/);
+    await expect(Statements.count(adapter, base)).rejects.toThrow(/lock/);
+  });
+});

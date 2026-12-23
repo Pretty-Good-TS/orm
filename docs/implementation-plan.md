@@ -4051,3 +4051,17 @@ tables from the list of models is the documented form.
 5. Tests: `tests/registry/derived-list` (the list) and `derived` (by name)
    under both compilers, `tests/types/effect.test-d.ts` (an author's
    interface; the map refused).
+
+## 2026-12-23: Row locks, `lock()` BUILT
+
+Record: [row-locking.md](implemented/row-locking.md), with the four decisions.
+
+1. **`relation.lock(options?)`** and the model static; **`record.lock()`**, a
+   new record with nothing loaded, `Orm.StaleRecord` when the row is gone.
+   `Model.LockOptions` types the options.
+2. **IR**: `Select.lock` (`Query.RowLock`), behind the capability `rowLocks`.
+3. **`Adapter.inTransaction?`**: a locked read outside a transaction is
+   refused before any round trip.
+4. **Kysely**: the clause on Postgres and MySQL, none on SQLite. MySQL error
+   3572 is `LockTimeoutError`.
+5. `lock` is now a reserved record member, column property and scope name.

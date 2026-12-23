@@ -408,6 +408,10 @@ export type DialectCapabilities<
   readonly conflictTargets: [D] extends ["postgres" | "sqlite"] ? true : false;
   /** `array_agg`, for `pluck` per record and per group. */
   readonly arrayAggregates: [D] extends ["postgres"] ? true : false;
+  /** `FOR UPDATE` and its kin on Postgres and MySQL. SQLite gets the read
+   * without a clause: it has no row locks and lets one transaction write
+   * at a time (row-locking.md, "SQLite"). */
+  readonly rowLocks: true;
   readonly jsonEquality: [D] extends ["postgres" | "mysql"]
     ? true
     : [Declared] extends [{ readonly canonicalJson: true }]
@@ -429,6 +433,7 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     firstRowPerGroup: true,
     conflictTargets: dialect !== "mysql",
     arrayAggregates: dialect === "postgres",
+    rowLocks: true,
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
 
@@ -1169,6 +1174,7 @@ export class KyselyAdapter<
     qb = this.applyOrder(qb, projection?.distinct ? orderBySelected(projection, query.order) : query.order);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
+    if (query.lock !== undefined) qb = this.locked(qb, query.lock);
     const rows = (await qb.execute()) as { [column: string]: unknown }[];
     // `select *` over the derived table carries its numbering column
     if (first !== undefined && projection === undefined) for (const row of rows) delete row[FIRST_COLUMN];
@@ -1467,6 +1473,29 @@ export class KyselyAdapter<
   private sharing(transaction: KyselyAdapter<any, D, Declared>): KyselyAdapter<any, D, Declared> {
     transaction.collationState = this.collationState;
     return transaction;
+  }
+
+  get inTransaction(): boolean {
+    return this.db.isTransaction;
+  }
+
+  /** The locking clause (row-locking.md). MySQL has no key modes: each
+   * takes the stronger mode that covers it. SQLite has no clause at all. */
+  private locked(
+    qb: SelectQueryBuilder<any, any, any>,
+    { mode, onLocked }: Query.RowLock,
+  ): SelectQueryBuilder<any, any, any> {
+    if (this.dialect === "sqlite") return qb;
+    const postgres = this.dialect === "postgres";
+    const held =
+      mode === "update" || (mode === "noKeyUpdate" && !postgres)
+        ? qb.forUpdate()
+        : mode === "noKeyUpdate"
+          ? qb.forNoKeyUpdate()
+          : mode === "share" || !postgres
+            ? qb.forShare()
+            : qb.forKeyShare();
+    return onLocked === undefined ? held : onLocked === "skip" ? held.skipLocked() : held.noWait();
   }
 
   override async begin(): Promise<Adapter.Transaction> {

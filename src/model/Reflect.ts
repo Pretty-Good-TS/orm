@@ -225,13 +225,14 @@ namespace Reflect_ {
   };
 
   /** Names a column or an association may not take: each would shadow a
-   * record member (the write verbs, `include`, `toJSON`), a polymorphic
+   * record member (the write verbs, `include`, `lock`, `toJSON`), a polymorphic
    * member's `is(Target)`, or the draft's `patch` (writes.md §2). Hooks are
    * chain blocks, discovered by nothing, so their names are free. */
   export const reservedMemberNames: ReadonlySet<string> = new Set<string>([
     "update",
     "delete",
     "include",
+    "lock",
     "toJSON",
     "patch",
     "is",
@@ -1117,6 +1118,7 @@ namespace Reflect_ {
     };
     if (relation.limit !== undefined) refuse("carries a limit");
     if (relation.offset !== undefined) refuse("carries an offset");
+    if (relation.lock !== undefined) refuse("carries a lock (lock the member's rows with a query of their own)");
     if (globalThis.Reflect.ownKeys(relation.includes).length > 0)
       refuse("carries includes or annotations (load beneath the member through the include tree)");
     if (relation.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");

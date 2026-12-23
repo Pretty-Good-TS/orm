@@ -1814,6 +1814,43 @@ export interface ProjectedRelation<Inst, N, R> {
   all(): Orm.EffectPromise<ProjectedRow<N, R>[], Orm.ReadError>;
 }
 
+/** What `lock()` takes. Without options it waits for the rows and holds
+ * them exclusively (`FOR UPDATE`), as ActiveRecord's `lock` does. */
+export type LockOptions = {
+  /** `"update"` when absent; `"share"` lets others read the rows with
+   * `"share"` too. The key modes are Postgres': `"noKeyUpdate"` still lets
+   * others insert rows that reference these, `"keyShare"` lets them change
+   * everything but the key. MySQL takes the stronger mode for each. */
+  readonly mode?: Query.RowLock["mode"];
+} & (
+  | {
+      /** Leave out rows another transaction holds (`SKIP LOCKED`). */
+      readonly skipLocked?: boolean;
+      readonly noWait?: false;
+    }
+  | {
+      readonly skipLocked?: false;
+      /** Fail at once when another transaction holds a row (`NOWAIT`). */
+      readonly noWait?: boolean;
+    }
+);
+
+const LOCK_MODES: ReadonlySet<unknown> = new Set<Query.RowLock["mode"]>(["update", "noKeyUpdate", "share", "keyShare"]);
+
+/** The statement's lock for the options, checked at the call. */
+export const rowLock = (options: LockOptions | undefined, what: string): Query.RowLock => {
+  const { mode = "update", skipLocked, noWait } = (options ?? {}) as {
+    readonly mode?: Query.RowLock["mode"];
+    readonly skipLocked?: boolean;
+    readonly noWait?: boolean;
+  };
+  if (!LOCK_MODES.has(mode))
+    throw new Error(`${what}: ${JSON.stringify(mode)} is no lock mode; the modes are ${[...LOCK_MODES].map((m) => `"${String(m)}"`).join(", ")}.`);
+  if (skipLocked === true && noWait === true)
+    throw new Error(`${what} takes skipLocked or noWait, not both: a held row is left out, or it fails the read.`);
+  return { mode, ...(skipLocked === true ? { onLocked: "skip" } : noWait === true ? { onLocked: "fail" } : {}) };
+};
+
 interface RelationBase<
   Inst,
   Scopes extends Scope.AnyScopes,
@@ -1892,6 +1929,13 @@ interface RelationBase<
     options?: { readonly nulls?: "first" | "last" },
   ): Relation<Inst, Scopes, I, N, T, Cls, true>;
   limit(count: number): Relation<Inst, Scopes, I, N, T, Cls, O>;
+  /** Holds the rows this relation's reads return until the transaction
+   * ends (row-locking.md): `User.lock().find(id)` inside `Orm.transaction`,
+   * SQL's `SELECT ... FOR UPDATE`. Only the rows of this model's table are
+   * held, not those of an include or of a table a condition reads. Refused
+   * outside a transaction, and by the verbs that return no rows (`count`,
+   * the aggregates, `distinct`). A later `lock` replaces an earlier one. */
+  lock(options?: LockOptions): Relation<Inst, Scopes, I, N, T, Cls, O>;
   offset(count: number): Relation<Inst, Scopes, I, N, T, Cls, O>;
   /** The adapter's native surface with this relation's WHERE pre-applied —
    * `User.admins().query.update.set(...)`. Statement kinds a row filter
@@ -2325,6 +2369,7 @@ export type State = {
   readonly order: readonly Query.OrderEntry[];
   readonly limit: number | undefined;
   readonly offset: number | undefined;
+  readonly lock: Query.RowLock | undefined;
   /** The raw, unresolved include spec (values may hold scope expressions). */
   readonly includes: { readonly [key: string]: unknown };
 };
@@ -4863,6 +4908,8 @@ const scopeBodyConditions = (
       ? "sets limit"
       : after.offset !== before.offset
         ? "sets offset"
+        : after.lock !== before.lock
+          ? "sets a lock"
         : !sameIncludes(after.includes, before.includes)
           ? "adds includes"
           : after.adapter !== before.adapter
@@ -5785,7 +5832,7 @@ const resolveProjectionEntry = (
 
 // ------------------------------ annotations ------------------------------
 
-const RESERVED_RECORD_MEMBERS = new Set(["include", "toJSON", "is"]);
+const RESERVED_RECORD_MEMBERS = new Set(["include", "lock", "toJSON", "is"]);
 
 /** An object pick is a plain object of refs: never a bare ref of any root
  * (column, scalar, derived), never an array. */
@@ -5938,6 +5985,7 @@ const buildSelect = (
     order: overrides?.order ?? state.order,
     ...(limit === undefined ? {} : { limit }),
     ...(state.offset === undefined ? {} : { offset: state.offset }),
+    ...(state.lock === undefined ? {} : { lock: state.lock }),
     // A branch contributes its record node (absent for aggregate-only
     // branches) plus one aggregate node per resolved entry.
     includes: includeNodesOf(tree),
@@ -6001,6 +6049,7 @@ const projectedQuery = (
     order: pstate.order,
     ...(pstate.limit === undefined ? {} : { limit: pstate.limit }),
     ...(pstate.offset === undefined ? {} : { offset: pstate.offset }),
+    ...(pstate.lock === undefined ? {} : { lock: pstate.lock }),
     // `projection` presence implies includes: [] — projected queries have
     // no includes by construction (the builder type has no such method).
     includes: [],
@@ -6106,8 +6155,27 @@ export const create = (model: any, seed?: Partial<State>): any => {
     order: [],
     limit: undefined,
     offset: undefined,
+    lock: undefined,
     includes: {},
     ...seed,
+  };
+  /** Refuses a verb that returns no rows of the table to hold. */
+  const refuseLock = (verb: string): void => {
+    if (state.lock !== undefined)
+      throw new Error(
+        `${verb} on model ${Reflect_.of(model).name}: the relation carries lock(), which holds the rows a read ` +
+          `returns, and ${verb} returns none. Lock the rows with a read of their own first.`,
+      );
+  };
+  /** updateAll and deleteAll lock the rows they write themselves, and
+   * wait for them: only the wish not to wait would be lost. */
+  const refuseNoWaiting = (verb: string): void => {
+    if (state.lock?.onLocked !== undefined)
+      throw new Error(
+        `${verb} on model ${Reflect_.of(model).name}: the relation carries lock({ ` +
+          `${state.lock.onLocked === "skip" ? "skipLocked" : "noWait"}: true }), and ${verb} waits for every row. ` +
+          `Read the ids with the lock first, then write those.`,
+      );
   };
   const chain = (delta: Partial<State>) =>
     create(model, { ...state, ...delta });
@@ -6173,7 +6241,10 @@ export const create = (model: any, seed?: Partial<State>): any => {
       projected({ ...pstate, limit: count }, entries, distinct),
     offset: (count: number) =>
       projected({ ...pstate, offset: count }, entries, distinct),
-    distinct: () => projected(pstate, entries, true),
+    distinct: () => {
+      refuseLock("distinct");
+      return projected(pstate, entries, true);
+    },
     all: () =>
       EffectPromise.make(() =>
         projectedRows(pstate, entries, distinct).pipe(
@@ -6281,6 +6352,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
         aggregates[alias] = (ref as any)[aggSym];
         aggProps[alias] = (ref as any)[aggPropSym];
       }
+      refuseLock("aggregate");
       if (Object.keys(aggregates).length === 0)
         throw new Error(
           `aggregate needs at least one entry — an empty collapse computes ` +
@@ -6341,6 +6413,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
   /** The pick resolves synchronously (builder misuse throws at the call);
    * the statement is the deferred part. */
   const aggregateVerb = (agg: Query.Aggregate.Reduction, pick: unknown) => {
+    refuseLock(agg);
     const { spec, prop } = resolveAggregate(model, agg, pick, undefined, agg);
     return EffectPromise.make(() => wholeAggregate(state, spec, prop));
   };
@@ -6387,6 +6460,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
       }),
     limit: (count: number) => chain({ limit: count }),
     offset: (count: number) => chain({ offset: count }),
+    lock: (options?: LockOptions) => chain({ lock: rowLock(options, `${Reflect_.of(model).name}.lock`) }),
 
     find: (...ids: readonly (number | string)[]) =>
       // A spread of an empty array means "find nothing", not `id = undefined`.
@@ -6486,12 +6560,14 @@ export const create = (model: any, seed?: Partial<State>): any => {
         ),
       );
     },
-    count: () =>
-      EffectPromise.make(() =>
+    count: () => {
+      refuseLock("count");
+      return EffectPromise.make(() =>
         Effect.flatMap(executor(state), (adapter) =>
           Execute.count(adapter, buildSelect(state, {}, { order: [] })),
         ),
-      ),
+      );
+    },
     // Whole-relation aggregates: a grouping with ZERO keys — SQL returns
     // exactly one row for an aggregate query without GROUP BY, empty input
     // included — so this is the group statement at key count 0, the same
@@ -6537,6 +6613,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
       const picked = (pick as (refs: any) => any)(whereRefs(model));
       const entry = resolveProjectionEntry(model, "", picked, what);
       const { order, distinct } = pluckOptions(options, what);
+      if (distinct) refuseLock("distinct");
       const ordered: State = {
         ...state,
         order: [
@@ -6608,9 +6685,12 @@ export const create = (model: any, seed?: Partial<State>): any => {
       EffectPromise.make(() =>
         Write.findOrCreateBy(model, criteria, extra, state),
       ),
-    updateAll: (changes: { [prop: string]: unknown }) =>
-      EffectPromise.make(() => Write.updateAll(model, changes, state)),
+    updateAll: (changes: { [prop: string]: unknown }) => {
+      refuseNoWaiting("updateAll");
+      return EffectPromise.make(() => Write.updateAll(model, changes, state));
+    },
     deleteAll: () => {
+      refuseNoWaiting("deleteAll");
       const query: Query.Delete = {
         type: "delete",
         model: Reflect_.of(model).name,

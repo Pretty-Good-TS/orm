@@ -104,6 +104,10 @@ export class FakeAdapter implements Adapter {
     readonly orderableDurations: true;
     /** The matcher folds `pluck`; `false` exercises core's gate. */
     readonly arrayAggregates: boolean;
+    /** A locked select runs as the unlocked one, with the lock on the
+     * recorded call: one process, so there is no other transaction to hold
+     * a row or to wait for. `false` exercises core's gate. */
+    readonly rowLocks: boolean;
   };
   /** Declared unique column sets per table (`unique: { accounts: [["email"]] }`):
    * what `onConflict` resolves against and what a plain duplicate insert
@@ -149,6 +153,7 @@ export class FakeAdapter implements Adapter {
         conflictTargets?: boolean;
         polymorphicTargetIncludes?: boolean;
         arrayAggregates?: boolean;
+        rowLocks?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -207,6 +212,7 @@ export class FakeAdapter implements Adapter {
       timeDerivations: true,
       orderableDurations: true,
       arrayAggregates: options?.capabilities?.arrayAggregates ?? true,
+      rowLocks: options?.capabilities?.rowLocks ?? true,
     };
     if (options?.capabilities?.group === false)
       Object.defineProperty(this, "group", { value: undefined });

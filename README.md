@@ -73,6 +73,7 @@ fork, or TypeScript 6 or later, for the packages that use the ORM.
 | Association existence filters (`some`/`none`, semi-join subqueries) | ✅ working |
 | Correlated filters (child-vs-parent column comparisons, SQL `EXISTS`) | ✅ working |
 | Writes: `create`/`update`/`delete`, nested payloads, generation, hooks, upserts | ✅ working ([design record](docs/implemented/writes.md)) |
+| Row locks: `lock()` on a relation and a record | ✅ working ([design record](docs/implemented/row-locking.md)) |
 | Traits: reusable bundles of columns, associations, scopes, generators, hooks, methods, statics and parameters, composable | ✅ working ([design record](docs/implemented/traits.md)) |
 | HTTP / live / wrapper adapters | 🔭 later |
 | Migrations, … | ❌ see [gap analysis](docs/gaps.md) |
@@ -1609,6 +1610,33 @@ Records remember the adapter they were loaded through, so lazy loads and
 `transaction` joins the current one (the Rails default): the callback runs
 against the same scoped adapter, and completion is tied to the outermost
 transaction.
+
+`lock()` holds rows until the transaction ends (`SELECT ... FOR UPDATE`), so
+nobody else changes them between your read and your write:
+
+```ts
+await Orm.transaction(async (tx) => {
+  const account = (await Account.on(tx).lock().find(id))!;
+  await account.update({ balance: account.balance - 10 });
+
+  // a record read in this transaction: reads its row again, locked
+  const fresh = await otherRecord.lock();
+
+  // a job queue: take ten rows nobody else holds
+  const jobs = await Job.on(tx).where({ state: "ready" }).limit(10).lock({ skipLocked: true }).all();
+});
+```
+
+- Options: `skipLocked: true` leaves out rows another transaction holds,
+  `noWait: true` fails instead of waiting, and `mode` is `"update"` (the
+  default), `"share"`, `"noKeyUpdate"` or `"keyShare"`.
+- Only the rows the read returns are held, not those of an include. Outside a
+  transaction, and on verbs that return no rows (`count`, `sum`, `distinct`),
+  `lock()` is refused.
+- On SQLite the read runs without a lock: SQLite has no row locks and lets one
+  transaction write at a time, so a competing write fails instead of being
+  lost. Design record, with the limit of that:
+  [docs/implemented/row-locking.md](docs/implemented/row-locking.md).
 
 Work that must not happen unless the transaction commits (enqueueing a job,
 sending a message) is queued on the transaction:

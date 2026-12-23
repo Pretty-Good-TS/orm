@@ -98,6 +98,7 @@ export const classifyMysqlError = (cause: unknown): SqlError.SqlErrorReason => {
     case 1213:
       return new SqlError.DeadlockError(base);
     case 1205:
+    case 3572: // NOWAIT on a row another transaction holds
       return new SqlError.LockTimeoutError(base);
     case 3024:
       return new SqlError.StatementTimeoutError(base);

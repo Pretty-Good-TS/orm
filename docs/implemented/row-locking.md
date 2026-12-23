@@ -1,0 +1,160 @@
+# Row locking: `lock()`
+
+Status: BUILT 2026-12-23. Asked for by the first consumer, which wrote
+`SELECT ... FOR UPDATE` through Kysely to hold a user's row while it wrote
+rows that belong to the user. The four open questions were decided the same
+day under Patrick's instruction to proceed; "Decisions" has them.
+
+## The API
+
+```ts
+yield* Orm.transaction(
+  Effect.gen(function* () {
+    // on a relation: the rows a read returns are locked until the commit
+    const user = yield* User.where({ anonymizedAt: null }).lock().findBy({ id });
+
+    // on a record you hold: reads its row again, locked
+    const fresh = yield* account.lock();
+    yield* fresh.update({ balance: fresh.balance - 10 });
+  }),
+);
+
+Job.where({ state: "ready" }).order((j) => j.id).limit(10).lock({ skipLocked: true });
+```
+
+`lock(options?)`, with ActiveRecord's name and default (`FOR UPDATE`), and
+Kysely's names in the options:
+
+| Option | SQL (Postgres) | Kysely |
+|---|---|---|
+| none | `FOR UPDATE` | `forUpdate` |
+| `{ mode: "share" }` | `FOR SHARE` | `forShare` |
+| `{ mode: "noKeyUpdate" }`, `{ mode: "keyShare" }` | `FOR NO KEY UPDATE`, `FOR KEY SHARE`; Postgres only | `forNoKeyUpdate`, `forKeyShare` |
+| `{ skipLocked: true }` | `SKIP LOCKED` | `skipLocked` |
+| `{ noWait: true }` | `NOWAIT` | `noWait` |
+
+`skipLocked` and `noWait` together are a type error, and refused at the call.
+One method with options is chosen over a method per form because the
+terminals and the chain already carry many names, and a later `lock()` in a
+chain simply replaces an earlier one. `noKeyUpdate` is worth having: a plain
+`FOR UPDATE` on a parent also blocks other transactions from inserting its
+children, because their foreign key check locks the parent row. MySQL has no
+key modes, so the Kysely adapter sends the stronger mode that covers each:
+`FOR UPDATE` for `noKeyUpdate`, `FOR SHARE` for `keyShare`.
+
+`record.lock()` takes `mode` and `noWait`, not `skipLocked`: a skipped row
+would read as a missing one. `lock` is a reserved record member and scope
+name, like `include`.
+
+There is no `withLock(fn)` (Rails' `with_lock`). It is `Orm.transaction` with
+`record.lock()` as its first line, and one spelling keeps the transaction
+visible. It can be added later without changing anything here.
+
+## What is locked
+
+- **The rows of the relation's own table** that the read returns, and nothing
+  else: tables read in `exists` conditions, scalars and annotations are not
+  locked, and included associations are read by statements of their own,
+  without a lock.
+- **A lock always runs a query.** A loaded association or a preload never
+  answers a locked read, whatever it holds.
+- **It goes with reads that return rows**: `all`, `first`, `last`, `find`,
+  `findBy`, `batches`, `select`, `pluck`, `ids`, `exists` and
+  `groupBy(...).all()`. `count`, the aggregates, `groupBy(...).aggregate` and
+  `distinct` are refused at the call by name, because the SQL does not exist
+  (Postgres: "FOR UPDATE is not allowed with DISTINCT clause", "... GROUP BY
+  clause", "... aggregate functions"). At run time only: a type that dropped
+  those verbs after `lock()` would need a second relation type.
+- **`updateAll` and `deleteAll`** lock the rows they write themselves, so a
+  plain `lock()` before them changes nothing. With `skipLocked` or `noWait`
+  they are refused, because they would wait.
+- **Scope bodies and an association's target relation cannot lock**: they say
+  which rows, not how a read holds them.
+
+`record.lock()` returns a new record, as `update` does. A row that is gone
+fails with `Orm.StaleRecord`, as `update` on it does. Its columns are the
+database's current ones. Query narrowing is dropped, because another
+transaction may have changed the column it came from.
+
+## Waiting
+
+- A locked read waits for the other transaction. On Postgres at the default
+  isolation level it then checks the conditions again on the committed row,
+  so a row that no longer matches is left out. With `order` and `limit` a
+  read that waited can return rows out of order, or fewer than the limit.
+- `noWait` fails with the adapter's lock error: `LockTimeoutError` from the
+  Kysely adapter, on Postgres (`55P03`) and MySQL (`3572`).
+
+## Outside a transaction
+
+Refused before the statement runs, on every dialect. The lock would end with
+the statement, so nothing would be held and nothing would say so.
+
+Core knows the transactions `Orm.transaction` opened. For one the application
+opened on the driver, the adapter answers: `Adapter.inTransaction?: boolean`,
+which the Kysely adapter reads from `db.isTransaction`.
+
+A record keeps the adapter it was loaded over. So `record.lock()` on a record
+loaded before the transaction is refused, and the message gives the read to
+write instead: `Account.lock().find(1)`.
+
+## SQLite
+
+SQLite has no row locks. The Kysely adapter accepts `lock()` there and sends
+the read without a clause, as Rails does, so code written for Postgres runs
+on a SQLite test database unchanged.
+
+That is sound for the usual pattern, read a row under a lock and then write
+it: SQLite lets one transaction write at a time, and a transaction whose read
+is out of date cannot start writing. Two connections on one file, tested:
+both read the row, the second writes and commits, and the first one's write
+fails with "database is locked". The update is refused, not lost; run the
+transaction again.
+
+**The limit**: a transaction that has only read holds no write lock (SQLite
+begins one with the first write). Until then another connection can change
+the row, `noWait` does not fail, and `skipLocked` leaves nothing out. Where
+the row must be held from the start, write first: any `updateAll` on the
+table, or `record.update`, takes the lock for the whole database. Whether
+code waits correctly can only be tested on Postgres or MySQL.
+
+## The IR and the capability
+
+```ts
+// Query.Select
+readonly lock?: {
+  readonly mode: "update" | "noKeyUpdate" | "share" | "keyShare";
+  readonly onLocked?: "skip" | "fail"; // absent: wait
+};
+```
+
+It gates on the capability `rowLocks`, which the Kysely adapter declares on
+all three dialects. An adapter without it is refused before any round trip:
+reading without the lock would return rows that look held. A locked count,
+and a lock beside `distinct` or `first`, are refused as well.
+
+The library ships no in-memory adapter; memory only serves preloads, which a
+lock never reads. The test suite's `FakeAdapter` runs a locked select as the
+unlocked one, with the lock on the recorded call.
+
+## Decisions, 2026-12-23
+
+1. **IR shape**: `{ mode, onLocked? }`, over Kysely's separate flags, because
+   it cannot hold both ways not to wait. The options keep the known words.
+2. **`inTransaction` on the adapter**, over a refusal repeated in each one.
+3. **SQLite accepts the lock**, over a refusal: tests on SQLite and
+   production on Postgres must not need a branch.
+4. **`record.lock()` loads nothing**: everything on the new record was read
+   under the lock.
+
+## What was checked
+
+- `tests/runtime/row-locking.test.ts`: the chain, the refusals, the SQL per
+  dialect. `tests/types/row-locking.test-d.ts`: the types.
+- `tests/integration/row-locking.test.ts`: on PGlite, which rows a transaction
+  holds, read from `xmax`; on SQLite, two connections on one file.
+- By hand on Postgres 18, two connections, since PGlite has one: the second
+  `lock()` waits and then reads the committed row, `skipLocked` leaves the held
+  row out, `noWait` fails with `LockTimeoutError`, and a child insert waits on
+  `update` and not on `noKeyUpdate`.
+- Not run on a MySQL server: its SQL is pinned as text.
