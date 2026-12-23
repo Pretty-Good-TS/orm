@@ -45,6 +45,12 @@ namespace Execute {
                 ...Query.Condition.scalarConditions(c),
               ];
 
+  /** Every condition a record node carries: its own, and the filter of
+   * its `first` (a scoped include of a first-row member). */
+  const nodeConditions = (
+    node: Extract<Query.IncludeNode, { readonly children: unknown }>,
+  ): readonly Query.Condition[] => [...node.conditions, ...Query.First.filterOf(node.first)];
+
   const hasExists = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) => "exists" in c || hasExists(nested(c)));
 
@@ -52,7 +58,7 @@ namespace Execute {
     node.kind === "aggregate"
       ? hasExists(node.scalar.conditions)
       : "conditions" in node &&
-        (hasExists(node.conditions) || node.children.some(nodeHasExists));
+        (hasExists(nodeConditions(node)) || node.children.some(nodeHasExists));
 
   const hasNative = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) => "native" in c || hasNative(nested(c)));
@@ -61,7 +67,7 @@ namespace Execute {
     node.kind === "aggregate"
       ? hasNative(node.scalar.conditions)
       : "conditions" in node &&
-        (hasNative(node.conditions) || node.children.some(nodeHasNative));
+        (hasNative(nodeConditions(node)) || node.children.some(nodeHasNative));
 
   const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some(
@@ -75,13 +81,13 @@ namespace Execute {
     node.kind === "aggregate"
       ? hasComposite(node.scalar.conditions)
       : "conditions" in node &&
-        (hasComposite(node.conditions) || node.children.some(nodeHasComposite));
+        (hasComposite(nodeConditions(node)) || node.children.some(nodeHasComposite));
 
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? true // the node IS a scalar, whatever its conditions carry
       : "conditions" in node &&
-        (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+        (hasScalar(nodeConditions(node)) || node.children.some(nodeHasScalar));
 
   /** A scalar leaf carrying `first` (has-one-relation-target.md), at any
    * depth. */
@@ -98,7 +104,7 @@ namespace Execute {
     node.kind === "aggregate"
       ? node.scalar.first !== undefined || hasFirst(node.scalar.conditions)
       : "conditions" in node &&
-        (hasFirst([...node.conditions, ...(node.first?.filter ?? [])]) || node.children.some(nodeHasFirst));
+        (hasFirst(nodeConditions(node)) || node.children.some(nodeHasFirst));
 
   /** A record node that attaches the first row per parent, at any depth. */
   const nodeHasFirstPerGroup = (node: Query.IncludeNode): boolean =>
@@ -152,6 +158,7 @@ namespace Execute {
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
       ...statementConditions,
+      ...Query.First.filterOf(first),
       ...orderConditions(order),
       ...projectionConditions(projection),
       ...annotationConditions(annotations),
@@ -198,7 +205,7 @@ namespace Execute {
       );
     if (
       capabilities.firstRowSubqueries !== true &&
-      (hasFirst([...conditions, ...(first?.filter ?? [])]) || includes?.some(nodeHasFirst))
+      (hasFirst(conditions) || includes?.some(nodeHasFirst))
     )
       throw new Error(
         `This query carries a scalar subquery that reads the first row of an ` +

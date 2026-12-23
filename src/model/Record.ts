@@ -824,7 +824,7 @@ type SingularBranch<
         L,
         UnloadedOne<T, Required, L> &
           MaybeCreate<T, Creatable, Owner, L, Assoc> &
-          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L> &
+          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L, Anchored> &
           OneQuery<T, Anchored> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}, L>
@@ -835,7 +835,7 @@ type SingularBranch<
           L,
           UnloadedOne<T, Required, L> &
             MaybeCreate<T, Creatable, Owner, L, Assoc> &
-            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L> &
+            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L, Anchored> &
             OneQuery<T, Anchored> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>, L>

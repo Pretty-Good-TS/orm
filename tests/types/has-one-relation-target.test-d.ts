@@ -164,6 +164,9 @@ describe("scopes on the member, and the native anchor", () => {
     expectTypeOf(template.draftVersion.ranked().query).toBeNever();
     expectTypeOf(loaded.draftVersion!.ranked()!.query).toBeNever();
     expectTypeOf(template.plain.query).not.toBeNever();
+    // nor when the member was included under a scope
+    const scoped = (await Template.includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) }).first())!;
+    expectTypeOf(scoped.lowestRanked.drafts()!.query).toBeNever();
     // presence survives: the loaded optional member is still possibly undefined
     // @ts-expect-error optional
     void loaded.draftVersion.body;

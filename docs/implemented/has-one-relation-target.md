@@ -252,10 +252,10 @@ select "branches".* from (
   select "organization_id" as "$key" from "branches" where 1 = 0
   union all select $1 union all select $2 union all select $3
 ) as "$groups"
-cross join lateral (
+inner join lateral (
   select * from "branches" where "organization_id" = "$groups"."$key"
   order by "opened" asc, "id" asc limit $4
-) as "branches"
+) as "branches" on 1 = 1
 ```
 
 The driver's first arm returns no row; it gives the bound keys the
@@ -302,7 +302,10 @@ a descending one must spell (`(template_id, rank desc nulls last, id)`).
 
 The adapter chooses the lateral form when the `Select.first` statement
 names its groups as a top-level `per IN (values)` condition, which is
-what the include plan sends. Otherwise, and always on SQLite (no lateral
+what the include plan sends, and names at most 1,000 of them: the driver
+is one `UNION ALL` arm per parent, and Postgres' parser refuses a
+statement of a few thousand arms (probed on PGlite: 3,000 run, 5,000 do
+not). Otherwise, and always on SQLite (no lateral
 join), it is a window function, which reads every candidate row:
 
 ```sql
@@ -486,6 +489,24 @@ An imported function called directly (`Association.hasOne(audited(Profile),
    - an ordered `hasMany` is wanted: designed in
      [ordered-has-many.md](../designing/ordered-has-many.md), not built
      here.
+5. **Second code review** (2026-12-22, over everything after the first),
+   fixed in the commit after the merge of master:
+   - the lateral driver failed past a few thousand parents: bounded at
+     1,000, the window form beyond;
+   - `first.filter` was not walked by the capability gates nor by the
+     plugins that rewrite conditions (`forward-scopes`, `lower-scopes`,
+     `flatten-scopes`, `lower-composite-comparisons`,
+     `lower-uncorrelated-subqueries`, `lower-scalar-aggregates`): they
+     reach it through `Query.First.filterOf` and `mapFilter` now;
+   - `crossJoinLateral` is newer than the kysely peer floor (0.27): the
+     join is `innerJoinLateral … on 1 = 1`;
+   - `query` on a scope call was still offered when the member had been
+     included under a scope;
+   - the code-split form cannot see an order set inside a static of the
+     target: refused by name when the built relation disagrees with the
+     declaration;
+   - a target whose callbacks read a still code-split member no longer
+     fails the owner's first reflection; the member's first use says so.
 
 Where it lives: `Association.hasOne`, `Association.relationOf`
 (`src/model/Association.ts`); the recording (`src/model/RelationState.ts`,
@@ -589,6 +610,12 @@ These need no decision.
   matcher. Such a model already fails to decode the row; this is the one
   place where the wrong declaration changes which row is read before
   that.
+- **A record passed to a nested slot of an unordered relation target
+  with conditions** (`template.update({ cover: pageSheet })`) gets its
+  foreign key written and nothing else: the returned parent shows it as
+  the member even if it fails the relation's conditions, and a reload
+  does not. The ruling on filled writes covers new rows only. Open:
+  refuse such a record, or write the plain-value conditions onto it.
 - **The lateral form has not been run on MySQL.** It needs MySQL 8.0.14
   or later. Its SQL differs from the tested Postgres statement only in
   the NULL placement keys.

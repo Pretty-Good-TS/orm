@@ -391,6 +391,24 @@ namespace Query {
         }[];
       };
 
+  /** The `first` field of a select or an include node carries conditions
+   * of its own (`filter`, applied to the first row taken). Every walker
+   * over a statement's or a node's conditions reaches them through these
+   * two, beside `conditions`: the gates read `filterOf`, the rewriting
+   * plugins put the rewritten list back with `mapFilter`. */
+  export namespace First {
+    type Filtered = { readonly filter?: readonly Condition[] };
+    export const filterOf = (first: Filtered | undefined): readonly Condition[] => first?.filter ?? [];
+    /** The `first` property to spread into a rewritten node or select:
+     * nothing when there is no `first`, the same one when it has no
+     * filter, else its filter through `f`. */
+    export const mapFilter = <F extends Filtered>(
+      first: F | undefined,
+      f: (conditions: readonly Condition[]) => readonly Condition[],
+    ): { readonly first?: F } =>
+      first === undefined ? {} : first.filter === undefined ? { first } : { first: { ...first, filter: f(first.filter) } };
+  }
+
   /** An ordered entries list; the index is the row alias (`$a:<index>`). */
   export type Annotations = {
     readonly entries: readonly StatementOperand[];

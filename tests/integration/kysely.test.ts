@@ -3825,7 +3825,7 @@ describe("a hasOne whose target is a relation", () => {
     expect(statements).toEqual([
       'select * from "companies"',
       'select "branches".* from (select "company_id" as "$key" from "branches" where 1 = 0 union all select $1 union all select $2 union all select $3) as "$groups" ' +
-        'cross join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc, "id" asc limit $4) as "branches"',
+        'inner join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc, "id" asc limit $4) as "branches" on 1 = 1',
     ]);
   });
 
@@ -3865,8 +3865,8 @@ describe("a hasOne whose target is a relation", () => {
     const statements = await captured((executor) => Template.on(executor).includes({ longest: {} }).all());
     expect(statements[1]).toBe(
       'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1 union all select $2 union all select $3 union all select $4) as "$groups" ' +
-        'cross join lateral (select * from "versions" where "body" like $5 and "template_id" = "$groups"."$key" ' +
-        'order by "rank" desc nulls last, "created_at" asc, "id" asc limit $6) as "versions"',
+        'inner join lateral (select * from "versions" where "body" like $5 and "template_id" = "$groups"."$key" ' +
+        'order by "rank" desc nulls last, "created_at" asc, "id" asc limit $6) as "versions" on 1 = 1',
     );
     // the numbering column never reaches the records
     const [template] = await Template.on(adapter).where({ id: 1 }).includes({ longest: {} }).all();
@@ -4085,7 +4085,7 @@ describe("a hasOne whose target is a relation", () => {
     await Folder.on(capturing).includes({ latestMemo: {} }).all();
     expect(capturedSql[1]).toBe(
       'select "memos".* from (select "subject_id" as "$key" from "memos" where 1 = 0 union all select $1 union all select $2) as "$groups" ' +
-        'cross join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc limit $4) as "memos"',
+        'inner join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc limit $4) as "memos" on 1 = 1',
     );
   });
 
@@ -4110,7 +4110,7 @@ describe("a hasOne whose target is a relation", () => {
     });
     expect(statements[1]).toBe(
       'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1) as "$groups" ' +
-        'cross join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc limit $2) as "versions" ' +
+        'inner join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc limit $2) as "versions" on 1 = 1 ' +
         'where "saved_at" is null',
     );
     expect(statements[3]).toBe(
@@ -4229,8 +4229,8 @@ describe("a hasOne whose target is a relation", () => {
     const plan = await sql<{ "QUERY PLAN": string }>`explain (analyze, costs off, timing off, summary off)
       select "plan_branches".* from (select "company_id" as "$key" from "plan_branches" where 1 = 0
         union all select 1 union all select 2 union all select 3) as "$groups"
-      cross join lateral (select * from "plan_branches" where "company_id" = "$groups"."$key"
-        order by "opened" asc, "id" asc limit 1) as "plan_branches"`.execute(db);
+      inner join lateral (select * from "plan_branches" where "company_id" = "$groups"."$key"
+        order by "opened" asc, "id" asc limit 1) as "plan_branches" on 1 = 1`.execute(db);
     const lines = plan.rows.map((row) => row["QUERY PLAN"]);
     process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], lines.join("\n") + "\n");
     const text = lines.join("\n");
@@ -4238,6 +4238,44 @@ describe("a hasOne whose target is a relation", () => {
     // one row read per parent: the index scan runs three times, one row each
     expect(text).toMatch(/Index Scan using plan_branches_first[^\n]*rows=1(\.00)? loops=3/);
     expect(text).not.toMatch(/Sort|WindowAgg/);
+  });
+
+  test("more parents than the lateral driver takes: the window form answers, with the same rows", async () => {
+    await sql`create table many_owners (id integer primary key)`.execute(db);
+    await sql`create table many_items (id integer primary key, owner_id integer not null, n integer not null)`.execute(db);
+    await sql`insert into many_owners select g from generate_series(1, 3500) g`.execute(db);
+    await sql`insert into many_items select g, (g % 3500) + 1, g % 7 from generate_series(1, 7000) g`.execute(db);
+    class ManyOwner extends Model.define("ManyOwner", "many_owners", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            top = Association.hasOne(ManyItem.order((i) => i.n, "desc"), { inverse: (i) => i.owner });
+          },
+      )
+      .base() {}
+    class ManyItem extends Model.define("ManyItem", "many_items", {
+      id: Column.Int32,
+      ownerId: Column.Int32.pipe(Column.foreignKey(() => ManyOwner)),
+      n: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo(ManyOwner);
+          },
+      )
+      .base() {}
+    capturedSql.length = 0;
+    const all = await ManyOwner.on(capturing).includes({ top: {} }).all();
+    expect(all.length).toBe(3500);
+    expect(all.every((owner) => Number(owner.top?.ownerId) === Number(owner.id))).toBe(true);
+    expect(capturedSql[1]).toContain("row_number() over");
+    // within the bound the lateral form answers, with the same rows
+    capturedSql.length = 0;
+    const some = await ManyOwner.on(capturing).where((o) => o.id.lte(1000)).includes({ top: {} }).all();
+    expect(capturedSql[1]).toContain("inner join lateral");
+    const byId = new Map(all.map((owner) => [owner.id, owner.top?.id]));
+    expect(some.every((owner) => owner.top?.id === byId.get(owner.id))).toBe(true);
   });
 
   test("a descending order over a non-nullable column carries no NULL placement, so an ordinary ascending index serves it", async () => {

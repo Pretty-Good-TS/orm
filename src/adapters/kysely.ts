@@ -63,6 +63,9 @@ const FIRST_COLUMN = "$first";
  * and its one column. */
 const GROUP_SOURCE = "$groups";
 const GROUP_KEY = "$key";
+/** The most groups a lateral `Select.first` is driven by; more use the
+ * window form. */
+const LATERAL_MAX_GROUPS = 1000;
 
 /** The groups a `Select.first` statement asks for, when it names them: a
  * top-level `per IN (values)` condition over plain non-null values. The
@@ -970,7 +973,8 @@ export class KyselyAdapter<
    * - **A lateral join**, on Postgres and MySQL, when the statement names
    *   the groups it wants as a top-level `per IN (values)` condition (what
    *   the include plan sends: the parents' keys). One derived row per
-   *   value drives a correlated `ORDER BY … LIMIT 1` subquery, so with an
+   *   value (up to `LATERAL_MAX_GROUPS`) drives a correlated
+   *   `ORDER BY … LIMIT 1` subquery, so with an
    *   index on (per, order columns) the database reads one row per group.
    *   The driver's first arm selects `per` from the table with a false
    *   WHERE: it returns nothing and gives the bound values the column's
@@ -983,7 +987,12 @@ export class KyselyAdapter<
     query: Query.Select,
     first: NonNullable<Query.Select["first"]>,
   ): SelectQueryBuilder<any, any, any> {
-    const groups = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    const named = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    // The driver is one UNION ALL arm per group, and a statement of a few
+    // thousand arms is refused by Postgres' parser (probed on PGlite:
+    // 3,000 run, 5,000 do not). Past the bound the window form runs,
+    // which takes any number of keys in its IN list.
+    const groups = named !== undefined && named.values.length <= LATERAL_MAX_GROUPS ? named : undefined;
     if (groups !== undefined) {
       const driver = sql`(select ${sql.ref(first.per)} as ${sql.ref(GROUP_KEY)} from ${sql.table(query.table)} where 1 = 0${sql.join(
         groups.values.map((value) => sql` union all select ${bindValue(value)}`),
@@ -996,8 +1005,11 @@ export class KyselyAdapter<
         first.order,
       ).limit(1);
       return this.withConditions(
-        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).crossJoinLateral(
+        // `innerJoinLateral … on 1 = 1`, not `crossJoinLateral`: the
+        // latter is newer than the kysely peer floor
+        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).innerJoinLateral(
           one.as(query.table),
+          (join) => join.on(sql<SqlBool>`1 = 1`),
         ) as SelectQueryBuilder<any, any, any>,
         first.filter ?? [],
       );

@@ -67,7 +67,9 @@ const nodeHasScalar = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? true
     : "conditions" in node &&
-      (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+      (hasScalar(node.conditions) ||
+        hasScalar(Query.First.filterOf(node.first)) ||
+        node.children.some(nodeHasScalar));
 
 /** Annotation scalars on include nodes (annotations.md): v1 refuses them
  * with the include refusal, like aggregate preload nodes. */
@@ -526,9 +528,12 @@ const carriage = (request: Exclude<Adapter.Request, { readonly kind: "insert" }>
   const orderCarries =
     "order" in query &&
     query.order.some((entry) => Query.Operand.hasScalar(entry.operand));
+  // a scalar in a `first` filter (a scoped include's child statement)
+  // has no plan here either: it is refused with the include refusal
   const includesCarry =
     select !== undefined &&
-    select.includes.some((node) => nodeHasScalar(node) || nodeHasAnnotationScalar(node));
+    (select.includes.some((node) => nodeHasScalar(node) || nodeHasAnnotationScalar(node)) ||
+      hasScalar(Query.First.filterOf(select.first)));
   const scalarEntries =
     select?.projection?.entries.some((entry) =>
       Query.Operand.hasScalar(entry.value),
