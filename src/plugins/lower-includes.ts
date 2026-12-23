@@ -162,7 +162,7 @@ const attachPolymorphic = (
 /** Every aggregate node of one level in one projection statement (rung 1):
  * the id first, then one scalar entry per node, over exactly the level's
  * ids. Every node at a level names the same `parentTable` by construction
- * (checked before any round trip, `assertParentTables`), and the enclosing
+ * (checked before any round trip, `assertTree`), and the enclosing
  * statement's `model` is the statement's model. Values come back under
  * positional aliases: `$p:0` is the id and `$p:<i + 1>` is node i's value.
  * A parent without an id gets undefined, as the batched plan always has. */
@@ -200,6 +200,17 @@ const attachAggregates = (
     }
   });
 
+/** The include walks switch over every node kind, so a kind added to the IR
+ * is a compile error here until it has a plan. A tree off the wire can
+ * still carry a kind this version does not know: that is refused by name,
+ * never run as another kind. */
+const unknownNode = (node: never): never => {
+  const { key, kind } = node as { readonly key: string; readonly kind: string };
+  throw new Adapter.Refusal(
+    `${NAME}: the include node "${key}" has the kind "${kind}", which this plugin does not know how to load.`,
+  );
+};
+
 /** One level: the rows an adapter returned for a statement, with every
  * node of the tree attached. Record and polymorphic nodes run one by one
  * in node order, so adapter call logs stay deterministic (sibling nodes
@@ -216,36 +227,60 @@ const attachLevel = (
     if (rows.length === 0) return rows;
     const aggregates: AggregateNode[] = [];
     for (const node of nodes) {
-      if (node.kind === "aggregate") aggregates.push(node);
-      else if (node.kind === "polymorphicBelongsTo")
-        yield* attachPolymorphic(run, rows, model, node);
-      else if (node.kind === "belongsTo") yield* attachBelongsTo(run, rows, node);
-      else yield* attachHas(run, rows, node);
+      switch (node.kind) {
+        case "aggregate":
+          aggregates.push(node);
+          break;
+        case "polymorphicBelongsTo":
+          yield* attachPolymorphic(run, rows, model, node);
+          break;
+        case "belongsTo":
+          yield* attachBelongsTo(run, rows, node);
+          break;
+        case "hasMany":
+        case "hasOne":
+          yield* attachHas(run, rows, node);
+          break;
+        default:
+          unknownNode(node);
+      }
     }
     if (aggregates.length > 0) yield* attachAggregates(run, rows, model, aggregates);
     return rows;
   });
 
-/** Core builds every aggregate node of a level over the enclosing table; a
- * tree that does not (hand-built, or rehydrated off the wire) is refused by
- * name before any round trip, at every depth, rather than run against the
- * first node's table. */
-const assertParentTables = (nodes: readonly Query.IncludeNode[]): void => {
+/** The checks that need no rows, made over the whole tree before any round
+ * trip. Every node kind is one this plugin loads (`unknownNode`), and the
+ * aggregate nodes of one level share a parent table: core builds them over
+ * the enclosing table, and a tree that does not (hand-built, or rehydrated
+ * off the wire) is refused by name rather than run against the first
+ * node's table. */
+const assertTree = (nodes: readonly Query.IncludeNode[]): void => {
   const first = nodes.find((node) => node.kind === "aggregate");
-  for (const node of nodes) {
-    if (node.kind === "aggregate") {
-      if (node.parentTable !== first!.parentTable)
-        throw new Adapter.Refusal(
-          `${NAME}: the aggregate nodes of one level must share a parentTable; ` +
-            `"${node.key}" names "${node.parentTable}" beside "${first!.parentTable}".`,
-        );
-    } else if ("children" in node) assertParentTables(node.children);
-  }
+  for (const node of nodes)
+    switch (node.kind) {
+      case "aggregate":
+        if (node.parentTable !== first!.parentTable)
+          throw new Adapter.Refusal(
+            `${NAME}: the aggregate nodes of one level must share a parentTable; ` +
+              `"${node.key}" names "${node.parentTable}" beside "${first!.parentTable}".`,
+          );
+        break;
+      case "hasMany":
+      case "hasOne":
+      case "belongsTo":
+        assertTree(node.children);
+        break;
+      case "polymorphicBelongsTo":
+        break;
+      default:
+        unknownNode(node);
+    }
 };
 
 const lower = (query: Query.Select, next: Adapter.Next, run: Adapter.Execute) =>
   Effect.gen(function* () {
-    assertParentTables(query.includes);
+    assertTree(query.includes);
     const rows = (yield* next({ kind: "select", query: { ...query, includes: [] } })) as Row[];
     return yield* attachLevel(run, rows, query.model, query.includes);
   });

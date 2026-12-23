@@ -608,6 +608,45 @@ describe("lower-includes: aggregate nodes", () => {
     expect(adapter.selects()).toEqual([]);
   });
 
+  test("an include node of an unknown kind is refused before any round trip, at any depth", async () => {
+    // The adapter contract: run every node kind you receive or throw. A kind
+    // this plugin does not know must never run as a has node.
+    const unknown = {
+      key: "later",
+      kind: "aKindAddedLater",
+      model: "Charge",
+      table: "charges",
+      foreignKey: "payment_method_id",
+      scope: null,
+      conditions: [],
+      children: [],
+    } as unknown as Query.IncludeNode;
+    const nested: Query.IncludeNode = {
+      key: "paymentMethods",
+      kind: "hasMany",
+      model: "PaymentMethod",
+      table: "payment_methods",
+      foreignKey: "user_id",
+      scope: null,
+      conditions: [],
+      children: [unknown],
+    };
+    for (const includes of [[unknown], [nested]]) {
+      const adapter = lowered();
+      await expect(
+        Statements.select(adapter, {
+          type: "select",
+          model: "User",
+          table: "users",
+          conditions: [],
+          order: [],
+          includes,
+        }),
+      ).rejects.toThrow(/lower-includes:.*"later".*"aKindAddedLater"/s);
+      expect(adapter.selects()).toEqual([]);
+    }
+  });
+
   test("outside lower-scalar-aggregates, a stripped adapter loads what the cure alone refuses", async () => {
     const stripped = (plugins: readonly Adapter.PluginEntry[]) =>
       new FakeAdapter(seed(), { models, capabilities: { scalarSubqueries: false }, plugins });
