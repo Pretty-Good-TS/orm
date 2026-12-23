@@ -90,7 +90,9 @@ library does not have. It stays where
    admits.** Core's own derivations must work on every supported dialect
    and be computable by the matcher from a row in hand. Derivations that
    fail either half are legitimate and belong to plugins, refused loudly
-   where unbound.
+   where unbound. *(Upheld 2026-12-23: `startOf`, which only Postgres can
+   compute, ships as a plugin; see "A calendar truncation, as a
+   plugin".)*
 4. **One mechanism, dogfooded.** Core's derivations ride the same
    definition-and-binding path a third party uses, mounted in the adapter's
    default plugin set. An extension point its own author does not use is an
@@ -780,6 +782,13 @@ table reaches the matcher the way kinds already do, and in-memory ordering
 agrees with SQL on every dialect without the author doing anything. The
 `nulls` flag on `OrderEntry` is an override on top, landing in step 2.
 
+*Confirmed 2026-12-23 (Patrick): `order()` keeps this rule. A
+NULLs-last default for the whole ORM was considered and rejected, because
+on Postgres `DESC NULLS LAST` cannot use an ordinary index and because it
+would change released results. Two places do put NULLs last by themselves,
+since one stated result matters more there than an index: the lists
+`pluck` builds, and the row a hasOne association picks.*
+
 ## Dialect notes
 
 Path extraction exists on all three with three spellings. The cast
@@ -821,8 +830,11 @@ input kinds, and a leaf parity test:
   documents the divergence or with none, in which case it is opaque.
 - **`date_trunc`, `unaccent`, `similarity`, `ts_rank`** are the shape
   plugins exist for: genuinely wanted, genuinely not portable, not core's
-  business.
+  business. *`date_trunc` over an instant is built, as a plugin: see "A
+  calendar truncation, as a plugin".*
 - **Array element and length** wait on the array column type, its own gap.
+  *Built 2026-12-22, as a plugin too
+  ([array-columns.md](../partially-implemented/array-columns.md)).*
 
 ## What this simplifies
 
@@ -1032,6 +1044,52 @@ declaration-ordered columns, aggregate preloads over a derived pick
   zoneless key silently (it now converts, or refuses, like a column key),
   and the by-name json special case in kysely's qualifier, replaced by the
   `columns` facet every custom condition may declare.
+
+## A calendar truncation, as a plugin (2026-12-23)
+
+`Time.startOf(ref, { unit, timeZone })` is the instant at which the hour,
+day, week, month or year containing an instant begins in a time zone. Use
+it to bucket rows by day in a customer's zone:
+
+```ts
+import { Time } from "@pretty-good/orm/plugins/time";
+
+Order.groupBy((o) => Time.startOf(o.placedAt, { unit: "day", timeZone: "America/Chicago" }));
+```
+
+**It is a plugin, not a core derivation** (Patrick's ruling, 2026-12-23).
+Only Postgres has a `date_trunc` that takes a zone, so principle 3 keeps
+it out of core. It ships the way the array operators do:
+
+- **`@pretty-good/orm/plugins/time`** holds the definition
+  (`orm.time.startOf`), its evaluator, and `time()`, which mounts them with
+  no SQL on an adapter that compiles nothing itself.
+- **`postgresTime()`**, from `@pretty-good/orm/adapters/kysely`, adds the
+  binding, `date_trunc(unit, value, zone)`, and the `timeDerivations`
+  capability. The kysely adapter mounts it by default on Postgres.
+- **The types follow the registered adapter.** Without the capability the
+  call returns an `Orm.TypeError` that names the fix, so using it in a
+  query is a compile error (`CanUse<"timeDerivations">`, the check the
+  array operators use). With no adapter registered it is available. At run
+  time an adapter without the binding refuses it by name.
+
+**The zone** is `"UTC"` or an IANA `Area/Location` name. A UTC offset is
+refused because Postgres reads `+05:00` with the opposite sign. A bare
+abbreviation is refused because Postgres reads some (`CET`) as a fixed
+offset, where Temporal observes daylight saving. Arguments are checked when
+the node is built. In a node that crossed a JSON boundary, bad arguments
+are UNKNOWN in the matcher and an `Adapter.Refusal` in the binding.
+
+**Days on which the clocks change** follow Postgres. A local midnight that
+does not occur moves forward by the gap, and one that occurs twice is the
+later instant. An hour is truncated at the offset the instant has. A week
+starts on Monday. The integration suite compares the matcher with PGlite
+over five units and five zones.
+
+**Known limit.** The matcher's zone rules come from `temporal-polyfill`. A
+review found them wrong for years in which a zone changed its clocks more
+than twice (Africa/Cairo 2010, America/Argentina/San_Luis 2008), so a value
+computed in memory can differ from Postgres there.
 
 ## What remains a cost
 

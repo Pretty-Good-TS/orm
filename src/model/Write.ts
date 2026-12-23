@@ -5,7 +5,7 @@ import Orm from "../Orm.js";
 import Matcher from "../query/Matcher.js";
 import Execute from "../query/Execute.js";
 import Failure from "../query/Failure.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import Association from "./Association.js";
 import Column from "./Column.js";
 import Payload_ from "./Payload.js";
@@ -323,15 +323,30 @@ namespace Write {
     | { readonly kind: "nodes"; readonly items: readonly { readonly kind: "node"; readonly node: Node }[] }
     | { readonly kind: "none" };
 
-  /** Serves the parent on the has-side children of one branch (writes.md
-   * §3): every member of the child routed through the injected columns
-   * (the inverse belongsTo or polymorphic member) is loaded from the
-   * parent's row as a bare record of its own (`parent`, built by the
-   * caller once per parent and shared by every branch: a fresh memo, since
-   * the parent record itself carries preloads the child's type does not
-   * claim). `injected` is the caller's, computed once per branch. The
-   * write holds the parent's row on every path, so the child never has to
-   * load it. */
+  /** Refuses, before any child row is written, a plural slot whose member
+   * orders by a derivation this adapter's matcher cannot evaluate: the
+   * array the write returns is sorted in memory (`inMemberOrder`), and a
+   * sort that failed after the rows were written would leave them written
+   * with no record returned. */
+  const assertOrderEvaluable = (cls: any, key: string, association: Association.Any, adapter: Adapter): void => {
+    const order = Reflect_.relationTarget(cls, key, association)?.order;
+    if (order === undefined) return;
+    const matcher = Matcher.forAdapter(adapter, Orm.config.matcher);
+    for (const entry of order)
+      Query.Operand.fold<void>(entry.operand, {
+        column: () => {},
+        scalar: () => {},
+        derived: (_inner, node) => {
+          if (!matcher.evaluable(node))
+            throw new Error(
+              `"${key}" on ${Reflect_.of(cls).name}: the member is ordered by the derivation "${node.name}", ` +
+                `which has no in-memory evaluation here, so the array a write returns cannot be put in the ` +
+                `member's order. Write the rows through the target model, or give the derivation an \`evaluate\`.`,
+            );
+        },
+      });
+  };
+
   /** The rows a write built for a plural member, in the member's order
    * (ordered-has-many.md): an ordered hasMany's array is in its order
    * wherever it comes from, so the record a write returns and the record
@@ -355,6 +370,15 @@ namespace Write {
       .map((row) => byRow.get(row)!);
   };
 
+  /** Serves the parent on the has-side children of one branch (writes.md
+   * §3): every member of the child routed through the injected columns
+   * (the inverse belongsTo or polymorphic member) is loaded from the
+   * parent's row as a bare record of its own (`parent`, built by the
+   * caller once per parent and shared by every branch: a fresh memo, since
+   * the parent record itself carries preloads the child's type does not
+   * claim). `injected` is the caller's, computed once per branch. The
+   * write holds the parent's row on every path, so the child never has to
+   * load it. */
   const serveParent = (
     children: readonly any[],
     parentCls: any,
@@ -821,6 +845,7 @@ namespace Write {
             throw new Error(`"${key}" on ${meta.name}: a plural slot is a create-only slot; use handle.create or handle.updateAll.`);
           if (!Array.isArray(value))
             throw new Error(`"${key}" on ${meta.name}: a hasMany slot takes the full set as an array.`);
+          if (value.length > 1) assertOrderEvaluable(model, key, association, tx);
           const items: { readonly kind: "node"; readonly node: Node }[] = [];
           for (const [index, element] of value.entries()) items.push(yield* one(element, key, index));
           branches.set(key, { kind: "nodes", items });

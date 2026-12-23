@@ -23,20 +23,26 @@ const miss = Symbol("Buckets.miss");
 /** The structurally keyed container `groupBy` returns, keyed by WIRE form
  * through the pick's columns (docs/designing/custom-columns.md "Group keys
  * intern by wire form"). The stored key is each component encoded through
- * its column (what the door does to a condition value) and checked to be
- * JSON, shaped like the decoded key; record-tuple interns that plain
+ * its column (what the door does to a condition value), checked to be JSON,
+ * and reduced to what equal temporal values share (`Column.keyOf`:
+ * durations of one length have one key, where the database groups them so),
+ * shaped like the decoded key; record-tuple interns that plain
  * shape. The decoded key is kept beside the bucket and is what iteration
  * yields, and `get`/`has`/`delete` encode the key they are given the same
  * way, so a lookup by a fresh Temporal value, a plain json object, or a
  * decoded instance finds its bucket with nothing registered anywhere.
- * Bucket equality is therefore wire equality, the same "same value" the
- * matcher's `eq` means. A component that is not JSON after encoding (a
+ * For those kinds bucket equality is the "same value" the matcher's `eq`
+ * means; every other kind meets by its wire form. A component that is not JSON after encoding (a
  * declared column whose decoded value has no codec, a driver Date) is
  * refused naming the key. */
 class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E> {
   constructor(
     private readonly shape: BucketShape,
     private readonly components: readonly BucketEntry[],
+    /** Whether the database groups durations by length, as Postgres'
+     * `interval` does. One that stores them as text returns a group per
+     * spelling, and one key for two of its groups would lose one. */
+    private readonly durationsByLength: boolean,
   ) {
     super();
   }
@@ -76,7 +82,11 @@ class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E> 
         );
       }
       Wire.assert(value, position);
-      return value;
+      const byText =
+        !this.durationsByLength &&
+        entry.column !== undefined &&
+        Column.info(entry.column).kind === "duration";
+      return byText ? value : Column.keyOf(entry.column, value);
     });
     if (this.shape === "bare") return encoded[0];
     if (this.shape === "tuple") return encoded;

@@ -1,7 +1,7 @@
 # Renamable references: no model, column, or path named by string
 
 Status: BUILT 2026-10-13 (plan:
-`docs/superpowers/plans/2026-10-13-renamable-references.md`); the "As
+`docs/plans/2026-10-13-renamable-references.md`); the "As
 built" section at the end is the record. Agreed 2026-10-13 in discussion.
 Breaking changes are fine (nothing is released).
 
@@ -176,7 +176,7 @@ a stacked brand no longer breaks the split. The one shape still outside
 it is a value stacked with every member of its own list, which rebuilds
 no list constituent and keeps a residual brand after untagging.
 
-**The list form** (2026-10-23, docs/superpowers/plans/2026-10-23-foreign-key-list.md):
+**The list form** (2026-10-23, docs/plans/2026-10-23-foreign-key-list.md):
 `Column.foreignKey(() => [User, Team])` is a column storing the id of ONE
 of several models, the polymorphic id column. It is one brand whose key
 is the union of the targets' tags (`Schema.brand<Int32["Rebuild"],
@@ -314,7 +314,7 @@ subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [User, PaymentMetho
 - Target thunks accept classes and `Model.self` only; no string form.
 
 **The polymorphic id column is the list form of `Column.foreignKey`**
-(amended 2026-10-23 by docs/superpowers/plans/2026-10-23-foreign-key-list.md,
+(amended 2026-10-23 by docs/plans/2026-10-23-foreign-key-list.md,
 reversing the same day's `Schema.Union` form: a runtime union needed one
 member per target when the schema was built, which read the targets
 thunk at define time and started every split import at module

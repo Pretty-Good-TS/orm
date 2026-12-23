@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans (inline, one context) with superpowers:test-driven-development. Steps use checkbox (`- [ ]`) syntax. Run `/code-review` over the whole diff after Task 5 and fold in what it finds, each fix RED then GREEN. Never commit.
 
-**Goal:** Replace the runtime `Schema.Union` id column built by the previous plan (docs/superpowers/plans/2026-10-23-polymorphic-tags.md) with a list form of `Column.foreignKey`, which is lazy like every other thunk and keeps code splitting; delete the union fold and everything that only existed for it; make the polymorphic spread name its columns by property keys so they rename; tighten the polymorphic column declarations to the presets; and fold in the deferred minors that are worth it.
+**Goal:** Replace the runtime `Schema.Union` id column built by the previous plan (docs/plans/2026-10-23-polymorphic-tags.md) with a list form of `Column.foreignKey`, which is lazy like every other thunk and keeps code splitting; delete the union fold and everything that only existed for it; make the polymorphic spread name its columns by property keys so they rename; tighten the polymorphic column declarations to the presets; and fold in the deferred minors that are worth it.
 
 **The user's decisions (2026-10-23, after reading the polymorphic-tags build; do not reopen):**
 
@@ -14,7 +14,7 @@
 
 **Minors folded in (each judged worth it):** `ref` memoized per handle (one parse per record); `ref` resolves the stored type through the same declared-targets check the load runs (`Reflect_.polymorphicTargets` when settled), refusing by name before a split target settles as today; the presets' unused `<const Targets>` type parameters deleted (the ref column's value type carries no names; the targets are a runtime declaration); a target listed twice in a list form refused by name. Not folded: the README storage-layouts em-dash lines (the user's own text).
 
-**Records to read first:** docs/superpowers/plans/2026-10-23-polymorphic-tags.md and its ledger `.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md` (what was built, the rulings this plan reverses); docs/implemented/renamable-references.md (`Column.PolymorphicRef`, the stamp); docs/implemented/writes.md §3 and §15; docs/implemented/immutable-records.md (the hand-written discriminator passage).
+**Records to read first:** docs/plans/2026-10-23-polymorphic-tags.md and its ledger `.superpowers/sdd/2026-10-23-polymorphic-tags/progress.md` (what was built, the rulings this plan reverses); docs/implemented/renamable-references.md (`Column.PolymorphicRef`, the stamp); docs/implemented/writes.md §3 and §15; docs/implemented/immutable-records.md (the hand-written discriminator passage).
 
 ## Global constraints
 
@@ -25,7 +25,7 @@
 - Homomorphic mapped types; every key a user writes is a property key. The rename rig (`tests/rename`) must pass, extended as Task 1 and Task 5 say.
 - Baseline 2026-10-23: 1455 tests, `mise exec -- pnpm typecheck` (slow: long timeout, redirect to a file, read the tail) and `mise exec -- pnpm lint` clean. Keep all three green at every task end. Quick loop: `mise exec -- pnpm vitest run <files> --typecheck=false`.
 - Re-read a region before editing it; the user edits between tasks and their edits are intentional.
-- Ledger: `.superpowers/sdd/2026-10-23-foreign-key-list/progress.md`, first line `# SDD ledger — plan: docs/superpowers/plans/2026-10-23-foreign-key-list.md`. Every deviation as `Task N: Ruling: <what> — <why> — <cost if wrong>`; every task's completion line with the test command and result.
+- Ledger: `.superpowers/sdd/2026-10-23-foreign-key-list/progress.md`, first line `# SDD ledger — plan: docs/plans/2026-10-23-foreign-key-list.md`. Every deviation as `Task N: Ruling: <what> — <why> — <cost if wrong>`; every task's completion line with the test command and result.
 
 ## Task 1: probes
 
@@ -57,7 +57,7 @@
 
 ## Task 5: the minors, rename rig, docs, ledger
 
-**Files:** src/model/Record.ts (`polymorphicReference` ~2375: memoized on the handle's record state per member; resolves the type through `Reflect_.polymorphicTargets` when settled, else the existing by-name refusal), src/model/Column.ts (the presets' unused `<const Targets>` parameters), tests/runtime/polymorphic.test.ts (one parse per record pin through a counting spy on `Polymorphic.read`? no: pin that two reads return the same object), docs/implemented/renamable-references.md (`Column.foreignKey` list form; the keyed spread; the presets; the stamp covers `id`), docs/implemented/writes.md §3/§15 (the polymorphic key names; the id stamp), README.md (the polymorphic section: the keyed spread, the list form), docs/implementation-plan.md (a dated entry: what this plan reversed from the previous one and why, in two sentences), docs/superpowers/plans/2026-10-23-polymorphic-tags.md untouched (a record).
+**Files:** src/model/Record.ts (`polymorphicReference` ~2375: memoized on the handle's record state per member; resolves the type through `Reflect_.polymorphicTargets` when settled, else the existing by-name refusal), src/model/Column.ts (the presets' unused `<const Targets>` parameters), tests/runtime/polymorphic.test.ts (one parse per record pin through a counting spy on `Polymorphic.read`? no: pin that two reads return the same object), docs/implemented/renamable-references.md (`Column.foreignKey` list form; the keyed spread; the presets; the stamp covers `id`), docs/implemented/writes.md §3/§15 (the polymorphic key names; the id stamp), README.md (the polymorphic section: the keyed spread, the list form), docs/implementation-plan.md (a dated entry: what this plan reversed from the previous one and why, in two sentences), docs/plans/2026-10-23-polymorphic-tags.md untouched (a record).
 
 - [ ] Minors with their pins; rig; docs; ledger entry.
 - [ ] Suite, typecheck, lint green. **Final `/code-review` over the whole diff; fold in; ledger.**

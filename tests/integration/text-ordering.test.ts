@@ -109,6 +109,26 @@ describe("the Kysely adapter on Postgres reads the database's collation once", (
     expect(custom.matcher.text!.compare("aa", "b")).toBeLessThan(0);
   });
 
+  test("each adapter reads its own database, even from one options object; a caller's transaction is not read in", async () => {
+    const options = { dialect: "postgres" } as const;
+    const first = new KyselyAdapter(db, options);
+    const second = new KyselyAdapter(db, options);
+    await Book.on(first).first();
+    // `second` has run nothing: it still has the usual setup, not `first`'s read
+    expect(first.matcher.text!.compare("a", "B")).toBeGreaterThan(0);
+    expect(second.matcher.text!.compare("a", "B")).toBeLessThan(0);
+    expect(first.collationReadError).toBeUndefined();
+    // over a transaction the caller opened, no statement is added to it
+    await db.transaction().execute(async (trx) => {
+      const inside = new KyselyAdapter(trx, { dialect: "postgres" });
+      await Book.on(inside).first();
+      expect(inside.matcher.text!.compare("a", "B")).toBeLessThan(0);
+      const stated = new KyselyAdapter(trx, { dialect: "postgres", collation: "C" });
+      await Book.on(stated).first();
+      expect(stated.matcher.text!.compare("a", "B")).toBeGreaterThan(0);
+    });
+  });
+
   test("a transaction's adapter shares what was read", async () => {
     const fresh = new KyselyAdapter(db, { dialect: "postgres" });
     const transaction = await fresh.begin();
@@ -198,6 +218,25 @@ describe("in memory, text orders as the database orders it", () => {
     for (const column of ["plain", "icu"] as const) {
       const [row] = (await sql<{ low: string; high: string }>`select min(${sql.ref(column)}) as low, max(${sql.ref(column)}) as high from coll_entries`.execute(db)).rows;
       expect([await book.entries.min((e) => e[column]), await book.entries.max((e) => e[column])], column).toEqual([row!.low, row!.high]);
+    }
+  });
+});
+
+describe("pluck and an array's least and greatest text", () => {
+  test("loaded records give the database's list, in each column's collation", async () => {
+    const lazy = (await Book.on(adapter).find(1))!;
+    const loaded = (await Book.on(adapter).includes({ entries: {} }).find(1))! as any;
+    const picks: readonly ((entries: any) => any)[] = [
+      (entries) => entries.pluck((e: any) => e.plain),
+      (entries) => entries.pluck((e: any) => e.icu),
+      (entries) => entries.pluck((e: any) => e.id, { order: [(e: any) => e.icu, "desc"] }),
+      (entries) => entries.pluck((e: any) => e.code, { distinct: true }),
+      (entries) => entries.icuAfterM().pluck((e: any) => e.icu),
+    ];
+    for (const pick of picks) {
+      const served = pick(loaded.entries);
+      expect(Array.isArray(served)).toBe(true);
+      expect(served).toEqual(await pick(lazy.entries));
     }
   });
 });

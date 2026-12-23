@@ -261,27 +261,40 @@ describe("derived arrays and element aggregates", () => {
     expect(where((d) => d.amounts.avg().gt(1))).toThrow(/numeric elements have no avg/);
   });
 
-  test("the first or last text is the database's to pick, unless the adapter has its order", () => {
-    const supports = (adapter: FakeAdapter, build: (d: any) => any) => {
-      const relation = Doc.on(adapter).where(build);
-      return Matcher.forAdapter(adapter).supports(stateOf(relation)!.conditions);
+  test("the first or last text follows the adapter's collation, or the element column's own", () => {
+    const picked = (adapter: FakeAdapter, tags: readonly string[], build: (d: any) => any) => {
+      const condition = stateOf(Doc.where(build))!.conditions[0]!;
+      const matcher = Matcher.forAdapter(adapter);
+      expect(matcher.supports([condition])).toBe(true);
+      return matcher.evaluate(condition, { tags }, "docs");
     };
-    // an adapter that supplies no text comparison at all (every adapter in
-    // this package does, text-ordering.md; this is the hand-built case)
-    const plain = fakeOf({ matcher: { text: undefined } });
-    const collated = fakeOf({ matcher: { compareText: (a, b) => a.localeCompare(b) } });
-    expect(supports(plain, (d) => d.scores.max().gt(1))).toBe(true);
-    expect(supports(plain, (d) => d.tags.max().eq("b"))).toBe(false);
-    expect(supports(collated, (d) => d.tags.max().eq("b"))).toBe(true);
-    // the client-side plugins ask the same question before a round trip
+    const tags = ["b", "A", "a", "B"];
+    // code point with no comparison given, or "C"
+    for (const plain of [fakeOf(), fakeOf({ matcher: { text: undefined } })]) {
+      expect(picked(plain, tags, (d) => d.tags.min().eq("A"))).toBe(true);
+      expect(picked(plain, tags, (d) => d.tags.max().eq("b"))).toBe(true);
+    }
+    const english = fakeOf({ collation: "en-US" });
+    expect(picked(english, tags, (d) => d.tags.min().eq("a"))).toBe(true);
+    expect(picked(english, tags, (d) => d.tags.max().eq("B"))).toBe(true);
+    // the column's own wins, over the adapter's
+    class Own extends Model.define("OwnCollationDoc", "own_docs", {
+      id: Column.Int32,
+      tags: Column.Array(Column.String.pipe(Column.collation("C"))),
+    }).base() {}
+    const own = stateOf(Own.where((d: any) => d.tags.min().eq("A")))!.conditions[0]!;
+    expect(Matcher.forAdapter(english).evaluate(own, { tags }, "own_docs")).toBe(true);
+    // and so does an element filter's comparison
+    const some = stateOf(Own.where((d: any) => d.tags.some((t: any) => t.gt("a"))))!.conditions[0]!;
+    const known = Matcher.create(english.matcher, {
+      columns: () => ({ tags: Column.Array(Column.String.pipe(Column.collation("C"))) }),
+    });
+    expect(known.evaluate(some, { tags: ["B"] }, "own_docs")).toBe(false);
+    expect(Matcher.forAdapter(english).evaluate(some, { tags: ["B"] }, "own_docs")).toBe(true);
+    // the client-side plugins compute it too
     const condition = stateOf(Doc.where((d: any) => d.tags.max().eq("b")))!.conditions[0]!;
     const [largest] = Query.Condition.operands(condition) as [Query.StatementOperand];
-    const evaluable = (adapter: FakeAdapter) => () =>
-      Evaluate.assertEvaluable(adapter, largest, "a plugin");
-    expect(evaluable(plain)).toThrow(/a plugin: the derivation "orm.array.max".*compareText/);
-    expect(evaluable(collated)).not.toThrow();
-    // an override answers for the order it picks by
-    expect(supports(fakeOf({ matcher: { derivations: { "orm.array.max": () => "b" } } }), (d) => d.tags.max().eq("b"))).toBe(true);
+    expect(() => Evaluate.assertEvaluable(english, largest, "a plugin")).not.toThrow();
   });
 });
 

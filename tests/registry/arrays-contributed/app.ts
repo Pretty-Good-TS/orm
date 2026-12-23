@@ -1,4 +1,5 @@
 import { Association, Column, Model } from "../../../src/index.js";
+import { Time } from "../../../src/plugins/time.js";
 import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
 import type Adapter from "../../../src/query/Adapter.js";
 
@@ -10,11 +11,13 @@ import type Adapter from "../../../src/query/Adapter.js";
 interface SqliteDatabase {
   posts: { id: number; blog_id: number; title: string; tags: string };
   blogs: { id: number; tags: string };
+  visits: { id: number; at: string };
 }
 
 declare module "../../../src/index.js" {
   interface Registry {
-    adapter: KyselyAdapter<SqliteDatabase, "sqlite"> & Adapter.Contributes<{ arrayColumns: true }>;
+    adapter: KyselyAdapter<SqliteDatabase, "sqlite"> &
+      Adapter.Contributes<{ arrayColumns: true; timeDerivations: true }>;
   }
 }
 
@@ -63,3 +66,7 @@ void Post.order((p) => p.tags.max());
 // columns do not bring.
 // @ts-expect-error arrayAggregates is not declared
 void Blog.where((b) => b.posts.pluck((p) => p.title).has("a"));
+
+class Visit extends Model.define("Visit", "visits", { id: Column.Int32, at: Column.Instant }).base() {}
+void Visit.where((v) => Time.startOf(v.at, { unit: "day", timeZone: "UTC" }).isNotNull());
+void Visit.groupBy((v) => Time.startOf(v.at, { unit: "day", timeZone: "UTC" }));

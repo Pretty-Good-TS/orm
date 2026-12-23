@@ -1,6 +1,6 @@
 # Model traits: design (2026-10-25, amended 2026-10-27, decisions closed 2026-10-27) and build record (2026-10-28)
 
-Status: IMPLEMENTED 2026-10-28 (plan `docs/superpowers/plans/2026-10-27-traits.md`,
+Status: IMPLEMENTED 2026-10-28 (plan `docs/plans/2026-10-27-traits.md`,
 nineteen tasks over three phases, 1589 tests). The design below is kept
 as written and closed; what the build changed or settled is in "As
 built" at the end. Supersedes the 2026-07-06 "concerns" design, which is

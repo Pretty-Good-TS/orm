@@ -139,8 +139,8 @@ scope-set)` identity only** (`aggregateServeKey`; the set is order-free,
 on a chain it serves, by the in-memory fold (`foldAggregate` — SQL
 semantics over decoded records: count 0 / others null on empty, NULL data
 never contributes, Temporal total order for min/max; *update 2026-12-23:
-not `pluck`, whose order of text is the database's, and whose identity
-also holds its order and distinct*); derived subsets
+`pluck` too, computed by the matcher over the records' stored rows, in the
+adapter's text order; its identity also holds its order and distinct*); derived subsets
 matcher-filter first, exactly like record serving. Aggregate preloads never
 serve record demands. Both halves of this rule are what a `Preload.fn`
 demand checks at the record level, through the aggregate serves-phantom

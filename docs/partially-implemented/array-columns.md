@@ -92,8 +92,8 @@ Rulings on the revision (2026-12-22):
   bindings ship as a plugin; `Column.Array`, the codec and the types stay
   in core, gated by the capability the plugin contributes. (See "What is
   a plugin and what is core". This replaces the ruling that was pending
-  on derived-values.md principle 3, for arrays only; `startOf` still
-  waits for its own.)
+  on derived-values.md principle 3, for arrays only. `startOf` was ruled
+  the same way on 2026-12-23.)
 - **One new condition form takes a boolean-valued operand directly**,
   in place of "a boolean derivation compared to `true`". Json's `has`
   and `contains` move to it. (See "The `predicate` condition form".)
@@ -103,7 +103,8 @@ Rulings on the revision (2026-12-22):
   last, in both directions; an entry over a column the model declares
   non-nullable carries no placement at all.** `pluck` follows it here;
   `order()` itself is a separate change (see "NULL placement: the
-  ORM-wide rule").
+  ORM-wide rule"). *Narrowed 2026-12-23: `order()` keeps the database's
+  placement, so the rule holds for `pluck` and the hasOne row only.*
 - **Everything else in the revision is accepted as designed.**
 
 ## What already exists (build on, don't rebuild)
@@ -181,9 +182,10 @@ Rulings on the revision (2026-12-22):
    per operator in Postgres. Every cited case was run against PGlite on
    2026-12-21 (see "Probes run"); the matcher mirrors each one, and the
    build pins each as a row of a parity matrix run on both executors.
-   Where the matcher cannot reproduce the database (text collation), it
-   reports the evaluation unsupported, so serving runs the query instead
-   of answering differently.
+   Where the matcher cannot reproduce the database, it reports the
+   evaluation unsupported, so serving runs the query instead of answering
+   differently. (Text was such a case until the adapter owned its order:
+   [text-ordering.md](../implemented/text-ordering.md).)
 4. **What a developer can call behaves as the database does.** Where
    the ORM's internal rule and Postgres disagree on something a person
    calls directly (`append` on a NULL array, the nullability of
@@ -850,7 +852,7 @@ Bound by `postgresArrays()` (plugin name `orm.arrays`).
 The matcher reads an array column's row value through the column
 context (the `columns` hook), normalizing array text to the wire form,
 so evaluators always receive a JS array of element wire forms. Element
-equality is `Column.sameElement`: numbers by value, `numeric` through
+equality is `Column.sameValue` (named `sameElement` until 2026-12-23): numbers by value, `numeric` through
 `Decimal.compare`, temporal values by value. (The draft said the matcher
 already compared scalars this way. It did not: see "As built, slice 1",
 "Found on the way".)
@@ -1051,7 +1053,7 @@ Not fixed. Each predates this work and has a ticket in
 [gaps.md](../gaps.md) §4:
 
 - The matcher compares scalar temporal columns by their text, where
-  array elements compare by value.
+  array elements compare by value. *Fixed 2026-12-23.*
 - A distinct projection ordered by a selected derived value that binds a
   parameter is refused by Postgres (`Json.at`, and now also
   `Column.Array.has` and the other tests). *Fixed in slice 2.*
@@ -1365,7 +1367,10 @@ its default. This already differs for `Column.String` in `order()` and
 `min`/`max` (custom-columns.md "Dialect notes"), and it matters more
 here because an order now defines a value (`pluck`'s array, an element
 `min`/`max`) that the matcher may compute in place of the database.
-The rule, which follows "the intuitive behaviour wins":
+The rule, which follows "the intuitive behaviour wins" (*amended
+2026-12-23: the adapter now supplies its database's text order to the
+matcher, so nothing below is declined in memory any more; see
+[text-ordering.md](../implemented/text-ordering.md)*):
 
 - **SQL uses the database's collation**: no `COLLATE "C"` is added, so
   `m.things.pluck((t) => t.name)` lists names as `order()` would.
@@ -1388,6 +1393,11 @@ section F, item 3).
 
 ### NULL placement: the ORM-wide rule, and what it costs `order()`
 
+*Ruled 2026-12-23 (Patrick): `order()` does not take this rule. It keeps
+leaving the placement of NULLs to the database, for the index cost
+measured below and because released results would change. The rule stands
+for `pluck` and for the row a hasOne picks.*
+
 The rule (decided 2026-12-22):
 
 - An entry over a value that can be NULL states its placement in the IR,
@@ -1403,7 +1413,7 @@ row it picks. `order()` on a relation does not follow it yet: today it
 takes the dialect's default (derived-values.md "NULL placement"), which
 on Postgres puts NULLs first when descending and on MySQL and SQLite
 first when ascending. Changing it alters the results of released
-queries, so it is ticketed in gaps.md §4 as Patrick's decision.
+queries; it was Patrick's decision, and stays as it is (above).
 
 **Why the non-nullable case is left out.** On Postgres 18.3 (PGlite,
 50,000 rows, one ordinary index per column), `ORDER BY x DESC LIMIT 5`
@@ -1513,11 +1523,13 @@ the slice's test files included.
   verbs only and the one builder of the `pluck` form writes the pair. The
   value of an empty set has a function of its own (`Aggregate.empty`: 0,
   `[]` or NULL).
-- **A handle's `pluck` is never computed from loaded records**, whatever
-  the element's kind, where the text above left it lazy for text only. A
-  loaded record's `count()` or `sum()` cannot differ from the database's;
-  a list's order can, so one rule for all kinds is easier to rely on. An
-  aggregate preload of the same `pluck` serves it.
+- **A handle's `pluck` is computed from loaded records** *(since
+  2026-12-23; it always ran a query before, because only the database knew
+  how it orders text)*. With the association loaded it returns the array
+  itself, with no query, as `count()` and `sum()` do. The matcher computes
+  it over the rows the records came from, with the order, `distinct` and
+  decoding the database's answer goes through. A pick or an order over a
+  derived value still runs the query, as no other verb serves one either.
 - **What makes two demands the same** is the order as written (columns,
   directions, `nulls` with "last" filled in) and `distinct`, beside the
   verb, column and scopes. Two orders that would sort alike but are
@@ -1534,11 +1546,13 @@ the slice's test files included.
   itself**, so a column with a declared order cannot be plucked distinct
   in that order there: `SELECT DISTINCT` has no place for the position.
   It is refused by name. Per record and per group it works.
-- **The text rule has two flags.** A definition whose result depends on
-  how its input sorts says `picksByOrder` (the element `min` and `max`),
-  and the matcher refuses it over text unless its extension supplies
-  `compareText`. A definition that wants NULL inputs says `calledOnNull`.
-  Neither is offered by `Derivation.define`.
+- **Text follows the adapter's collation** *(since 2026-12-23,
+  [text-ordering.md](../implemented/text-ordering.md))*: a `pluck`'s order,
+  and the `min` and `max` of an array's text elements, or the collation the
+  element column states (`Column.Array(Column.String.pipe(
+  Column.collation("de-x-icu")))`). The first build refused these in memory
+  (`picksByOrder`); that flag is gone. A definition that wants NULL inputs
+  says `calledOnNull`, which `Derivation.define` does not offer.
 - **`having` offers the array's own operators over a `pluck`, and no
   other derivation over an aggregate.** The IR, the adapter and the
   matcher take any (a `startOf` over `max` works in a hand-built
@@ -1572,8 +1586,8 @@ Fixed, because this work reached them:
 Not fixed. It has a ticket in [gaps.md](../gaps.md) §4:
 
 - The matcher's `min` and `max` of a text column over rows (per record,
-  per group and from loaded records) compare by code point. The text rule
-  above covers the values this work added; these predate it.
+  per group and from loaded records) compare by code point. *Fixed
+  2026-12-23 by text-ordering.md.*
 
 ### The filter (decided 2026-12-23)
 

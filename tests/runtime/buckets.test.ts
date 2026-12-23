@@ -99,7 +99,7 @@ describe("buckets keyed by wire form", () => {
         }),
       }),
     );
-    const buckets = new Buckets<[Rule, number[]]>("bare", [{ column: RuleColumn, label: "rule", alias: undefined }]);
+    const buckets = new Buckets<[Rule, number[]]>("bare", [{ column: RuleColumn, label: "rule", alias: undefined }], true);
     const first = buckets.getOrInsertComputed(new Rule("daily"), () => [1]);
     expect(first).toEqual([1]);
     expect(encodes).toBe(1);

@@ -84,7 +84,11 @@ namespace Collation {
     const merged = { ...optionsOf(tag), ...options };
     const intl = collator(tag, merged);
     const sensitivity = merged.sensitivity;
-    if (sensitivity === undefined || sensitivity === "variant") return { compare: intl.compare };
+    // Texts the language orders alike and that are not the same text (a
+    // composed and a decomposed accent) are placed by code point, as Postgres
+    // does for a deterministic collation: only equal texts compare 0.
+    if (sensitivity === undefined || sensitivity === "variant")
+      return { compare: (a, b) => intl.compare(a, b) || codePoint.compare(a, b) };
     const accents = sensitivity === "base";
     return {
       compare: intl.compare,
@@ -131,15 +135,19 @@ namespace Collation {
    * `<charset>_bin`, and the older `<charset>_general_ci`,
    * `<charset>_unicode_ci`, `<charset>_<language>_ci`. */
   const mysql = (name: string): Collation | undefined => {
-    const match = /^(?:utf8mb4|utf8mb3|utf8|latin1|ascii|ucs2|utf16|utf32)_(.+)$/.exec(name);
+    // any character set: `<charset>_…_ci`, `_cs` or `_bin`
+    const match = /^[a-z][a-z0-9]*_(.*(?:ci|cs|bin))$/.exec(name);
     if (match === null) return undefined;
     const parts = match[1]!.split("_");
     if (parts[parts.length - 1] === "bin") return parts.includes("0900") ? codePoint : padded(codePoint);
     const modern = parts.includes("0900");
-    const sensitivity = parts.includes("cs") ? "variant" : parts.includes("as") ? "accent" : "base";
-    const words = parts.filter(
-      (part) => !["0900", "ai", "as", "ci", "cs", "ks", "general", "unicode", "520"].includes(part),
-    );
+    // The sensitivity flags are the LAST parts (`_ai_ci`, `_as_cs`, `_ci`);
+    // a `cs` before them is the language Czech (`utf8mb4_cs_0900_ai_ci`).
+    const flags: string[] = [];
+    while (parts.length > 0 && ["ai", "as", "ci", "cs", "ks"].includes(parts[parts.length - 1]!))
+      flags.unshift(parts.pop()!);
+    const sensitivity = flags.includes("cs") ? "variant" : flags.includes("as") ? "accent" : "base";
+    const words = parts.filter((part) => !["0900", "general", "unicode", "520"].includes(part));
     const language = words[0];
     // `de_pb` is German phone book order; a bare language is its standard order
     const tag =
@@ -201,9 +209,22 @@ namespace Collation {
     if (info.datlocprovider === "b") return codePoint;
     if (info.datlocprovider === "i") {
       const tag = info.datlocale ?? info.daticulocale;
-      return typeof tag === "string" ? locale(tag) : locale("und");
+      const collation = typeof tag === "string" ? locale(tag) : locale("und");
+      // A database's own collation is always deterministic in Postgres:
+      // whatever strength the locale names, `=` is "the same bytes". So
+      // the order is kept (ties broken by code point) and equality is not.
+      return collation.equal === undefined
+        ? collation
+        : { compare: (a, b) => collation.compare(a, b) || codePoint.compare(a, b) };
     }
     return typeof info.datcollate === "string" ? named(info.datcollate) : locale("und");
+  };
+
+  /** SQLite's own setup: `BINARY` order and equality, and a `LIKE` that
+   * ignores the case of the 26 ASCII letters whatever the collation. */
+  const sqlite: Collation = {
+    compare: codePoint.compare,
+    fold: (text) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
   };
 
   /** A dialect's usual setup: what an adapter compares by before it has
@@ -211,7 +232,12 @@ namespace Collation {
    * Postgres: a language collation (the root locale stands in for it);
    * MySQL 8: `utf8mb4_0900_ai_ci`; SQLite: `BINARY`. */
   export const usual = (dialect: "postgres" | "mysql" | "sqlite"): Collation =>
-    dialect === "sqlite" ? codePoint : dialect === "mysql" ? named("utf8mb4_0900_ai_ci") : locale("und");
+    dialect === "sqlite" ? sqlite : dialect === "mysql" ? named("utf8mb4_0900_ai_ci") : locale("und");
+
+  /** What MySQL's `@@collation_database` names. A name this table does
+   * not read keeps MySQL's usual setup (case- and accent-insensitive),
+   * never exact equality. */
+  export const mysqlDatabase = (name: string): Collation => mysql(name.toLowerCase()) ?? usual("mysql");
 }
 
 export default Collation;

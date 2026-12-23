@@ -52,6 +52,7 @@ import {
   User,
   seed,
 } from "../helpers/models.js";
+import { Time } from "../../src/plugins/time.js";
 
 // The isomorphism proof rig: kysely over in-process PGlite (real Postgres,
 // no server, no Node-only APIs in core).
@@ -2279,7 +2280,7 @@ class Happening extends Model.define("Happening", "happenings", {
   at: Column.Nullable(Column.Instant),
 }).base() {}
 
-describe("Derivation.startOf on real SQL", () => {
+describe("Time.startOf on real SQL", () => {
   // America/Chicago in 2026: clocks go forward on 2026-03-08 at 08:00Z
   // (02:00 CST becomes 03:00 CDT) and back on 2026-11-01 at 07:00Z (02:00
   // CDT becomes 01:00 CST). 2026-01-01 is a Thursday.
@@ -2301,10 +2302,10 @@ describe("Derivation.startOf on real SQL", () => {
       { models: [Happening] },
     );
   const zones = ["America/Chicago", "America/Havana", "Asia/Kolkata", "Australia/Lord_Howe", "UTC"] as const;
-  const starts = async (on: Adapter, unit: Derived.StartOfUnit, timeZone: string) =>
+  const starts = async (on: Adapter, unit: Time.Unit, timeZone: string) =>
     (
       await Happening.on(on)
-        .select((h) => ({ id: h.id, start: Derivation.startOf(h.at, { unit, timeZone }) }))
+        .select((h) => ({ id: h.id, start: Time.startOf(h.at, { unit, timeZone }) }))
         .order((h) => h.id)
         .all()
     ).map((row) => [row.id, row.start?.toString() ?? null]);
@@ -2317,14 +2318,14 @@ describe("Derivation.startOf on real SQL", () => {
 
   test("the database and the matcher agree for every unit in every zone", async () => {
     for (const timeZone of zones)
-      for (const unit of Derived.startOfUnits)
+      for (const unit of Time.units)
         expect(await starts(adapter, unit, timeZone), `${unit} in ${timeZone}`).toEqual(
           await starts(fake(), unit, timeZone),
         );
   });
 
   test("a daylight-saving change day in both directions, and a week that spans a year boundary", async () => {
-    const chicago = async (unit: Derived.StartOfUnit) =>
+    const chicago = async (unit: Time.Unit) =>
       Object.fromEntries(await starts(adapter, unit, "America/Chicago")) as { [id: number]: string | null };
     const day = await chicago("day");
     // the day the clocks go forward is 23 hours long, and starts at 00:00 CST
@@ -2348,8 +2349,8 @@ describe("Derivation.startOf on real SQL", () => {
   });
 
   test("where, order, group keys with aggregate, and annotations", async () => {
-    const day = (h: { at: Parameters<typeof Derivation.startOf>[0] }) =>
-      Derivation.startOf(h.at, { unit: "day", timeZone: "America/Chicago" });
+    const day = (h: { at: Parameters<typeof Time.startOf>[0] }) =>
+      Time.startOf(h.at, { unit: "day", timeZone: "America/Chicago" });
     for (const on of [adapter, fake()]) {
       const filtered = await Happening.on(on)
         .where((h) => day(h).eq(Temporal.Instant.from("2026-11-01T05:00:00Z")))
@@ -2386,7 +2387,7 @@ describe("Derivation.startOf on real SQL", () => {
     const mysql = new KyselyAdapter(db, { dialect: "mysql" });
     await expect(
       Happening.on(mysql)
-        .where((h) => Derivation.startOf(h.at, { unit: "day", timeZone: "UTC" }).isNotNull())
+        .where((h) => Time.startOf(h.at, { unit: "day", timeZone: "UTC" }).isNotNull())
         .all(),
     ).rejects.toThrow(/no binding mounted for the derivation "orm\.time\.startOf"/);
   });

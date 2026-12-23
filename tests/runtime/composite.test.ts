@@ -153,16 +153,14 @@ describe("Condition.composite on the matcher", () => {
     );
   });
 
-  test("the ordering operators decide a pair by the order's own equality, not by form", async () => {
+  test("the ordering operators and equality both hold durations of one length equal", async () => {
     // Postgres compares intervals by magnitude, so (PT1H, 6) > (PT60M, 5)
-    // moves past the equal first pair and decides on the id; the matcher's
-    // by-form `eq` (PT1H is not PT60M) must not decide a row comparison
+    // moves past the equal first pair and decides on the id
     class Run extends Model.define("Run", "runs", { id: Column.Int32, took: Column.Duration }).base() {}
     const a = new FakeAdapter({ runs: [{ id: 5, took: "PT1H" }, { id: 6, took: "PT1H" }] }, { models: [Run] });
     const ids = (await Run.on(a).where((r) => Condition.composite(r.took, r.id).gt([Temporal.Duration.from("PT60M"), 5])).all()).map((r) => r.id);
     expect(ids).toEqual([6]);
-    // equality keeps the by-form rule the matcher documents
-    expect((await Run.on(a).where((r) => Condition.composite(r.took, r.id).eq([Temporal.Duration.from("PT60M"), 5])).all())).toEqual([]);
+    expect((await Run.on(a).where((r) => Condition.composite(r.took, r.id).eq([Temporal.Duration.from("PT60M"), 5])).all()).map((r) => r.id)).toEqual([5]);
   });
 
   test("refusals by name: no components, a ref on the right, a plain json column, a short row", () => {

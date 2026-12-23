@@ -7,6 +7,7 @@ import Derivation from "../../src/model/Derivation.js";
 import type { DerivedRef, OpaqueWhereExpr, WhereExpr } from "../../src/model/Relation.js";
 import type Adapter from "../../src/query/Adapter.js";
 import { Charge, PaymentMethod } from "../helpers/models.js";
+import { Time } from "../../src/plugins/time.js";
 
 describe("Derivation.define types", () => {
   const twice = Derivation.define("test.twice", [Column.Int32, Column.Int64.number])<{
@@ -125,7 +126,7 @@ describe("KyselyAdapter.Derivation types", () => {
   });
 });
 
-describe("Derivation.startOf types", () => {
+describe("Time.startOf types", () => {
   class Visit extends Model.define("Visit", "visits", {
     id: Column.Int32,
     at: Column.Instant,
@@ -136,33 +137,33 @@ describe("Derivation.startOf types", () => {
 
   test("an instant ref in, an instant ref out", () => {
     void Visit.where((v) => {
-      const ref = Derivation.startOf(v.at, { unit: "day", timeZone: "America/Chicago" });
+      const ref = Time.startOf(v.at, { unit: "day", timeZone: "America/Chicago" });
       expectTypeOf(ref).toEqualTypeOf<DerivedRef<Column.Branded<Temporal.Instant, "instant">>>();
-      void Derivation.startOf(v.endedAt, { unit: "week", timeZone: "UTC" });
+      void Time.startOf(v.endedAt, { unit: "week", timeZone: "UTC" });
       return ref.gte(Temporal.Instant.from("2026-01-01T00:00:00Z"));
     });
-    expectTypeOf(Derivation.startOf.output).toEqualTypeOf<typeof Column.Instant>();
+    expectTypeOf(Time.startOf.output).toEqualTypeOf<typeof Column.Instant>();
   });
 
   test("a ref that is not an instant is a type error", () => {
     void Visit.where((v) => {
       // @ts-expect-error a date has no zone to truncate in
-      void Derivation.startOf(v.onDay, { unit: "day", timeZone: "UTC" });
+      void Time.startOf(v.onDay, { unit: "day", timeZone: "UTC" });
       // @ts-expect-error neither has a wall-clock timestamp
-      void Derivation.startOf(v.wall, { unit: "day", timeZone: "UTC" });
+      void Time.startOf(v.wall, { unit: "day", timeZone: "UTC" });
       // @ts-expect-error nor a number
-      return Derivation.startOf(v.id, { unit: "day", timeZone: "UTC" }).isNull();
+      return Time.startOf(v.id, { unit: "day", timeZone: "UTC" }).isNull();
     });
   });
 
   test("the unit is one of five, and the zone is required", () => {
     void Visit.where((v) => {
       // @ts-expect-error not a unit
-      void Derivation.startOf(v.at, { unit: "quarter", timeZone: "UTC" });
+      void Time.startOf(v.at, { unit: "quarter", timeZone: "UTC" });
       // @ts-expect-error there is no default zone
-      void Derivation.startOf(v.at, { unit: "day" });
+      void Time.startOf(v.at, { unit: "day" });
       // @ts-expect-error the arguments are required
-      void Derivation.startOf(v.at);
+      void Time.startOf(v.at);
       return v.id.eq(1);
     });
   });

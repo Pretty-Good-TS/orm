@@ -1,5 +1,8 @@
 import { RecordTuple } from "record-tuple";
+import Column from "../model/Column.js";
 import type Adapter from "./Adapter.js";
+import type Matcher from "./Matcher.js";
+import type Query from "./Query.js";
 // Side-effect import: installs the Temporal global and registers its types
 // with record-tuple, which the ORM owns (src/query/Temporal.ts).
 import "./Temporal.js";
@@ -11,9 +14,9 @@ import "./Temporal.js";
 // by wire form through the column, model/Buckets.ts). NULLs-equal falls out
 // (SQL DISTINCT semantics; `null` interns as itself); parsed jsonb objects
 // compare structurally with key order canonicalized by record interning
-// (the jsonb-equality alignment json.md pins). Rows are wire forms (a
-// temporal value is ISO text on every adapter), so nothing opaque reaches
-// deep; a JS Date is refused loudly by deep itself: it is a client parser
+// (the jsonb-equality alignment json.md pins). Temporal values are keyed by
+// value (`Column.keyOf`), as the database's DISTINCT compares them. Rows are
+// wire forms, so nothing opaque reaches deep; a JS Date is refused loudly by deep itself: it is a client parser
 // default, never wire data (configure the parser to pass text through).
 namespace Distinct {
   /** Distinct non-null values in first-seen order: the id list a batched
@@ -23,16 +26,19 @@ namespace Distinct {
     ...new Set(list.filter((value) => value !== null && value !== undefined)),
   ];
 
-  /** Dedupes projected rows (keyed `$p:<index>`, `count` entries per row)
-   * by their full value tuple, keeping the first occurrence. */
+  /** Dedupes the projected rows of a statement over `table` (keyed
+   * `$p:<index>`) by their full value tuple, keeping the first occurrence. */
   export const rows = (
     projected: readonly Adapter.Row[],
-    count: number
+    { entries }: NonNullable<Query.Select["projection"]>,
+    table: string,
+    matcher: Matcher.Instance,
   ): readonly Adapter.Row[] => {
+    const columns = entries.map((entry) => matcher.operandColumn(entry.value, table));
     const seen = new Set<unknown>();
     return projected.filter((row) => {
       const key = RecordTuple.deep(
-        Array.from({ length: count }, (_, index) => row[`$p:${index}`] ?? null)
+        columns.map((column, index) => Column.keyOf(column, row[`$p:${index}`] ?? null)),
       );
       if (seen.has(key)) return false;
       seen.add(key);

@@ -187,7 +187,7 @@ const project = async (
     return out;
   });
   return projection.distinct === true
-    ? Distinct.rows(mapped, projection.entries.length)
+    ? Distinct.rows(mapped, projection, query.table, Evaluate.matcherOf(context.adapter))
     : mapped;
 };
 

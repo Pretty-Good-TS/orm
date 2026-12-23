@@ -132,22 +132,38 @@ a compile error.
   plugin's job, not core's — the same driver-representation split chosen
   for the date types (this took the `Temporal | string` route directly,
   not the transitional driver-object arm the four date codecs still have).
-- By-form equality in the portable defaults: `eq`/`neq`/`in` and
-  `groupBy`/`distinct` compare by the written (ISO) form (`P1M` equals
-  `P1M`, not `P30D`): the builders encode to ISO text at the door
-  (`Column.encode`, 2026-10-09), the matcher compares text with text, and
-  record-tuple interns by the same form. On a text
-  backend that is exactly what the column's `=` does. On Postgres it is
-  not: interval `=` and `GROUP BY` compare by magnitude under the
-  30-day/24-hour convention (`'1 mon' = '30 days'`, verified in PGlite), so
-  the matcher diverges from SQL there and a Postgres dialect should
-  override duration equality to `compare === 0` through the matcher
-  extension. *Corrected 2026-10-04: an earlier version called the two
-  "deliberately divergent" and cited `PT1H` vs `PT60M`. Postgres
-  normalizes within a stored field on write (`PT60M` reads back as `PT1H`,
-  `P1W` as `P7D`), so that pair can never reach a row distinct from
-  Postgres; only cross-field pairs can. And per dialect, equality and
-  ordering agree; they diverge only in the portable defaults.*
+- **Equality is by value** *(ruled 2026-12-23; until then the in-memory
+  matcher compared the written form)*. `eq`/`neq`/`in`, `groupBy` and a
+  distinct projection hold two temporal values equal when the database's
+  `=` does. For the four date and time kinds, a row that still holds the
+  driver's spelling (`2026-01-01 00:00:00+00`) equals the ISO text a
+  condition value encodes to. Durations of one length are equal under the
+  30-day/24-hour convention: `PT90M` equals `PT1H30M`, and `P1M` equals
+  `P30D`. The matcher uses `Column.sameValue`, and group keys and distinct
+  rows use `Column.keyOf`.
+
+  *Why the older rule went.* It rested on the claim that on Postgres only
+  pairs that cross a stored field (`P1M` and `P30D`) could differ, since
+  Postgres rewrites a duration when it stores it. That is true of two
+  stored rows and false of a filter: a row written as 90 minutes reads
+  back as `PT1H30M`, SQL finds it with `eq(90 minutes)`, and memory did
+  not. The same lookup missed in `groups.get(...)`.
+
+  *What it costs.* MySQL and SQLite store durations as text and compare
+  the text, so there two spellings of one length are different to SQL, and
+  equal to an in-memory filter or distinct. An application that writes
+  durations in one spelling never sees it. `groupBy` follows the database:
+  where the adapter does not declare `orderableDurations`, each spelling
+  keeps its own group, since one key for two returned groups would lose one.
+  Any other key for which the database returns two groups (an instant that
+  SQLite holds in two spellings) is refused by name.
+
+  *Limit.* The matcher needs the column's kind. Core supplies it for
+  loaded records. The `lower-projection` and `lower-scalar-aggregates`
+  plugins read it from the adapter's `matcher.columns`; without that,
+  their distinct rows compare as stored. And Postgres keeps microseconds: a
+  value written with nanoseconds is rounded when stored, so in memory it
+  does not equal the row that came back ([gaps.md](../gaps.md) §4).
 - Comparison is a **typed dialect capability**. `TemporalValues.compare`
   orders durations by magnitude under Postgres's 30-day/24-hour convention
   (`durationNanos` reduces to exact BigInt nanoseconds — `extract(epoch)`

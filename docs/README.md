@@ -72,6 +72,9 @@
   build (preloadable annotations, the include collapse ladder, required
   scope groups). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.
+- **[plans/](plans/)** — the dated implementation plans that finished work
+  was built from. Records, not kept up to date: what was built is in
+  `implemented/`.
 - **Root** — the LIVING documents, not status-bound:
   [implementation-plan.md](implementation-plan.md) (the dated ledger —
   newest records at the end amend older ones) and [gaps.md](gaps.md)

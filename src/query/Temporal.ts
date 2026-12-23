@@ -17,10 +17,10 @@ import { registerTemporal } from "record-tuple/kinds";
 registerTemporal(Temporal);
 
 // Ordering for the Temporal value types the column vocabulary produces (see
-// Column.Instant and friends): this module holds `compare` only. Nothing
-// else about a Temporal value is decided here: a column is a codec
-// (model/Column.ts), so encoding is the codec's, equality is wire equality,
-// the type-level comparison gates read the column's kind brand, and no seam
+// Column.Instant and friends): this module holds `compare` and the
+// length of a duration. Nothing else about a Temporal value is decided here:
+// a column is a codec (model/Column.ts), so encoding is the codec's, the
+// type-level comparison gates read the column's kind brand, and no seam
 // recognizes a Temporal value by sight. Discrimination inside `compare` is
 // by Symbol.toStringTag, spec-defined on every Temporal type.
 namespace TemporalValues {
@@ -46,7 +46,7 @@ namespace TemporalValues {
   // in-memory order matches what Postgres computes in SQL (extract(epoch)
   // and interval comparison both use these factors). Duration components
   // share one sign, so the signed sum is the signed magnitude.
-  const durationNanos = (d: Temporal.Duration): bigint => {
+  export const durationNanos = (d: Temporal.Duration): bigint => {
     const days =
       BigInt(d.years) * 360n +
       BigInt(d.months) * 30n +
@@ -70,13 +70,8 @@ namespace TemporalValues {
    * `...T00:00:01Z` as text because `.` sorts under `Z`. Mixed kinds and
    * non-Temporal operands are `undefined`, the matcher's SQL-UNKNOWN
    * convention. `Duration` orders by magnitude under Postgres's
-   * 30-day/24-hour convention, so `P1M` and `P30D` compare 0 here while
-   * encoding differently; equality is by wire form (the ISO text
-   * Column.encode produces at the door) and so is by form. Per dialect the two agree
-   * (Postgres is magnitude for both; a text backend is form for equality
-   * and offers no order). They diverge only in these portable defaults,
-   * which must pick one equality while this comparator encodes Postgres's
-   * convention. */
+   * 30-day/24-hour convention, so `P1M` and `P30D` compare 0. Two values
+   * are equal exactly when they compare 0 (`Column.sameValue`). */
   export const compare = (a: unknown, b: unknown): number | undefined => {
     const kind = kindOf(a);
     if (kind === undefined || kindOf(b) !== kind) return undefined;
@@ -87,15 +82,6 @@ namespace TemporalValues {
     }
     return (kinds[kind].compare as (x: unknown, y: unknown) => number)(a, b);
   };
-
-  // There is deliberately no `equals` here. Equality is by WIRE form: the
-  // builders encode temporal values to ISO text at the door (Column.encode)
-  // and the matcher compares text with text. For the ordered four that
-  // coincides with `compare === 0`, since canonical `toString` is injective
-  // on ISO-calendar values. For `Duration` it is by written form (`P1M` is
-  // not `P30D`), which is what a text backend's `=` does and what
-  // record-tuple interns by; Postgres compares by magnitude instead, and
-  // that difference is a dialect override's job, not this module's.
 }
 
 export default TemporalValues;

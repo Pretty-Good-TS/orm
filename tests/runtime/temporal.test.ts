@@ -165,30 +165,30 @@ describe("Duration / interval columns", () => {
     await expect(Job.on(object).all()).rejects.toThrow();
   });
 
-  test("equality is by ISO form; groups bucket by it (form, not magnitude)", async () => {
+  test("equality is by length, and groups bucket by it", async () => {
     const adapter = new FakeAdapter({
       jobs: [
         { id: 1, ran: Temporal.Duration.from({ months: 1 }) },
         { id: 2, ran: Temporal.Duration.from({ months: 1 }) },
-        // Equal under Postgres's 30-day convention, distinct written form. A
-        // cross-field pair on purpose: Postgres normalizes within a stored
-        // field on write (PT60M reads back as PT1H), so only cross-field
-        // forms ever reach a row distinct. Postgres's own `=`/GROUP BY would
-        // merge these; the in-memory matcher and text backends keep them
-        // apart, and the Postgres difference is a dialect matcher override.
+        // Equal under Postgres's 30-day convention, and kept as written: it
+        // normalizes only within a stored field.
         { id: 3, ran: Temporal.Duration.from({ days: 30 }) },
       ],
-    });
+    }, { models: [Job] });
     const hits = await Job.on(adapter)
       .where((j) => j.ran.eq(Temporal.Duration.from({ months: 1 })))
       .all();
-    expect(hits.map((j) => j.id)).toEqual([1, 2]);
+    expect(hits.map((j) => j.id)).toEqual([1, 2, 3]);
+    const among = await Job.on(adapter)
+      .where((j) => j.ran.in([Temporal.Duration.from({ days: 30 }), Temporal.Duration.from({ days: 1 })]))
+      .all();
+    expect(among.map((j) => j.id)).toEqual([1, 2, 3]);
     const groups = await Job.on(adapter)
       .groupBy((j) => j.ran)
       .aggregate((g) => ({ n: g.count() }))
       .all();
-    expect(groups.get(Temporal.Duration.from({ months: 1 }))).toEqual({ n: 2 });
-    expect(groups.get(Temporal.Duration.from({ days: 30 }))).toEqual({ n: 1 });
+    expect(groups.get(Temporal.Duration.from({ months: 1 }))).toEqual({ n: 3 });
+    expect(groups.get(Temporal.Duration.from({ days: 30 }))).toEqual({ n: 3 });
   });
 
   test("ordering and min/max compare by magnitude (Postgres's 30d/24h convention)", async () => {

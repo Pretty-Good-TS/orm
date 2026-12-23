@@ -223,30 +223,19 @@ column where this matters states the comparison for it
 unless the test gives one (`{ collation: … }`, the same option). It
 supplies it through its `matcher` like any adapter.
 
-## For the array work (`pluck`)
+## The array work (`pluck`)
 
-Left untouched, for the session that owns arrays:
+Done 2026-12-23, by the session that owns arrays:
 
-- `pluck` with an order over text, and an array's `min`/`max` over text
-  elements, decline through `Derived.Definition.picksByOrder`: the
-  matcher's `faithful`, and `faithfulOrder` for a pluck's own order,
-  answer false when the extensions supply neither `text` nor
-  `compareText`. Both tests are left in place. They now pass for every
-  adapter in this package, because each supplies `text`, so those forms
-  are already evaluated in memory there.
-- To finish: delete `picksByOrder`, `faithful`'s test and
-  `faithfulOrder` (with no `text` the comparison is code point, which is
-  what a matcher with no adapter means). Give the evaluators the
-  column's collation (`collationOf(column)`) in place of the
-  adapter-wide `ordered(kind, a, b)` they are handed today: an array
-  column's element can carry `Column.collation`.
-- `Record.ts` still sends every `pluck` on a loaded handle to the
-  database ("A pluck's array is in the database's order, which loaded
-  records cannot tell for text"). With the collation at hand that
-  comment no longer holds; `foldAggregate` already takes a collation.
-- `tests/runtime/arrays.test.ts` ("the first or last text is the
-  database's to pick") builds its declining adapter with
-  `matcher: { text: undefined }` now.
+- `picksByOrder` and the matcher's two tests that declined over text are
+  deleted. With no `text` the comparison is code point.
+- An evaluator is handed the order of a column, not of a kind, so an array
+  column's element orders by its own `Column.collation`, else the adapter's.
+- A `pluck` on a loaded handle is computed from the loaded rows
+  ([array-columns.md](../partially-implemented/array-columns.md)).
+- A language collation now places two different texts that `Intl.Collator`
+  holds equal (a composed and a decomposed accent) by code point, as
+  Postgres does. `distinct` relies on equal texts being next to each other.
 
 ## As built
 

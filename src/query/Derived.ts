@@ -23,8 +23,9 @@ namespace Derived {
    * derivation whose result depends on more than its input's kind (an
    * array's element); undefined when it is not known: the node crossed a
    * JSON boundary and the matcher has no `columns` hook. `order` is the
-   * matcher's comparison of two non-null values of a kind, which it always
-   * passes; a direct caller may leave it out. */
+   * matcher's ORDER BY comparison of two non-null values of a column (text
+   * by its collation), which it always passes; a direct caller may leave it
+   * out. */
   export type Evaluator<Args, In = unknown> = (
     value: In,
     args: Args,
@@ -32,7 +33,7 @@ namespace Derived {
     input: Column.Any | undefined,
     order?: Order,
   ) => unknown;
-  export type Order = (kind: Column.Kind | undefined, a: unknown, b: unknown) => number;
+  export type Order = (column: Column.Any | undefined, a: unknown, b: unknown) => number;
 
   /** What a builder must know to build a node: the wire name and the
    * accepted kinds. Core holds only this for an operator whose definition
@@ -60,11 +61,6 @@ namespace Derived {
      * "called on null input"), where every other derivation of NULL is
      * NULL. Not offered by `Derivation.define`. */
     readonly calledOnNull?: true;
-    /** The result is the first or last of several values under their order,
-     * so of texts only the database's collation has it: a matcher without
-     * `compareText` reports such a node unsupported. Not offered by
-     * `Derivation.define`. */
-    readonly picksByOrder?: true;
     readonly [argsType]?: (args: Args) => Args;
   }
 
@@ -74,7 +70,7 @@ namespace Derived {
   export const ref = Symbol("orm.derived");
 
   /** What an evaluation takes from a definition. */
-  export type Evaluable = Pick<Definition<any>, "calledOnNull" | "picksByOrder"> & {
+  export type Evaluable = Pick<Definition<any>, "calledOnNull"> & {
     readonly evaluate: Evaluator<any>;
   };
 
@@ -186,8 +182,7 @@ namespace Derived {
    * value the kind cannot read is UNKNOWN here; Postgres raises instead
    * (derived-values.md "Dialect notes"). A temporal read comes back in the
    * kind's canonical wire form, the text the door encodes a comparison
-   * value to, so the matcher's text equality is equality by value, as the
-   * cast's is on Postgres. */
+   * value to. */
   const castScalar = (kind: Column.Kind, value: unknown): unknown => {
     if (value === null || (typeof value === "object" && !(value instanceof JsonNumber)))
       return undefined;
@@ -321,97 +316,6 @@ namespace Derived {
     },
   };
   register(jsonHas);
-
-  /** The calendar units `startOf` truncates to. */
-  export const startOfUnits = ["hour", "day", "week", "month", "year"] as const;
-  export type StartOfUnit = (typeof startOfUnits)[number];
-
-  /** Whether `timeZone` names a zone both executors read the same way: an
-   * IANA `Area/Location` name Temporal resolves, or "UTC". A UTC offset is
-   * out because Postgres reads `+05:00` as a POSIX zone, with the sign the
-   * other way round from ISO 8601. A bare abbreviation (`CET`, `EST`) is
-   * out because Postgres reads some of them as fixed offsets where
-   * Temporal reads a zone with daylight saving. */
-  const isNamedTimeZone = (timeZone: unknown): timeZone is string => {
-    if (typeof timeZone !== "string") return false;
-    if (timeZone !== "UTC" && !/^[A-Za-z_]+\/[A-Za-z0-9_+\-/]+$/.test(timeZone)) return false;
-    try {
-      Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO(timeZone);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  type StartOfArgs = { readonly unit: StartOfUnit; readonly timeZone: string };
-
-  /** Why `startOf` arguments cannot run, or undefined when they can. Read
-   * when a node is built, and again by each executor, since a node that
-   * crossed a JSON boundary was never built here. */
-  export const startOfRefusal = (args: StartOfArgs): string | undefined =>
-    !startOfUnits.includes(args?.unit)
-      ? `the unit ${JSON.stringify(args?.unit)} is not one of ${startOfUnits.join(", ")}.`
-      : !isNamedTimeZone(args.timeZone)
-        ? `the time zone ${JSON.stringify(args.timeZone)} is not a named time zone. Pass an IANA ` +
-          `name such as "America/Chicago", or "UTC". A UTC offset and a bare abbreviation are ` +
-          `refused because the database does not read them as Temporal does.`
-        : undefined;
-
-  const hourNanos = 3_600_000_000_000n;
-
-  /** Core's calendar truncation: the instant at which the unit containing
-   * the input begins in a time zone. The public carrier is
-   * `Derivation.startOf`. It follows Postgres `date_trunc(unit, value,
-   * zone)`, so the two agree on a daylight-saving change day too. A day,
-   * week (from Monday), month or year starts at local midnight of its
-   * first calendar day in the zone. Where the clocks change at midnight
-   * that local time is read as Postgres reads it (see `evaluate`). An hour
-   * is truncated at the offset the instant has. Arguments that cannot run
-   * are UNKNOWN here and a refusal in the database binding. */
-  export const startOf: Definition<StartOfArgs> = {
-    name: "orm.time.startOf",
-    input: ["instant"],
-    check: (args, what) => {
-      const refusal = startOfRefusal(args);
-      if (refusal !== undefined) throw new Error(`${what}: ${refusal}`);
-    },
-    evaluate: (value, args) => {
-      if (startOfRefusal(args) !== undefined) return undefined;
-      const { unit, timeZone } = args;
-      let zoned: Temporal.ZonedDateTime;
-      try {
-        zoned = Temporal.Instant.from(value as string).toZonedDateTimeISO(timeZone);
-      } catch {
-        return undefined;
-      }
-      // An hour is plain arithmetic at the offset the instant has, so the
-      // second 01:30 of a day the clocks go back starts its own hour, and
-      // a zone whose clocks change by half an hour stays on its own grid.
-      if (unit === "hour") {
-        const local = zoned.epochNanoseconds + BigInt(zoned.offsetNanoseconds);
-        const into = ((local % hourNanos) + hourNanos) % hourNanos;
-        return Temporal.Instant.fromEpochNanoseconds(zoned.epochNanoseconds - into).toString();
-      }
-      const date = zoned.toPlainDate();
-      const start =
-        unit === "day"
-          ? date
-          : unit === "week"
-            ? date.subtract({ days: date.dayOfWeek - 1 })
-            : unit === "month"
-              ? date.with({ day: 1 })
-              : date.with({ month: 1, day: 1 });
-      // Midnight read as Postgres reads a local time on a change day: one
-      // that never occurs moves forward by the gap, and one that occurs
-      // twice is the later instant. "later" is both.
-      return start
-        .toPlainDateTime()
-        .toZonedDateTime(timeZone, { disambiguation: "later" })
-        .toInstant()
-        .toString();
-    },
-  };
-  register(startOf);
 
   // ---- a polymorphic reference stored in one column ----
 

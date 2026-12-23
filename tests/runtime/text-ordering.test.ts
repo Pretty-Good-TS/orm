@@ -43,6 +43,8 @@ describe("Collation", () => {
     expect(sorted(Collation.named("sv_SE.UTF-8"), WORDS).at(-1)).toBe("Österreich");
     // a deterministic language collation: equality stays "the same text"
     expect(Collation.named("en-x-icu").equal).toBeUndefined();
+    // so only equal texts tie: a composed and a decomposed accent do not
+    expect(Collation.named("en-x-icu").compare("\u00e9", "e\u0301")).not.toBe(0);
     // an unknown name is the root locale, never an error
     expect(sorted(Collation.named("English_United States.1252"), WORDS)).toEqual(root);
   });
@@ -77,6 +79,51 @@ describe("Collation", () => {
     expect(sorted(Collation.named("utf8mb4_0900_ai_ci"), ["z", "ö", "o"])[2]).toBe("z");
   });
 
+  test("MySQL names: Czech is a language, any character set is read, an unread name keeps the usual setup", () => {
+    // `cs` before the flags is Czech, not "case-sensitive"
+    const czech = Collation.named("utf8mb4_cs_0900_ai_ci");
+    expect(czech.equal!("Praha", "PRAHA")).toBe(true);
+    expect(Collation.named("utf8mb4_cs_0900_as_cs").equal!("Praha", "PRAHA")).toBe(false);
+    // Czech orders "ch" after "h"
+    expect(sorted(czech, ["chata", "hrad", "cesta"])).toEqual(["cesta", "hrad", "chata"]);
+    for (const name of ["gbk_chinese_ci", "cp1251_general_ci", "latin2_general_ci", "utf16le_general_ci"])
+      expect(Collation.named(name).equal!("a", "A"), name).toBe(true);
+    expect(Collation.mysqlDatabase("something_new").equal!("a", "A")).toBe(true);
+    expect(Collation.mysqlDatabase("utf8mb4_0900_as_cs").equal!("a", "A")).toBe(false);
+  });
+
+  test("a Postgres database's own collation is deterministic: a strength in its ICU locale orders, and does not equate", () => {
+    const level2 = Collation.postgresDatabase({ datlocprovider: "i", datlocale: "und-u-ks-level2" });
+    expect(level2.equal).toBeUndefined();
+    expect(level2.fold).toBeUndefined();
+    // "apple" and "Apple" are a tie at that strength: code point breaks it
+    expect(level2.compare("apple", "Apple")).not.toBe(0);
+    expect(sorted(level2, ["b", "Apple", "apple"])).toEqual(["Apple", "apple", "b"]);
+    // the same tag stated on a COLUMN is a nondeterministic collation: it equates
+    expect(Collation.named("und-u-ks-level2-x-icu").equal!("apple", "Apple")).toBe(true);
+  });
+
+  test("two texts a language collation ranks as equal are ordered by code point, as Postgres orders them", () => {
+    const composed = "caf\u00e9";
+    const decomposed = "cafe\u0301";
+    const en = Collation.named("en-x-icu");
+    expect(en.compare(composed, decomposed)).not.toBe(0);
+    expect(en.compare(composed, decomposed)).toBe(-en.compare(decomposed, composed));
+    expect(Collation.codePoint.compare(decomposed, composed)).toBeLessThan(0);
+    expect(en.compare(decomposed, composed)).toBeLessThan(0);
+  });
+
+  test("SQLite's LIKE ignores the case of ASCII letters; its equality and order are exact", () => {
+    const sqlite = Collation.usual("sqlite");
+    expect(sqlite.equal).toBeUndefined();
+    expect(sqlite.fold!("ÀBC")).toBe("Àbc");
+    const matcher = Matcher.create({ text: sqlite });
+    const like = (value: string, pattern: string) =>
+      matcher.evaluate({ operand: { column: "t" }, op: "like", value: pattern }, { t: value });
+    expect([like("Apple", "a%"), like("apple", "A%"), like("Àb", "àb")]).toEqual([true, true, false]);
+    expect(matcher.evaluate({ operand: { column: "t" }, op: "eq", value: "A" }, { t: "a" })).toBe(false);
+  });
+
   test("SQLite: NOCASE folds ASCII letters only; RTRIM ignores trailing spaces", () => {
     const nocase = Collation.named("NOCASE");
     expect([nocase.equal!("abc", "ABC"), nocase.equal!("é", "É")]).toEqual([true, false]);
@@ -99,7 +146,8 @@ describe("Collation", () => {
   });
 
   test("each dialect's usual setup", () => {
-    expect(Collation.usual("sqlite")).toBe(Collation.codePoint);
+    expect(Collation.usual("sqlite").compare).toBe(Collation.codePoint.compare);
+    expect(Collation.usual("sqlite").equal).toBeUndefined();
     expect(Collation.usual("mysql").equal!("a", "Á")).toBe(true);
     expect(Collation.usual("postgres").equal).toBeUndefined();
     expect(Collation.usual("postgres").compare("a", "B")).toBeLessThan(0);
@@ -220,6 +268,17 @@ describe("the matcher compares text as the adapter and the column say", () => {
     // Postgres' usual setup: order by language, equality exact
     const postgres = matcher(Collation.usual("postgres"));
     expect(passing(postgres, { operand: { column: "word" }, op: "eq", value: "APPLE" })).toEqual([]);
+  });
+
+  test("later extensions win, whichever field they use: a configured compareText over an adapter's text", () => {
+    const byLength = (a: string, b: string) => a.length - b.length;
+    const over = Matcher.create({ text: Collation.locale("und") }, { compareText: byLength });
+    expect(over.sorted([{ w: "ccc" }, { w: "a" }, { w: "bb" }], [{ operand: { column: "w" }, direction: "asc" }]).map((r) => r.w)).toEqual(["a", "bb", "ccc"]);
+    const under = Matcher.create({ compareText: byLength }, { text: Collation.codePoint });
+    expect(under.sorted([{ w: "ccc" }, { w: "a" }, { w: "bb" }], [{ operand: { column: "w" }, direction: "desc" }]).map((r) => r.w)).toEqual(["ccc", "bb", "a"]);
+    // the in-memory adapter keeps a test's own compareText
+    const fake = new FakeAdapter(rows(), { models: [Word, List], matcher: { compareText: byLength } });
+    expect(Matcher.forAdapter(fake).collationOf().compare("zz", "aaa")).toBeLessThan(0);
   });
 
   test("an operator the developer overrides stays theirs", () => {

@@ -207,7 +207,10 @@ point.
   facet or from a binding. `arrays()` from
   `@pretty-good/orm/plugins/arrays` is the first user; on Postgres the
   kysely adapter mounts `postgresArrays()` (`orm.arrays`) in its default
-  set, with the SQL and the `arrayColumns` capability. An adapter class
+  set, with the SQL and the `arrayColumns` capability. `time()` from
+  `@pretty-good/orm/plugins/time` and `postgresTime()` (`orm.time`,
+  capability `timeDerivations`) are the same pair for `Time.startOf`
+  (2026-12-23). An adapter class
   declares what its default plugins contribute to the types under
   `Adapter.contributes`, and an app that mounts such a plugin itself
   registers `& Adapter.Contributes<{ ... }>`. See

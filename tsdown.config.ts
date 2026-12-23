@@ -9,7 +9,7 @@ import { defineConfig } from "tsdown";
 // travel; flatten-scopes: the pre-grouping normalization;
 // lower-composite-comparisons: the row-value comparison or-tree;
 // lower-includes: the batched include plan; arrays: the array operators'
-// in-memory semantics). Separate entries
+// in-memory semantics; time: calendar truncation, the same way). Separate entries
 // keep kysely out of frontend bundles entirely — and each plugin out of
 // every bundle that doesn't mount it.
 export default defineConfig({
@@ -27,6 +27,7 @@ export default defineConfig({
     "./src/plugins/lower-composite-comparisons.ts",
     "./src/plugins/lower-includes.ts",
     "./src/plugins/arrays.ts",
+    "./src/plugins/time.ts",
   ],
   format: ["esm"],
   // Declarations are NOT bundled here: the dts bundler renamed colliding

@@ -9,6 +9,7 @@ import Query from "../../src/query/Query.js";
 import Column from "../../src/model/Column.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import { arrays } from "../../src/plugins/arrays.js";
+import { time } from "../../src/plugins/time.js";
 // Side-effect: installs the Temporal global the seed normalization reads.
 import "../../src/query/Temporal.js";
 
@@ -97,6 +98,10 @@ export class FakeAdapter implements Adapter {
     /** The executor is the matcher, which evaluates the array operators
      * the default `arrays()` plugin defines. */
     readonly arrayColumns: true;
+    /** The same for `time()`. */
+    readonly timeDerivations: true;
+    /** Durations compare by length, as Postgres' `interval` does. */
+    readonly orderableDurations: true;
     /** The matcher folds `pluck`; `false` exercises core's gate. */
     readonly arrayAggregates: boolean;
   };
@@ -116,13 +121,13 @@ export class FakeAdapter implements Adapter {
        * min/max, and comparison conditions read a column's KIND from
        * (temporal text does not sort as the values do). Without it, those
        * fall back to the primitives' order, which is right for numbers and
-       * plain text. Equality never needs it. Resolved lazily, like the
+       * plain text, and equality compares temporal values as written. Resolved lazily, like the
        * plugins' `models` registries (reflecting at construction could hit
        * a circular import's TDZ). */
       models?: readonly { readonly modelName: string }[];
       /** Statement middleware — a MOUNTING list like the real surfaces:
        * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`),
-       * the defaults (`arrays()`) come after, and the function form edits
+       * the defaults (`arrays()`, `time()`) come after, and the function form edits
        * them. */
       plugins?: Adapter.Base.Options<unknown, unknown>["plugins"];
       /** Declared, never sniffed; defaults to Postgres like the test rig. */
@@ -179,12 +184,13 @@ export class FakeAdapter implements Adapter {
     this.matcher = {
       tables: (table: string) => this.tables[table] ?? [],
       columns,
-      text: Collation.of(options?.collation ?? "C"),
+      // a test that supplies its own text order (`compareText`) keeps it
+      ...(options?.matcher?.compareText === undefined ? { text: Collation.of(options?.collation ?? "C") } : {}),
       ...options?.matcher,
     };
     const given = options?.plugins;
     this.plugins = Adapter.flattenPlugins(
-      typeof given === "function" ? given([arrays()]) : [...(given ?? []), arrays()],
+      typeof given === "function" ? given([arrays(), time()]) : [...(given ?? []), arrays(), time()],
     );
     this.unique = options?.unique ?? {};
     this.capabilities = {
@@ -198,6 +204,8 @@ export class FakeAdapter implements Adapter {
       polymorphicTargetIncludes: options?.capabilities?.polymorphicTargetIncludes ?? true,
       jsonEquality: true,
       arrayColumns: true,
+      timeDerivations: true,
+      orderableDurations: true,
       arrayAggregates: options?.capabilities?.arrayAggregates ?? true,
     };
     if (options?.capabilities?.group === false)
@@ -426,7 +434,7 @@ export class FakeAdapter implements Adapter {
       return out;
     });
     if (projection.distinct)
-      rows = [...Distinct.rows(rows, projection.entries.length)];
+      rows = [...Distinct.rows(rows, projection, query.table, matcher)];
     if (query.offset !== undefined) rows = rows.slice(query.offset);
     if (query.limit !== undefined) rows = rows.slice(0, query.limit);
     return rows;
@@ -450,9 +458,8 @@ export class FakeAdapter implements Adapter {
       matcher.evaluateAll(query.conditions, row, query.table),
     );
     // Canonical form for grouping keys: sorted object keys (jsonb ignores
-    // property order). Temporal values are already ISO text in the stored
-    // rows, so durations bucket by written form, matching the matcher's
-    // by-form equality.
+    // property order). `Column.keyOf` first gives equal temporal values one
+    // key, as the matcher's equality has them.
     const normalize = (value: unknown): unknown =>
       Array.isArray(value)
         ? value.map(normalize)
@@ -477,13 +484,14 @@ export class FakeAdapter implements Adapter {
       // normalizing, so key order in the stored text does not split a
       // group. The bucket's key value stays the stored text (the builder
       // decodes it through the column). Kinds resolve once per statement.
+      const columns = keys.map((k) => matcher.operandColumn(k, query.table));
       const jsonKey = keys.map((k) => matcher.operandKind(k, query.table) === "json");
       for (const row of rows) {
         const values = keys.map((k) => matcher.operand(k, row, query.table) ?? null);
         const key = JSON.stringify(
           values.map((value, i) => {
             const parsed =
-              jsonKey[i] && typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+              jsonKey[i] && typeof value === "string" ? (JSON.parse(value) as unknown) : Column.keyOf(columns[i], value);
             return normalize(parsed) ?? null;
           }),
         );

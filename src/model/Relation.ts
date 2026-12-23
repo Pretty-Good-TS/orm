@@ -509,17 +509,17 @@ type IsJson<V> = "json" extends Column.KindOf<V> ? true : false;
 // asked like IsJson.
 export type IsArray<V> = "array" extends Column.KindOf<V> ? true : false;
 
-// The type-level half of the `arrayColumns` capability: whether the
-// REGISTERED adapter executes the array operators, by its own declaration
-// or by what its default plugins contribute (`Adapter.contributes`). An
-// adapter whose types say neither way reads as capable: an unregistered
-// program, or a capability typed `boolean`. The run time refuses each
-// operator by name there.
-export type CanUseArrays = Orm.DefaultAdapter extends {
-  readonly [Adapter.contributes]: { readonly arrayColumns: true };
+// The type-level half of a capability a plugin brings (`arrayColumns`,
+// `timeDerivations`): whether the REGISTERED adapter has it, by its own
+// declaration or by what its default plugins contribute
+// (`Adapter.contributes`). An adapter whose types say neither way reads as
+// capable: an unregistered program, or a capability typed `boolean`. The
+// run time refuses each operator by name there.
+export type CanUse<Name extends keyof Adapter["capabilities"]> = Orm.DefaultAdapter extends {
+  readonly [Adapter.contributes]: { readonly [N in Name]: true };
 }
   ? true
-  : Orm.DefaultAdapter["capabilities"] extends { readonly arrayColumns?: infer Flag }
+  : Orm.DefaultAdapter["capabilities"] extends { readonly [N in Name]?: infer Flag }
     ? // absent from a literal type infers `unknown`; false is false
       unknown extends Flag
       ? false
@@ -527,6 +527,7 @@ export type CanUseArrays = Orm.DefaultAdapter extends {
         ? false
         : true
     : false;
+export type CanUseArrays = CanUse<"arrayColumns">;
 
 // The type-level half of `arrayAggregates` (`pluck` per record and per
 // group), which only an adapter's own declaration can turn on. Read as
@@ -584,7 +585,7 @@ type IsPolymorphicRef<V> = [NonNullable<V>] extends [
 // `where` (its own methods) and `order`; every other pick floor excludes
 // it this slice (derived-values.md adoption steps 3 to 5), and `RefOf`
 // excludes it so a derived ref is never a comparison value.
-declare const derivedSym: unique symbol;
+export declare const derivedSym: unique symbol;
 
 // The kind a ref yields, as a covariant phantom read off its value brand:
 // what an application's input check sees (`InputRef`), since every
@@ -6200,9 +6201,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
       ),
   });
 
-  /** The bucket container for a pick: keyed by wire form through each
-   * entry's column, a refusal naming the entry by its alias or property. */
-  const bucketsOf = (pick: ResolvedGroupPick) =>
+  /** The bucket container for a pick: keyed by value through each entry's
+   * column, a refusal naming the entry by its alias or property. */
+  const bucketsOf = (pick: ResolvedGroupPick, adapter: Adapter) =>
     new Buckets<any>(
       pick.shape,
       pick.entries.map((e) => ({
@@ -6210,6 +6211,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
         label: e.alias ?? e.prop ?? "derived key",
         alias: e.alias,
       })),
+      adapter.capabilities?.orderableDurations === true,
     );
 
   const grouped = (pick: ResolvedGroupPick) => ({
@@ -6225,6 +6227,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           // forms must agree. Each derived entry reads back from the raw row
           // under its positional alias.
           const derived = pick.entries.filter((e) => e.prop === undefined);
+          const adapter = yield* executor(state);
           const records = yield* runAll(
             state,
             derived.length === 0
@@ -6233,7 +6236,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           );
           const meta = Reflect_.of(model);
           return yield* Failure.decoding(meta.name, () => {
-            const map = bucketsOf(pick);
+            const map = bucketsOf(pick, adapter);
             for (const record of records) {
               const state = record[$state] as RecordState;
               // The relation's own annotations come first in the statement's
@@ -6310,7 +6313,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
                 ),
               );
               return yield* Failure.decoding(Reflect_.of(model).name, () => {
-                const map = bucketsOf(pick);
+                const map = bucketsOf(pick, adapter);
                 for (const row of rows) {
                   const key = groupKeyOf(
                     pick,
@@ -6324,7 +6327,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
                       aggProps[alias],
                       row[alias],
                     );
+                  const { size } = map;
                   map.set(key, value);
+                  // Two returned groups under one key: keeping the last would
+                  // drop the other's rows from every total.
+                  if (map.size === size)
+                    throw new Error(
+                      `groupBy: the database returned two groups for one key, ` +
+                        `${JSON.stringify(key)}: it holds two spellings of that value. ` +
+                        `Store the value in one spelling, or group by another key.`,
+                    );
                 }
                 return map;
               });

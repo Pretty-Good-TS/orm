@@ -17,7 +17,7 @@
 - Homomorphic mapped types over the model's fields; every key a user writes is a property key. The rename rig (`tests/rename`) must pass, extended as Task 4 says.
 - Baseline 2026-10-22: 1424 tests, `mise exec -- pnpm typecheck` (tsc, slow: use a long timeout, redirect to a file and read the tail) and `mise exec -- pnpm lint` clean. Keep all three green at every task end. Run tests with `mise exec -- pnpm test` (or `mise exec -- pnpm vitest run <files> --typecheck=false` for a quick runtime loop).
 - Re-read a region before editing it; the user edits between tasks and their edits are intentional.
-- Record every deviation from this plan in the ledger `.superpowers/sdd/2026-10-22-has-side-inverses/progress.md` as `Task N: Ruling: <what> — <why> — <cost if wrong>` (create the ledger with the first line `# SDD ledger — plan: docs/superpowers/plans/2026-10-22-has-side-inverses.md`).
+- Record every deviation from this plan in the ledger `.superpowers/sdd/2026-10-22-has-side-inverses/progress.md` as `Task N: Ruling: <what> — <why> — <cost if wrong>` (create the ledger with the first line `# SDD ledger — plan: docs/plans/2026-10-22-has-side-inverses.md`).
 
 ## Probe findings (2026-10-22, against the real define; nothing here is open)
 

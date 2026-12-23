@@ -447,7 +447,7 @@ namespace Association {
   const builtRelation = (built: unknown): TargetRelation => {
     const state = stateOfRelation(built);
     if (state === undefined)
-      throw new Error("Association.hasOne: the relation target did not build a relation.");
+      throw new Error("A relation given as an association target did not build a relation.");
     return state;
   };
   const callsOrder = (calls: readonly RecordedCall[]): boolean => calls.some(([name]) => name === "order");

@@ -23,7 +23,6 @@ import {
   type TableOf,
 } from "../model/Relation.js";
 import Derivation from "../model/Derivation.js";
-import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import ArrayText from "../query/ArrayText.js";
 import CustomCondition from "../query/CustomCondition.js";
@@ -36,12 +35,13 @@ import Collation from "../query/Collation.js";
 import type Matcher from "../query/Matcher.js";
 import { classifySqlError } from "./kysely-errors.js";
 import { ELEMENTS, postgresArrays } from "./kysely-arrays.js";
+import { postgresTime } from "./kysely-time.js";
 import { polymorphicId } from "./kysely-polymorphic.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
 
-export { postgresArrays };
+export { postgresArrays, postgresTime };
 
 /** One value crossing into the driver, in WIRE form already: the builders
  * encode through the column at the door (Column.encode), so a temporal
@@ -112,8 +112,7 @@ const groupValues = (
 
 /** What an adapter knows of its database's collation: the comparison in
  * use, and the one read of the database's own (absent until asked). */
-type CollationState = { text: Collation; read: Promise<void> | undefined };
-const collations = new WeakMap<object, CollationState>();
+type CollationState = { text: Collation; read: Promise<void> | undefined; error?: unknown };
 
 const OPERATORS = {
   eq: "=",
@@ -346,12 +345,8 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // The first real adapter: translates the IR onto a `Kysely<DB>` instance.
 // Includes are batched loads — one query per include level, `where fk in
 // (...)` — mirroring ActiveRecord's preload; rows come back nested under the
-// IncludeNode's key. No `matcher` extension is shipped yet. Postgres
-// matches the matcher's built-in defaults with one known exception:
-// interval equality. The matcher compares durations by written form, and
-// Postgres compares by magnitude (`'1 mon' = '30 days'`), so a Postgres
-// dialect should override duration `eq`/`neq`/`in` to `compare === 0`
-// once `Plugin.matcher` exists (docs/designing/plugin-matcher.md).
+// IncludeNode's key. No `matcher` extension is shipped: Postgres matches the
+// matcher's built-in defaults.
 //
 // `DB` is the app's kysely schema. Register the instantiated type once
 // (`declare module "@pretty-good/orm" { interface Registry { adapter:
@@ -447,25 +442,6 @@ const coreDerivations = (
     ),
     // Every dialect: a reference in one column is a core column layout.
     polymorphicId(dialect),
-    // `startOf` is Postgres' three-argument `date_trunc`, which truncates
-    // in the named zone. MySQL and SQLite have no portable equivalent, so
-    // they carry no binding and refuse the statement by name
-    // (derived-values.md "Refusal"), as they do for `orm.json.at`.
-    ...(dialect !== "postgres"
-      ? []
-      : [
-          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
-            Derivation.startOf,
-            (args) => {
-              // a node that crossed a JSON boundary was never checked
-              const refusal = Derived.startOfRefusal(args);
-              if (refusal !== undefined)
-                throw new Adapter.Refusal(`KyselyAdapter: orm.time.startOf: ${refusal}`);
-              return (of) => (eb, sqlTag) =>
-                sqlTag`date_trunc(${args.unit}, ${of(eb, sqlTag)}, ${args.timeZone})`;
-            },
-          ),
-        ]),
   ],
 });
 
@@ -585,40 +561,42 @@ export class KyselyAdapter<
     super(options, [
       coreDerivations(options.dialect),
       coreJson(options.dialect),
-      ...(options.dialect === "postgres" ? [postgresArrays()] : []),
+      ...(options.dialect === "postgres" ? [postgresArrays(), postgresTime()] : []),
       lowerIncludes(),
     ]);
     this.dialect = options.dialect;
     this.capabilities = dialectCapabilities(options.dialect, options);
-    // One collation state per options object: a transaction's adapter is
-    // built from the same options and so shares what was read.
-    let state = collations.get(options);
-    if (state === undefined) {
-      state =
-        options.collation !== undefined
-          ? { text: Collation.of(options.collation), read: Promise.resolve() }
-          : { text: Collation.usual(options.dialect), read: undefined };
-      collations.set(options, state);
-    }
-    this.collationState = state;
-    const current = state;
+    // This adapter's own collation state; `begin` hands it to the adapter
+    // of a transaction it opens, which is the same database.
+    this.collationState =
+      options.collation !== undefined
+        ? { text: Collation.of(options.collation), read: Promise.resolve() }
+        : { text: Collation.usual(options.dialect), read: undefined };
+    const self = this;
     this.matcher = {
       // read at each comparison, so it is the database's own once read
       text: {
         get compare() {
-          return current.text.compare;
+          return self.collationState.text.compare;
         },
         get equal() {
-          return current.text.equal;
+          return self.collationState.text.equal;
         },
         get fold() {
-          return current.text.fold;
+          return self.collationState.text.fold;
         },
       },
     };
   }
 
-  private readonly collationState: CollationState;
+  private collationState: CollationState;
+
+  /** The error of the one read of the database's collation, when it
+   * failed: the read is not raised (the dialect's usual setup stays in
+   * use), and this is where to see why. Undefined otherwise. */
+  get collationReadError(): unknown {
+    return this.collationState.error;
+  }
 
   /** How this database compares text, for the in-memory evaluator
    * (text-ordering.md): the collation stated in the options, else the
@@ -637,6 +615,10 @@ export class KyselyAdapter<
     const state = this.collationState;
     return (state.read ??= (async () => {
       if (this.dialect === "sqlite") return;
+      // Over a transaction the caller opened, a failed statement would
+      // abort THEIR transaction (Postgres): nothing is read there, and
+      // the usual setup stays unless the collation was stated.
+      if (this.db.isTransaction) return;
       try {
         if (this.dialect === "postgres") {
           const { rows } = await sql<{ info: Parameters<typeof Collation.postgresDatabase>[0] }>`select to_jsonb(d) as info from pg_database d where datname = current_database()`.execute(this.raw);
@@ -647,10 +629,11 @@ export class KyselyAdapter<
           }
         } else {
           const { rows } = await sql<{ collation: unknown }>`select @@collation_database as collation`.execute(this.raw);
-          if (typeof rows[0]?.collation === "string") state.text = Collation.named(rows[0].collation);
+          if (typeof rows[0]?.collation === "string") state.text = Collation.mysqlDatabase(rows[0].collation);
         }
-      } catch {
-        // the usual setup stays
+      } catch (error) {
+        // the usual setup stays; the cause is kept (`collationReadError`)
+        state.error = error;
       }
     })());
   }
@@ -688,9 +671,10 @@ export class KyselyAdapter<
   };
 
   /** What the default plugin set contributes, for the types: the array
-   * operators on Postgres (`postgresArrays`). */
+   * operators and the time derivations on Postgres (`postgresArrays`,
+   * `postgresTime`). */
   declare readonly [Adapter.contributes]: [D] extends ["postgres"]
-    ? { readonly arrayColumns: true }
+    ? { readonly arrayColumns: true; readonly timeDerivations: true }
     : {};
 
   /** The IR speaks dynamic table/column strings; the typed `db` is for the
@@ -1467,6 +1451,13 @@ export class KyselyAdapter<
 
   /** The transaction primitive (effect.md §7), over kysely's controlled
    * transaction; `transaction(fn)` is derived from it by `Adapter.Base`. */
+  /** Gives a transaction's adapter this adapter's collation state: one
+   * database, one read. */
+  private sharing(transaction: KyselyAdapter<any, D, Declared>): KyselyAdapter<any, D, Declared> {
+    transaction.collationState = this.collationState;
+    return transaction;
+  }
+
   override async begin(): Promise<Adapter.Transaction> {
     // A transaction-scoped adapter joins (the Rails default): same adapter,
     // nothing to commit or roll back of its own.
@@ -1478,7 +1469,7 @@ export class KyselyAdapter<
     // Mounted options ride into the transaction's adapter — a custom
     // condition must compile inside `tx` exactly as outside it.
     return {
-      adapter: new KyselyAdapter(trx, this.options),
+      adapter: this.sharing(new KyselyAdapter(trx, this.options)),
       commit: () => trx.commit().execute(),
       rollback: () => trx.rollback().execute(),
     };

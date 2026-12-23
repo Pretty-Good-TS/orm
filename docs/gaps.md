@@ -410,38 +410,33 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   not started. The statement, the kysely adapter and the matcher take any
   derivation over an aggregate; the refs offer an array's own operators
   over `pluck` and nothing else, so `having((g) =>
-  Derivation.startOf(g.max(...), ...))` cannot be written. *Fit:
+  Time.startOf(g.max(...), ...))` cannot be written. *Fit:
   natural.*
 - ~~**The matcher's `min` and `max` of a text column**~~ — cured
   2026-12-23 by [text-ordering.md](implemented/text-ordering.md): text
   compares in memory by the adapter's collation, or the column's own.
-  Left for the array work: `pluck`'s order and the `min`/`max` of an
-  array's text elements still go through `picksByOrder` (that record's
-  "For the array work").
-- **NULLs last by default in `order()`** — **Patrick's decision**, since
-  it changes the results of released queries; ticketed 2026-12-22, not
-  started. The ORM-wide rule: an order entry over a value that can be
-  NULL puts NULLs last, ascending and descending, on every dialect,
-  unless it says otherwise; an entry over a column the model declares
-  non-nullable carries no placement. Today `order()` takes the dialect's
-  default instead (Postgres puts NULLs first when descending; MySQL and
-  SQLite first when ascending;
-  [derived-values.md](implemented/derived-values.md) "NULL placement").
-  The hasOne branch's picked row and the array `pluck` follow
-  the rule. Cost, measured: on Postgres `DESC NULLS LAST` does not use an
-  ordinary index, so a descending `order()` with a limit on a *nullable*
-  column would sort the table unless its index is declared `DESC NULLS
-  LAST` ([array-columns.md](partially-implemented/array-columns.md) "NULL placement:
-  the ORM-wide rule"). *Fit: natural.*
-- **The matcher compares scalar temporal values by their written form**
-  — found 2026-12-22 while building array columns, not started. `eq`,
-  `neq` and `in` over a scalar temporal column compare text, so a row
-  that still holds the driver's spelling, or two durations of equal
-  length written differently, can differ in memory from Postgres.
-  Elements of an array column compare by value (`Column.sameElement`).
-  The cure is one equality for both; for durations it reverses a stated
-  default, so it needs a decision. (`numeric` had the same fault and was
-  fixed the same day.) *Fit: natural.*
+  `pluck` and the `min`/`max` of an array's text elements follow it too.
+- **Equal `numeric` texts are two group keys in memory** — found
+  2026-12-23, not started. `eq` holds `"1.5"` equal to `"1.50"`, but
+  `groups.get("1.5")` misses the group Postgres returned as `"1.50"`, and a
+  distinct projection computed in memory keeps both. The cure is one key
+  per number (`Column.keyOf`), kept apart where the database stores decimals
+  as text, as durations are. *Fit: natural.*
+- **A temporal value with nanoseconds does not equal its stored row in
+  memory** — found 2026-12-23, not started. Postgres rounds to
+  microseconds when it stores or compares, and the matcher compares all nine
+  digits. `Temporal.Now` in the polyfill gives milliseconds, so it takes a
+  value from elsewhere or a native Temporal. *Fit: natural.*
+- **NULLs last by default in `order()`** — **decided against**
+  (Patrick, 2026-12-23). An `order()` entry that states no placement
+  leaves it to the database: Postgres puts NULLs last ascending and first
+  descending, MySQL and SQLite the opposite. `{ nulls: "last" }` states it
+  where it matters. A default would make every descending `order()` with a
+  limit on a nullable Postgres column sort the table, because `DESC NULLS
+  LAST` cannot use an ordinary index, and it would change the results of
+  released queries. `pluck` and the row a hasOne picks keep their
+  own rule, NULLs last
+  ([derived-values.md](implemented/derived-values.md) "NULL placement").
 - **`Column.declarationOrder` on a Postgres enum column** — found
   2026-12-22, not started. The compiled `array_position(text[], column)`
   has no match for an enum type, so the query fails in the database. A

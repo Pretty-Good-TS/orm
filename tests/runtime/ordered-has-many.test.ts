@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Derivation from "../../src/model/Derivation.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
@@ -200,6 +202,40 @@ describe("writes", () => {
     // conditions fill the nested rows too
     const withDrafts = await Writer.on(adapter).create({ name: "D", drafts: [{ title: "d", rank: 1, score: null }] });
     expect(withDrafts.drafts.map((p) => p.status)).toEqual(["draft"]);
+  });
+});
+
+describe("an order the matcher cannot evaluate", () => {
+  test("a nested write of two or more rows is refused before any child row is written", async () => {
+    const opaque = Derivation.define("test.orderedOpaque", Column.String)<Record<string, never>>().output(Column.String);
+    class Shelf extends Model.define("OrderedShelf", "ordered_shelves", { id: Column.Int32.pipe(Column.generated) })
+      .associations(
+        (Base) =>
+          class extends Base {
+            books = Association.hasMany(Tome.order((b) => opaque(b.title, {}) as never), { inverse: (b) => b.shelf });
+          },
+      )
+      .base() {}
+    class Tome extends Model.define("OrderedTome", "ordered_tomes", {
+      id: Column.Int32.pipe(Column.generated),
+      shelfId: Column.Int32.pipe(Column.foreignKey(() => Shelf)),
+      title: Column.String,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            shelf = Association.belongsTo(Shelf);
+          },
+      )
+      .base() {}
+    const adapter = new FakeAdapter({ ordered_shelves: [], ordered_tomes: [] }, { models: [Shelf, Tome] });
+    await expect(Shelf.on(adapter).create({ books: [{ title: "a" }, { title: "b" }] })).rejects.toThrow(
+      /"books" on OrderedShelf: the member is ordered by the derivation "test.orderedOpaque"/,
+    );
+    expect(adapter.tables["ordered_tomes"]).toEqual([]);
+    // one row needs no sort
+    const one = await Shelf.on(adapter).create({ books: [{ title: "a" }] });
+    expect(one.books.length).toBe(1);
   });
 });
 
