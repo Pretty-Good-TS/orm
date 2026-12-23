@@ -3701,6 +3701,10 @@ Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.m
    lower-scalar-aggregates keeps a derived column entry that sits beside a
    scalar in a projection (it came back null), and refuses a scalar in the
    `first.filter` of a count.
+8. **Patrick kept two behaviours as built**: item 5 above, which amends
+   the 2026-10-21 ruling for polymorphic members only; and an entry for
+   one target does not load the other targets whole when another entry is
+   scoped (merge test 6 in the record is corrected).
 
 ## 2026-12-21: Array columns, designed
 
