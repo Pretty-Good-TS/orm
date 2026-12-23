@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Preload from "../../src/model/Preload.js";
 import type { ExistsRef, PathRefs, WhereRefs } from "../../src/model/Relation.js";
@@ -12,8 +13,9 @@ import {
   Studio,
   type Teacher,
 } from "../helpers/narrowing.js";
+import { Room, Service as Slot, Slip } from "../helpers/single-column.js";
 
-// One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
+// One target of a polymorphic member (docs/implemented/polymorphic-narrowing.md).
 
 describe("is(Target) in scalars", () => {
   test("the narrowed member has the whole surface of a belongsTo to the target", () => {
@@ -109,10 +111,74 @@ describe("is(Target) in filters", () => {
     expectTypeOf(row!).toEqualTypeOf<Model.RecordType.Strict<Bookable>>();
   });
 
+  test("a reference stored in one column has the same surface", () => {
+    void Slip.where((s) => {
+      expectTypeOf(s.text.is(Slot)).toEqualTypeOf<ExistsRef<Slot> & PathRefs<Slot, readonly []>>();
+      expectTypeOf(s.json.is(Slot)).toEqualTypeOf<ExistsRef<Slot> & PathRefs<Slot, readonly []>>();
+      return s.json.is(Slot).some((v) => v.price.gt(0));
+    });
+    void Slip.order((s) => s.text.is(Slot).area.name);
+    // @ts-expect-error — not a target
+    void Slip.where((s) => s.json.is(Studio).some());
+    // @ts-expect-error — price is a Service column
+    void Slip.where((s) => s.json.is(Room).some((r) => r.price.gt(0)));
+  });
+
   test("an untyped builder stays untyped", () => {
     void Bookable.where((b: any) => b.template.is(BookableTemplate).some());
   });
 });
+
+class Pinned extends Model.define("Pinned", "pinned", {
+  id: Column.Int32,
+  kind: Column.PolymorphicRef.discriminator(() => [BookableTemplate, Service]),
+  target: Column.Int32.pipe(Column.foreignKey(() => [BookableTemplate, Service])),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([BookableTemplate, Service], {
+          type: () => this.kind,
+          id: () => this.target,
+        });
+      },
+  )
+  .scope({ services: Model.scope((q) => q.where({ kind: "Booking::Service" }), { narrows: true }) })
+  .base() {}
+
+/** A plain column named `<member>Type` beside a reference in one column. */
+class Ticket extends Model.define("Ticket", "tickets", {
+  id: Column.Int32,
+  subjectType: Column.Literal("vip", "standard"),
+  subjectRef: Column.PolymorphicRef.json(() => [BookableTemplate, Service]),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([BookableTemplate, Service]);
+      },
+  )
+  .base() {}
+
+/** A hook that may write the type column. */
+class Hooked extends Model.define("Hooked", "hooked", {
+  id: Column.Int32,
+  ...Column.PolymorphicRef.columns.id(Column.Int32)(
+    { subjectType: "type", subjectId: "id" },
+    () => [BookableTemplate, Service],
+  ),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([BookableTemplate, Service]);
+      },
+  )
+  .hooks({
+    beforeUpdate: (draft) =>
+      draft.subjectId === 0 ? draft.patch({ subjectType: "Booking::Service", subjectId: 1 }) : undefined,
+  })
+  .base() {}
 
 type Loaded<Inst, I = {}> = Model.RecordType.Strict<Inst, I>;
 
@@ -226,6 +292,119 @@ describe("reading the member", () => {
 
   test("a typed-any builder and an any record degrade without errors", () => {
     void ((row: any) => row.template.is(Service).name);
+  });
+});
+
+describe("the type column narrows the member", () => {
+  const services = ClassTagLink.where({ templateType: Service.modelName });
+
+  test("a loaded member is the pinned target's record", async () => {
+    const link = (await services.includes({ template: Preload.is(Service, { teacher: {} }) }).first())!;
+    expectTypeOf(link.template.status).toExtend<string>();
+    expectTypeOf(link.template.teacher?.name).toExtend<string | undefined>();
+    // @ts-expect-error — priceCents is a BookableTemplate column
+    void link.template.priceCents;
+    expectTypeOf(link.template.is(Service)!.teacher?.name).toExtend<string | undefined>();
+    expectTypeOf(link.template.is(BookableTemplate)).toEqualTypeOf<undefined>();
+    // @ts-expect-error — still not a target
+    void link.template.is(Studio);
+    // without the condition it is either target
+    const either = (await ClassTagLink.includes({ template: {} }).first())!;
+    // @ts-expect-error — status is a Service column
+    void either.template.status;
+  });
+
+  test("an unloaded member loads as the pinned target, and its stored reference names it", async () => {
+    const link = (await services.first())!;
+    expectTypeOf(await link.template).toEqualTypeOf<Loaded<Service>>();
+    expectTypeOf(link.template.ref!.type).toEqualTypeOf<"Booking::Service">();
+    // is(Target) stays the handle it is on every unloaded member
+    expectTypeOf(await link.template.is(BookableTemplate)).toEqualTypeOf<Loaded<BookableTemplate> | undefined>();
+  });
+
+  test("through a list, a scope that narrows, narrow(), and a stored value", async () => {
+    const both = (await ClassTagLink.where({ templateType: [Service.modelName, BookableTemplate.modelName] })
+      .includes({ template: {} })
+      .first())!;
+    // @ts-expect-error — either of the two
+    void both.template.status;
+    const one = (await ClassTagLink.where({ templateType: [Service.modelName] }).includes({ template: {} }).first())!;
+    void one.template.status;
+    const narrowed = (await ClassTagLink.relation()
+      .narrow<{ templateType: "Booking::Service" }>()
+      .includes({ template: {} })
+      .first())!;
+    void narrowed.template.status;
+    const wide = (await ClassTagLink.relation()
+      .narrow<{ templateType: "Booking::Service" | "Booking::BookableTemplate" }>()
+      .includes({ template: {} })
+      .first())!;
+    // @ts-expect-error — either of the two
+    void wide.template.status;
+    const same = (await ClassTagLink.where({ templateType: one.templateType }).includes({ template: {} }).first())!;
+    void same.template.status;
+    const scoped = (await Pinned.services().includes({ subject: {} }).first())!;
+    void scoped.subject.status;
+    const groups = await ClassTagLink.groupBy((l) => l.templateType).all();
+    expectTypeOf(await groups.get("Booking::Service")![0]!.template).toEqualTypeOf<Loaded<Service>>();
+  });
+
+  test("a type column the member picked by name", async () => {
+    const row = (await Pinned.where({ kind: Service.modelName }).includes({ subject: {} }).first())!;
+    void row.subject.status;
+  });
+
+  test("a plain column named <member>Type says nothing about a member stored in one column", async () => {
+    const row = (await Ticket.where({ subjectType: "vip" }).includes({ subject: {} }).first())!;
+    expectTypeOf(row.subject).toEqualTypeOf<Loaded<Ticket, { subject: {} }>["subject"]>();
+    expectTypeOf(row.subject).not.toBeNever();
+  });
+
+  test("a hook that may write the type column does not bring the old narrowing back", async () => {
+    const row = (await Hooked.where({ subjectType: Service.modelName }).first())!;
+    const moved = await row.update({ subject: (await BookableTemplate.first())! });
+    expectTypeOf<"Booking::BookableTemplate">().toExtend<Column.Untagged<typeof moved.subjectType>>();
+    void moved.subject.priceCents;
+  });
+
+  test("a nullable type column does not narrow yet", async () => {
+    const row = (await Bookable.where({ templateType: Service.modelName }).includes({ template: {} }).first())!;
+    // @ts-expect-error — criteria do not narrow a nullable column
+    void row.template!.status;
+  });
+
+  test("an entry for the excluded target is accepted", async () => {
+    const link = (await services.includes({ template: Preload.is(BookableTemplate, { studio: {} }) }).first())!;
+    void link.template.status;
+  });
+
+  test("a narrowed record serves whatever asks for the wide one", async () => {
+    const loaded = (_: Preload.Resolved<typeof ClassTagLink, { template: {} }>) => {};
+    const plain = (_: Model.RecordType<ClassTagLink>) => {};
+    const strict = (_: Loaded<ClassTagLink>) => {};
+    const link = (await services.includes({ template: {} }).first())!;
+    loaded(link);
+    plain(link);
+    const bare = (await services.first())!;
+    plain(bare);
+    strict(bare);
+  });
+
+  test("a new record drops the narrowing its member no longer has", async () => {
+    const link = (await services.includes({ template: {} }).first())!;
+    // include refetches the row, whose type column may have changed since
+    // @ts-expect-error — either target
+    void (await link.include({ template: {} })).template.status;
+    // @ts-expect-error — and keepColumns takes the reference from the new row
+    void (await link.include.keepColumns({ template: {} })).template.status;
+    const moved = await link.update({ template: (await BookableTemplate.first())! });
+    void moved.template.priceCents;
+    expectTypeOf(moved.templateType).toExtend<"Booking::Service" | "Booking::BookableTemplate">();
+    expectTypeOf<"Booking::BookableTemplate">().toExtend<Column.Untagged<typeof moved.templateType>>();
+    const touched = await link.update({ classTagId: 2 });
+    void touched.template.status;
+    const typed = await link.update({ templateType: BookableTemplate.modelName, templateId: 1 });
+    expectTypeOf((await typed.template).priceCents).toExtend<number | null>();
   });
 });
 

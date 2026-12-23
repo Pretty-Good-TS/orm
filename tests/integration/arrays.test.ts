@@ -576,7 +576,8 @@ describe("drivers and plugins", () => {
   describe("a plugin that rewrites statements carries array operands and values", () => {
     const ids = (rows: readonly { id: number }[]) => rows.map((row) => row.id).sort((a, b) => a - b);
     const withPlugins = (...plugins: Adapter.Plugin[]) =>
-      new KyselyAdapter(db, { dialect: "postgres", plugins: plugins as never });
+      // the collation is stated, so the adapter sends no statement to read it
+      new KyselyAdapter(db, { dialect: "postgres", collation: "C", plugins: plugins as never });
     /** The rows and the SQL of one run. */
     const run = async <T>(query: (on: any) => PromiseLike<T>, on: unknown) => {
       statements.length = 0;

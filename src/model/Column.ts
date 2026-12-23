@@ -6,6 +6,7 @@ import ArrayOperators from "../query/ArrayOperators.js";
 import ArrayText from "../query/ArrayText.js";
 import JsonText from "../query/JsonText.js";
 import Chainable from "../utils/Chainable.mts";
+import Collation from "../query/Collation.js";
 import Decimal from "../query/Decimal.js";
 import Derived from "../query/Derived.js";
 import JsonPath from "./JsonPath.js";
@@ -2189,6 +2190,9 @@ namespace Column {
     readonly numeric?: { readonly precision?: number; readonly scale?: number };
     readonly dbType?: string;
     readonly columnName?: string;
+    /** The column's own collation, when stated (`Column.collation`): the
+     * database's name for it, or the comparison. */
+    readonly collation?: string | Collation;
     readonly literals?: readonly (string | number | boolean)[];
     readonly order?: "declaration";
     /** `"asNull"` when the column reads a stored top-level json null as
@@ -2390,6 +2394,26 @@ namespace Column {
     <S extends Schema.Top>(column: S): S["Rebuild"] =>
       column.annotate({ "orm/dbType": type });
 
+  /** States the collation a text column has in the database, when it is
+   * not the database's own (text-ordering.md): the database's name for it
+   * (`Column.collation("de-x-icu")`, `"C"`, `"utf8mb4_bin"`, `"NOCASE"`),
+   * or the comparison itself (`Column.collation({ compare })`). The
+   * in-memory evaluator then orders and compares this column's text by
+   * it, in place of the adapter's collation. It says what the database
+   * has: it writes no DDL and adds no `COLLATE` to a statement. */
+  export const collation =
+    (stated: string | Collation) =>
+    <S extends Any>(schema: S): S => {
+      if (
+        (typeof stated !== "string" || stated.length === 0) &&
+        (typeof stated !== "object" || stated === null || typeof stated.compare !== "function")
+      )
+        throw new Error(
+          `Column.collation: takes the database's name for a collation, or a comparison ({ compare }).`,
+        );
+      return schema.annotate({ "orm/collation": stated }) as never;
+    };
+
   /** The door check for `Column.name`: the stored name must be a string
    * literal, because the types build column references and the schema
    * seam from it. */
@@ -2518,6 +2542,7 @@ namespace Column {
       numeric?: { precision?: number; scale?: number };
       dbType?: string;
       columnName?: string;
+      collation?: string | Collation;
       literals?: readonly (string | number | boolean)[];
       order?: "declaration";
       jsonNull?: "asNull";
@@ -2555,6 +2580,8 @@ namespace Column {
       out.dbType = merged["orm/dbType"];
     if (typeof merged["orm/columnName"] === "string")
       out.columnName = merged["orm/columnName"];
+    if (typeof merged["orm/collation"] === "string" || typeof merged["orm/collation"] === "object")
+      out.collation = merged["orm/collation"] as string | Collation;
     if (globalThis.Array.isArray(merged["orm/literals"]))
       out.literals = merged["orm/literals"] as readonly (string | number | boolean)[];
     if (merged["orm/order"] === "declaration") out.order = "declaration";

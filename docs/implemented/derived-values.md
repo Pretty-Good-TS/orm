@@ -454,6 +454,11 @@ reason above; `Derivation.among` and `Json.at` are the applicable values):
   proves the vocabulary is a vocabulary and closes a live wrongness with
   nothing to do with json.
 
+*Added 2026-12-23: core also has `orm.polymorphic.id`, which reads a
+target's id out of a polymorphic reference stored in one column. Core
+builds it for `member.is(Target)`; it is not public
+([polymorphic-narrowing.md](polymorphic-narrowing.md)).*
+
 ## The authoring surface
 
 **Applying a definition returns a ref, not a condition.** Every position

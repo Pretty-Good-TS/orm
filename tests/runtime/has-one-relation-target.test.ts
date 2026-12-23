@@ -1605,21 +1605,20 @@ describe("the matcher", () => {
     };
     expect(matcher.scalar(picked, { id: 1 }, "companies")).toBe("Bergen");
     expect(matcher.scalar(picked, { id: 3 }, "companies")).toBeNull();
-    // faithful only when every order column's kind is known and is not text
+    // a first row is supported whatever its order reads: text compares by
+    // the adapter's collation, or by code point with none (text-ordering.md)
     const typed = Matcher.create({
       tables: (table) => seed[table] ?? [],
       columns: (table) => (table === "branches" ? Reflect_.of(Branch).columnsByName : undefined),
     });
     const condition = (scalar: Query.Scalar): Query.Condition => ({ operand: { scalar }, op: "eq", value: "x" });
     expect(typed.supports([condition(picked)])).toBe(true);
-    expect(matcher.supports([condition(picked)])).toBe(false); // kinds unknown
+    expect(matcher.supports([condition(picked)])).toBe(true); // kinds unknown
     const byCity: Query.Scalar = {
       ...scalar,
       first: { order: [{ operand: { column: "city" }, direction: "asc", nulls: "last" }] },
     };
-    // text orders by collation in a database and by code point here
-    expect(typed.supports([condition(byCity)])).toBe(false);
-    // it still evaluates (an in-memory adapter owns its order)
+    expect(typed.supports([condition(byCity)])).toBe(true);
     expect(typed.scalar(byCity, { id: 1 }, "companies")).toBe("Bergen");
   });
 });

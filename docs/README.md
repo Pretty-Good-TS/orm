@@ -38,7 +38,14 @@
   an order, the first row of that relation per parent, preloaded with a
   lateral join (a window function on SQLite) and read in `where` and `order` as an ordered scalar,
   behind the `firstRowPerGroup` and `firstRowSubqueries` capabilities,
-  with no writes through it; with no order, an ordinary hasOne).
+  with no writes through it; with no order, an ordinary hasOne,
+  polymorphic-narrowing (one target of a polymorphic member:
+  `is(Target)` in queries on every reference layout, `Preload.is` in
+  include trees, `is` on the record's member, and the type column
+  narrowing the member's type),
+  text-ordering (the adapter owns how text compares in memory: it reads
+  its database's collation once, a column can state its own with
+  `Column.collation`, and nothing declines over a text order).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -47,11 +54,6 @@
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
     grain 2 (annotations) is [annotations](implemented/annotations.md)'s,
     built 2026-10-14.
-  - [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
-    — slices 1–3 shipped (`is(Target)` in query refs over the type/id
-    pair, `Preload.is`, `is` on the record's member); left are `is` in
-    query refs over the single-column layouts and the type column
-    narrowing the member's type.
   - [array-columns.md](partially-implemented/array-columns.md) — slices
     1 and 2 shipped (`Column.Array`, its operators as a plugin, element
     predicates, derived arrays, aggregates of the elements, `pluck` per

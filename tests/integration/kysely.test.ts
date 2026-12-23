@@ -3648,7 +3648,8 @@ describe("write statements on real SQL", () => {
     beforeAll(() => {
       mysql = new KyselyAdapter(
         new Kysely({ dialect: capturingDialect(pgliteDialect(client), captured) }),
-        { dialect: "mysql" },
+        // the collation is stated, so the adapter sends no statement to read it
+        { dialect: "mysql", collation: "utf8mb4_0900_ai_ci" },
       );
     });
 

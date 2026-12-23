@@ -348,3 +348,16 @@ describe("Column.foreignKey thunks and Model.self", () => {
     void Column.Int32.pipe(Column.foreignKey("User.id"));
   });
 });
+
+describe("Column.collation and the adapter's collation option", () => {
+  test("a name or a comparison; the column's type is unchanged", () => {
+    const named = Column.String.pipe(Column.collation("de-x-icu"));
+    const stated = Column.Nullable(Column.String).pipe(Column.collation({ compare: (a, b) => a.length - b.length }));
+    expectTypeOf(named).toEqualTypeOf<typeof Column.String>();
+    expectTypeOf(stated["Type"]).toEqualTypeOf<(typeof Column.String)["Type"] | null>();
+    // @ts-expect-error a number is neither
+    void Column.String.pipe(Column.collation(1));
+    // @ts-expect-error a comparison has compare
+    void Column.String.pipe(Column.collation({ equal: () => true }));
+  });
+});

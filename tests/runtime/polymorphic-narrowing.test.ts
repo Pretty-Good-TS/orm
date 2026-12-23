@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import type { WhereBuild } from "../../src/model/Relation.js";
+import Preload from "../../src/model/Preload.js";
+import { lowerIncludes } from "../../src/plugins/lower-includes.js";
 import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
 import { forwardScopes } from "../../src/plugins/forward-scopes.js";
 import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
@@ -8,11 +10,10 @@ import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
-import { Bookable, BookableTemplate, Enrollment, Service, Studio, narrowingModels, narrowingSeed } from "../helpers/narrowing.js";
+import { Bookable, BookableTemplate, ClassTagLink, Enrollment, Service, Studio, narrowingModels, narrowingSeed } from "../helpers/narrowing.js";
 import { filterCases, scalarCases } from "../helpers/narrowing-cases.js";
-import { Badge, Owner, Sticker, polymorphicSeed } from "../helpers/polymorphic.js";
 
-// One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
+// One target of a polymorphic member (docs/implemented/polymorphic-narrowing.md).
 
 const fake = (options: ConstructorParameters<typeof FakeAdapter>[1] = {}) =>
   new FakeAdapter(narrowingSeed(), { models: narrowingModels, ...options });
@@ -233,6 +234,21 @@ describe("is(Target) in scalars", () => {
   });
 });
 
+describe("a chain whose type column is pinned", () => {
+  test("the excluded target is undefined on the loaded member, and its entry runs no statement", async () => {
+    const adapter = fake({ plugins: [lowerIncludes()] });
+    const links = await ClassTagLink.on(adapter)
+      .where({ templateType: Service.modelName })
+      .includes({ template: Preload.is(BookableTemplate, { studio: {} }) })
+      .all();
+    expect(links.map((link) => [link.template.status, link.template.is(BookableTemplate)])).toEqual(
+      links.map(() => ["retired", undefined]),
+    );
+    expect(links.length).toBeGreaterThan(0);
+    expect(adapter.selects().map((query) => query.table)).toEqual(["class_tag_links", "services"]);
+  });
+});
+
 describe("is(Target): refusals, by name", () => {
   const where = (build: (b: any) => any) => () => void Bookable.on(fake()).where(build);
 
@@ -281,13 +297,4 @@ describe("is(Target): refusals, by name", () => {
     expect(where((b) => b.template.is(Service).every())).toThrow(/every takes a target-side filter/);
   });
 
-  test("the single-column layouts", () => {
-    const adapter = new FakeAdapter(polymorphicSeed());
-    expect(() => Sticker.on(adapter).where((s) => s.subject.is(Owner).some())).toThrow(
-      /"subject"\.is\(Owner\) on Sticker: .*delimited layout/s,
-    );
-    expect(() => Badge.on(adapter).where((b) => b.subject.is(Owner).some())).toThrow(
-      /"subject"\.is\(Owner\) on Badge: .*json layout/s,
-    );
-  });
 });

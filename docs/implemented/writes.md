@@ -445,7 +445,7 @@ applied to the write that just ran; settled 2026-10-21):
   only:** the member is a view over the passed record, not the same
   object, so `note.subject === user` is false. The view adds
   `is(Target)`, which every loaded polymorphic member has
-  ([polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md));
+  ([polymorphic-narrowing.md](polymorphic-narrowing.md));
   its columns, loaded branches and annotations are the passed record's.
   A plain belongsTo slot is unchanged: its member is still the passed
   record itself. A record keeps the adapter it was loaded through, so a

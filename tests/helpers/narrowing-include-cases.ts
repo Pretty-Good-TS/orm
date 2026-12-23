@@ -3,7 +3,7 @@ import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import { Bookable, BookableTemplate, ClassTagLink, Enrollment, Service, Studio } from "./narrowing.js";
 
-// The include half of docs/partially-implemented/polymorphic-narrowing.md: the merge
+// The include half of docs/implemented/polymorphic-narrowing.md: the merge
 // tests Patrick required on 2026-12-21, each through every door that
 // merges include trees, and the single-entry cases. Run in memory
 // (tests/runtime) and on PGlite (tests/integration) against one expected

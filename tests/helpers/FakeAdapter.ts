@@ -1,4 +1,5 @@
 import Adapter from "../../src/query/Adapter.js";
+import Collation from "../../src/query/Collation.js";
 import Failure from "../../src/query/Failure.js";
 import Orm from "../../src/Orm.js";
 import Distinct from "../../src/query/Distinct.js";
@@ -125,6 +126,10 @@ export class FakeAdapter implements Adapter {
       plugins?: Adapter.Base.Options<unknown, unknown>["plugins"];
       /** Declared, never sniffed; defaults to Postgres like the test rig. */
       dialect?: Adapter.Dialect;
+      /** How this in-memory database compares text (text-ordering.md): a
+       * database's name for a collation, or the comparison. Code point
+       * (`"C"`) when not given. */
+      collation?: string | Collation;
       /** Unique column sets per table, the fake's stand-in for unique
        * indexes (writes.md §10). */
       unique?: { readonly [table: string]: readonly (readonly string[])[] };
@@ -172,6 +177,7 @@ export class FakeAdapter implements Adapter {
     this.matcher = {
       tables: (table: string) => this.tables[table] ?? [],
       columns,
+      text: Collation.of(options?.collation ?? "C"),
       ...options?.matcher,
     };
     const given = options?.plugins;
@@ -236,42 +242,17 @@ export class FakeAdapter implements Adapter {
         })
         .filter((row) => matcher.evaluateAll(first.filter ?? [], row, query.table));
     }
-    for (const entry of [...query.order].reverse()) {
-      // Each row's key is computed ONCE (a scalar leaf is a per-row
-      // subquery through the tables hook; a derivation runs its evaluator),
-      // then the rows sort by key; the comparator never re-evaluates.
-      const keys = new Map<Row, unknown>(
-        rows.map((row) => [row, matcher.operand(entry.operand, row, query.table)]),
-      );
-      const valueOf = (row: Row) => keys.get(row);
-      // The entry orders in its operand's declared kind.
-      const kind = matcher.operandKind(entry.operand, query.table);
-      rows = [...rows].sort((a, b) => {
-        // ORDER BY over wire-form row values: by the column's declared kind
-        // when `models` knows it (temporal text parses back and orders as
-        // the values do); otherwise JS's polymorphic `<` coercion is the
-        // deliberate stand-in for SQL comparison on the seeded fixtures.
-        // NULLs take the declared dialect's placement unless the entry says
-        // otherwise; scalar values are NULL for every empty set, so
-        // placement matters here.
-        const l = valueOf(a) as any;
-        const r = valueOf(b) as any;
-        const first =
-          entry.nulls === undefined
-            ? Adapter.nullsFirst(this.dialect, entry.direction)
-            : entry.nulls === "first";
-        const lNull = l === null || l === undefined;
-        const rNull = r === null || r === undefined;
-        if (lNull || rNull) {
-          if (lNull && rNull) return 0;
-          // `first` is about the final order, so it applies directly rather
-          // than through the direction flip below.
-          return (lNull ? -1 : 1) * (first ? 1 : -1);
-        }
-        const cmp = Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
-        return entry.direction === "asc" ? cmp : -cmp;
-      });
-    }
+    // ORDER BY through the matcher's own sort (each entry by its operand's
+    // kind, text by this adapter's collation or the column's own). An
+    // entry that names no NULL placement takes the declared dialect's.
+    rows = matcher.sorted(
+      rows,
+      query.order.map((entry) => ({
+        ...entry,
+        nulls: entry.nulls ?? (Adapter.nullsFirst(this.dialect, entry.direction) ? "first" : "last"),
+      })),
+      query.table,
+    );
     return rows;
   }
 

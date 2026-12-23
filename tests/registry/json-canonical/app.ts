@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import type { Kysely } from "kysely";
-import { Column, Model } from "../../../src/index.js";
+import { Association, Column, Model } from "../../../src/index.js";
 import { KyselyAdapter } from "../../../src/adapters/kysely.js";
 
 // The json equality capability, POSITIVE half on a byte-comparing dialect:
@@ -34,3 +34,36 @@ void Doc.where((d) => d.data.eq({ a: 1 }));
 void Doc.where((d) => d.data.in([{ a: 1 }]));
 void Doc.groupBy((d) => d.data);
 void Doc.select((d) => ({ data: d.data })).distinct().all();
+
+// One target of a polymorphic member, by layout (polymorphic-narrowing.md):
+// every layout is read, as without the declaration (../json-undeclared).
+class Owner extends Model.define("Owner", "owners", { id: Column.Int32, name: Column.String }).base() {}
+class Tag extends Model.define("Tag", "tags", {
+  id: Column.Int32,
+  jsonRef: Column.Nullable(Column.PolymorphicRef.json(() => [Owner])),
+  textRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner])),
+  picked: Column.PolymorphicRef.json(() => [Owner]),
+  ...Column.PolymorphicRef.columns({ pairType: "type", pairId: "id" }, () => [Owner]),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        json = Association.belongsTo.polymorphic([Owner]);
+        text = Association.belongsTo.polymorphic([Owner]);
+        pair = Association.belongsTo.polymorphic([Owner]);
+        other = Association.belongsTo.polymorphic([Owner], { ref: () => this.picked });
+      },
+  )
+  .base() {}
+class Pin extends Model.define("Pin", "pins", { id: Column.Int32, tagId: Column.Int32 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        tag = Association.belongsTo(Tag);
+      },
+  )
+  .base() {}
+void Tag.where((t) => t.text.is(Owner).some());
+void Tag.where((t) => t.json.is(Owner).some());
+void Tag.where((t) => t.other.is(Owner).name.eq("x"));
+void Pin.order((p) => p.tag.json.is(Owner).name);

@@ -1,5 +1,6 @@
 import Column from "../model/Column.js";
 import type Query from "./Query.js";
+import type Polymorphic from "./Polymorphic.js";
 import Decimal from "./Decimal.js";
 
 /**
@@ -320,6 +321,96 @@ namespace Derived {
     },
   };
   register(jsonHas);
+
+  // ---- a polymorphic reference stored in one column ----
+
+  /** How the reference is written, and which target's id to read out of it.
+   * `dbType` is the target id column's own (`Column.dbType("uuid")`), for a
+   * dialect whose operators need the declared type. */
+  export type PolymorphicIdArgs = (
+    | { readonly layout: "json" }
+    | { readonly layout: "delimited"; readonly delimiter: string }
+  ) & {
+    readonly type: string;
+    readonly idKind: Polymorphic.IdKind;
+    readonly dbType?: "uuid";
+  };
+
+  /** Why `orm.polymorphic.id` arguments cannot run, or undefined when they
+   * can. Core builds them; a node that crossed a JSON boundary is read by
+   * each executor through this. */
+  export const polymorphicIdRefusal = (args: PolymorphicIdArgs): string | undefined =>
+    args?.layout !== "json" && args?.layout !== "delimited"
+      ? `the layout ${JSON.stringify((args as { layout?: unknown } | undefined)?.layout)} is not "json" or "delimited".`
+      : args.layout === "delimited" && (typeof args.delimiter !== "string" || args.delimiter === "")
+        ? `the delimited layout needs its delimiter.`
+        : typeof args.type !== "string"
+          ? `the target's model name is missing.`
+          : args.idKind !== "number" && args.idKind !== "bigint" && args.idKind !== "string"
+            ? `the id kind ${JSON.stringify(args.idKind)} is not "number", "bigint" or "string".`
+            : args.dbType !== undefined && args.dbType !== "uuid"
+              ? `the id type ${JSON.stringify(args.dbType)} is not "uuid".`
+              : undefined;
+
+  /** The id an id's text stands for, when the ORM writes that id as exactly
+   * this text. A `uuid` id is text here, in any spelling: only a dialect
+   * with a uuid type has one spelling for it. */
+  const idFromText = (text: string, { idKind }: PolymorphicIdArgs): unknown => {
+    if (idKind === "string") return text;
+    if (!/^(?:0|-?[1-9]\d*)$/.test(text)) return undefined;
+    if (idKind === "bigint") {
+      const id = BigInt(text);
+      return BigInt.asIntN(64, id) === id ? id : undefined;
+    }
+    return Number.isSafeInteger(Number(text)) ? Number(text) : undefined;
+  };
+  /** A number id out of a json number, which may be written `7.0` or `70e-1`:
+   * read from its source text, since `7.0000000000000000001` is not 7. An
+   * exponent past a double's range is no id, and writing the number out
+   * would take that many digits. */
+  const idFromJsonNumber = (value: unknown): number | undefined => {
+    if (value instanceof JsonNumber && Math.abs(Number(/e(.+)$/i.exec(value.source)?.[1] ?? 0)) > 400) return undefined;
+    const text = value instanceof JsonNumber ? Decimal.normalize(value.source) : String(value);
+    const whole = /^(-?\d+)(?:\.0*)?$/.exec(text ?? "")?.[1];
+    if (whole === undefined || !Number.isSafeInteger(Number(whole))) return undefined;
+    return Number(whole) + 0; // no negative zero
+  };
+
+  /** Core's parse of a polymorphic reference held in one column, for one
+   * target (polymorphic-narrowing.md "Delimited and JSON layouts"): the id
+   * of the target it names. Strict: an id comes back exactly when the
+   * reference the ORM writes for it (`Polymorphic.refValue`) equals the
+   * stored value, and everything else (another target, a malformed value, an
+   * id spelled another way) is UNKNOWN. So `parse(ref) = target.id` and
+   * `ref = build(target.id)` are one condition. Not public API: the model
+   * layer builds it for `member.is(Target)`. */
+  export const polymorphicId: Definition<PolymorphicIdArgs> = {
+    name: "orm.polymorphic.id",
+    input: ["text", "json"],
+    evaluate: (stored, args) => {
+      if (polymorphicIdRefusal(args) !== undefined) return undefined;
+      if (args.layout === "delimited") {
+        const prefix = `${args.type}${args.delimiter}`;
+        return typeof stored === "string" && stored.startsWith(prefix)
+          ? idFromText(stored.slice(prefix.length), args)
+          : undefined;
+      }
+      let value: unknown = stored;
+      if (typeof stored === "string")
+        try {
+          value = parseKeepingNumberText(stored);
+        } catch {
+          return undefined;
+        }
+      if (!isObject(value) || value["type"] !== args.type) return undefined;
+      if (!Object.hasOwn(value, "id") || Object.keys(value).length !== 2) return undefined;
+      const { id } = value;
+      if (args.idKind === "number")
+        return typeof id === "number" || id instanceof JsonNumber ? idFromJsonNumber(id) : undefined;
+      return typeof id === "string" ? idFromText(id, args) : undefined;
+    },
+  };
+  register(polymorphicId);
 
   /** One node's in-memory step: strict null first, then the evaluator,
    * whose UNKNOWN (`undefined`) is carried as null to the next node. `known`
