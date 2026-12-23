@@ -167,7 +167,11 @@ builder's schema type, is built too: `KyselyAdapter.Database<Models, Wire>`
 and `KyselyAdapter.Table<M, Wire>` derive the Kysely schema an app registers,
 so a codegen step is optional.*
 
-- **Column naming overrides** — `Reflect_.snakeCase` is applied
+- ~~**Column naming overrides**~~ — *Update 2026-12-21: BUILT as
+  `Column.name("legacy_col")` ([column-names.md](implemented/column-names.md)).
+  The name reaches the type level as the `orm/column:<name>` brand, the
+  channel `define`'s `orm/prop:` stamp uses, rather than the ordering
+  declaration's; the record says why.* Before: `Reflect_.snakeCase` was applied
   unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`
   pins the physical type, associations take `foreignKey` pickers, and
   polymorphic layouts are declared by `Column.PolymorphicRef` presets

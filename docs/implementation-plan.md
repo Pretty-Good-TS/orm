@@ -3223,6 +3223,62 @@ bound on Postgres only. The alternatives are a plugin export
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
 
+## 2026-12-21: Per-column name override, `Column.name`
+
+The first of the ORM changes crux-warden's TypeScript backend design asks
+for. Record: [column-names.md](implemented/column-names.md).
+
+1. **`Column.name("address_line_1")`** in `src/model/Column.ts`: the
+   `orm/columnName` annotation for the runtime (`Info.columnName`) and the
+   `orm/column:<name>` brand for the types (`Column.ColumnNameOf`).
+2. **`Reflect_.columnName`** decides every column name; `Meta.columnNames`,
+   `propNames` and `columnsByName` are built from it, and the five direct
+   `snakeCase` callers (`Model.cols`, the ref builder, the path scalar,
+   the criteria door, the scalar decoder) go through it.
+3. **`Naming.StoredName`** replaces `SnakeCase` in `ColumnRefs` and the
+   schema seam.
+4. Refusals: a non-literal name (type error), an empty name (throws at
+   the pipe), two properties on one column (throws at reflection).
+5. Tests: `tests/integration/column-names.test.ts` (PGlite and the
+   FakeAdapter compared), type pins in
+   `tests/types/kysely-compose.test-d.ts`, the rename harness.
+
+## 2026-12-21: Model names containing the delimited layout's delimiter
+
+The second ORM change crux-warden's TypeScript backend design asks for.
+Record: [renamable-references.md](implemented/renamable-references.md),
+"Amendment 2026-12-21".
+
+1. **`checkDelimitedNames`** in `src/model/Reflect.ts` refuses a
+   delimited member whose target's model name contains the delimiter,
+   naming the owner, the member, the target, the delimiter and the column.
+2. It runs at first reflection when the targets are known, and at target
+   resolution for code-split targets. The delimiter lookup is shared with
+   `polymorphicRef` (`delimiterOf`).
+3. The columns and json layouts accept any name; a two-column end-to-end
+   test with `Booking::BookableTemplate` pins it.
+
+## 2026-12-21: Review fixes for `Column.name` and the delimiter guard
+
+An independent review of the two changes above found:
+
+1. A `Column.name` on `id` broke includes, belongsTo loads, dedupe and the
+   MySQL returning emulation, which address the literal "id" column.
+   `define` now refuses a stated name on `id` other than "id", and "id"
+   stated for another property.
+2. The delimiter guard ran only at reflection and resolution while the
+   delimiter is read per use; `polymorphicRef` now re-checks per member
+   and delimiter.
+3. The guard tested `name.includes(delimiter)`, which misses `Foo:`
+   under `::`; it now tests that the delimiter first appears where it was
+   appended. An empty delimiter is refused with its own message.
+4. Two kysely adapter comments still said column names are always
+   snake_case.
+
+Not changed: MySQL compares column names case-insensitively, so two
+stated names differing only in case are one column there; the
+duplicate-column check compares exactly, as Postgres does.
+
 ## 2026-12-21: Generators on a column typed by a type parameter
 
 The first of four items the first consumer (crux-warden, its
@@ -3447,3 +3503,10 @@ that pipes its own generator (`Column.generate`) is not supported,
    passes the types and is refused at runtime.
 3. Tests: `tests/runtime/generation.test.ts` and
    `tests/types/traits.test-d.ts`.
+
+## 2026-12-22: `Column.name` merged with the derived Kysely schema
+
+`KyselyAdapter.Table` reads its keys from `Model.cols`, so a stated
+column name reached it without an edit, as planned above. Pinned in
+`tests/types/kysely-compose.test-d.ts` ("a stated column name
+(Column.name) is the table's key").

@@ -207,7 +207,8 @@ export type AliasedFilter<DB, T extends keyof DB, A extends string> = (
  * interpolations become bound parameters). Raw SQL is deliberately NOT a
  * core IR kind; it enters through the adapter that can host it, so it
  * exists exactly where a SQL database does. The callback runs in DB space
- * (snake_case columns) on the UNCHECKED side of the model ↔ schema seam,
+ * (stored column names: `Column.name`, else snake_case) on the UNCHECKED
+ * side of the model ↔ schema seam,
  * like `.query` anchors. Inside composed filters the enclosing query may
  * bind more tables: unqualified columns resolve against the innermost
  * scope — qualify explicitly when composing into joins. */
@@ -225,7 +226,8 @@ export type NativeExpression<DB, T extends keyof DB> = (
 ) => Expression<any>;
 
 // The model ↔ schema seam (Naming.ColumnsMatch), verified at the composition
-// site: every model column must exist in the DB table (snake_cased) with a
+// site: every model column must exist in the DB table (under its stored
+// name: `Column.name`, else snake_case) with a
 // compatible type. Comparison is against kysely's `Selectable` projection,
 // so codegen wrappers (`Generated<number>`, `ColumnType<Date, ...>`) compare
 // by their read type.

@@ -41,8 +41,9 @@ namespace Polymorphic {
     if (value === null || value === undefined) return null;
     if (ref.layout === "delimited") {
       if (typeof value !== "string") return malformed(ref, value);
-      // Split on the FIRST delimiter: type values are model names (never
-      // contain it); ids may.
+      // Split on the FIRST delimiter: type values are model names, which
+      // never contain it (reflection refuses a target whose name does,
+      // Reflect_ checkDelimitedNames); ids may.
       const at = value.indexOf(ref.delimiter);
       if (at <= 0 || at === value.length - ref.delimiter.length)
         return malformed(ref, value);
