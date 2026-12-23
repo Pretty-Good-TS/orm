@@ -197,9 +197,11 @@ Items 1 to 15 come from slices 1 to 3, items 16 to 25 from slices 4 and 5.
 19. **A number id is held to ±(2^53 − 1) on the delimited layout too**, as
     the matcher's `Polymorphic.refValue` round trip does, and a bigint id to
     the int8 bounds.
-20. **The matcher applies the uuid test as well**: with
-    `Column.dbType("uuid")` it gives an id only for a canonical lowercase
-    uuid.
+20. **Only Postgres tests the uuid's spelling.** SQLite, MySQL and memory
+    keep the id as text, in the spelling it was written in, so a lowercase
+    test there would hide every row whose id is in uppercase. On Postgres
+    a `uuid` column holds one spelling, so the queries still agree with
+    the matcher.
 21. **The MySQL form is not the round trip first written down.** A
     `CAST(… AS SIGNED)` of text that is not a number raises a warning, and
     an error in a write, so the form tests with `REGEXP_LIKE` before it
@@ -977,8 +979,9 @@ reaches its single-level plan.
   arm: supported when the enclosing scalar or `exists` is.
 - `orm.polymorphic.id` is evaluated from its definition, with
   `Polymorphic.refValue` as the test ("Matcher parity for the
-  single-column layouts"). `Matcher.supports` checks the arguments of the
-  parse.
+  single-column layouts"). A node that arrives with arguments nobody
+  built reads as NULL here, and the kysely binding refuses it by name, as
+  for `orm.time.startOf`.
 - Include entries run in FakeAdapter's own include walk and through
   lower-includes; the tests compare the two.
 - Parity is checked case by case on PGlite (Postgres), and the JSON and

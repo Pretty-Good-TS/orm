@@ -377,13 +377,18 @@ export const oddText: readonly Odd[] = [
 ];
 
 /** Bounds, bigint and uuid forms beside the measured values: the type
- * argument picks the target, `id` is what the parse gives. */
+ * argument picks the target, `id` is what the parse gives. `asText` is what
+ * it gives where a uuid is kept as text (SQLite, MySQL and memory), when
+ * that differs from Postgres, whose `uuid` columns hold one spelling. */
 export const oddOthers: readonly {
   readonly target: "service" | "ledger" | "guest";
   readonly json: string;
   readonly text: string;
   readonly id: string | null;
+  readonly asText?: string;
 }[] = [
+  // the smallest 64-bit integer, whose absolute value is past the largest
+  { target: "service", json: '{"id":-9223372036854775808,"type":"Booking::Service"}', text: "Booking::Service|-9223372036854775808", id: null },
   // 2^53 - 1 is the last whole number a JSON number holds exactly
   { target: "service", json: '{"id":9007199254740991,"type":"Booking::Service"}', text: "Booking::Service|9007199254740991", id: "9007199254740991" },
   { target: "service", json: '{"id":9007199254740992,"type":"Booking::Service"}', text: "Booking::Service|9007199254740992", id: null },
@@ -393,7 +398,7 @@ export const oddOthers: readonly {
   { target: "ledger", json: '{"id":"9223372036854775808","type":"Ledger"}', text: "Ledger|9223372036854775808", id: null },
   { target: "ledger", json: '{"id":7,"type":"Ledger"}', text: "Ledger|07", id: null },
   { target: "guest", json: `{"id":"${GUEST}","type":"Guest"}`, text: `Guest|${GUEST}`, id: GUEST },
-  { target: "guest", json: `{"id":"${GUEST.toUpperCase()}","type":"Guest"}`, text: `Guest|${GUEST.toUpperCase()}`, id: null },
-  { target: "guest", json: '{"id":"not-a-uuid","type":"Guest"}', text: "Guest|not-a-uuid", id: null },
-  { target: "guest", json: '{"id":7,"type":"Guest"}', text: "Guest|", id: null },
+  { target: "guest", json: `{"id":"${GUEST.toUpperCase()}","type":"Guest"}`, text: `Guest|${GUEST.toUpperCase()}`, id: null, asText: GUEST.toUpperCase() },
+  { target: "guest", json: '{"id":"not-a-uuid","type":"Guest"}', text: "Guest|not-a-uuid", id: null, asText: "not-a-uuid" },
+  { target: "guest", json: '{"id":7,"type":"Guest"}', text: "Guest", id: null },
 ];

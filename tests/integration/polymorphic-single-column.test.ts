@@ -120,13 +120,13 @@ describe("is(Target) on the delimited and json layouts, on Postgres", () => {
 
 describe("references the ORM never writes", () => {
   test("each parses to its id or to NULL, on Postgres and in memory", async () => {
-    await expectOddReferences(odd.adapter);
-    await expectOddReferences(odd.fake);
+    await expectOddReferences(odd.adapter, "uuid");
+    await expectOddReferences(odd.fake, "text");
   });
 
   test("an id is read exactly where the stored value equals the built reference", async () => {
-    await expectParseIsBuild(odd.adapter, ["text", "json"]);
-    await expectParseIsBuild(odd.fake, ["text", "json"]);
+    await expectParseIsBuild(odd.adapter, ["text", "json"], "uuid");
+    await expectParseIsBuild(odd.fake, ["text", "json"], "text");
   });
 
   test("some, none and a scalar never fail on them, and agree in memory", async () => {

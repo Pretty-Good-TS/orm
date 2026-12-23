@@ -1066,19 +1066,31 @@ export type PolyIs<T extends Class, IV, L extends Loadedness, Pinned extends Cla
  * `N`: all of them, or those its type column was pinned to (criteria
  * `where({ templateType: Service.modelName })`, a scope that narrows,
  * `narrow()`). Only the type and id pair has a type column: the one the
- * member picked, else `<member>Type`. */
-type PinnedTargets<T extends Class, V, K, N> = TypeColumnOf<V, K> extends infer C
-  ? C extends keyof N
-    ? T extends Class
-      ? ModelNameOf<T> extends Column.Untagged<N[C]>
-        ? T
+ * member picked, else `<member>Type`, and it carries the discriminator
+ * brand. A plain column of that name says nothing about the member. */
+type PinnedTargets<T extends Class, Inst, K extends keyof Inst, N> = TypeColumnOf<Inst, K> extends infer C
+  ? [C] extends [never]
+    ? T
+    : C extends keyof N
+      ? T extends Class
+        ? ModelNameOf<T> extends Column.Untagged<N[C]>
+          ? T
+          : never
+        : never
+      : T
+  : never;
+type TypeColumnOf<Inst, K extends keyof Inst> = Inst[K] extends {
+  readonly key?: infer Key;
+  readonly typeKey?: infer TypeKey;
+}
+  ? [Exclude<TypeKey, undefined>] extends [never]
+    ? [Exclude<Key, undefined>] extends [never]
+      ? `${K & string}Type` extends infer C extends keyof Inst
+        ? Column.IsDiscriminator<Inst[C]> extends true
+          ? C
+          : never
         : never
       : never
-    : T
-  : never;
-type TypeColumnOf<V, K> = V extends { readonly typeKey?: infer TypeKey }
-  ? [Exclude<TypeKey, undefined>] extends [never]
-    ? `${K & string}Type`
     : Column.NameOf<Exclude<TypeKey, undefined>>
   : never;
 type PolyRecord<T extends Class, L extends Loadedness> = T extends Class
@@ -1428,7 +1440,7 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
                   readonly targets: readonly (() => infer T extends Class)[];
                 }
               ? PolymorphicHandle<
-                  PinnedTargets<T, Inst[K], K, N>,
+                  PinnedTargets<T, Inst, K, N>,
                   K extends keyof I ? NonNullable<I[K]> : never,
                   L,
                   Association.IsRequired<Inst[K], Inst, K>,

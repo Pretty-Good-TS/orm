@@ -12,7 +12,9 @@ import type { Dialect, NativeExpression } from "./kysely.js";
 // - The id comes out in the type of the target's id column, so the
 //   comparison uses that column's index: an integer for a number or bigint
 //   id (Postgres' integer operators work across widths, where a `numeric`
-//   would lose the index), a `uuid` for a column that says so.
+//   would lose the index), a `uuid` for a column that says so on Postgres.
+//   The others keep a uuid as text in the spelling it was written in, so
+//   its reference is read as any text id is.
 // - An integer id has one spelling: no leading zero, plus sign, space or
 //   negative zero.
 // - A number id lies within ±(2^53 - 1), as in JavaScript.
@@ -62,12 +64,7 @@ const postgres: Parse = (sql, ref, args) => {
 
 const sqlite: Parse = (sql, ref, args) => {
   const fromText = (when: RawBuilder<any>, text: RawBuilder<any>): RawBuilder<any> => {
-    if (args.idKind === "string")
-      return args.dbType === "uuid"
-        ? sql`case when ${when} and ${text} glob ${sql.lit(
-            [8, 4, 4, 4, 12].map((length) => "[0-9a-f]".repeat(length)).join("-"),
-          )} then ${text} end`
-        : sql`case when ${when} then ${text} end`;
+    if (args.idKind === "string") return sql`case when ${when} then ${text} end`;
     // A cast reads the longest number at the start and stops at the 64-bit
     // bounds, so only an id's one spelling comes back as the same text.
     const id = sql`cast(${text} as integer)`;
@@ -86,10 +83,11 @@ const sqlite: Parse = (sql, ref, args) => {
   const id = sql`json_extract(${ref}, '$.id')`;
   const holds = (types: string) =>
     sql`json_type(${ref}) = 'object' and json_type(${ref}, '$.type') = 'text' and json_extract(${ref}, '$.type') = ${args.type} and json_type(${ref}, '$.id') in ${sql.raw(types)} and json_remove(${ref}, '$.id', '$.type') = '{}'`;
-  // The json functions fail on text that is not JSON.
+  // The json functions fail on text that is not JSON, and `abs` on the
+  // smallest 64-bit integer.
   const parse =
     args.idKind === "number"
-      ? sql`case when ${holds("('integer', 'real')")} and abs(${id}) <= ${sql.raw(SAFE)} and cast(${id} as integer) = ${id} then cast(${id} as integer) end`
+      ? sql`case when ${holds("('integer', 'real')")} and ${id} between -${sql.raw(SAFE)} and ${sql.raw(SAFE)} and cast(${id} as integer) = ${id} then cast(${id} as integer) end`
       : fromText(holds("('text')"), id);
   return sql`case when json_valid(${ref}) then ${parse} end`;
 };
@@ -103,9 +101,7 @@ const mysql: Parse = (sql, ref, args) => {
     sql`regexp_like(${text}, ${`^${pattern}\\z`}, 'c')`;
   const fromText = (when: RawBuilder<any>, text: RawBuilder<any>): RawBuilder<any> =>
     args.idKind === "string"
-      ? args.dbType === "uuid"
-        ? sql`case when ${when} and ${matches(text, UUID_TEXT)} then ${text} end`
-        : sql`case when ${when} then ${text} end`
+      ? sql`case when ${when} then ${text} end`
       : args.idKind === "bigint"
         ? sql`case when ${when} and ${matches(text, BIGINT_TEXT)} then case when cast(${text} as decimal(20, 0)) between ${sql.raw(BIGINT_MIN)} and ${sql.raw(BIGINT_MAX)} then cast(${text} as signed) end end`
         : sql`case when ${when} and ${matches(text, NUMBER_TEXT)} then case when cast(${text} as signed) between -${sql.raw(SAFE)} and ${sql.raw(SAFE)} then cast(${text} as signed) end end`;

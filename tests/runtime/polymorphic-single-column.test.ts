@@ -41,8 +41,8 @@ describe("is(Target) on the delimited and json layouts, in memory", () => {
 
   test("references the ORM never writes", async () => {
     const adapter = new FakeAdapter({ slips: oddRows });
-    await expectOddReferences(adapter);
-    await expectParseIsBuild(new FakeAdapter({ slips: oddRows }, { models: singleColumnModels }), ["text", "json"]);
+    await expectOddReferences(adapter, "text");
+    await expectParseIsBuild(new FakeAdapter({ slips: oddRows }, { models: singleColumnModels }), ["text", "json"], "text");
   });
 
   test("a json reference in a hand-seeded row may be an object, and text need not be JSON", () => {
@@ -280,7 +280,7 @@ describe("the MySQL statement (its text only: no MySQL runs here)", () => {
       "select * from `slips` where (select `name` as `value` from `ledgers` where `id` = case when convert(left(`slips`.`text_ref`, 7) using utf8mb4) collate utf8mb4_0900_bin = ? and regexp_like(substring(`slips`.`text_ref`, 8), ?, 'c') then case when cast(substring(`slips`.`text_ref`, 8) as decimal(20, 0)) between -9223372036854775808 and 9223372036854775807 then cast(substring(`slips`.`text_ref`, 8) as signed) end end) = ?",
     );
     expect(await compiled((s) => s.text.is(Guest).name.eq("Ada"))).toBe(
-      "select * from `slips` where (select `name` as `value` from `guests` where `id` = case when convert(left(`slips`.`text_ref`, 6) using utf8mb4) collate utf8mb4_0900_bin = ? and regexp_like(substring(`slips`.`text_ref`, 7), ?, 'c') then substring(`slips`.`text_ref`, 7) end) = ?",
+      "select * from `slips` where (select `name` as `value` from `guests` where `id` = case when convert(left(`slips`.`text_ref`, 6) using utf8mb4) collate utf8mb4_0900_bin = ? then substring(`slips`.`text_ref`, 7) end) = ?",
     );
   });
 

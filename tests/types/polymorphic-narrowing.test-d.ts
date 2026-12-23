@@ -146,6 +146,40 @@ class Pinned extends Model.define("Pinned", "pinned", {
   .scope({ services: Model.scope((q) => q.where({ kind: "Booking::Service" }), { narrows: true }) })
   .base() {}
 
+/** A plain column named `<member>Type` beside a reference in one column. */
+class Ticket extends Model.define("Ticket", "tickets", {
+  id: Column.Int32,
+  subjectType: Column.Literal("vip", "standard"),
+  subjectRef: Column.PolymorphicRef.json(() => [BookableTemplate, Service]),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([BookableTemplate, Service]);
+      },
+  )
+  .base() {}
+
+/** A hook that may write the type column. */
+class Hooked extends Model.define("Hooked", "hooked", {
+  id: Column.Int32,
+  ...Column.PolymorphicRef.columns.id(Column.Int32)(
+    { subjectType: "type", subjectId: "id" },
+    () => [BookableTemplate, Service],
+  ),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        subject = Association.belongsTo.polymorphic([BookableTemplate, Service]);
+      },
+  )
+  .hooks({
+    beforeUpdate: (draft) =>
+      draft.subjectId === 0 ? draft.patch({ subjectType: "Booking::Service", subjectId: 1 }) : undefined,
+  })
+  .base() {}
+
 type Loaded<Inst, I = {}> = Model.RecordType.Strict<Inst, I>;
 
 describe("Preload.is: one target's entry", () => {
@@ -318,6 +352,19 @@ describe("the type column narrows the member", () => {
   test("a type column the member picked by name", async () => {
     const row = (await Pinned.where({ kind: Service.modelName }).includes({ subject: {} }).first())!;
     void row.subject.status;
+  });
+
+  test("a plain column named <member>Type says nothing about a member stored in one column", async () => {
+    const row = (await Ticket.where({ subjectType: "vip" }).includes({ subject: {} }).first())!;
+    expectTypeOf(row.subject).toEqualTypeOf<Loaded<Ticket, { subject: {} }>["subject"]>();
+    expectTypeOf(row.subject).not.toBeNever();
+  });
+
+  test("a hook that may write the type column does not bring the old narrowing back", async () => {
+    const row = (await Hooked.where({ subjectType: Service.modelName }).first())!;
+    const moved = await row.update({ subject: (await BookableTemplate.first())! });
+    expectTypeOf<"Booking::BookableTemplate">().toExtend<Column.Untagged<typeof moved.subjectType>>();
+    void moved.subject.priceCents;
   });
 
   test("a nullable type column does not narrow yet", async () => {

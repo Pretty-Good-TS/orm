@@ -60,8 +60,9 @@ const equalToBuilt = async (executor: Executor, member: "text" | "json", target:
   return rows.map((row) => row["id"]);
 };
 
-/** Each odd value parses to the id listed beside it. */
-export const expectOddReferences = async (executor: Executor): Promise<void> => {
+/** Each odd value parses to the id listed beside it. `uuids` says how the
+ * executor keeps a uuid. */
+export const expectOddReferences = async (executor: Executor, uuids: "uuid" | "text"): Promise<void> => {
   const listed = (id: number | null) => (id === null ? null : String(id));
   const service = { json: await read(executor, "json", Service), text: await read(executor, "text", Service) };
   const texts = oddJson.length;
@@ -74,19 +75,24 @@ export const expectOddReferences = async (executor: Executor): Promise<void> => 
       expect([target, member, found]).toEqual([
         target,
         member,
-        oddOthers.map((odd) => (odd.target === target ? odd.id : null)),
+        oddOthers.map((odd) => (odd.target !== target ? null : uuids === "text" ? (odd.asText ?? odd.id) : odd.id)),
       ]);
     }
 };
 
 /** The parse gives an id exactly where the stored value equals the
  * reference built from that id. */
-export const expectParseIsBuild = async (executor: Executor, members: readonly ("text" | "json")[]): Promise<void> => {
+export const expectParseIsBuild = async (
+  executor: Executor,
+  members: readonly ("text" | "json")[],
+  uuids: "uuid" | "text",
+): Promise<void> => {
+  const guest = "0b8f7a52-6c1d-4e0f-9a3b-5d2c8e7f6a10";
   for (const member of members)
     for (const [target, ids] of [
       [Service, [7, 0, -7, 9007199254740991]],
       [Ledger, [9223372036854775807n, -9223372036854775808n, 7n]],
-      [Guest, ["0b8f7a52-6c1d-4e0f-9a3b-5d2c8e7f6a10"]],
+      [Guest, uuids === "text" ? [guest, guest.toUpperCase()] : [guest]],
     ] as const) {
       const parsed = await read(executor, member, target);
       for (const id of ids)
@@ -96,4 +102,26 @@ export const expectParseIsBuild = async (executor: Executor, members: readonly (
           parsed.flatMap((value, index) => (value === String(id) ? [index + 1] : [])),
         ]);
     }
+};
+
+/** Rows Postgres cannot hold: a uuid kept in uppercase, and JSON numbers
+ * whose exponent is past a double. */
+export const unusualIds = () => {
+  const id = "0B8F7A52-6C1D-4E0F-9A3B-5D2C8E7F6A10";
+  return {
+    guests: [{ id, name: "Ada" }],
+    slips: [
+      { id: 1, text_ref: `Guest|${id}`, json_ref: JSON.stringify({ id, type: "Guest" }) },
+      { id: 2, text_ref: null, json_ref: '{"id":1e999999999,"type":"Booking::Service"}' },
+    ],
+  };
+};
+export const expectUnusualIds = async (adapter: any): Promise<void> => {
+  const slips = Slip.on(adapter);
+  for (const member of ["text", "json"] as const) {
+    expect(await slips.where((s) => s[member].is(Guest).some()).pluck((s) => s.id)).toEqual([1]);
+    expect(await slips.where((s) => s[member].is(Guest).none()).pluck((s) => s.id)).toEqual([2]);
+    expect(await slips.order((s) => s.id).pluck((s) => s[member].is(Guest).name)).toEqual(["Ada", null]);
+  }
+  expect(await slips.where((s) => s.json.is(Service).none()).order((s) => s.id).pluck((s) => s.id)).toEqual([1, 2]);
 };

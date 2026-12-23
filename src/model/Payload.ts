@@ -174,7 +174,7 @@ namespace Payload {
           : never]: AlwaysSets<Patch, K> extends true
           ? PatchValue<Patch, K>
           : K extends PatchKeys<Patch>
-            ? BaseNarrowing<C, N, K> | PatchValue<Patch, K>
+            ? BaseNarrowing<C, N, K, WrittenByMember<Inst, C>> | PatchValue<Patch, K>
             : BaseNarrowing<C, N, K>;
       };
   /** The reference columns of the polymorphic members a payload names. Over
@@ -188,7 +188,9 @@ namespace Payload {
         : never
       : never;
   }[keyof C];
-  type BaseNarrowing<C, N, K> = K extends keyof C
+  type BaseNarrowing<C, N, K, Dropped = never> = K extends Dropped
+    ? unknown
+    : K extends keyof C
     ? [Exclude<C[K], undefined>] extends [never]
       ? K extends keyof N
         ? N[K]

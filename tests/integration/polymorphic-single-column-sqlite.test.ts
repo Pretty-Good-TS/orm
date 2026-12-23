@@ -2,8 +2,15 @@ import { Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import Preload from "../../src/model/Preload.js";
-import { expectOddReferences, expectParseIsBuild, oddRows } from "../helpers/odd-references.js";
-import { Service, Slip, Stamp, singleColumnCases, singleColumnSeed, singleColumnTables } from "../helpers/single-column.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import {
+  expectOddReferences,
+  expectParseIsBuild,
+  expectUnusualIds,
+  oddRows,
+  unusualIds,
+} from "../helpers/odd-references.js";
+import { Service, Slip, Stamp, singleColumnCases, singleColumnModels, singleColumnSeed, singleColumnTables } from "../helpers/single-column.js";
 import { sqliteDialect } from "../helpers/SqliteDialect.js";
 
 // The SQLite bindings of `orm.polymorphic.id`, run on SQLite: the same
@@ -46,7 +53,7 @@ describe("is(Target) on the delimited and json layouts, on SQLite", () => {
   });
 
   test("references the ORM never writes", async () => {
-    await expectOddReferences(odd.adapter);
+    await expectOddReferences(odd.adapter, "text");
   });
 
   test("text that is not JSON names no target, and does not fail the statement", async () => {
@@ -55,6 +62,14 @@ describe("is(Target) on the delimited and json layouts, on SQLite", () => {
     expect(await slips.where((s) => s.json.is(Service).none()).pluck((s) => s.id)).toEqual([1]);
     expect(await slips.where((s) => s.json.is(Service).some()).pluck((s) => s.id)).toEqual([]);
     await broken.db.destroy();
+  });
+
+  test("a uuid id in uppercase, and a number past a double, as in memory", async () => {
+    const seed = unusualIds();
+    const { db, adapter } = await open(seed);
+    await expectUnusualIds(adapter);
+    await expectUnusualIds(new FakeAdapter(seed, { models: singleColumnModels }));
+    await db.destroy();
   });
 
   test("without canonicalJson the json layout is refused by name wherever it is read, the text layout is not", async () => {
@@ -79,6 +94,6 @@ describe("is(Target) on the delimited and json layouts, on SQLite", () => {
   test("the text parse gives an id exactly where the built reference is equal", async () => {
     // SQLite compares json by its text, so the json half holds for
     // canonical text only and is not asserted here.
-    await expectParseIsBuild(odd.adapter, ["text"]);
+    await expectParseIsBuild(odd.adapter, ["text"], "text");
   });
 });

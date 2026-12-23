@@ -443,11 +443,11 @@ namespace Derived {
               ? `the id type ${JSON.stringify(args.dbType)} is not "uuid".`
               : undefined;
 
-  const uuidText = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   /** The id an id's text stands for, when the ORM writes that id as exactly
-   * this text. */
-  const idFromText = (text: string, { idKind, dbType }: PolymorphicIdArgs): unknown => {
-    if (idKind === "string") return dbType !== "uuid" || uuidText.test(text) ? text : undefined;
+   * this text. A `uuid` id is text here, in any spelling: only a dialect
+   * with a uuid type has one spelling for it. */
+  const idFromText = (text: string, { idKind }: PolymorphicIdArgs): unknown => {
+    if (idKind === "string") return text;
     if (!/^(?:0|-?[1-9]\d*)$/.test(text)) return undefined;
     if (idKind === "bigint") {
       const id = BigInt(text);
@@ -456,8 +456,11 @@ namespace Derived {
     return Number.isSafeInteger(Number(text)) ? Number(text) : undefined;
   };
   /** A number id out of a json number, which may be written `7.0` or `70e-1`:
-   * read from its source text, since `7.0000000000000000001` is not 7. */
+   * read from its source text, since `7.0000000000000000001` is not 7. An
+   * exponent past a double's range is no id, and writing the number out
+   * would take that many digits. */
   const idFromJsonNumber = (value: unknown): number | undefined => {
+    if (value instanceof JsonNumber && Math.abs(Number(/e(.+)$/i.exec(value.source)?.[1] ?? 0)) > 400) return undefined;
     const text = value instanceof JsonNumber ? Decimal.normalize(value.source) : String(value);
     const whole = /^(-?\d+)(?:\.0*)?$/.exec(text ?? "")?.[1];
     if (whole === undefined || !Number.isSafeInteger(Number(whole))) return undefined;

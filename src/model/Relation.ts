@@ -2430,7 +2430,7 @@ const existsFilterConditions = (
 /** One association member of a path, as the ref builders read it. A
  * polymorphic member is a step only once it is narrowed to a target
  * (`b.template.is(Service)`); from there it is the belongsTo to that
- * target, for the rows whose type column names it. */
+ * target, for the rows whose reference names it. */
 type PathStep =
   | {
       readonly source: any;
