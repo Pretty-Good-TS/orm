@@ -1,0 +1,74 @@
+# Publishes @pretty-good/orm to npm when a v* tag is pushed, by npm trusted
+# publishing (OIDC): no npm token exists in this repository. npm identifies
+# this workflow by its filename, so renaming the file breaks publishing.
+# How to release: docs/releasing.md.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check the tag against package.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      dist-tag: ${{ steps.check.outputs.dist-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version package.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match package.json version $version (expected v$version)."
+            exit 1
+          fi
+          # a hyphen marks a prerelease; build metadata (after +) does not count
+          case "${version%%+*}" in
+            *-*) dist_tag=alpha ;;
+            *) dist_tag=latest ;;
+          esac
+          echo "dist-tag=$dist_tag" >> "$GITHUB_OUTPUT"
+          echo "Publishing $version under the dist-tag $dist_tag." >> "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    name: Checks
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  # The one job that can publish. It runs no code from the repository or its
+  # dependencies: it uploads the tarball the checks built.
+  publish:
+    name: Publish to npm
+    needs: [version, checks]
+    runs-on: ubuntu-24.04 # trusted publishing needs a GitHub-hosted runner
+    timeout-minutes: 10
+    permissions:
+      id-token: write # the OIDC token npm exchanges for a publish token
+    steps:
+      # trusted publishing needs npm 11.5.1 or later; Node 26.15.0 has 11.21.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      # The dist-tag is explicit: the first release ignored publishConfig.tag
+      # and went to latest. No provenance: npm does not generate it from a
+      # private repository, and does so by itself once the repository is public.
+      - env:
+          DIST_TAG: ${{ needs.version.outputs.dist-tag }}
+        run: npm publish ./package.tgz --access public --tag "$DIST_TAG"
