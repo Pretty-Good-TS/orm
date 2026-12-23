@@ -201,3 +201,22 @@ describe("in memory, text orders as the database orders it", () => {
     }
   });
 });
+
+describe("pluck and an array's least and greatest text", () => {
+  test("loaded records give the database's list, in each column's collation", async () => {
+    const lazy = (await Book.on(adapter).find(1))!;
+    const loaded = (await Book.on(adapter).includes({ entries: {} }).find(1))! as any;
+    const picks: readonly ((entries: any) => any)[] = [
+      (entries) => entries.pluck((e: any) => e.plain),
+      (entries) => entries.pluck((e: any) => e.icu),
+      (entries) => entries.pluck((e: any) => e.id, { order: [(e: any) => e.icu, "desc"] }),
+      (entries) => entries.pluck((e: any) => e.code, { distinct: true }),
+      (entries) => entries.icuAfterM().pluck((e: any) => e.icu),
+    ];
+    for (const pick of picks) {
+      const served = pick(loaded.entries);
+      expect(Array.isArray(served)).toBe(true);
+      expect(served).toEqual(await pick(lazy.entries));
+    }
+  });
+});

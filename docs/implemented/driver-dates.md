@@ -150,14 +150,18 @@ a compile error.
   not. The same lookup missed in `groups.get(...)`.
 
   *What it costs.* MySQL and SQLite store durations as text and compare
-  the text, so there two spellings of one length are different to SQL and
-  equal in memory. An application that writes durations in one spelling
-  never sees it.
+  the text, so there two spellings of one length are different to SQL, and
+  equal to an in-memory filter or distinct. An application that writes
+  durations in one spelling never sees it. `groupBy` follows the database:
+  where the adapter does not declare `orderableDurations`, each spelling
+  keeps its own group, since one key for two returned groups would lose one.
 
   *Limit.* The matcher needs the column's kind. Core supplies it for
   loaded records. The `lower-projection` and `lower-scalar-aggregates`
   plugins read it from the adapter's `matcher.columns`; without that,
-  their distinct rows compare as stored.
+  their distinct rows compare as stored. And Postgres keeps microseconds: a
+  value written with nanoseconds is rounded when stored, so in memory it
+  does not equal the row that came back ([gaps.md](../gaps.md) §4).
 - Comparison is a **typed dialect capability**. `TemporalValues.compare`
   orders durations by magnitude under Postgres's 30-day/24-hour convention
   (`durationNanos` reduces to exact BigInt nanoseconds — `extract(epoch)`

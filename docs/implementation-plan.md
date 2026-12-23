@@ -3925,8 +3925,8 @@ Ruled by Patrick the same day. Record:
 6. Tests: unit, PGlite parity over the database's `C` and a column
    declared `COLLATE "und-x-icu"`, type pins.
 
-Left for the array work: `pluck`'s order and an array's `min`/`max` over
-text elements (`picksByOrder`), as that record lists.
+Left for the array work, and done the same day: `pluck`'s order and an
+array's `min`/`max` over text elements.
 
 ## 2026-12-23: Patrick's rulings on four open items
 
@@ -3946,10 +3946,18 @@ real correctness issues for something that would matter in practice".
    for comparing durations as written did not hold: a row stored as 90
    minutes reads back from Postgres as `PT1H30M`, which SQL finds with a
    filter for 90 minutes and memory did not. Accepted difference: on MySQL
-   and SQLite, which compare durations as text, two spellings of one
-   length are equal in memory only. Record:
+   and SQLite, which compare durations as text, an in-memory filter holds
+   two spellings of one length equal; `groupBy` keeps them apart there, as
+   the database does. Record:
    [driver-dates.md](implemented/driver-dates.md).
 3. **`order()` keeps leaving NULL placement to the database.** The gaps.md
    ticket for an ORM-wide NULLs-last default is now a recorded decision
    against it. `pluck` and the row a hasOne picks keep NULLs last.
 4. **Plans live in `docs/plans/`**, moved from `docs/superpowers/plans/`.
+5. **`pluck` and an array's `min` and `max` follow the adapter's text
+   order**, and a record's `pluck` is computed from loaded rows when its
+   association is loaded. `picksByOrder` is deleted. Records:
+   [array-columns.md](partially-implemented/array-columns.md) and
+   [text-ordering.md](implemented/text-ordering.md).
+6. **Tickets** in gaps.md §4, from the review: `numeric` group keys, and
+   temporal values with nanoseconds.

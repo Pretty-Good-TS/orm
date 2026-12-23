@@ -182,9 +182,10 @@ Rulings on the revision (2026-12-22):
    per operator in Postgres. Every cited case was run against PGlite on
    2026-12-21 (see "Probes run"); the matcher mirrors each one, and the
    build pins each as a row of a parity matrix run on both executors.
-   Where the matcher cannot reproduce the database (text collation), it
-   reports the evaluation unsupported, so serving runs the query instead
-   of answering differently.
+   Where the matcher cannot reproduce the database, it reports the
+   evaluation unsupported, so serving runs the query instead of answering
+   differently. (Text was such a case until the adapter owned its order:
+   [text-ordering.md](../implemented/text-ordering.md).)
 4. **What a developer can call behaves as the database does.** Where
    the ORM's internal rule and Postgres disagree on something a person
    calls directly (`append` on a NULL array, the nullability of
@@ -1519,11 +1520,13 @@ the slice's test files included.
   verbs only and the one builder of the `pluck` form writes the pair. The
   value of an empty set has a function of its own (`Aggregate.empty`: 0,
   `[]` or NULL).
-- **A handle's `pluck` is never computed from loaded records**, whatever
-  the element's kind, where the text above left it lazy for text only. A
-  loaded record's `count()` or `sum()` cannot differ from the database's;
-  a list's order can, so one rule for all kinds is easier to rely on. An
-  aggregate preload of the same `pluck` serves it.
+- **A handle's `pluck` is computed from loaded records** *(since
+  2026-12-23; it always ran a query before, because only the database knew
+  how it orders text)*. With the association loaded it returns the array
+  itself, with no query, as `count()` and `sum()` do. The matcher computes
+  it over the rows the records came from, with the order, `distinct` and
+  decoding the database's answer goes through. A pick or an order over a
+  derived value still runs the query, as no other verb serves one either.
 - **What makes two demands the same** is the order as written (columns,
   directions, `nulls` with "last" filled in) and `distinct`, beside the
   verb, column and scopes. Two orders that would sort alike but are
@@ -1540,11 +1543,13 @@ the slice's test files included.
   itself**, so a column with a declared order cannot be plucked distinct
   in that order there: `SELECT DISTINCT` has no place for the position.
   It is refused by name. Per record and per group it works.
-- **The text rule has two flags.** A definition whose result depends on
-  how its input sorts says `picksByOrder` (the element `min` and `max`),
-  and the matcher refuses it over text unless its extension supplies
-  `compareText`. A definition that wants NULL inputs says `calledOnNull`.
-  Neither is offered by `Derivation.define`.
+- **Text follows the adapter's collation** *(since 2026-12-23,
+  [text-ordering.md](../implemented/text-ordering.md))*: a `pluck`'s order,
+  and the `min` and `max` of an array's text elements, or the collation the
+  element column states (`Column.Array(Column.String.pipe(
+  Column.collation("de-x-icu")))`). The first build refused these in memory
+  (`picksByOrder`); that flag is gone. A definition that wants NULL inputs
+  says `calledOnNull`, which `Derivation.define` does not offer.
 - **`having` offers the array's own operators over a `pluck`, and no
   other derivation over an aggregate.** The IR, the adapter and the
   matcher take any (a `startOf` over `max` works in a hand-built
@@ -1578,8 +1583,8 @@ Fixed, because this work reached them:
 Not fixed. It has a ticket in [gaps.md](../gaps.md) §4:
 
 - The matcher's `min` and `max` of a text column over rows (per record,
-  per group and from loaded records) compare by code point. The text rule
-  above covers the values this work added; these predate it.
+  per group and from loaded records) compare by code point. *Fixed
+  2026-12-23 by text-ordering.md.*
 
 ### The filter (decided 2026-12-23)
 

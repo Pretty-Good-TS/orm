@@ -242,7 +242,7 @@ describe("an aggregate preload of pluck", () => {
     expectTypeOf(column!.items.pluck((i) => i.id)).toEqualTypeOf<Lazy<readonly number[]>>();
   });
 
-  test("loaded records do not serve it, and a demand for it is met only by its own preload", async () => {
+  test("loaded records serve every pluck of a column; another preload of one does not", async () => {
     const names = Preload.spec(Shelf, { items: Preload.aggregate(Item, (p) => p.pluck((i) => i.name)) });
     const byScore = Preload.spec(Shelf, {
       items: Preload.aggregate(Item, (p) => p.pluck((i) => i.name, { order: [(i) => i.score] })),
@@ -250,9 +250,18 @@ describe("an aggregate preload of pluck", () => {
     const take = (_: Preload.Resolved<typeof names>) => {};
     take((await Shelf.includes(names).first())!);
     const loaded = (await Shelf.includes({ items: {} }).first())!;
-    expectTypeOf(loaded.items.pluck((i) => i.name)).toEqualTypeOf<Lazy<readonly string[]>>();
-    // @ts-expect-error the records are loaded, the plucked array is not
+    expectTypeOf(loaded.items.pluck((i) => i.name)).toEqualTypeOf<readonly string[]>();
+    expectTypeOf(loaded.items.pluck((i) => i.label, { distinct: true })).toEqualTypeOf<readonly (string | null)[]>();
+    expectTypeOf(loaded.items.pluck((i) => i.name, { order: [(i) => i.score, "desc"] })).toEqualTypeOf<readonly string[]>();
+    expectTypeOf(loaded.items.named("a").pluck((i) => i.id)).toEqualTypeOf<readonly number[]>();
     take(loaded);
+    // a derived pick or order is computed by the database, also then
+    expectTypeOf(loaded.items.pluck((i) => Time.startOf(i.at, month))).toEqualTypeOf<
+      Lazy<readonly (Temporal.Instant | null)[]>
+    >();
+    expectTypeOf(loaded.items.pluck((i) => i.name, { order: [(i) => Time.startOf(i.at, month)] })).toEqualTypeOf<
+      Lazy<readonly string[]>
+    >();
     // @ts-expect-error the same column in another order
     take((await Shelf.includes(byScore).first())!);
   });

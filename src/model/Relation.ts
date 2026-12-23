@@ -585,7 +585,7 @@ type IsPolymorphicRef<V> = [NonNullable<V>] extends [
 // `where` (its own methods) and `order`; every other pick floor excludes
 // it this slice (derived-values.md adoption steps 3 to 5), and `RefOf`
 // excludes it so a derived ref is never a comparison value.
-declare const derivedSym: unique symbol;
+export declare const derivedSym: unique symbol;
 
 // The kind a ref yields, as a covariant phantom read off its value brand:
 // what an application's input check sees (`InputRef`), since every
@@ -6198,9 +6198,9 @@ export const create = (model: any, seed?: Partial<State>): any => {
       ),
   });
 
-  /** The bucket container for a pick: keyed by wire form through each
-   * entry's column, a refusal naming the entry by its alias or property. */
-  const bucketsOf = (pick: ResolvedGroupPick) =>
+  /** The bucket container for a pick: keyed by value through each entry's
+   * column, a refusal naming the entry by its alias or property. */
+  const bucketsOf = (pick: ResolvedGroupPick, adapter: Adapter) =>
     new Buckets<any>(
       pick.shape,
       pick.entries.map((e) => ({
@@ -6208,6 +6208,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
         label: e.alias ?? e.prop ?? "derived key",
         alias: e.alias,
       })),
+      adapter.capabilities?.orderableDurations === true,
     );
 
   const grouped = (pick: ResolvedGroupPick) => ({
@@ -6223,6 +6224,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           // forms must agree. Each derived entry reads back from the raw row
           // under its positional alias.
           const derived = pick.entries.filter((e) => e.prop === undefined);
+          const adapter = yield* executor(state);
           const records = yield* runAll(
             state,
             derived.length === 0
@@ -6231,7 +6233,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           );
           const meta = Reflect_.of(model);
           return yield* Failure.decoding(meta.name, () => {
-            const map = bucketsOf(pick);
+            const map = bucketsOf(pick, adapter);
             for (const record of records) {
               const state = record[$state] as RecordState;
               // The relation's own annotations come first in the statement's
@@ -6308,7 +6310,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
                 ),
               );
               return yield* Failure.decoding(Reflect_.of(model).name, () => {
-                const map = bucketsOf(pick);
+                const map = bucketsOf(pick, adapter);
                 for (const row of rows) {
                   const key = groupKeyOf(
                     pick,

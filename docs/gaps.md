@@ -415,9 +415,18 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
 - ~~**The matcher's `min` and `max` of a text column**~~ — cured
   2026-12-23 by [text-ordering.md](implemented/text-ordering.md): text
   compares in memory by the adapter's collation, or the column's own.
-  Left for the array work: `pluck`'s order and the `min`/`max` of an
-  array's text elements still go through `picksByOrder` (that record's
-  "For the array work").
+  `pluck` and the `min`/`max` of an array's text elements follow it too.
+- **Equal `numeric` texts are two group keys in memory** — found
+  2026-12-23, not started. `eq` holds `"1.5"` equal to `"1.50"`, but
+  `groups.get("1.5")` misses the group Postgres returned as `"1.50"`, and a
+  distinct projection computed in memory keeps both. The cure is one key
+  per number (`Column.keyOf`), kept apart where the database stores decimals
+  as text, as durations are. *Fit: natural.*
+- **A temporal value with nanoseconds does not equal its stored row in
+  memory** — found 2026-12-23, not started. Postgres rounds to
+  microseconds when it stores or compares, and the matcher compares all nine
+  digits. `Temporal.Now` in the polyfill gives milliseconds, so it takes a
+  value from elsewhere or a native Temporal. *Fit: natural.*
 - **NULLs last by default in `order()`** — **decided against**
   (Patrick, 2026-12-23). An `order()` entry that states no placement
   leaves it to the database: Postgres puts NULLs last ascending and first

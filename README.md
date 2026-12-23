@@ -375,6 +375,11 @@ It is a plugin with the same rules: mounted by default on Postgres, and a
 type error on MySQL and SQLite. An adapter that sends queries elsewhere
 mounts `time()` from the same module.
 
+An adapter of your own that declares its capabilities as literal types also
+says what such a plugin adds, or these calls stay type errors: register
+`YourAdapter & Adapter.Contributes<{ arrayColumns: true; timeDerivations:
+true }>`.
+
 node-postgres 8 parses some array types into JavaScript values that lose
 information: `numeric[]` into numbers, the timestamp and date arrays into
 `Date`, `interval[]` into objects. Have it return their text, which the
@@ -1223,9 +1228,9 @@ can prove the demand was loaded. The proof is exact identity: verb, picked
 column (by property name, so renames propagate), the chain's scope set, and
 for `pluck` its `order` and `distinct`.
 Loading the *records* serves every aggregate on that chain too — the fold
-runs in memory over the loaded rows. `pluck` is the exception: only the
-database knows how it sorts text, so its list always comes from a query or
-from its own preload.
+runs in memory over the loaded rows. `pluck` too: it orders text as the
+database does (see "Text ordering"). A `pluck` that picks or orders by a
+derived value still runs a query.
 
 The builder is anchored to the target model (the callback is fully typed —
 scope names, scope args, and picks all check against `PaymentMethod`), and

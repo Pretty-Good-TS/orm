@@ -11,15 +11,18 @@ type Semantics<Args> = (
   args: Args,
   same: (a: unknown, b: unknown) => boolean,
   output: Column.Any,
-  kinds: { readonly element: Column.ScalarKind | undefined; readonly order: Derived.Order },
+  kinds: { readonly element: Column.ScalarKind | undefined },
+  /** Which of two elements is first under the element column's order. */
+  order: (a: unknown, b: unknown) => number,
 ) => unknown;
 
-const plainOrder: Derived.Order = (kind, a, b) => Column.compare(kind, a, b) ?? 0;
+const plainOrder: Derived.Order = (column, a, b) =>
+  Column.compare(column === undefined ? undefined : Column.info(column).kind, a, b) ?? 0;
 
 const define = <Args>(
   signature: Derived.Signature,
   semantics: Semantics<Args>,
-  traits: Pick<Derived.Definition<Args>, "calledOnNull" | "picksByOrder"> = {},
+  traits: Pick<Derived.Definition<Args>, "calledOnNull"> = {},
 ): Derived.Carrier<Args> => ({
   [Derived.ref]: {
     ...signature,
@@ -32,10 +35,15 @@ const define = <Args>(
           ? []
           : ArrayOperators.elementsOf(value, `The derivation "${signature.name}"`);
       const element = input === undefined ? undefined : Column.kindedOf(input)?.element;
-      return semantics(elements, args, (a, b) => Column.sameValue(element, a, b), output, {
-        element,
-        order,
-      });
+      const column = (input === undefined ? undefined : Column.elementOf(input)) ?? output;
+      return semantics(
+        elements,
+        args,
+        (a, b) => Column.sameValue(element, a, b),
+        output,
+        { element },
+        (a, b) => order(column, a, b),
+      );
     },
   },
 });
@@ -46,14 +54,14 @@ const isNull = (value: unknown): boolean => value === null || value === undefine
  * `sign` of -1; null when there is none. */
 const extreme =
   (sign: 1 | -1): Semantics<ArrayOperators.NoArgs> =>
-  (elements, _args, _same, output, { element, order }) => {
+  (elements, _args, _same, output, _kinds, order) => {
     const { kind } = Column.info(output);
     const values = elements
       .filter((value) => !isNull(value))
       .map((value) => Column.canonicalElement(kind, value));
     return values.length === 0
       ? null
-      : values.reduce((a, b) => (sign * order(element ?? kind, b, a) < 0 ? b : a));
+      : values.reduce((a, b) => (sign * order(b, a) < 0 ? b : a));
   };
 
 /** The sum of the non-null elements and their count: exact for integers of
@@ -150,14 +158,10 @@ export namespace Arrays {
   );
 
   /** The least element, null ones skipped; NULL when there is none. */
-  export const min = define<ArrayOperators.NoArgs>(ArrayOperators.min, extreme(1), {
-    picksByOrder: true,
-  });
+  export const min = define<ArrayOperators.NoArgs>(ArrayOperators.min, extreme(1));
 
   /** The greatest element, null ones skipped; NULL when there is none. */
-  export const max = define<ArrayOperators.NoArgs>(ArrayOperators.max, extreme(-1), {
-    picksByOrder: true,
-  });
+  export const max = define<ArrayOperators.NoArgs>(ArrayOperators.max, extreme(-1));
 
   /** The sum of the elements, null ones skipped; NULL when there is none. */
   export const sum = define<ArrayOperators.NoArgs>(

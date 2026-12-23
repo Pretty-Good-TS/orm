@@ -7,6 +7,7 @@ import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { agreeingIds } from "../helpers/parity.js";
 import { pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
+import { sqliteDialect } from "../helpers/SqliteDialect.js";
 
 // Temporal values are equal by value and not by spelling, as Postgres' `=`,
 // GROUP BY and DISTINCT have them (driver-dates.md, "Equality is by value").
@@ -119,5 +120,26 @@ describe("groups and distinct rows", () => {
       // whole arrays compare element by element, by value
       expect(await Shift.on(on).pluck((s) => s.spans, { distinct: true })).toHaveLength(3);
     }
+  });
+});
+
+describe("a database that stores durations as text", () => {
+  class Job extends Model.define("EqualityJob", "equality_jobs", {
+    id: Column.Int32.pipe(Column.primaryKey),
+    took: Column.Duration,
+  }).base() {}
+
+  test("keeps a group for each spelling, and loses none", async () => {
+    const lite = new Kysely<any>({ dialect: sqliteDialect() });
+    await sql`create table equality_jobs (id integer primary key, took text not null)`.execute(lite);
+    await sql`insert into equality_jobs values (1, 'PT90M'), (2, 'PT90M'), (3, 'PT1H30M')`.execute(lite);
+    const on = new KyselyAdapter(lite, { dialect: "sqlite" });
+    const counts = await Job.on(on).groupBy((j) => j.took).aggregate((g) => ({ n: g.count() })).all();
+    expect(counts.size).toBe(2);
+    expect(counts.get(span("PT90M"))).toEqual({ n: 2 });
+    expect(counts.get(span("PT1H30M"))).toEqual({ n: 1 });
+    const buckets = await Job.on(on).groupBy((j) => j.took).all();
+    expect(buckets.size).toBe(2);
+    await lite.destroy();
   });
 });

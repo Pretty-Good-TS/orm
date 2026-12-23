@@ -373,12 +373,14 @@ The generalizations:
   `get` and `has` encode the given key through each entry's column (or a
   derived entry's output column) before lookup, so `map.get(new
   Version(1, 2, 3))` works with nothing registered anywhere. Bucket
-  equality is wire equality, which is what `eq` and the matcher already
-  mean: one definition of "same value" instead of two. Json keys intern
+  equality is equality of the wire forms, with one key for equal temporal
+  values. Json keys intern
   by canonical text, the same equivalence as today's structural
   interning; Temporal keys by ISO text, so `registerTemporal` stops
   being load-bearing for grouping. *(2026-12-23: Duration keys intern by
-  length, so `P1M` and `P30D` are one bucket in memory as in SQL.)*
+  length, so `P1M` and `P30D` are one bucket in memory as in SQL, on a
+  database with an interval type. One that stores durations as text returns
+  a group per spelling, and there they stay apart.)*
 - **One refusal for a non-JSON wire value**, at the binder and at the
   group key: anything with a prototype other than `Object`, `Array`, or
   null, besides bigint, is refused naming the value's constructor and

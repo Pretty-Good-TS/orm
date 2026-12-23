@@ -406,8 +406,9 @@ namespace Column {
    * projection hold `PT90M` equal to `PT1H30M`, and `P1M` to `P30D`, with a
    * month as 30 days and a day as 24 hours. That is Postgres' `=` on an
    * interval. A database that stores durations as text compares the text, so
-   * there two spellings of one length are different to SQL and equal in
-   * memory: write durations in one spelling on MySQL and SQLite.
+   * there two spellings of one length are different to SQL, `groupBy`
+   * included, and equal to an in-memory filter: write durations in one
+   * spelling on MySQL and SQLite.
    *
    * ORDER needs an interval type in the database, so `gt`/`lt`/`min`/`max`
    * and `order` are gated on the dialect capability (`orderableDurations`);
@@ -2781,6 +2782,10 @@ namespace Column {
     return parsed(() => type.from(value))?.toString() ?? value;
   };
 
+  /** Whether the kind is one of the five temporal ones. */
+  export const isTemporalKind = (kind: Kind | undefined): boolean =>
+    kind !== undefined && kind in temporalKinds;
+
   const scalarKey = (kind: Kind | undefined, value: unknown): unknown => {
     if (kind !== "duration" || typeof value !== "string") return canonicalElement(kind, value);
     const duration = parsed(() => Temporal.Duration.from(value));
@@ -2790,7 +2795,8 @@ namespace Column {
   /** What a wire value is looked up by where equal values must meet: a group
    * key, a distinct row. A temporal value has one key for every spelling,
    * and durations of one length share theirs, as in `sameValue`; an array is
-   * keyed element by element. Any other value is its own key. */
+   * keyed element by element. Any other value is its own key, `numeric` text
+   * included: `1.0` and `1` are equal and have two keys (gaps.md §4). */
   export const keyOf = (column: Any | undefined, value: unknown): unknown => {
     if (column === undefined) return value;
     const { kind, element } = info(column);

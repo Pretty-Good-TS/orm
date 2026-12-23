@@ -84,7 +84,11 @@ namespace Collation {
     const merged = { ...optionsOf(tag), ...options };
     const intl = collator(tag, merged);
     const sensitivity = merged.sensitivity;
-    if (sensitivity === undefined || sensitivity === "variant") return { compare: intl.compare };
+    // Texts the language orders alike and that are not the same text (a
+    // composed and a decomposed accent) are placed by code point, as Postgres
+    // does for a deterministic collation: only equal texts compare 0.
+    if (sensitivity === undefined || sensitivity === "variant")
+      return { compare: (a, b) => intl.compare(a, b) || codePoint.compare(a, b) };
     const accents = sensitivity === "base";
     return {
       compare: intl.compare,

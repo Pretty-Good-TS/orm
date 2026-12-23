@@ -53,7 +53,7 @@ export namespace Time {
   /** What `startOf` returns where the registered adapter has no binding
    * for it. */
   export type Refused =
-    Orm.TypeError<"The registered adapter does not truncate an instant in a time zone: register the kysely adapter on Postgres, or load the records and use Temporal">;
+    Orm.TypeError<"The registered adapter does not truncate an instant in a time zone: register the kysely adapter on Postgres, declare timeDerivations with Adapter.Contributes if yours mounts time(), or load the records and use Temporal">;
 
   type InstantValue = Derivation.InputValue<typeof Column.Instant>;
 

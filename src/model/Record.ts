@@ -48,6 +48,7 @@ import {
   type PluckRefused,
   type RefNameOf,
   type SomeOrderableRef,
+  type derivedSym,
 } from "./Relation.js";
 
 // ============================== types ====================================
@@ -513,8 +514,9 @@ type OrderSpelling<TI, Entry> = Entry extends readonly [infer K, infer D, infer 
       : readonly [(refs: WhereRefs<TI>) => ColumnPick<K>, D, { readonly nulls?: "last" }?]
   : never;
 
-/** A handle's `pluck` where no demand served it: always the database's
- * answer, since loaded records cannot tell its order of text. */
+/** A handle's `pluck` that neither a demand nor loaded records serve. With
+ * the records loaded it is still the form a pick or an order over a derived
+ * value takes, which the database computes. */
 type LazyPluck<TI, L extends Loadedness> = CanAggregateArrays extends true
   ? {
       pluck<V, Kind, K>(
@@ -549,7 +551,15 @@ type FoldedAggSigs<TI> = {
   max<V, Kind>(
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
   ): Column.Untagged<NonNullable<V>> | null;
-};
+} & (CanAggregateArrays extends true
+  ? {
+      pluck<V, Kind, K>(
+        pick: (refs: WhereRefs<TI>) => PluckColumnRef<V, Kind, K>,
+        options?: PluckOptions<TI, NoInfer<K>, ColumnOrderRef>,
+      ): readonly V[];
+    }
+  : unknown);
+type ColumnOrderRef = SomeOrderableRef & { readonly [derivedSym]?: never };
 
 /** The aggregate verb surface of one plural handle at one chain depth:
  * count's servedness is a plain conditional (no pick, so it settles
@@ -797,24 +807,18 @@ type EntrySet<E> = [E] extends [null]
 // (one value over one row set, no rows to re-filter). `fold` carries whether
 // the chain is eligible for a loaded record branch's in-memory fold —
 // DerivedOk over the demanded chain, exactly as ChainServed reads it.
-// Loaded records never fold a `pluck`, so its point has none of the keys the
-// fold space is made of.
+// A `pluck`'s name holds its column, order and distinct; one the types cannot
+// tell (`Dynamic`) is a point nothing serves.
 type AggPoint<A, K, S> = S extends readonly unknown[]
-  ? A extends "pluck"
-    ? K extends Dynamic
-      ? { readonly unreachable: A }
-      : {
-          readonly plucked: K;
-          readonly scopes: BranchObject<S>;
-          readonly calls: S["length"];
-        }
+  ? K extends Dynamic
+    ? { readonly unreachable: A }
     : {
-      readonly agg: A;
-      readonly name: K;
-      readonly branch: BranchObject<S>;
-      readonly size: S["length"];
-      readonly fold: DerivedOk<S>;
-    }
+        readonly agg: A;
+        readonly name: K;
+        readonly branch: BranchObject<S>;
+        readonly size: S["length"];
+        readonly fold: DerivedOk<S>;
+      }
   : { readonly unreachable: A };
 
 type AggPoints<G> = G extends {
@@ -2740,28 +2744,39 @@ const aggregateCall =
     const target = Association.syncTarget(association as Association.Targeted);
     let cacheKey: string | undefined;
     if (target) {
-      const { prop, identity } = resolveAggregate(target, agg, pick, options, what);
+      const { spec, prop, identity } = resolveAggregate(target, agg, pick, options, what);
       // A derived pick is never served: serving identity is a column name
       // (derived-values.md), so it goes straight to the lazy statement.
       if (identity !== undefined) {
         const serveKey = aggregateServeKey(agg, identity, chain);
         const served = state.aggregates.get(key);
         if (served !== undefined && served.has(serveKey)) return served.get(serveKey);
-        // A pluck's array is in the database's order, which loaded records
-        // cannot tell for text, so it is always the database's answer.
-        if (agg !== "pluck") {
-          const branch = resolveServed(record, key, association, chain);
-          if (branch.served) {
-            const column = prop === undefined ? undefined : Reflect_.of(target).columns[prop];
-            return foldAggregate(
-              agg,
-              branch.value as readonly any[],
+        const branch = resolveServed(record, key, association, chain);
+        if (branch.served) {
+          const records = branch.value as readonly any[];
+          const targetMeta = Reflect_.of(target);
+          // The database's own steps over the rows the records came from:
+          // order, distinct, then decode.
+          if (spec.agg === "pluck")
+            return decodeAggregate(
+              target,
+              spec,
               prop,
-              column,
-              // min and max of text: by the adapter's collation, or the column's own
-              agg === "min" || agg === "max" ? matcherFor(state.adapter).collationOf(column) : undefined,
+              matcherFor(state.adapter, chainColumns(target)).aggregate(
+                spec,
+                records.map((loaded) => targetMeta.rowOf(loaded)),
+                targetMeta.table,
+              ),
             );
-          }
+          const column = prop === undefined ? undefined : targetMeta.columns[prop];
+          return foldAggregate(
+            spec.agg,
+            records,
+            prop,
+            column,
+            // min and max of text: by the adapter's collation, or the column's own
+            agg === "min" || agg === "max" ? matcherFor(state.adapter).collationOf(column) : undefined,
+          );
         }
         cacheKey = serveKey;
       }

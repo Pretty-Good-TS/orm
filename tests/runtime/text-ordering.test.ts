@@ -43,6 +43,8 @@ describe("Collation", () => {
     expect(sorted(Collation.named("sv_SE.UTF-8"), WORDS).at(-1)).toBe("Österreich");
     // a deterministic language collation: equality stays "the same text"
     expect(Collation.named("en-x-icu").equal).toBeUndefined();
+    // so only equal texts tie: a composed and a decomposed accent do not
+    expect(Collation.named("en-x-icu").compare("\u00e9", "e\u0301")).not.toBe(0);
     // an unknown name is the root locale, never an error
     expect(sorted(Collation.named("English_United States.1252"), WORDS)).toEqual(root);
   });

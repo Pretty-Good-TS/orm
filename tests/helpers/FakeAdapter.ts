@@ -96,6 +96,10 @@ export class FakeAdapter implements Adapter {
     /** The executor is the matcher, which evaluates the array operators
      * the default `arrays()` plugin defines. */
     readonly arrayColumns: true;
+    /** The same for `time()`. */
+    readonly timeDerivations: true;
+    /** Durations compare by length, as Postgres' `interval` does. */
+    readonly orderableDurations: true;
     /** The matcher folds `pluck`; `false` exercises core's gate. */
     readonly arrayAggregates: boolean;
   };
@@ -115,7 +119,7 @@ export class FakeAdapter implements Adapter {
        * min/max, and comparison conditions read a column's KIND from
        * (temporal text does not sort as the values do). Without it, those
        * fall back to the primitives' order, which is right for numbers and
-       * plain text. Equality never needs it. Resolved lazily, like the
+       * plain text, and equality compares temporal values as written. Resolved lazily, like the
        * plugins' `models` registries (reflecting at construction could hit
        * a circular import's TDZ). */
       models?: readonly { readonly modelName: string }[];
@@ -195,6 +199,8 @@ export class FakeAdapter implements Adapter {
       polymorphicTargetIncludes: options?.capabilities?.polymorphicTargetIncludes ?? true,
       jsonEquality: true,
       arrayColumns: true,
+      timeDerivations: true,
+      orderableDurations: true,
       arrayAggregates: options?.capabilities?.arrayAggregates ?? true,
     };
     if (options?.capabilities?.group === false)

@@ -480,13 +480,47 @@ describe("a handle's pluck and an aggregate preload of it", () => {
     expect(await reversed).toEqual(["x", null]);
   });
 
-  test("loaded records do not serve it: the order of text is the database's", async () => {
+  test("loaded records serve it with no query, as the database answers", async () => {
+    const picks: readonly ((items: any) => any)[] = [
+      (items) => items.pluck((i: any) => i.name),
+      (items) => items.pluck((i: any) => i.name, { order: [(i: any) => i.score, "desc"] }),
+      (items) => items.pluck((i: any) => i.name, { order: [[(i: any) => i.score, "asc", { nulls: "first" }], [(i: any) => i.id, "desc"]] }),
+      (items) => items.pluck((i: any) => i.label),
+      (items) => items.pluck((i: any) => i.label, { distinct: true }),
+      (items) => items.pluck((i: any) => i.label, { distinct: true, order: [(i: any) => i.label, "desc"] }),
+      (items) => items.pluck((i: any) => i.rank, { distinct: true }),
+      (items) => items.pluck((i: any) => i.rank, { distinct: true, order: [(i: any) => i.rank, "desc"] }),
+      (items) => items.pluck((i: any) => i.big),
+      (items) => items.pluck((i: any) => i.at),
+      (items) => items.scored().pluck((i: any) => i.name),
+    ];
+    for (const id of [1, 2, 3]) {
+      const lazy = await (Shelf as any).on(adapter).find(id);
+      const asked = [];
+      for (const pick of picks) asked.push(await pick(lazy.items));
+      const loaded = await (Shelf as any).on(adapter).includes({ items: {} }).find(id);
+      const before = statements.length;
+      const served = picks.map((pick) => pick(loaded.items));
+      expect(statements.length).toBe(before);
+      expect(served.every(Array.isArray)).toBe(true);
+      expect(served.map((list) => list.map(String))).toEqual(asked.map((list) => list.map(String)));
+    }
+  });
+
+  test("a scoped branch serves the pluck of its own scope only", async () => {
+    const loaded = await first(adapter, { items: (Item as any).scopes.scored });
+    expect(loaded.items.scored().pluck((i: any) => i.name)).toEqual(["b", "c", "d"]);
+    const all = loaded.items.pluck((i: any) => i.name);
+    expect(Array.isArray(all)).toBe(false);
+    expect(await all).toEqual(["a", "b", "c", "d"]);
+  });
+
+  test("a derived pick or order is the database's, with the records loaded too", async () => {
     const loaded = await first(adapter, { items: {} });
-    const before = statements.length;
-    const plucked = loaded.items.pluck((i: any) => i.name);
-    expect(Array.isArray(plucked)).toBe(false);
-    expect(await plucked).toEqual(["a", "b", "c", "d"]);
-    expect(statements.length).toBe(before + 1);
+    const month = { unit: "month", timeZone: "UTC" };
+    const months = loaded.items.pluck((i: any) => (Time as any).startOf(i.at, month), { distinct: true });
+    expect(Array.isArray(months)).toBe(false);
+    expect((await months).map(String)).toEqual(["2026-01-01T00:00:00Z", "null"]);
   });
 });
 

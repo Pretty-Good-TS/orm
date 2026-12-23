@@ -23,8 +23,9 @@ namespace Derived {
    * derivation whose result depends on more than its input's kind (an
    * array's element); undefined when it is not known: the node crossed a
    * JSON boundary and the matcher has no `columns` hook. `order` is the
-   * matcher's comparison of two non-null values of a kind, which it always
-   * passes; a direct caller may leave it out. */
+   * matcher's ORDER BY comparison of two non-null values of a column (text
+   * by its collation), which it always passes; a direct caller may leave it
+   * out. */
   export type Evaluator<Args, In = unknown> = (
     value: In,
     args: Args,
@@ -32,7 +33,7 @@ namespace Derived {
     input: Column.Any | undefined,
     order?: Order,
   ) => unknown;
-  export type Order = (kind: Column.Kind | undefined, a: unknown, b: unknown) => number;
+  export type Order = (column: Column.Any | undefined, a: unknown, b: unknown) => number;
 
   /** What a builder must know to build a node: the wire name and the
    * accepted kinds. Core holds only this for an operator whose definition
@@ -60,11 +61,6 @@ namespace Derived {
      * "called on null input"), where every other derivation of NULL is
      * NULL. Not offered by `Derivation.define`. */
     readonly calledOnNull?: true;
-    /** The result is the first or last of several values under their order,
-     * so of texts only the database's collation has it: a matcher without
-     * `compareText` reports such a node unsupported. Not offered by
-     * `Derivation.define`. */
-    readonly picksByOrder?: true;
     readonly [argsType]?: (args: Args) => Args;
   }
 
@@ -74,7 +70,7 @@ namespace Derived {
   export const ref = Symbol("orm.derived");
 
   /** What an evaluation takes from a definition. */
-  export type Evaluable = Pick<Definition<any>, "calledOnNull" | "picksByOrder"> & {
+  export type Evaluable = Pick<Definition<any>, "calledOnNull"> & {
     readonly evaluate: Evaluator<any>;
   };
 
@@ -186,8 +182,7 @@ namespace Derived {
    * value the kind cannot read is UNKNOWN here; Postgres raises instead
    * (derived-values.md "Dialect notes"). A temporal read comes back in the
    * kind's canonical wire form, the text the door encodes a comparison
-   * value to, so the matcher's text equality is equality by value, as the
-   * cast's is on Postgres. */
+   * value to. */
   const castScalar = (kind: Column.Kind, value: unknown): unknown => {
     if (value === null || (typeof value === "object" && !(value instanceof JsonNumber)))
       return undefined;
