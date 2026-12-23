@@ -4019,5 +4019,9 @@ Two items from the first consumer's organization endpoint.
    `null` is `never`. `foreignKey` now brands inside `Nullable`
    (`Column.Marked`, as the write-side combinators do) and puts its
    annotation on the inner schema, so both orders build the same column.
+   A check on the nullable column is kept when the union is rebuilt, by
+   `foreignKey` and by `define` (the review found it dropped).
    Tests: `tests/types/foreign-keys.test-d.ts` and
    `tests/runtime/foreign-keys.test.ts`.
+3. **Row locking is designed, not built**:
+   [row-locking.md](designing/row-locking.md), waiting on four answers.

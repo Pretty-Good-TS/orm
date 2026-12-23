@@ -1575,6 +1575,9 @@ export namespace KyselyAdapter {
    *       organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
    *       tax_settings: KyselyAdapter.Table<typeof TaxSettings, { int64: string }>;
    *     }
+   *
+   * (a table several models share is the intersection of their `Table`s)
+   *
    *     declare module "@pretty-good/orm" {
    *       interface Registry {
    *         adapter: KyselyAdapter<Database, "postgres">;

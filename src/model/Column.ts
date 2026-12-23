@@ -1668,7 +1668,7 @@ namespace Column {
   };
 
   /** A `Nullable` column with `apply` run on the schema inside the union
-   * and the wrapper's own annotations kept; undefined for a column that is
+   * and the wrapper's own checks and annotations kept; undefined for a column that is
    * no such union (a `Schema.brand` over one included). */
   const onNullableMember = (column: Any, apply: (member: Any) => Any): Any | undefined => {
     if (nullableMember(column.ast as Parameters<typeof nullableMember>[0]) === undefined) return undefined;
@@ -1678,7 +1678,11 @@ namespace Column {
     if (member === undefined) return undefined;
     const applied = apply(member);
     if (applied === member) return column;
-    return Schema.NullOr(applied).annotate(nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])) as Any;
+    const checks = (column.ast as SchemaAST.AST).checks;
+    const union = Schema.NullOr(applied);
+    return (checks === undefined ? union : union.check(...(checks as unknown as Parameters<typeof union.check>))).annotate(
+      nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0]),
+    ) as Any;
   };
 
   /** A thunk's model names, resolved once per thunk: a class answers at

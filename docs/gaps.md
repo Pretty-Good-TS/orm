@@ -101,8 +101,9 @@ sole write paths, bulk, criteria-driven, returning counts.
 - **Locking** — optimistic shipped (`Column.lockVersion`: compare-and-swap
   on `update` and `delete`, `Orm.StaleRecord` on a mismatch); pessimistic
   (`SELECT ... FOR UPDATE`) is designed, not built:
-  [row-locking.md](designing/row-locking.md), waiting on two questions about
-  the IR and the adapter contract. Until then, inside `Orm.transaction`:
+  [row-locking.md](designing/row-locking.md), waiting on four answers: the
+  IR shape, how core knows it is inside a transaction, SQLite, and what
+  `record.lock()` keeps loaded. Until then, inside `Orm.transaction`:
   `tx.query(User).select.selectAll().where(...).forUpdate()`.
 - **Counter caches** — no built-in; hooks and `.generate` now give an
   app the means (an `afterCreate` on the child updating the parent in

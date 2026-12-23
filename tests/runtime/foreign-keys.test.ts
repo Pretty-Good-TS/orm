@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { Schema } from "effect";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
@@ -406,6 +407,25 @@ describe("foreignKey piped outside Nullable", () => {
     const letter = await Letter.on(adapter).create({ to: person });
     expect(letter.toId).toBe(person.id);
     expect(await letter.replyTo).toBeUndefined();
+  });
+
+  test("keeps a check on the nullable column, piped before or after it, and through define", () => {
+    const positive = Schema.makeFilter((value: number | null) => value === null || value > 0);
+    class Checked extends Model.define("Checked", "checkeds", {
+      id: Column.Int32,
+      beforeId: Column.Nullable(Column.Int32).check(positive).pipe(Column.foreignKey(() => Person)),
+      afterId: Column.Nullable(Column.Int32).pipe(Column.foreignKey(() => Person)).check(positive),
+      selfId: Column.Nullable(Column.Int32).check(positive).pipe(Column.foreignKey(Model.self)),
+    }).base() {}
+    for (const name of ["beforeId", "afterId", "selfId"]) {
+      const column = Reflect_.of(Checked).columns[name]!;
+      const decode = Schema.decodeUnknownSync(column as never);
+      expect(decode(null)).toBeNull();
+      expect(decode(5)).toBe(5);
+      expect(() => decode(-5)).toThrow();
+      expect(Column.info(column)).toMatchObject({ nullable: true, kind: "int32" });
+      expect(Column.info(column).tags).toHaveLength(1);
+    }
   });
 
   test("keeps what is piped on either side of it", () => {

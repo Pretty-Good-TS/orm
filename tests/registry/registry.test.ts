@@ -54,10 +54,12 @@ describe("adapter registry", () => {
     compiles("tests/registry/arrays-contributed");
   });
 
-  test("tables derived from models with inverse associations and expression scopes", () => {
-    compiles("tests/registry/derived");
-    compiles("tests/registry/derived", "@pretty-good/typescript");
-  });
+  test.each(["typescript", "@pretty-good/typescript"])(
+    "tables derived from models with inverse associations and expression scopes, under %s",
+    (compiler) => {
+      compiles("tests/registry/derived", compiler);
+    },
+  );
 
   test("declaring canonicalJson on a byte-comparing dialect opens json equality", () => {
     compiles("tests/registry/json-canonical");

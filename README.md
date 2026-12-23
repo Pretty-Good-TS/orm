@@ -1747,8 +1747,13 @@ fine, for example to check that the interface names every table:
 
 ```ts
 const models = [Organization, TaxSettings] as const;
-const complete: Same<keyof Database, keyof KyselyAdapter.Database<typeof models>> = true;
+type Listed = keyof KyselyAdapter.Database<typeof models>;
+// both ways: no table missing, and none that no model has
+const complete: [Listed, keyof Database] extends [keyof Database, Listed] ? true : false = true;
 ```
+
+When several models share a table, its entry is the intersection of theirs:
+`users: KyselyAdapter.Table<typeof User> & KyselyAdapter.Table<typeof Admin>`.
 
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:
