@@ -12,6 +12,7 @@ import {
   Studio,
   type Teacher,
 } from "../helpers/narrowing.js";
+import { Room, Service as Slot, Slip } from "../helpers/single-column.js";
 
 // One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
 
@@ -107,6 +108,19 @@ describe("is(Target) in filters", () => {
   test("filtering through is does not narrow the result", async () => {
     const [row] = await Bookable.where((b) => b.template.is(Service).some()).all();
     expectTypeOf(row!).toEqualTypeOf<Model.RecordType.Strict<Bookable>>();
+  });
+
+  test("a reference stored in one column has the same surface", () => {
+    void Slip.where((s) => {
+      expectTypeOf(s.text.is(Slot)).toEqualTypeOf<ExistsRef<Slot> & PathRefs<Slot, readonly []>>();
+      expectTypeOf(s.json.is(Slot)).toEqualTypeOf<ExistsRef<Slot> & PathRefs<Slot, readonly []>>();
+      return s.json.is(Slot).some((v) => v.price.gt(0));
+    });
+    void Slip.order((s) => s.text.is(Slot).area.name);
+    // @ts-expect-error — not a target
+    void Slip.where((s) => s.json.is(Studio).some());
+    // @ts-expect-error — price is a Service column
+    void Slip.where((s) => s.json.is(Room).some((r) => r.price.gt(0)));
   });
 
   test("an untyped builder stays untyped", () => {

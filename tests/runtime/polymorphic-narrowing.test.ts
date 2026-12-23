@@ -10,7 +10,6 @@ import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { Bookable, BookableTemplate, Enrollment, Service, Studio, narrowingModels, narrowingSeed } from "../helpers/narrowing.js";
 import { filterCases, scalarCases } from "../helpers/narrowing-cases.js";
-import { Badge, Owner, Sticker, polymorphicSeed } from "../helpers/polymorphic.js";
 
 // One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
 
@@ -281,13 +280,4 @@ describe("is(Target): refusals, by name", () => {
     expect(where((b) => b.template.is(Service).every())).toThrow(/every takes a target-side filter/);
   });
 
-  test("the single-column layouts", () => {
-    const adapter = new FakeAdapter(polymorphicSeed());
-    expect(() => Sticker.on(adapter).where((s) => s.subject.is(Owner).some())).toThrow(
-      /"subject"\.is\(Owner\) on Sticker: .*delimited layout/s,
-    );
-    expect(() => Badge.on(adapter).where((b) => b.subject.is(Owner).some())).toThrow(
-      /"subject"\.is\(Owner\) on Badge: .*json layout/s,
-    );
-  });
 });

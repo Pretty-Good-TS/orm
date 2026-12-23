@@ -117,3 +117,7 @@ export const narrowedInclude = () => Book.includes({ holder: Preload.is(Author, 
 export const narrowedIncludes = () =>
   Book.includes({ holder: [Preload.is(Author, { topBook: {} }), Preload.is(Tag, {})] }).all();
 export const narrowedRead = async () => (await narrowedInclude())[0]!.holder?.is(Author)?.fullName;
+export const coveredByAuthor = () =>
+  Book.where((b) => b.cover.is(Author).some((a) => a.fullName.eq("x")))
+    .order((b) => b.cover.is(Author).slug)
+    .all();

@@ -1,5 +1,6 @@
 import { Effect, type Context } from "effect";
 import Adapter from "./Adapter.js";
+import Derived from "./Derived.js";
 import Failure from "./Failure.js";
 import EffectPromise from "./EffectPromise.js";
 import type Orm from "../Orm.js";
@@ -156,6 +157,33 @@ namespace Execute {
     );
   };
 
+  /** Reads a target's id out of a polymorphic reference stored as json. */
+  const parsesJsonReference = (operand: Query.Operand<any>): boolean =>
+    Query.Operand.fold<boolean>(operand, {
+      column: () => false,
+      scalar: () => false,
+      derived: (inner, node) =>
+        inner ||
+        (node.name === Derived.polymorphicId.name &&
+          (node.args as Derived.PolymorphicIdArgs | undefined)?.layout === "json"),
+    });
+
+  const hasJsonReference = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some(
+      (c) =>
+        Query.Condition.operands(c).some(parsesJsonReference) ||
+        ("outer" in c && parsesJsonReference(c.outer.operand)) ||
+        hasJsonReference(nested(c)),
+    );
+
+  const nodeHasJsonReference = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasJsonReference(node.scalar.conditions)
+      : Query.IncludeNode.branches(node).some(
+          (branch) =>
+            hasJsonReference(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasJsonReference),
+        );
+
   /** Scalars appear in value positions too (order entries, projection
    * entries, annotation entries); each scalar-carrying operand there walks
    * as a pseudo-condition so every walker (exists/native inside a scalar's
@@ -307,6 +335,17 @@ namespace Execute {
           `\`arrayAggregates\` capability. Execute through a capable adapter ` +
           `(the kysely adapter on Postgres is one), or load the records and ` +
           `collect the values from them.`,
+      );
+    if (
+      capabilities.jsonEquality !== true &&
+      (hasJsonReference(conditions) || includes?.some(nodeHasJsonReference))
+    )
+      throw new Error(
+        `This query picks one target of a polymorphic member whose reference is ` +
+          `stored as json (\`is(Target)\`), and the adapter does not declare the ` +
+          `\`jsonEquality\` capability. Declare \`canonicalJson: true\` on a ` +
+          `dialect that stores json as text, or store the reference in the ` +
+          `delimited layout (Column.PolymorphicRef.delimited).`,
       );
     if (capabilities.polymorphicTargetIncludes !== true && includes?.some(nodeHasTargetBranch))
       throw new Error(
