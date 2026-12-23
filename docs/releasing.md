@@ -3,7 +3,8 @@
 Pushing a tag `v<version>` to `Pretty-Good-TS/orm` publishes that version of
 `@pretty-good/orm` to npm ([publish.yml](../.github/workflows/publish.yml)).
 
-1. Set `version` in `package.json` on `master` and push it.
+1. Set `version` in `package.json` and add its entry to
+   [CHANGELOG.md](../CHANGELOG.md), on `master`, and push it.
 2. Tag that commit and push the tag:
 
    ```bash
