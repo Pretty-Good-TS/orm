@@ -21,7 +21,18 @@ export class Teacher extends Model.define("Teacher", "teachers", {
 export class ClassTag extends Model.define("ClassTag", "class_tags", {
   id: Column.Int32,
   name: Column.String,
-}).base() {}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        // the first row of an ordered relation, whose own member is polymorphic
+        latestLink = Association.hasOne(
+          ClassTagLink.order((l) => l.id, "desc"),
+          { inverse: (l) => l.classTag },
+        );
+      },
+  )
+  .base() {}
 
 export class BookableTemplate extends Model.define("Booking::BookableTemplate", "bookable_templates", {
   id: Column.Int32,

@@ -92,7 +92,8 @@ const disqualified = (conditions: readonly Query.Condition[]): boolean =>
             ? true
             : Query.Condition.operands(c).some(Query.Operand.hasScalar) ||
               ("subquery" in c && disqualified(c.subquery.conditions)) ||
-              "outerColumn" in c,
+              "outerColumn" in c ||
+              "outer" in c,
   );
 
 // ---- shape classification -------------------------------------------------

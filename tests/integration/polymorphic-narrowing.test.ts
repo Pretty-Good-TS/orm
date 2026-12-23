@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
-import { narrowingModels, narrowingSeed, narrowingTables } from "../helpers/narrowing.js";
-import { filterCases } from "../helpers/narrowing-cases.js";
+import { Bookable, BookableTemplate, narrowingModels, narrowingSeed, narrowingTables } from "../helpers/narrowing.js";
+import { filterCases, scalarCases } from "../helpers/narrowing-cases.js";
 
 // The reads of tests/runtime/polymorphic-narrowing.test.ts on real SQL. The
 // expected answers are the same objects, so PGlite and the in-memory
@@ -48,10 +48,17 @@ afterAll(async () => {
   await db?.destroy();
 });
 
-describe("is(Target) in filters on real SQL", () => {
-  test.each(filterCases)("$name", async ({ read, expected }) => {
+describe("is(Target) in filters and scalars on real SQL", () => {
+  test.each([...filterCases, ...scalarCases])("$name", async ({ read, expected }) => {
     const fromSql = await read(adapter);
     expect(fromSql).toEqual(expected);
     expect(fromSql).toEqual(await read(fake));
+  });
+
+  test("filterAs: the outer condition follows the alias", async () => {
+    const yoga = Bookable.where((b) => b.template.is(BookableTemplate).name.eq("Yoga"));
+    const query = db.selectFrom("bookables as k").select("k.id").where(adapter.filter(yoga, "k") as never);
+    expect(await query.execute()).toEqual([{ id: 1 }]);
+    expect(query.compile().sql).toContain('"k"."template_type" = ');
   });
 });

@@ -168,6 +168,22 @@ namespace Query {
         readonly outerTable: string;
       }
     | {
+        /** An ENCLOSING scope's operand compared with a literal:
+         * `outer.table's operand <op> value`, valid wherever an
+         * `outerColumn` reference is. Core builds it for one thing, the
+         * type column of a narrowed polymorphic member inside a scalar
+         * (`b.template.is(BookableTemplate).name`,
+         * polymorphic-narrowing.md): the subquery reads the target's
+         * table, and the column that says the row names this target is on
+         * the row outside it. A NULL datum compares UNKNOWN, as in every
+         * arm; `isNull` tests it. Its own key (not `outerColumn` with a
+         * value), so every consumer that reads `operand` off an
+         * `outerColumn` arm never meets it. */
+        readonly outer: { readonly table: string; readonly operand: LocalOperand };
+        readonly op: Exclude<Op, "in" | "like">;
+        readonly value: unknown;
+      }
+    | {
         /** Row-value comparison: `(a, b) <op> ($1, $2)`, every component an
          * orderable operand and the value a row of wire forms, one per
          * component. SQL's rules, which the matcher mirrors: the ordering
@@ -644,7 +660,10 @@ namespace Query {
    * here, so a walker over nested conditions (scalar filters inside the
    * operands) never enumerates arm shapes: it reads `operands`, rewrites,
    * and puts them back with `withOperands`. A new arm with operands is
-   * added in these two functions and nowhere else. */
+   * added in these two functions and nowhere else. The `outer` arm's
+   * operand is not one of them: it reads an enclosing scope's row, and
+   * these are the operands of the row the condition sits on. It is a
+   * `LocalOperand`, so no nested condition hides in it. */
   export namespace Condition {
     export const operands = (c: Condition): readonly StatementOperand[] =>
       "composite" in c ? c.composite : "operand" in c ? [c.operand] : [];

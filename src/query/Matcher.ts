@@ -402,11 +402,19 @@ namespace Matcher {
       outerTable: string,
       outerColumn: string,
       from: number,
-    ): unknown => {
-      for (let i = from; i >= 0; i--)
-        if (stack[i]!.table === outerTable) return stack[i]!.row[outerColumn];
+    ): unknown => outerScope(stack, outerTable, outerColumn, from).at(-1)!.row[outerColumn];
+
+    /** The stack as the enclosing scope over `table` sees it: every frame
+     * up to and including that one. `what` names the read in the refusal. */
+    const outerScope = (
+      stack: readonly Frame[],
+      table: string,
+      what: string,
+      from: number,
+    ): readonly Frame[] => {
+      for (let i = from; i >= 0; i--) if (stack[i]!.table === table) return stack.slice(0, i + 1);
       throw new Adapter.Refusal(
-        `Outer reference to "${outerTable}.${outerColumn}" has no ` +
+        `Outer reference to "${table}.${what}" has no ` +
           `enclosing scope — pass the root table to evaluate/evaluateAll.`,
       );
     };
@@ -510,6 +518,17 @@ namespace Matcher {
       return values.reduce((a, b) =>
         select.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
       );
+    };
+
+    const evaluatorFor = (op: Query.Op) => {
+      const evaluator = ops[op];
+      if (!evaluator)
+        throw new Error(
+          `No in-memory evaluator registered for operator "${op}". ` +
+            `Register one via Orm.configure({ matcher: { ops: { ${op}: ... } } }) ` +
+            `or through the adapter's \`matcher\` extension.`,
+        );
+      return evaluator;
     };
 
     // Three-valued evaluation: undefined = SQL UNKNOWN.
@@ -651,16 +670,20 @@ namespace Matcher {
         }
         return unknown ? undefined : false;
       }
+      if ("outer" in condition) {
+        // Read in the enclosing scope's own frame, like a condition that
+        // sat there. The search starts one frame out: the innermost frame
+        // is the subquery's row.
+        const { table, operand } = condition.outer;
+        const scope = outerScope(stack, table, Query.Operand.columnName(operand) ?? "<derived>", stack.length - 2);
+        return evaluatorFor(condition.op)(operandValue(operand, scope), condition.value, {
+          column: operandColumn(operand, table),
+        });
+      }
       if ("operand" in condition) {
         const left = operandValue(condition.operand, stack);
         const context = { column: operandColumn(condition.operand, stack[stack.length - 1]!.table) };
-        const evaluator = ops[condition.op];
-        if (!evaluator)
-          throw new Error(
-            `No in-memory evaluator registered for operator "${condition.op}". ` +
-              `Register one via Orm.configure({ matcher: { ops: { ${condition.op}: ... } } }) ` +
-              `or through the adapter's \`matcher\` extension.`,
-          );
+        const evaluator = evaluatorFor(condition.op);
         if ("subquery" in condition) {
           const sub = condition.subquery;
           // Null projections are excluded by the IR contract; then it is
@@ -753,6 +776,8 @@ namespace Matcher {
           ops[condition.op] !== undefined &&
           condition.composite.every(operandOk)
         );
+      if ("outer" in condition)
+        return ops[condition.op] !== undefined && operandOk(condition.outer.operand);
       if ("operand" in condition) {
         if (ops[condition.op] === undefined) return false;
         const leafOk = operandOk(condition.operand);

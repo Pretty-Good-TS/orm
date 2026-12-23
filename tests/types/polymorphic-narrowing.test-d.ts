@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
-import type { ExistsRef } from "../../src/model/Relation.js";
+import type { ExistsRef, PathRefs, WhereRefs } from "../../src/model/Relation.js";
 import {
   Bookable,
   BookableTemplate,
@@ -8,9 +8,52 @@ import {
   Enrollment,
   Service,
   Studio,
+  type Teacher,
 } from "../helpers/narrowing.js";
 
 // One target of a polymorphic member (docs/designing/polymorphic-narrowing.md).
+
+describe("is(Target) in scalars", () => {
+  test("the narrowed member has the whole surface of a belongsTo to the target", () => {
+    void Service.where((s) => {
+      // teacher is a plain belongsTo: the same type constructor, its target aside
+      expectTypeOf(s.teacher).toExtend<ExistsRef<Teacher> & PathRefs<Teacher, readonly []>>();
+      return s.teacher.some();
+    });
+    void Bookable.where((b) => {
+      expectTypeOf(b.template.is(Service)).toEqualTypeOf<ExistsRef<Service> & PathRefs<Service, readonly []>>();
+      return b.template.is(Service).some();
+    });
+  });
+
+  test("columns, further steps and aggregates, in every position", async () => {
+    void Bookable.order((b) => b.template.is(BookableTemplate).name)
+      .order((b) => b.template.is(BookableTemplate).priceCents, "desc", { nulls: "last" })
+      .order((b) => b.template.is(BookableTemplate).classTagLinks.count());
+    void Bookable.where((b) => b.template.is(BookableTemplate).studio.name.eq("Downtown"));
+    void Bookable.where((b) => b.template.is(BookableTemplate).classTagLinks.count().gte(2));
+    // null for a row of another target, whatever the column's own nullability
+    expectTypeOf(await Bookable.pluck((b) => b.template.is(Service).online)).toEqualTypeOf<(boolean | null)[]>();
+    const [row] = await Bookable.annotate((b) => ({ tags: b.template.is(BookableTemplate).classTagLinks.count() })).all();
+    expectTypeOf(row!.tags).toExtend<number>();
+  });
+
+  test("through a singular path", () => {
+    void Enrollment.order((e) => e.bookable.template.is(BookableTemplate).name);
+    void Enrollment.where((e) => e.bookable.template.is(BookableTemplate).classTagLinks.count().gt(0));
+    // @ts-expect-error — not a target
+    void Enrollment.order((e) => e.bookable.template.is(Studio).name);
+    // @ts-expect-error — existence filters start at the row; nest them in some(...)
+    void Enrollment.where((e) => e.bookable.template.is(BookableTemplate).some());
+    expectTypeOf<keyof WhereRefs<Enrollment>["bookable"]["template"]>().toEqualTypeOf<"is">();
+  });
+
+  test("a group key is an own column, never a path", () => {
+    // @ts-expect-error — as for every path ref
+    void Bookable.groupBy((b) => b.template.is(BookableTemplate).name);
+    void Bookable.groupBy((b) => b.templateType);
+  });
+});
 
 describe("is(Target) in filters", () => {
   test("is takes each target and gives the filters of a belongsTo to it", () => {

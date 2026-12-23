@@ -1044,7 +1044,7 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
       [K in keyof TI as IsAssociationKey<TI, K> extends true ? K : never]: [
         Association.Target<TI[K]>,
       ] extends [never]
-        ? Orm.TypeError<"a polymorphic member spans several tables; filter per target model">
+        ? PolymorphicPathRef<TI[K], D>
         : TI[K] extends PluralAssociation
           ? PluralAggregates<Association.Target<TI[K]>>
           : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
@@ -1066,7 +1066,14 @@ type PolymorphicWhereRef<V> = {
    * reference names that target: `b.template.is(Service).some(...)`. Not a
    * condition by itself; `.some()` asks whether the row's template is a
    * Service that exists. */
-  is<C extends Association.PolyTargetClass<V>>(target: C): ExistsRef<InstanceType<C>>;
+  is<C extends Association.PolyTargetClass<V>>(
+    target: C,
+  ): ExistsRef<InstanceType<C>> & PathRefs<InstanceType<C>, readonly []>;
+};
+/** The same member met along a singular path (`e.bookable.template`): the
+ * path goes on through the picked target. */
+type PolymorphicPathRef<V, D extends readonly unknown[]> = {
+  is<C extends Association.PolyTargetClass<V>>(target: C): PathRefs<InstanceType<C>, readonly [...D, unknown]>;
 };
 
 /** The expression-builder callback parameter: a homomorphic column-ref
@@ -2025,6 +2032,40 @@ const existsFilterConditions = (
   );
 };
 
+/** One association member of a path, as the ref builders read it. A
+ * polymorphic member is a step only once it is narrowed to a target
+ * (`b.template.is(Service)`); from there it is the belongsTo to that
+ * target, for the rows whose type column names it. */
+type PathStep =
+  | {
+      readonly source: any;
+      readonly key: string;
+      readonly association: Association.Targeted;
+      readonly narrowed?: undefined;
+    }
+  | {
+      readonly source: any;
+      readonly key: string;
+      readonly association: Association.PolymorphicBelongsTo<any>;
+      readonly narrowed: Reflect_.NarrowedRouting;
+    };
+
+/** The step's target class; undefined while a code-split target is in flight. */
+const stepTarget = (step: PathStep): any =>
+  step.narrowed === undefined ? Association.syncTarget(step.association) : step.narrowed.target;
+
+/** The column on the step's own row that holds the target's id, for the
+ * two kinds that have one: a belongsTo and a narrowed polymorphic member. */
+const referenceColumn = (step: PathStep): string =>
+  step.narrowed?.foreignKey ??
+  Reflect_.belongsToForeignKey(step.source, step.key, step.association as Association.BelongsTo<any>);
+
+/** A path as it is written, for messages. */
+const pathOf = (steps: readonly PathStep[]): string =>
+  steps
+    .map((step) => (step.narrowed === undefined ? step.key : `${step.key}.is(${step.narrowed.type})`))
+    .join(".");
+
 /** Whether any condition (at any depth) references the given enclosing
  * table — the correlated-vs-uncorrelated fork for some/none emission. */
 const hasOuterRefs = (
@@ -2042,7 +2083,9 @@ const hasOuterRefs = (
             ? hasOuterRefs(c.exists.conditions, table)
             : "subquery" in c
               ? hasOuterRefs(c.subquery.conditions, table)
-              : "outerColumn" in c && c.outerTable === table,
+              : "outer" in c
+                ? c.outer.table === table
+                : "outerColumn" in c && c.outerTable === table,
   );
 
 /** Runtime of ExistsRef: builds the semi-join condition from the
@@ -2051,16 +2094,11 @@ const hasOuterRefs = (
  * have settled, like the native-anchor path. UNCORRELATED filters emit the
  * `subquery` (IN) form, which every adapter can run (a lowering plugin splits it);
  * filters referencing the enclosing builder's columns emit the correlated
- * `exists` form, which adapters must execute themselves. A polymorphic
- * member filters once `narrowed` to a target: the belongsTo's condition
- * with the type column's beside it. */
-const existsRef = (
-  model: any,
-  key: string,
-  association: Association.Any,
-  scope: RefScope,
-  narrowed?: Reflect_.NarrowedRouting,
-) => {
+ * `exists` form, which adapters must execute themselves. A narrowed
+ * polymorphic member filters as the belongsTo it stands for, with the
+ * type column's condition beside it. */
+const existsRef = (step: PathStep, scope: RefScope) => {
+  const { source: model, key, narrowed } = step;
   const member = narrowed === undefined ? `"${key}"` : `"${key}".is(${narrowed.type})`;
   const build = (
     filter: unknown,
@@ -2068,12 +2106,7 @@ const existsRef = (
     verb: string,
   ): Query.Condition => {
     const ownerName = Reflect_.of(model).name;
-    const target =
-      narrowed !== undefined
-        ? narrowed.target
-        : association.kind === "polymorphicBelongsTo"
-          ? refusePolymorphic(model, key, verb)
-          : Association.syncTarget(association);
+    const target = stepTarget(step);
     if (!target)
       throw new Error(
         `"${key}".${verb} on ${ownerName}: the association's code-split target ` +
@@ -2109,11 +2142,8 @@ const existsRef = (
             `correlation.`,
         );
     };
-    if (association.kind === "belongsTo" || association.kind === "polymorphicBelongsTo") {
-      const foreignKey =
-        association.kind === "belongsTo"
-          ? Reflect_.belongsToForeignKey(model, key, association)
-          : narrowed!.foreignKey;
+    if (step.narrowed !== undefined || step.association.kind === "belongsTo") {
+      const foreignKey = referenceColumn(step);
       if (correlated) refuseShadow();
       const names: Query.Condition = correlated
         ? {
@@ -2143,8 +2173,9 @@ const existsRef = (
           };
       // The type column is on this builder's own row, so its condition
       // stays outside the subquery, which keeps the semi-join uncorrelated.
-      return narrowed === undefined ? names : { and: [typeCondition(narrowed), names] };
+      return narrowed === undefined ? names : { and: [namesTarget(narrowed), names] };
     }
+    const association = step.association;
     if (
       association.kind === "hasManyThrough" ||
       association.kind === "hasOneThrough"
@@ -2278,7 +2309,7 @@ const existsRef = (
     const related = Reflect_.relationTarget(model, key, association);
     if (related?.first !== undefined && inner.length > 0) {
       const what = `"${key}".${verb} on ${ownerName}`;
-      const levels = stepLevels(model, key, association, what);
+      const levels = stepLevels(step, what);
       assertNoShadow(scope, levels, what);
       return {
         exists: {
@@ -2340,13 +2371,11 @@ const existsRef = (
   // polymorphic member says it for both halves of its reference; a row
   // that names another target makes the type condition plainly false.
   const negate = (condition: Query.Condition): Query.Condition => {
-    const nullable =
-      narrowed !== undefined
-        ? [narrowed.typeColumn, narrowed.foreignKey]
-        : association.kind === "belongsTo"
-          ? [Reflect_.belongsToForeignKey(model, key, association)]
-          : [];
-    if (nullable.length === 0) return { not: condition };
+    if (narrowed === undefined && step.association.kind !== "belongsTo") return { not: condition };
+    const nullable = [
+      ...(narrowed === undefined ? [] : [narrowed.typeColumn]),
+      referenceColumn(step),
+    ];
     return {
       or: [
         ...nullable.map((column) => ({ operand: { column }, op: "isNull" as const, value: null })),
@@ -2376,45 +2405,47 @@ const existsRef = (
 
 /** The type half of a narrowed polymorphic reference, as a condition on the
  * row that holds it. */
-const typeCondition = (narrowed: Reflect_.NarrowedRouting): Query.Condition => ({
+const namesTarget = (narrowed: Reflect_.NarrowedRouting): Query.Condition => ({
   operand: { column: narrowed.typeColumn },
   op: "eq",
   value: narrowed.type,
 });
+/** The same condition read from inside a subquery, about the row of the
+ * enclosing scope over `table`. */
+const outerNamesTarget = (narrowed: Reflect_.NarrowedRouting, table: string): Query.Condition => ({
+  outer: { table, operand: { column: narrowed.typeColumn } },
+  op: "eq",
+  value: narrowed.type,
+});
 
-/** Anything but `is` read off a polymorphic member: the member spans
- * several tables, so there is no one target to filter or read. */
-const refusePolymorphic = (model: any, key: string, read: string): never => {
-  throw new Error(
-    `"${key}".${read} on ${Reflect_.of(model).name}: a polymorphic member spans several tables; ` +
-      `pick the target first, ${key}.is(Target).${read}.`,
-  );
-};
-
-/** Runtime of PolymorphicWhereRef: `is(Target)`, and a refusal by name for
- * everything a single-target member would answer. */
+/** Runtime of PolymorphicWhereRef and PolymorphicPathRef: `is(Target)`
+ * narrows the member and hands the step to `open`, which builds the ref
+ * surface the position gives a single-target member. Everything else is
+ * refused by name: the member spans several tables, so there is no one
+ * target to filter or read. `path` is the member as written from the
+ * builder's own model, `root`. */
 const polymorphicRef = (
-  model: any,
-  key: string,
-  association: Association.PolymorphicBelongsTo<any>,
-  scope: RefScope,
+  member: { readonly source: any; readonly key: string; readonly association: Association.PolymorphicBelongsTo<any> },
+  path: string,
+  root: any,
+  open: (step: PathStep) => any,
 ): any =>
   new Proxy(
     {},
     {
       get(_target, prop) {
-        if (prop === memberSym) return `"${key}" on ${Reflect_.of(model).name}`;
+        if (prop === memberSym) return `"${path}" on ${Reflect_.of(root).name}`;
         if (typeof prop !== "string" || prop in Object.prototype) return undefined;
         if (prop === "is")
           return (target: unknown) =>
-            existsRef(
-              model,
-              key,
-              association,
-              scope,
-              Reflect_.narrowedRouting(model, key, association, target),
-            );
-        return refusePolymorphic(model, key, prop);
+            open({
+              ...member,
+              narrowed: Reflect_.narrowedRouting(member.source, member.key, member.association, target),
+            });
+        throw new Error(
+          `"${path}".${prop} on ${Reflect_.of(root).name}: a polymorphic member spans several tables; ` +
+            `pick the target first, ${path}.is(Target).${prop}.`,
+        );
       },
     },
   );
@@ -2437,6 +2468,9 @@ type ScalarLevel = {
   readonly thisColumn: string;
   readonly prevColumn: string;
   readonly extra: readonly Query.Condition[];
+  /** Present on a narrowed polymorphic step: the PREVIOUS row is linked to
+   * this level only when its type column names this target. */
+  readonly narrowed?: Reflect_.NarrowedRouting;
   /** Present when the step is a hasOne whose target is an ordered relation
    * (has-one-relation-target.md): the level stands for ONE row, the first
    * under this order among the rows `extra` and the link admit. `extra`
@@ -2446,22 +2480,12 @@ type ScalarLevel = {
 
 /** One association step's levels: a singular/plural step is one level; a
  * through step contributes one level per hop plus the target. Shares
- * existsRef's refusals (polymorphic, `via` layouts, unsettled code-split
- * targets) — `what` names the surface for the error. */
-const stepLevels = (
-  source: any,
-  key: string,
-  association: Association.Any,
-  what: string,
-): ScalarLevel[] => {
+ * existsRef's refusals (`via` layouts, unsettled code-split targets) —
+ * `what` names the surface for the error. */
+const stepLevels = (step: PathStep, what: string): ScalarLevel[] => {
+  const { source, key } = step;
   const ownerName = Reflect_.of(source).name;
-  if (association.kind === "polymorphicBelongsTo")
-    throw new Error(
-      `${what}: "${key}" on ${ownerName} is a polymorphic member spanning ` +
-        `several tables — a scalar needs a single target; read or ` +
-        `aggregate per target model.`,
-    );
-  const target = Association.syncTarget(association);
+  const target = stepTarget(step);
   if (!target)
     throw new Error(
       `${what}: the code-split target of "${key}" on ${ownerName} has not ` +
@@ -2469,16 +2493,18 @@ const stepLevels = (
         `then build the scalar.`,
     );
   const targetMeta = Reflect_.of(target);
-  if (association.kind === "belongsTo")
+  if (step.narrowed !== undefined || step.association.kind === "belongsTo")
     return [
       {
         model: targetMeta.name,
         table: targetMeta.table,
         thisColumn: "id",
-        prevColumn: Reflect_.belongsToForeignKey(source, key, association),
+        prevColumn: referenceColumn(step),
         extra: [],
+        ...(step.narrowed === undefined ? {} : { narrowed: step.narrowed }),
       },
     ];
+  const association = step.association;
   if (
     association.kind === "hasManyThrough" ||
     association.kind === "hasOneThrough"
@@ -2580,17 +2606,35 @@ const assertNoShadow = (
  * exactly the conditions built here). Anywhere else its `exists` level is
  * tied to that one row by id, `<first row's id> = level.id`, that
  * id being this same function over the levels up to it; that scalar
- * already walks back to the owner, so the level carries nothing else. */
+ * already walks back to the owner, so the level carries nothing else.
+ *
+ * A narrowed polymorphic level (`narrowed`) adds the type condition, which
+ * is about the row BEFORE it. For the first level that row is the owner's,
+ * outside the whole subquery, so the level carries an `outer` condition.
+ * For any later level it is the previous level's row, whose own `exists`
+ * is nested inside this one, so it is an ordinary condition there. */
 const buildScalar = (
   scope: RefScope,
   levels: readonly ScalarLevel[],
   select: Query.Scalar["select"],
   inner: readonly Query.Condition[],
 ): Query.Scalar => {
+  // The first level's link to the owner's row.
+  const first = levels[0]!;
+  const root: readonly Query.Condition[] = [
+    {
+      operand: { column: first.thisColumn },
+      op: "eq",
+      outerColumn: first.prevColumn,
+      outerTable: scope.table,
+    },
+    ...(first.narrowed === undefined ? [] : [outerNamesTarget(first.narrowed, scope.table)]),
+  ];
   let nested: Query.Condition | undefined;
   for (let index = 0; index < levels.length - 1; index += 1) {
     const level = levels[index]!;
     const above = levels[index + 1]!;
+    const aboveNames = above.narrowed === undefined ? [] : [namesTarget(above.narrowed)];
     if (level.first !== undefined) {
       nested = {
         exists: {
@@ -2616,6 +2660,7 @@ const buildScalar = (
               outerColumn: "id",
               outerTable: level.table,
             },
+            ...aboveNames,
           ],
         },
       };
@@ -2628,16 +2673,8 @@ const buildScalar = (
         outerColumn: above.thisColumn,
         outerTable: above.table,
       },
-      ...(index === 0
-        ? [
-            {
-              operand: { column: level.thisColumn },
-              op: "eq" as const,
-              outerColumn: level.prevColumn,
-              outerTable: scope.table,
-            },
-          ]
-        : []),
+      ...(index === 0 ? root : []),
+      ...aboveNames,
       ...level.extra,
       ...(nested === undefined ? [] : [nested]),
     ];
@@ -2652,16 +2689,7 @@ const buildScalar = (
     ...(terminal.first === undefined ? {} : { first: terminal.first }),
     select,
     conditions: [
-      ...(levels.length === 1
-        ? [
-            {
-              operand: { column: terminal.thisColumn },
-              op: "eq" as const,
-              outerColumn: terminal.prevColumn,
-              outerTable: scope.table,
-            },
-          ]
-        : []),
+      ...(levels.length === 1 ? root : []),
       ...terminal.extra,
       ...inner,
       ...(nested === undefined ? [] : [nested]),
@@ -2777,12 +2805,6 @@ const scalarRef = (
   };
 };
 
-type PathStep = {
-  readonly source: any;
-  readonly key: string;
-  readonly association: Association.Any;
-};
-
 /** Runtime of PluralAggregates: the steps end in a plural association; each
  * verb resolves its pick against the TARGET, folds the optional filter in
  * (some's machinery — correlated refs classify identically), and wraps the
@@ -2793,7 +2815,7 @@ const pluralAggregates = (
   parent: RefScope | undefined,
 ): any => {
   const owner = Reflect_.of(steps[0]!.source).name;
-  const path = steps.map((step) => step.key).join(".");
+  const path = pathOf(steps);
   const last = steps[steps.length - 1]!;
   const ref = (
     verb: string,
@@ -2801,14 +2823,10 @@ const pluralAggregates = (
     filter: unknown,
   ): any => {
     const what = `"${path}".${verb}(...) on ${owner}`;
-    const levels = steps.flatMap((step) =>
-      stepLevels(step.source, step.key, step.association, what),
-    );
+    const levels = steps.flatMap((step) => stepLevels(step, what));
     assertNoShadow(scope, levels, what);
     // stepLevels validated the target; through targets resolve the same way.
-    const target = Association.syncTarget(
-      last.association as Association.Targeted,
-    )!;
+    const target = stepTarget(last);
     const inner = existsFilterConditions(target, filter, scope);
     return scalarRef(
       scope,
@@ -2824,9 +2842,7 @@ const pluralAggregates = (
         `"${path}".${verb}(...) on ${owner} takes a column pick, got ` +
           `${JSON.stringify(pick)}.`,
       );
-    const target = Association.syncTarget(
-      last.association as Association.Targeted,
-    );
+    const target = stepTarget(last);
     if (!target)
       throw new Error(
         `"${path}".${verb}(...) on ${owner}: the code-split target has not ` +
@@ -2875,17 +2891,17 @@ const pathRef = (
     {},
     {
       get(_target, prop) {
+        if (prop === memberSym)
+          return `"${pathOf(steps)}" on ${Reflect_.of(steps[0]!.source).name}`;
         // Object-protocol names stay object protocol (coercion, inspection);
         // a real column named like one stays reachable nowhere — the same
         // trade chainProp makes for handles.
         if (typeof prop !== "string" || prop in Object.prototype)
           return undefined;
         const owner = Reflect_.of(steps[0]!.source).name;
-        const path = steps.map((step) => step.key).join(".");
+        const path = pathOf(steps);
         const last = steps[steps.length - 1]!;
-        const target = Association.syncTarget(
-          last.association as Association.Targeted,
-        );
+        const target = stepTarget(last);
         if (!target)
           throw new Error(
             `path "${path}" on ${owner}: the code-split target has not ` +
@@ -2894,23 +2910,20 @@ const pathRef = (
           );
         const association = Reflect_.of(target).associations.get(prop);
         if (association) {
-          const next = [...steps, { source: target, key: prop, association }];
-          if (
-            association.kind === "hasMany" ||
-            association.kind === "hasManyThrough"
-          )
-            return pluralAggregates(next, scope, parent);
           if (association.kind === "polymorphicBelongsTo")
-            throw new Error(
-              `path "${path}.${prop}" on ${owner}: a polymorphic member ` +
-                `spans several tables — a scalar needs a single target.`,
+            return polymorphicRef(
+              { source: target, key: prop, association },
+              `${path}.${prop}`,
+              steps[0]!.source,
+              (step) => pathRef([...steps, step], scope, parent),
             );
-          return pathRef(next, scope, parent);
+          const next = [...steps, { source: target, key: prop, association }];
+          return association.kind === "hasMany" || association.kind === "hasManyThrough"
+            ? pluralAggregates(next, scope, parent)
+            : pathRef(next, scope, parent);
         }
         const what = `path "${path}.${prop}" on ${owner}`;
-        const levels = steps.flatMap((step) =>
-          stepLevels(step.source, step.key, step.association, what),
-        );
+        const levels = steps.flatMap((step) => stepLevels(step, what));
         assertNoShadow(scope, levels, what);
         const column = Reflect_.columnOf(target, prop);
         const node = buildScalar(scope, levels, { operand: { column } }, []);
@@ -3106,6 +3119,16 @@ const sortKeyOperators = (channel: SortKeyChannel) => {
   };
 };
 
+/** A singular member at the top of a builder: existence filters PLUS the
+ * path. Scope calls win nothing here (some/none/every are fixed names), so
+ * plain precedence is safe. */
+const singularRef = (step: PathStep, scope: RefScope, parent: RefScope | undefined): any => {
+  const path = pathRef([step], scope, parent);
+  return new Proxy(existsRef(step, scope) as object, {
+    get: (target, p, receiver) => (p in target ? Reflect.get(target, p, receiver) : path[p]),
+  });
+};
+
 const whereRefs = (model: any, parent?: RefScope): any => {
   const token: RefScope["token"] = {};
   const table = Reflect_.of(model).table;
@@ -3157,22 +3180,13 @@ const whereRefs = (model: any, parent?: RefScope): any => {
         if (association) {
           const scope: RefScope = { token, table };
           if (association.kind === "polymorphicBelongsTo")
-            return polymorphicRef(model, prop, association, scope);
-          const exists = existsRef(model, prop, association, scope);
+            return polymorphicRef({ source: model, key: prop, association }, prop, model, (step) =>
+              singularRef(step, scope, parent),
+            );
           const step: PathStep = { source: model, key: prop, association };
-          if (
-            association.kind === "hasMany" ||
-            association.kind === "hasManyThrough"
-          )
-            return { ...exists, ...pluralAggregates([step], scope, parent) };
-          // Singular members: existence filters PLUS the path — scope
-          // calls win nothing here (some/none/every are fixed names), so
-          // plain precedence is safe.
-          const path = pathRef([step], scope, parent);
-          return new Proxy(exists as object, {
-            get: (target, p, receiver) =>
-              p in target ? Reflect.get(target, p, receiver) : path[p],
-          });
+          return association.kind === "hasMany" || association.kind === "hasManyThrough"
+            ? { ...existsRef(step, scope), ...pluralAggregates([step], scope, parent) }
+            : singularRef(step, scope, parent);
         }
         const column = Reflect_.columnOf(model, prop);
         const schema = Reflect_.of(model).columns[prop];
@@ -4099,14 +4113,14 @@ const dnfCondition = (
  * are AND-chains of scope calls, so the loaded value would have no access
  * path), and the correlated scalar rooted at the parent table — the SAME
  * emission as the where-side verbs (stepLevels/buildScalar), so the
- * refusal matrix (polymorphic members, `via` layouts, self-referential
- * shadowing, unsettled code-split targets) is inherited, not invented.
+ * refusal matrix (`via` layouts, self-referential shadowing, unsettled
+ * code-split targets) is inherited, not invented.
  * Entries deduplicate by serveKey (merge can only dedupe by pick identity;
  * separately-authored identical demands collapse here). */
 const resolveAggregates = (
   model: any,
   key: string,
-  association: Association.Any,
+  association: Association.Targeted,
   target: any,
   entries: readonly any[],
 ): ResolvedAggregate[] => {
@@ -4140,7 +4154,7 @@ const resolveAggregates = (
       inner = set.flatMap((call) => [...scopeCallConditions(target, call)]);
     }
     const scope: RefScope = { token: {}, table: meta.table };
-    const levels = stepLevels(model, key, association, what);
+    const levels = stepLevels({ source: model, key, association }, what);
     assertNoShadow(scope, levels, what);
     const select: Query.Scalar["select"] =
       entry.agg === "count"
@@ -4738,14 +4752,15 @@ const modelByName = (root: any, name: string): any => {
     const cls = queue.shift()!;
     if (Reflect_.of(cls).name === name) return cls;
     for (const association of Reflect_.of(cls).associations.values()) {
-      if (association.kind === "polymorphicBelongsTo") continue;
-      const target = Association.syncTarget(
-        association as Association.Targeted,
-      );
-      if (target && !seen.has(target)) {
-        seen.add(target);
-        queue.push(target);
-      }
+      const targets =
+        association.kind === "polymorphicBelongsTo"
+          ? (Association.peekPolymorphicTargets(association) ?? [])
+          : [Association.syncTarget(association)];
+      for (const target of targets)
+        if (target && !seen.has(target)) {
+          seen.add(target);
+          queue.push(target);
+        }
     }
   }
   throw new Error(

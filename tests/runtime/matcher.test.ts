@@ -322,6 +322,32 @@ describe("matcher resolution layers", () => {
   });
 });
 
+describe("a condition on an enclosing scope's row, against a literal", () => {
+  const m = Matcher.create({}, {}, { tables: (table) => (table === "owners" ? [{ id: 1 }] : []) });
+  const inside = (outer: Query.Condition): Query.Condition => ({
+    exists: { model: "Owner", table: "owners", conditions: [outer] },
+  });
+  const type = (op: "eq" | "neq" | "isNull", value: unknown): Query.Condition => ({
+    outer: { table: "notes", operand: { column: "type" } },
+    op,
+    value,
+  });
+
+  test("reads the row outside the subquery, with the usual NULL rules", () => {
+    expect(m.evaluate(inside(type("eq", "Owner")), { type: "Owner" }, "notes")).toBe(true);
+    expect(m.evaluate(inside(type("eq", "Owner")), { type: "Widget" }, "notes")).toBe(false);
+    expect(m.evaluate(inside(type("neq", "Owner")), { type: null }, "notes")).toBe(false);
+    expect(m.evaluate(inside(type("isNull", null)), { type: null }, "notes")).toBe(true);
+    expect(m.supports([inside(type("eq", "Owner"))])).toBe(true);
+  });
+
+  test("a table no enclosing scope reads is refused", () => {
+    expect(() => m.evaluate(inside(type("eq", "Owner")), { type: "Owner" }, "other")).toThrow(
+      /Outer reference to "notes.type" has no enclosing scope/,
+    );
+  });
+});
+
 describe("numeric kinds read a driver's text rendering", () => {
   test("int64 text equals and orders as the number it denotes; without the kind, text is text", () => {
     const int64 = { column: Column.ofKind("int64") };

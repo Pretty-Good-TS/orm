@@ -186,6 +186,8 @@ const aliasOuterRefs = (
           conditions: scalar.conditions.map((c) => aliasOuterRefs(from, to, c)),
         }),
       )
+    : "outer" in condition && condition.outer.table === from
+    ? { ...condition, outer: { ...condition.outer, table: to } }
     : condition;
 
 /** Table names an adapter's `DB` schema declares. */
@@ -680,6 +682,20 @@ export class KyselyAdapter<
           `wire-only — mount the lower-scopes plugin ` +
           `(@pretty-good/orm/plugins/lower-scopes) on the executing adapter.`
       );
+    if ("outer" in condition) {
+      // The enclosing scope's side is qualified explicitly, as for an outer
+      // column: an unqualified name resolves to the innermost FROM.
+      const { table, operand } = condition.outer;
+      const left = this.compileOperand(
+        eb,
+        Query.Operand.mapColumn(operand, (column) => `${table}.${column}`),
+      );
+      return (
+        condition.op === "isNull"
+          ? eb(left, "is", null)
+          : eb(left, OPERATORS[condition.op], bindValue(condition.value))
+      ) as Expression<SqlBool>;
+    }
     if ("composite" in condition) {
       // kysely's tuple builders are variadic at runtime; their overloads
       // stop at five, so they are called through a loose signature.
