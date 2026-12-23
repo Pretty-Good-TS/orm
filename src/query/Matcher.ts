@@ -1,4 +1,5 @@
 import Adapter from "./Adapter.js";
+import Collation from "./Collation.js";
 import ArrayOperators from "./ArrayOperators.js";
 import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
@@ -96,12 +97,19 @@ namespace Matcher {
      * `derivations`.
      */
     readonly definitions?: ReadonlyMap<string, Derived.Definition<any>>;
-    /** The order of two texts as the database's collation has it. Without
-     * it text sorts by code point here, which a database rarely does, and
-     * `supports` and `evaluable` are false for a first row, a `pluck` and
-     * an array's `min` or `max` that depend on a text order, so such a value
-     * is asked of the database. The `min` and `max` of a text column over
-     * rows still compare by code point (gaps.md §4). */
+    /** How this database compares text (text-ordering.md): the adapter
+     * owns it and supplies it here. Every text order and comparison in
+     * memory goes through it (ORDER BY, a first row, `min` and `max`,
+     * `gt`/`lt`), and `eq`, `in` and `like` do when it carries its own
+     * equality. A column that states a collation of its own
+     * (`Column.collation`) is compared by that instead. With neither,
+     * text compares by code point. */
+    readonly text?: Collation;
+    /** The order of two texts alone: the earlier spelling of
+     * `text.compare`, which wins when both are given. With neither, a
+     * `pluck` or an array's `min`/`max` that picks text by its order is
+     * still reported unsupported (`picksByOrder`); every adapter in this
+     * package supplies `text`. */
     readonly compareText?: (a: string, b: string) => number;
   };
 
@@ -153,9 +161,8 @@ namespace Matcher {
      * `first` always names one), and rows equal under every entry keep
      * their input order. What `Scalar.first` reads its first row from, and
      * what an in-memory adapter takes first rows by
-     * (has-one-relation-target.md). Text compares by code point here; a
-     * database compares it by its collation. `supports` reports the forms
-     * where that can change the answer. */
+     * (has-one-relation-target.md). Text compares by its column's
+     * collation, else the adapter's, else code point (text-ordering.md). */
     sorted<R extends { readonly [column: string]: unknown }>(
       rows: readonly R[],
       order: readonly Query.OrderEntry[],
@@ -174,6 +181,10 @@ namespace Matcher {
       rows: readonly { readonly [column: string]: unknown }[],
       table?: string,
     ): boolean;
+    /** How text read through this column compares here: the column's own
+     * collation (`Column.collation`), else the adapter's (`text`), else
+     * code point. For code that orders loaded values itself. */
+    collationOf(column?: Column.Any): Collation;
     /** Whether one derived node has an evaluator here (an override by wire
      * name, the definition's own, a mounted one, or core's built-in table)
      * that gives the database's value: one that picks text by its order
@@ -294,52 +305,89 @@ namespace Matcher {
   const kindIn = (context?: { readonly column?: Column.Any }): Column.Kind | undefined =>
     context?.column === undefined ? undefined : Column.info(context.column).kind;
 
-  export const defaults: { readonly [op: string]: OpEvaluator } = {
-    eq: (a, b, context) =>
-      isNullish(a) || isNullish(b) ? undefined : equalByColumn(a, b, context?.column),
-    neq: (a, b, context) =>
-      isNullish(a) || isNullish(b) ? undefined : !equalByColumn(a, b, context?.column),
-    gt: (a, b, context) => {
-      const order = compare(a, b, kindIn(context));
-      return order === undefined ? undefined : order > 0;
-    },
-    gte: (a, b, context) => {
-      const order = compare(a, b, kindIn(context));
-      return order === undefined ? undefined : order >= 0;
-    },
-    lt: (a, b, context) => {
-      const order = compare(a, b, kindIn(context));
-      return order === undefined ? undefined : order < 0;
-    },
-    lte: (a, b, context) => {
-      const order = compare(a, b, kindIn(context));
-      return order === undefined ? undefined : order <= 0;
-    },
-    // SQL IN: true on a match; UNKNOWN when the column is NULL (unless the
-    // list is empty) or when there is no match but the list contains NULL.
-    in: (a, b, context) => {
-      if (!Array.isArray(b)) return false;
-      if (isNullish(a)) return b.length === 0 ? false : undefined;
-      let sawNull = false;
-      for (const candidate of b) {
-        if (isNullish(candidate)) {
-          sawNull = true;
-          continue;
-        }
-        if (equalByColumn(a, candidate, context?.column)) return true;
-      }
-      return sawNull ? undefined : false;
-    },
-    // Postgres LIKE is case-sensitive; adapters for databases with other
-    // collations override this via their `matcher` extension.
-    like: (a, b) =>
-      isNullish(a) || isNullish(b)
-        ? undefined
-        : typeof a === "string" &&
-          typeof b === "string" &&
-          likeToRegExp(b).test(a),
-    isNull: (a) => isNullish(a),
+  /** Whether two wire values are compared as text: both strings, of a
+   * text column or of one whose kind is not known. */
+  const asText = (a: unknown, b: unknown, kind: Column.Kind | undefined): boolean =>
+    typeof a === "string" && typeof b === "string" && (kind === "text" || kind === undefined);
+
+  /** The collation a column declares for itself (`Column.collation`). */
+  const declaredCollation = (column: Column.Any | undefined): Collation | undefined => {
+    const stated = column === undefined ? undefined : Column.info(column).collation;
+    return stated === undefined ? undefined : Collation.of(stated);
   };
+
+  /** The default operator evaluators, over "the collation of this column"
+   * (text-ordering.md): text orders by the collation's `compare`, and
+   * equals and matches by its `equal` and `fold` when it has them. */
+  const defaultsFor = (
+    collationOf: (column: Column.Any | undefined) => Collation,
+  ): { readonly [op: string]: OpEvaluator } => {
+    const order = (a: unknown, b: unknown, context?: { readonly column?: Column.Any }): number | undefined => {
+      if (isNullish(a) || isNullish(b)) return undefined;
+      const kind = kindIn(context);
+      return asText(a, b, kind)
+        ? collationOf(context?.column).compare(a as string, b as string)
+        : compare(a, b, kind);
+    };
+    const same = (a: unknown, b: unknown, column: Column.Any | undefined): boolean => {
+      if (asText(a, b, column === undefined ? undefined : Column.info(column).kind)) {
+        const equal = collationOf(column).equal;
+        if (equal !== undefined) return equal(a as string, b as string);
+      }
+      return equalByColumn(a, b, column);
+    };
+    return {
+      eq: (a, b, context) => (isNullish(a) || isNullish(b) ? undefined : same(a, b, context?.column)),
+      neq: (a, b, context) => (isNullish(a) || isNullish(b) ? undefined : !same(a, b, context?.column)),
+      gt: (a, b, context) => {
+        const o = order(a, b, context);
+        return o === undefined ? undefined : o > 0;
+      },
+      gte: (a, b, context) => {
+        const o = order(a, b, context);
+        return o === undefined ? undefined : o >= 0;
+      },
+      lt: (a, b, context) => {
+        const o = order(a, b, context);
+        return o === undefined ? undefined : o < 0;
+      },
+      lte: (a, b, context) => {
+        const o = order(a, b, context);
+        return o === undefined ? undefined : o <= 0;
+      },
+      // SQL IN: true on a match; UNKNOWN when the column is NULL (unless the
+      // list is empty) or when there is no match but the list contains NULL.
+      in: (a, b, context) => {
+        if (!Array.isArray(b)) return false;
+        if (isNullish(a)) return b.length === 0 ? false : undefined;
+        let sawNull = false;
+        for (const candidate of b) {
+          if (isNullish(candidate)) {
+            sawNull = true;
+            continue;
+          }
+          if (same(a, candidate, context?.column)) return true;
+        }
+        return sawNull ? undefined : false;
+      },
+      // LIKE matches as the column's collation equates: case-sensitive
+      // under a collation with no `fold` (Postgres), over the folded
+      // forms under one that has it (MySQL's `_ci` collations).
+      like: (a, b, context) => {
+        if (isNullish(a) || isNullish(b)) return undefined;
+        if (typeof a !== "string" || typeof b !== "string") return false;
+        const fold = collationOf(context?.column).fold;
+        return fold === undefined ? likeToRegExp(b).test(a) : likeToRegExp(fold(b)).test(fold(a));
+      },
+      isNull: (a) => isNullish(a),
+    };
+  };
+
+  /** The defaults with no adapter: code-point order, exact equality, a
+   * column's own collation honoured. */
+  export const defaults: { readonly [op: string]: OpEvaluator } = defaultsFor(
+    (column) => declaredCollation(column) ?? Collation.codePoint,
+  );
 
   /** The matcher for an adapter: the definitions its plugins mount and its
    * own `matcher` extension, under the given extensions. */
@@ -352,7 +400,13 @@ namespace Matcher {
   export const create = (
     ...extensions: readonly (Extension | undefined)[]
   ): Instance => {
-    const ops: { [op: string]: OpEvaluator } = { ...defaults };
+    // The collation of a column: its own declaration, else the adapter's,
+    // else code point. Read through this closure by the default operators
+    // below, so the extensions' `text` is in place when they run.
+    let text: Collation | undefined;
+    const collationOf = (column: Column.Any | undefined): Collation =>
+      declaredCollation(column) ?? text ?? Collation.codePoint;
+    const ops: { [op: string]: OpEvaluator } = { ...defaultsFor(collationOf) };
     const customs: { [name: string]: CustomCondition.Evaluator<any> } = {};
     const derivations: { [name: string]: Derived.Evaluator<any> } = {};
     const mounted = new Map<string, Derived.Definition<any>>();
@@ -369,15 +423,24 @@ namespace Matcher {
       if (extension?.tables) tables = extension.tables;
       if (extension?.columns) columns = extension.columns;
       if (extension?.compareText) compareText = extension.compareText;
+      if (extension?.text) text = extension.text;
     }
+    if (text !== undefined) compareText = text.compare;
+    else if (compareText !== undefined) text = { compare: compareText };
 
-    /** ORDER BY's comparison of two non-null wire forms of one kind. */
+    /** ORDER BY's comparison of two non-null wire forms read through one
+     * column: text by the column's collation, everything else by its kind. */
+    const orderedBy = (column: Column.Any | undefined, a: any, b: any): number => {
+      const kind = column === undefined ? undefined : Column.info(column).kind;
+      return asText(a, b, kind)
+        ? collationOf(column).compare(a, b)
+        : (Column.compare(kind, a, b) ?? (a < b ? -1 : a > b ? 1 : 0));
+    };
+    /** The same by kind alone, for a value with no column of its own (what
+     * a derivation's evaluator orders by): the adapter's collation. */
     const ordered = (kind: Column.Kind | undefined, a: any, b: any): number =>
-      compareText !== undefined &&
-      (kind === "text" || kind === undefined) &&
-      typeof a === "string" &&
-      typeof b === "string"
-        ? compareText(a, b)
+      asText(a, b, kind)
+        ? collationOf(undefined).compare(a, b)
         : (Column.compare(kind, a, b) ?? (a < b ? -1 : a > b ? 1 : 0));
 
 
@@ -568,7 +631,7 @@ namespace Matcher {
         const keys = new Map<R, unknown>(
           out.map((row) => [row, operandValue(entry.operand, [...stack, { table, row }])]),
         );
-        const kind = operandKind(entry.operand, { table });
+        const column = operandColumn(entry.operand, { table });
         const first =
           entry.nulls === undefined
             ? Adapter.nullsFirst("postgres", entry.direction)
@@ -584,7 +647,7 @@ namespace Matcher {
             // not flip it.
             return (lNull ? -1 : 1) * (first ? 1 : -1);
           }
-          const cmp = ordered(kind, l, r);
+          const cmp = orderedBy(column, l, r);
           return entry.direction === "asc" ? cmp : -cmp;
         });
       }
@@ -669,10 +732,10 @@ namespace Matcher {
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
       // min/max order like the comparison evaluators: by the operand's
-      // declared kind when known, else by `<`.
-      const kind = operandKind(operand, { table });
+      // column (text by its collation, the rest by kind), else by `<`.
+      const column = operandColumn(operand, { table });
       return values.reduce((a, b) =>
-        (aggregate.agg === "min" ? ordered(kind, b, a) : ordered(kind, a, b)) < 0 ? b : a,
+        (aggregate.agg === "min" ? orderedBy(column, b, a) : orderedBy(column, a, b)) < 0 ? b : a,
       );
     };
 
@@ -927,7 +990,10 @@ namespace Matcher {
         scalar: (scalar) =>
           tables !== undefined &&
           (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
-          (scalar.first?.order ?? ("order" in scalar.select ? scalar.select.order : [])).every(
+          // a first row orders by the collation of each column, always present;
+          // the order of a pluck is still reported by faithfulOrder
+          (scalar.first?.order ?? []).every((entry) => operandOk(entry.operand)) &&
+          (scalar.first === undefined && "order" in scalar.select ? scalar.select.order : []).every(
             (entry) => operandOk(entry.operand) && faithfulOrder(entry.operand, scalar.table),
           ) &&
           scalar.conditions.every(supportsOne),
@@ -1006,6 +1072,7 @@ namespace Matcher {
           ) === true
         );
       },
+      collationOf,
       evaluable: faithful,
       supports: (conditions) => conditions.every(supportsOne),
     };

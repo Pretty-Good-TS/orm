@@ -2707,13 +2707,17 @@ const aggregateCall =
         // cannot tell for text, so it is always the database's answer.
         if (agg !== "pluck") {
           const branch = resolveServed(record, key, association, chain);
-          if (branch.served)
+          if (branch.served) {
+            const column = prop === undefined ? undefined : Reflect_.of(target).columns[prop];
             return foldAggregate(
               agg,
               branch.value as readonly any[],
               prop,
-              prop === undefined ? undefined : Reflect_.of(target).columns[prop],
+              column,
+              // min and max of text: by the adapter's collation, or the column's own
+              agg === "min" || agg === "max" ? matcherFor(state.adapter).collationOf(column) : undefined,
             );
+          }
         }
         cacheKey = serveKey;
       }

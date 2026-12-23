@@ -412,13 +412,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   over `pluck` and nothing else, so `having((g) =>
   Derivation.startOf(g.max(...), ...))` cannot be written. *Fit:
   natural.*
-- **The matcher's `min` and `max` of a text column** — found 2026-12-23,
-  not started. Over rows (a scalar, a group, a fold of loaded records)
-  they compare text by code point, where the database uses the column's
-  collation, so a value served from memory can differ. The `pluck` order
-  and the `min`/`max` of an array's text elements already refuse to
-  answer in memory; the cure is the same rule, which makes an access that
-  is synchronous today run a query. *Fit: natural, with a visible cost.*
+- ~~**The matcher's `min` and `max` of a text column**~~ — cured
+  2026-12-23 by [text-ordering.md](implemented/text-ordering.md): text
+  compares in memory by the adapter's collation, or the column's own.
+  Left for the array work: `pluck`'s order and the `min`/`max` of an
+  array's text elements still go through `picksByOrder` (that record's
+  "For the array work").
 - **NULLs last by default in `order()`** — **Patrick's decision**, since
   it changes the results of released queries; ticketed 2026-12-22, not
   started. The ORM-wide rule: an order entry over a value that can be

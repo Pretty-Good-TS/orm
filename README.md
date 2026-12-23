@@ -698,9 +698,8 @@ await template.lowestRanked.drafts();              // the first row, if it is in
   with `ORDER BY … LIMIT 1`. It gates on `firstRowSubqueries`. The
   kysely adapter declares both on every dialect. The lazy load is an
   ordinary select and needs neither.
-- The in-memory matcher takes the same row, except when the order reads
-  a text column: a database orders text by its collation, so the matcher
-  declines and the query runs on the database.
+- The in-memory matcher takes the same row, for a text order too: it
+  compares text as the adapter's database does (see "Text ordering").
 - The target takes scope calls, `where` and `order` over its own columns.
   `includes` and `annotate` there are compile errors; `limit`, `offset`,
   `.on(adapter)` and an order over an association value are refused by
@@ -1582,6 +1581,39 @@ registered adapter does not.
   transaction's own result after the fact, and the later entries still run.
 - Outside a transaction both forms are refused and nothing runs. Run the
   work directly instead.
+
+### Text ordering
+
+Wherever the ORM orders or compares text in memory (the first row of a
+`hasOne`, `min` and `max` over loaded rows, a scope with a range
+condition served from a preload), it uses the database's comparison. The
+adapter owns it:
+
+- **Postgres**: the adapter reads the database's collation with one query
+  before its first statement. `C`, `POSIX` and `C.UTF-8` are code-point
+  order; a language collation (`en_US.UTF-8`, an ICU locale) is
+  `Intl.Collator` for that language.
+- **MySQL**: read the same way. The default, `utf8mb4_0900_ai_ci`, ignores
+  case and accents, in order **and in equality**: `where({ email:
+  "A@x.com" })` evaluated in memory finds `a@x.com`, as MySQL does.
+- **SQLite**: `BINARY`, code-point order.
+
+State it when the default is not right:
+
+```ts
+// for the whole adapter: a collation by the database's name, or a comparison
+new KyselyAdapter(db, { dialect: "postgres", collation: "C" });
+
+// for one column that has a collation of its own
+title: Column.String.pipe(Column.collation("de-x-icu")),
+slug: Column.String.pipe(Column.collation({ compare: (a, b) => … })),
+```
+
+`Column.collation` says what the database column has; it writes no DDL
+and adds no `COLLATE` to a statement. Known limit: an operating-system
+collation can order rare characters differently from `Intl.Collator`;
+state the comparison for a column where that matters. Design record:
+[docs/implemented/text-ordering.md](docs/implemented/text-ordering.md).
 
 ### Registering the adapter type
 

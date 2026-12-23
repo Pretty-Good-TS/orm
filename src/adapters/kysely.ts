@@ -32,6 +32,8 @@ import type { ColumnsMatch, WireOf } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
+import Collation from "../query/Collation.js";
+import type Matcher from "../query/Matcher.js";
 import { classifySqlError } from "./kysely-errors.js";
 import { ELEMENTS, postgresArrays } from "./kysely-arrays.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
@@ -106,6 +108,11 @@ const groupValues = (
   const values = [...new Set((conditions[index] as { readonly value: readonly unknown[] }).value)];
   return { values, rest: conditions.filter((_c, i) => i !== index) };
 };
+
+/** What an adapter knows of its database's collation: the comparison in
+ * use, and the one read of the database's own (absent until asked). */
+type CollationState = { text: Collation; read: Promise<void> | undefined };
+const collations = new WeakMap<object, CollationState>();
 
 const OPERATORS = {
   eq: "=",
@@ -578,6 +585,69 @@ export class KyselyAdapter<
     ]);
     this.dialect = options.dialect;
     this.capabilities = dialectCapabilities(options.dialect, options);
+    // One collation state per options object: a transaction's adapter is
+    // built from the same options and so shares what was read.
+    let state = collations.get(options);
+    if (state === undefined) {
+      state =
+        options.collation !== undefined
+          ? { text: Collation.of(options.collation), read: Promise.resolve() }
+          : { text: Collation.usual(options.dialect), read: undefined };
+      collations.set(options, state);
+    }
+    this.collationState = state;
+    const current = state;
+    this.matcher = {
+      // read at each comparison, so it is the database's own once read
+      text: {
+        get compare() {
+          return current.text.compare;
+        },
+        get equal() {
+          return current.text.equal;
+        },
+        get fold() {
+          return current.text.fold;
+        },
+      },
+    };
+  }
+
+  private readonly collationState: CollationState;
+
+  /** How this database compares text, for the in-memory evaluator
+   * (text-ordering.md): the collation stated in the options, else the
+   * database's own, read once (`collationRead`), and until then the
+   * dialect's usual setup. */
+  readonly matcher: Matcher.Extension;
+
+  /** Reads the database's collation, once per adapter (and its
+   * transactions): every statement method awaits it first, so by the time
+   * a row of this adapter is compared in memory the comparison is the
+   * database's. Postgres and MySQL are asked; SQLite's default is
+   * `BINARY`, known without asking. A read that fails keeps the usual
+   * setup and is not raised: a query is not failed over how text will be
+   * ordered in memory. */
+  private collationRead(): Promise<void> {
+    const state = this.collationState;
+    return (state.read ??= (async () => {
+      if (this.dialect === "sqlite") return;
+      try {
+        if (this.dialect === "postgres") {
+          const { rows } = await sql<{ info: Parameters<typeof Collation.postgresDatabase>[0] }>`select to_jsonb(d) as info from pg_database d where datname = current_database()`.execute(this.raw);
+          if (rows[0] !== undefined) {
+            // a driver may hand jsonb back as text
+            const info = typeof rows[0].info === "string" ? JSON.parse(rows[0].info) : rows[0].info;
+            state.text = Collation.postgresDatabase(info);
+          }
+        } else {
+          const { rows } = await sql<{ collation: unknown }>`select @@collation_database as collation`.execute(this.raw);
+          if (typeof rows[0]?.collation === "string") state.text = Collation.named(rows[0].collation);
+        }
+      } catch {
+        // the usual setup stays
+      }
+    })());
   }
 
   /** The inherited options field, narrowed to this adapter's own options
@@ -1056,6 +1126,7 @@ export class KyselyAdapter<
   // signal: kysely has no per-query cancellation (the fiber detaches and the
   // query completes in the void, effect.md §8).
   async select(query: Query.Select, _options?: Adapter.Options): Promise<readonly Adapter.Row[]> {
+    await this.collationRead();
     if (query.includes.length > 0)
       throw new Adapter.Refusal(
         `KyselyAdapter: this select carries an include tree, and the plan ` +
@@ -1181,6 +1252,7 @@ export class KyselyAdapter<
    * (pg returns count/sum as strings) decode client-side through the entry
    * codecs — this method returns rows verbatim. */
   async group(query: Query.Group, _options?: Adapter.Options): Promise<readonly Adapter.Row[]> {
+    await this.collationRead();
     const aggExpr = (eb: ExpressionBuilder<any, any>, agg: Query.GroupAggregate) =>
       this.aggregateExpression(eb, agg);
     // Keys come back under their positional alias (`$g:<index>`), the
@@ -1208,6 +1280,7 @@ export class KyselyAdapter<
   }
 
   async count(query: Query.Select, _options?: Adapter.Options): Promise<number> {
+    await this.collationRead();
     // `first`: the counted set is the first rows (`firstRows`).
     const first = query.first;
     const filtered = (): SelectQueryBuilder<any, any, any> =>
@@ -1247,6 +1320,7 @@ export class KyselyAdapter<
     query: Query.Insert,
     _options?: Adapter.Options,
   ): Promise<readonly Adapter.Row[] | number> {
+    await this.collationRead();
     if (query.rows.length === 0) return query.returning ? [] : 0;
     const rows = query.rows.map((row) => this.bindRow(row));
     if (this.dialect === "mysql") return this.insertMysql(query, rows);
@@ -1333,6 +1407,7 @@ export class KyselyAdapter<
     query: Query.Update,
     _options?: Adapter.Options,
   ): Promise<readonly Adapter.Row[] | number> {
+    await this.collationRead();
     // Change values arrive in wire form (encoded at the door, like
     // condition values): json changes are canonical text already.
     let qb = this.raw.updateTable(query.table).set(this.bindRow(query.changes));
@@ -1368,6 +1443,7 @@ export class KyselyAdapter<
   }
 
   async delete(query: Query.Delete, _options?: Adapter.Options): Promise<number> {
+    await this.collationRead();
     let qb = this.raw.deleteFrom(query.table);
     qb = this.withConditions(qb, query.conditions);
     const result = await qb.executeTakeFirst();
@@ -1385,6 +1461,8 @@ export class KyselyAdapter<
     // nothing to commit or roll back of its own.
     if (this.db.isTransaction)
       return { adapter: this, commit: async () => {}, rollback: async () => {}, joined: true };
+    // before the transaction opens: the read is a statement of its own
+    await this.collationRead();
     const trx = await (this.db as Kysely<any>).startTransaction().execute();
     // Mounted options ride into the transaction's adapter — a custom
     // condition must compile inside `tx` exactly as outside it.
@@ -1404,6 +1482,13 @@ export namespace KyselyAdapter {
    * a byte-comparing dialect. Declared, never sniffed, like `dialect`. */
   export type Declarations = { readonly canonicalJson?: true };
 
+  /** How the database compares text, when the developer states it
+   * (text-ordering.md): the database's name for a collation (`"C"`,
+   * `"en_US.UTF-8"`, `"de-x-icu"`, `"utf8mb4_0900_ai_ci"`) or the
+   * comparison. Stated, the adapter does not read the database's. One
+   * column's own collation is `Column.collation`. */
+  export type Collated = { readonly collation?: string | Collation };
+
   /** Construction options: the base plugin/condition options plus the
    * required `dialect` declaration that fixes the adapter's capabilities,
    * and the optional declarations that extend them. */
@@ -1412,7 +1497,8 @@ export namespace KyselyAdapter {
     Declared extends Declarations = {},
   > = Adapter.Base.Options<NativePredicate<any, any>, NativeExpression<any, any>> & {
     readonly dialect: D;
-  } & Declared;
+  } & Collated &
+    Declared;
 
   /** A wire form per column kind, overriding `Table`'s default for a
    * driver that reads one form: `{ int64: string }` for node-postgres,

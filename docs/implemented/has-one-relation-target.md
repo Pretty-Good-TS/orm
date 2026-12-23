@@ -383,16 +383,12 @@ Every form has in-memory behaviour equal to the SQL:
   against) uses it for `IncludeNode.first` and `Select.first`.
 - The `EXISTS` forms use only existing condition arms.
 
-**Text is the exception, and the rule is to decline.** A database orders
-text by its collation; the matcher orders it by code point. A first row
-taken by a text column can therefore be another row in memory. So
-`Matcher.supports` answers false for a `Scalar.first` whose order reads a
-text column, or a column whose kind it does not know. Preload serving
-asks `supports` before it evaluates a condition in memory and runs the
-query on the database when the answer is false, which is its rule for
-every form it cannot evaluate faithfully. An in-memory adapter that
-evaluates such an order anyway owns its order (code point, the `C`
-collation).
+**Text.** (Amended 2026-12-23; the earlier rule was to decline a first
+row ordered by text and ask the database.) A database orders text by its
+collation, and so does the matcher: the adapter supplies its database's
+comparison and a column can state its own
+([text-ordering.md](text-ordering.md)). A first row taken by a text
+column is evaluated in memory like any other.
 
 A scope call on a loaded member is not affected: it evaluates the scope's
 conditions on the one loaded row and sorts nothing.

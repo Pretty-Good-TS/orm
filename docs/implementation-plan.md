@@ -3869,3 +3869,31 @@ built, slice 2" lists what the build changed.
    `m.things.pluck(pick, options?)`.
 7. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
    and text `min` and `max` in the matcher.
+
+## 2026-12-23: Text ordering in memory, owned by the adapter
+
+Ruled by Patrick the same day. Record:
+[text-ordering.md](implemented/text-ordering.md).
+
+1. **`Collation`** (`src/query/Collation.ts`): `compare`, and `equal` and
+   `fold` for a collation whose equality is not "the same text".
+   `Collation.named` maps a database's name for a collation (Postgres
+   libc and ICU names, MySQL's, SQLite's) to code-point order or an
+   `Intl.Collator`.
+2. **`Matcher.Extension.text`**: the adapter's collation. The matcher
+   asks "the collation of this column" (the column's own, else the
+   adapter's, else code point) in `sorted`, `min`/`max`, `Scalar.first`,
+   `gt`/`gte`/`lt`/`lte`, and in `eq`/`neq`/`in`/`like` when the
+   collation has its own equality. `supports` no longer declines a first
+   row ordered by text or by a column of unknown kind.
+3. **`Column.collation(name | { compare })`**, reported by `Model.columns`.
+4. **The Kysely adapter** reads the database's collation once, before its
+   first statement (Postgres `pg_database`, MySQL `@@collation_database`;
+   SQLite is `BINARY`), shares it with its transactions, and takes
+   `collation` in its options to state it instead.
+5. **Code-point order** is real code-point order, not UTF-16 code units.
+6. Tests: unit, PGlite parity over the database's `C` and a column
+   declared `COLLATE "und-x-icu"`, type pins.
+
+Left for the array work: `pluck`'s order and an array's `min`/`max` over
+text elements (`picksByOrder`), as that record lists.

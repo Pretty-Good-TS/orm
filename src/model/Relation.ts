@@ -17,6 +17,7 @@ import Failure from "../query/Failure.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
+import type Collation from "../query/Collation.js";
 import { relState } from "./RelationState.js";
 import {
   $state,
@@ -4619,12 +4620,14 @@ export const aggregateServeKey = (
  * demand. NULL data never contributes; the empty set is count 0 and null
  * for every other verb; min/max order by the column's declared kind
  * (Column.compare accepts decoded values — a raw driver Date never appears
- * here). */
+ * here), and text by `text`, the collation the record's adapter has for
+ * the column (text-ordering.md). */
 export const foldAggregate = (
   agg: Query.Aggregate.Reduction,
   records: readonly any[],
   prop: string | undefined,
   column?: Column.Any,
+  text?: Collation,
 ): unknown => {
   if (agg === "count") return records.length;
   const values = records
@@ -4638,6 +4641,8 @@ export const foldAggregate = (
     );
   const kind = column === undefined ? undefined : Column.info(column).kind;
   const before = (x: unknown, y: unknown) => {
+    if (text !== undefined && typeof x === "string" && typeof y === "string" && (kind === "text" || kind === undefined))
+      return text.compare(x, y) < 0;
     const order = Column.compare(kind, x, y);
     return order !== undefined ? order < 0 : (x as any) < (y as any);
   };

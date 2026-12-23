@@ -38,7 +38,10 @@
   an order, the first row of that relation per parent, preloaded with a
   lateral join (a window function on SQLite) and read in `where` and `order` as an ordered scalar,
   behind the `firstRowPerGroup` and `firstRowSubqueries` capabilities,
-  with no writes through it; with no order, an ordinary hasOne).
+  with no writes through it; with no order, an ordinary hasOne),
+  text-ordering (the adapter owns how text compares in memory: it reads
+  its database's collation once, a column can state its own with
+  `Column.collation`, and nothing declines over a text order).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped

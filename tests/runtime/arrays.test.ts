@@ -266,7 +266,9 @@ describe("derived arrays and element aggregates", () => {
       const relation = Doc.on(adapter).where(build);
       return Matcher.forAdapter(adapter).supports(stateOf(relation)!.conditions);
     };
-    const plain = fakeOf();
+    // an adapter that supplies no text comparison at all (every adapter in
+    // this package does, text-ordering.md; this is the hand-built case)
+    const plain = fakeOf({ matcher: { text: undefined } });
     const collated = fakeOf({ matcher: { compareText: (a, b) => a.localeCompare(b) } });
     expect(supports(plain, (d) => d.scores.max().gt(1))).toBe(true);
     expect(supports(plain, (d) => d.tags.max().eq("b"))).toBe(false);

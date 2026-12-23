@@ -1,6 +1,7 @@
 # Text ordering in memory: the adapter owns it
 
-Status: DESIGN, being built. Date: 2026-12-23. Ruled by Patrick the same
+Status: IMPLEMENTED, designed and built 2026-12-23; "As built" at the end
+says what differs from the design. Ruled by Patrick the same
 day: "The adapter owns text ordering. It supplies the text comparison
 that in-memory code uses, through the adapter's existing extension of the
 in-memory evaluator. […] With this in place, a member ordered by a text
@@ -8,7 +9,7 @@ column is always returned loaded and sorted from a write. Never return it
 unloaded and never refuse a text order. This is one ORM-wide rule."
 
 It replaces the rule of
-[has-one-relation-target.md](../implemented/has-one-relation-target.md)
+[has-one-relation-target.md](has-one-relation-target.md)
 ("The matcher, and text": decline and ask the database) and the same
 decline for `pluck` and an array's `min`/`max` (arrays, gaps.md §4).
 
@@ -224,15 +225,66 @@ supplies it through its `matcher` like any adapter.
 
 ## For the array work (`pluck`)
 
-`pluck` with an order over text, and an array's `min`/`max` over text
-elements, decline today through `Derived.Definition.picksByOrder`: the
-matcher's `faithful` answers false when no `compareText` was supplied.
-That test is left in place, and it now passes for every adapter in this
-repository, because each supplies a collation. What is left for that
-session: delete `picksByOrder` and the `faithful` test; give the
-evaluators the column's collation in place of the adapter-wide
-`compareText` (an array column's element can carry `Column.collation`);
-drop the gaps.md §4 note.
+Left untouched, for the session that owns arrays:
+
+- `pluck` with an order over text, and an array's `min`/`max` over text
+  elements, decline through `Derived.Definition.picksByOrder`: the
+  matcher's `faithful`, and `faithfulOrder` for a pluck's own order,
+  answer false when the extensions supply neither `text` nor
+  `compareText`. Both tests are left in place. They now pass for every
+  adapter in this package, because each supplies `text`, so those forms
+  are already evaluated in memory there.
+- To finish: delete `picksByOrder`, `faithful`'s test and
+  `faithfulOrder` (with no `text` the comparison is code point, which is
+  what a matcher with no adapter means). Give the evaluators the
+  column's collation (`collationOf(column)`) in place of the
+  adapter-wide `ordered(kind, a, b)` they are handed today: an array
+  column's element can carry `Column.collation`.
+- `Record.ts` still sends every `pluck` on a loaded handle to the
+  database ("A pluck's array is in the database's order, which loaded
+  records cannot tell for text"). With the collation at hand that
+  comment no longer holds; `foldAggregate` already takes a collation.
+- `tests/runtime/arrays.test.ts` ("the first or last text is the
+  database's to pick") builds its declining adapter with
+  `matcher: { text: undefined }` now.
+
+## As built
+
+1. **`Column.collation` names need no dialect.** The design said a name
+   is mapped "by the dialect of the adapter the record came from". The
+   three dialects' names do not overlap (`de-x-icu`, `en_US.UTF-8`,
+   `utf8mb4_0900_ai_ci`, `NOCASE`), so one function,
+   `Collation.named`, maps them all, and the matcher needs no dialect.
+2. **`Matcher.Instance.collationOf(column)`** is new: the collation the
+   matcher would use for a column. The fold of loaded records
+   (`handle.min(...)`, `handle.max(...)` served from a preload) orders by
+   it. The parity test found that fold ordering by JavaScript's `<`.
+3. **An adapter's first statement is preceded by the read.** Two existing
+   tests count the statements an adapter sends; they now state the
+   collation in the adapter's options, which is also how an application
+   avoids the read.
+4. **The in-memory test adapter orders through `Matcher.sorted`** in place
+   of a sort of its own, so its ORDER BY and the first row of a `hasOne`
+   use one comparison.
+5. **Not run on MySQL or SQLite.** Their tables are unit-tested
+   (`Collation.named`); the MySQL read (`select @@collation_database`)
+   has not been run against a server.
+6. **MySQL's legacy collations** (`_general_ci`, `_unicode_ci`) are
+   mapped to `Intl.Collator` at base sensitivity with trailing spaces
+   ignored. They predate the Unicode Collation Algorithm that
+   `Intl.Collator` implements and differ from it on some characters
+   (`ß` and `s` are equal under `_general_ci`). This is the "known
+   limit" again: state the comparison for such a column.
+
+Where it lives: `src/query/Collation.ts`; `Matcher` (`text`,
+`collationOf`, the default operators) in `src/query/Matcher.ts`;
+`Column.collation` in `src/model/Column.ts`; the read and the
+`collation` option in `src/adapters/kysely.ts`; the fold in
+`src/model/Relation.ts` (`foldAggregate`). Tests:
+`tests/runtime/text-ordering.test.ts`,
+`tests/integration/text-ordering.test.ts` (PGlite: the database's `C`
+and a column declared `COLLATE "und-x-icu"`),
+`tests/types/columns.test-d.ts`.
 
 ## IR questions for Patrick
 
