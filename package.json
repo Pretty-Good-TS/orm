@@ -56,6 +56,10 @@
       "types": "./dist/types/plugins/lower-includes.d.ts",
       "import": "./dist/plugins/lower-includes.mjs"
     },
+    "./plugins/arrays": {
+      "types": "./dist/types/plugins/arrays.d.ts",
+      "import": "./dist/plugins/arrays.mjs"
+    },
     "./babel": {
       "types": "./dist/types/babel.d.ts",
       "import": "./dist/babel.mjs"

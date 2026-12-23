@@ -836,7 +836,7 @@ type SingularBranch<
         L,
         UnloadedOne<T, Required, L> &
           MaybeCreate<T, Creatable, Owner, L, Assoc> &
-          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L> &
+          OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L, Anchored> &
           OneQuery<T, Anchored> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}, L>
@@ -847,7 +847,7 @@ type SingularBranch<
           L,
           UnloadedOne<T, Required, L> &
             MaybeCreate<T, Creatable, Owner, L, Assoc> &
-            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L> &
+            OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L, Anchored> &
             OneQuery<T, Anchored> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>, L>
@@ -1691,7 +1691,7 @@ const matcherFor = (
   adapter: Adapter,
   columns?: Matcher.Extension["columns"],
 ): Matcher.Instance =>
-  Matcher.create(adapter.matcher, Orm.config.matcher, { columns });
+  Matcher.forAdapter(adapter, Orm.config.matcher, { columns });
 
 /** The `columns` hook for serving a scope chain over a loaded branch: the
  * branch target's columns, plus those of its directly reachable association

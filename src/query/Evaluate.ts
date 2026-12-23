@@ -9,22 +9,34 @@ import Query from "./Query.js";
  * value over a fetched row.
  */
 namespace Evaluate {
-  /** One matcher instance per adapter over its `matcher` extension,
-   * built on first use and reused: the client-side seams below run per
-   * row, and `Matcher.create` folds the extension's tables each time. The
-   * extension is an adapter's construction-time option, so the instance
-   * is invalidated only if that object is replaced. */
-  const matchers = new WeakMap<Adapter, { extension: unknown; instance: Matcher.Instance }>();
+  /** One matcher instance per adapter over its `matcher` extension and the
+   * definitions its plugins mount, built on first use and reused: the
+   * client-side seams below run per row, and `Matcher.create` folds the
+   * extension's tables each time. Both are construction-time options, so
+   * the instance is rebuilt only when either is replaced. */
+  const matchers = new WeakMap<
+    Adapter,
+    {
+      readonly extension: Adapter["matcher"];
+      readonly plugins: Adapter["plugins"];
+      readonly instance: Matcher.Instance;
+    }
+  >();
   export const matcherOf = (adapter: Adapter): Matcher.Instance => {
     const cached = matchers.get(adapter);
-    if (cached !== undefined && cached.extension === adapter.matcher) return cached.instance;
-    const instance = Matcher.create(adapter.matcher);
-    matchers.set(adapter, { extension: adapter.matcher, instance });
+    if (
+      cached !== undefined &&
+      cached.extension === adapter.matcher &&
+      cached.plugins === adapter.plugins
+    )
+      return cached.instance;
+    const instance = Matcher.forAdapter(adapter);
+    matchers.set(adapter, { extension: adapter.matcher, plugins: adapter.plugins, instance });
     return instance;
   };
 
   /** A derivation the adapter's matcher cannot evaluate: no `evaluate`,
-   * no override, no built-in. Client-side plugins (and the buckets form of
+   * no override, no mounted definition, no built-in. Client-side plugins (and the buckets form of
    * groupBy) ask before any round trip, so an opaque derivation is refused
    * by name at statement entry. */
   export const assertEvaluable = (

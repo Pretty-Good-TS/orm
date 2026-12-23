@@ -348,7 +348,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   paging by anything other than `id` (the hardcoded-PK gap).*
 - **Array columns on MySQL and SQLite, emulated over a JSON column** —
   ticketed 2026-12-21, not designed, not started. Array columns
-  (`Column.Array(element)`, planned for Postgres behind an adapter
+  (`Column.Array(element)`, on Postgres, behind the `arrayColumns`
   capability) have no native type on MySQL or SQLite. The ticket is to
   serve the same column declaration there from a JSON column: the codec
   reads and writes a JSON array, and each array operation (`has`,
@@ -357,13 +357,87 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   the same in-memory matcher semantics as the Postgres form. The field:
   Django's `ArrayField` is Postgres only; Prisma's scalar lists are not
   available on MySQL or SQLite; TypeORM's `simple-array` stores delimited
-  text with no operators. Depends on the Postgres array design record,
-  which does not exist yet. Until built, developers on those databases
+  text with no operators. Depends on the Postgres array columns,
+  [array-columns.md](partially-implemented/array-columns.md) (slice 1
+  built 2026-12-22), whose section "The emulation ticket stays open" says what
+  an emulating adapter adds. Until built, developers on those databases
   declare `Column.Json` with an array schema. *Fit: natural (a typed
   dialect capability plus a lowering plugin), with the matcher-parity
   obligation per operator; open points are element types JSON cannot
   carry losslessly (bigint, numeric, instants) and null-element
   semantics.*
+- **Array columns: left out by the design** — each item below is a
+  ticket of its own, recorded 2026-12-21 with the Postgres design
+  ([array-columns.md](partially-implemented/array-columns.md), slice 1
+  built 2026-12-22). None is designed or started.
+  - **Nested arrays** (`Column.Array(Column.Array(...))`, Postgres'
+    multi-dimensional arrays). Refused at the declaration. Postgres
+    requires rectangular shapes and subscripts across dimensions, which
+    the operators, the codec and the matcher would each have to model.
+    Until built: `Column.Json` with a nested array schema.
+  - **Json elements** (`Column.Array(Column.Json(...))`, `jsonb[]`).
+    Refused at the declaration; a json array column (`Column.Json` with
+    an array schema) covers the need with json's operators.
+  - **Arrays of foreign keys as associations** (a `tagIds` array
+    behaving as a hasMany). Out of scope by decision; the column works as
+    a plain array, and `some`/`every` over its elements work.
+  - **Ordering by a whole array** (and `gt`/`lt` on arrays, `min`/`max`
+    over whole arrays, `Column.sortKey` on an array). Refused by
+    decision. Postgres orders arrays element by element; the matcher
+    would mirror it with each element kind's order and the text-order
+    rule. Until built: order by `length()` or `at(0)`.
+  - **`distinct` with an order over another pick in `pluck`**. Postgres
+    requires a DISTINCT aggregate's ORDER BY to use only the aggregated
+    value; the general case needs a subquery that deduplicates first.
+  - **More than one `element()` key in one grouping** (the cross product
+    of two arrays). Refused by name.
+  - **A client-side cure for `arrayAggregates`** (a plugin computing a
+    per-record or per-group `pluck` from one extra fetch, for an adapter
+    without the capability).
+  - **A client-side cure for `elementGroupKeys`** (a plugin fanning out
+    and aggregating in memory; design C in the record).
+  - **Arrays whose lower bound is not 1** (`'[0:1]={1,2}'`). Text with a
+    bounds decoration is refused at decode; a parsed one loses its bound
+    (a pinned divergence for `eq` and `at`).
+  - **Array slicing** (Django's `tags__0_2`, Postgres' `col[a:b]`), a
+    derivation not yet designed.
+- **NULLs last by default in `order()`** — **Patrick's decision**, since
+  it changes the results of released queries; ticketed 2026-12-22, not
+  started. The ORM-wide rule: an order entry over a value that can be
+  NULL puts NULLs last, ascending and descending, on every dialect,
+  unless it says otherwise; an entry over a column the model declares
+  non-nullable carries no placement. Today `order()` takes the dialect's
+  default instead (Postgres puts NULLs first when descending; MySQL and
+  SQLite first when ascending;
+  [derived-values.md](implemented/derived-values.md) "NULL placement").
+  The hasOne branch's picked row and the designed array `pluck` follow
+  the rule. Cost, measured: on Postgres `DESC NULLS LAST` does not use an
+  ordinary index, so a descending `order()` with a limit on a *nullable*
+  column would sort the table unless its index is declared `DESC NULLS
+  LAST` ([array-columns.md](partially-implemented/array-columns.md) "NULL placement:
+  the ORM-wide rule"). *Fit: natural.*
+- **The matcher compares scalar temporal values by their written form**
+  — found 2026-12-22 while building array columns, not started. `eq`,
+  `neq` and `in` over a scalar temporal column compare text, so a row
+  that still holds the driver's spelling, or two durations of equal
+  length written differently, can differ in memory from Postgres.
+  Elements of an array column compare by value (`Column.sameElement`).
+  The cure is one equality for both; for durations it reverses a stated
+  default, so it needs a decision. (`numeric` had the same fault and was
+  fixed the same day.) *Fit: natural.*
+- **A distinct projection ordered by a selected derived value that binds
+  a parameter** — found 2026-12-22, not started. `Json.at`, `among`,
+  `Column.Array.has` and the other array tests bind their arguments, so
+  `SELECT DISTINCT` and `ORDER BY` carry different placeholders and
+  Postgres refuses the query. An array's `at(i)` and `length()` work. The
+  cure is to order by the output position when the operand is also
+  selected, as `groupBy` does; it needs a comparison of two operands that
+  does not equate two native callbacks. *Fit: natural.*
+- **`Column.declarationOrder` on a Postgres enum column** — found
+  2026-12-22, not started. The compiled `array_position(text[], column)`
+  has no match for an enum type, so the query fails in the database. A
+  text column works. The cure is a cast of the column to `text`. *Fit:
+  natural.*
 - **Operator breadth** — missing vs the field: `notIn`, `between` sugar,
   case-insensitive match (`ilike`), string sugar (`startsWith`/`contains`),
   array-column ops, JSON path ops (we have JSON *equality* with matcher
@@ -384,7 +458,20 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   PGlite and the matcher), json grain 2 (`at`, `contains`, `has`) with
   them; a new operator is now a definition plus a binding
   (`Derivation.define`), with the matcher-parity obligation carried by
-  the definition's `evaluate`.*
+  the definition's `evaluate`. Update 2026-12-21: array-column ops
+  designed for Postgres in [array-columns.md](partially-implemented/array-columns.md)
+  (three slices: `Column.Array` with `has`/`contains`/`containedBy`/
+  `overlaps`/`length`/`at` as derivations; element predicates, derived
+  arrays, element aggregates and `pluck` per record and per group;
+  grouping by element), behind the `arrayColumns`, `arrayAggregates` and
+  `elementGroupKeys` capabilities. Update 2026-12-22: the array operators'
+  definitions, evaluators and SQL are designed as a plugin the kysely
+  adapter mounts by default on Postgres, not as core derivations; a
+  boolean-valued operand becomes a condition through one new form,
+  `predicate`, which json's `contains`/`has` move to. Update 2026-12-22,
+  later: slice 1 is BUILT (the column, `has`/`contains`/`containedBy`/
+  `overlaps`/`length`/`at`, and the `predicate` form); slices 2 and 3 are
+  not.*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
@@ -486,6 +573,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   readonly at the type level since 2026-10-22 (`update` returns a new
   record). **`dup`/`clone`** semantics remain open (a copy is
   `Model.create({ ...record })` minus the generated columns by hand).
+  **Decoded json values are not frozen at run time** (ticketed
+  2026-12-21): records are shared per row object within one load, so a
+  json value mutated through a cast changes every holder of that row.
+  Array columns ([array-columns.md](partially-implemented/array-columns.md))
+  freeze decoded arrays; json values should follow (a deep freeze, so
+  its cost on large documents is the open point).
 - **Attribute API** — AR `attribute :x, CustomType`; we get most of this
   from effect Schema (custom codecs work today) but it is undocumented
   and untested as a public path, and two of its seams are silently wrong

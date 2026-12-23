@@ -131,9 +131,10 @@ new KyselyAdapter<AppDatabase>(db, { plugins: [geo] });
   `Condition.custom(name)<Args>({ matches, columns: ["column"] })` tells
   adapters which args are database column names of the condition's own
   table, so `filter`/`filterAs` qualify them under a join or an alias like
-  a bare column leaf; every other arg stays opaque. Core's json predicates
-  declare it and register as built-ins (`CustomCondition.builtins`) so a
-  condition rehydrated from JSON still qualifies by wire name.
+  a bare column leaf; every other arg stays opaque. It serves third-party
+  conditions: core's json predicates, its first users, became boolean
+  derivations on 2026-12-22 (json.md, grain 2), and the built-in table
+  they registered in (`CustomCondition.builtins`) is gone.
 - **`matches` lives at the declaration**, not in a config channel, because
   in-memory semantics are dialect-independent (only compilation is
   per-adapter) — and this makes opacity STATIC: a definition without

@@ -86,6 +86,15 @@ namespace Matcher {
     readonly derivations?: {
       readonly [name: string]: Derived.Evaluator<any>;
     };
+    /**
+     * The derivation definitions the adapter's plugins mount, by wire name
+     * (`Adapter.definitions`, supplied by `forAdapter`). Read after a
+     * node's own definition and before core's built-in table, so it serves
+     * the nodes that carry none: an operator core builds from its signature
+     * alone, or a node rehydrated from JSON. Not an override; that is
+     * `derivations`.
+     */
+    readonly definitions?: ReadonlyMap<string, Derived.Definition<any>>;
   };
 
   export type Instance = {
@@ -145,7 +154,7 @@ namespace Matcher {
       table?: string,
     ): R[];
     /** Whether one derived node has an evaluator here (an override by wire
-     * name, the definition's own, or core's built-in table). */
+     * name, the definition's own, a mounted one, or core's built-in table). */
     evaluable(node: Query.Derived<unknown>): boolean;
     /** Whether every condition can be evaluated by this instance — the
      * degrade-gracefully probe: preload serving falls back to a lazy query
@@ -216,13 +225,30 @@ namespace Matcher {
       return value;
     }
   };
-  // Equality by kind: json by value; a numeric kind by the number its wire
+  // Equality by the column's kind: json by value; an array element by element; a numeric kind by the number its wire
   // form denotes (a driver may render int8 as text); everything else by
   // the primitives.
-  const equalByKind = (a: unknown, b: unknown, kind: Column.Kind | undefined): boolean => {
+  const equalByColumn = (a: unknown, b: unknown, column: Column.Any | undefined): boolean => {
+    const info = column === undefined ? undefined : Column.info(column);
+    const kind = info?.kind;
+    // An array: the same length, and each pair one value of the element's
+    // kind; two null elements are equal, as Postgres' array `=` has them.
+    if (kind === "array")
+      return (
+        Array.isArray(a) &&
+        Array.isArray(b) &&
+        a.length === b.length &&
+        a.every((element, i) =>
+          isNullish(element) || isNullish(b[i])
+            ? isNullish(element) && isNullish(b[i])
+            : Column.sameElement(info?.element?.kind as Column.ScalarKind, element, b[i]),
+        )
+      );
     if (kind === "json") return jsonEqual(parsedJson(a), parsedJson(b));
     const left = Column.numberOf(kind, a);
     if (left !== undefined) return left === Column.numberOf(kind, b);
+    // decimal text: `1.0` and `1` are one value
+    if (kind === "numeric") return Column.sameElement(kind, a, b);
     return equal(a, b);
   };
 
@@ -247,9 +273,9 @@ namespace Matcher {
 
   export const defaults: { readonly [op: string]: OpEvaluator } = {
     eq: (a, b, context) =>
-      isNullish(a) || isNullish(b) ? undefined : equalByKind(a, b, kindIn(context)),
+      isNullish(a) || isNullish(b) ? undefined : equalByColumn(a, b, context?.column),
     neq: (a, b, context) =>
-      isNullish(a) || isNullish(b) ? undefined : !equalByKind(a, b, kindIn(context)),
+      isNullish(a) || isNullish(b) ? undefined : !equalByColumn(a, b, context?.column),
     gt: (a, b, context) => {
       const order = compare(a, b, kindIn(context));
       return order === undefined ? undefined : order > 0;
@@ -277,7 +303,7 @@ namespace Matcher {
           sawNull = true;
           continue;
         }
-        if (equalByKind(a, candidate, kindIn(context))) return true;
+        if (equalByColumn(a, candidate, context?.column)) return true;
       }
       return sawNull ? undefined : false;
     },
@@ -292,12 +318,21 @@ namespace Matcher {
     isNull: (a) => isNullish(a),
   };
 
+  /** The matcher for an adapter: the definitions its plugins mount and its
+   * own `matcher` extension, under the given extensions. */
+  export const forAdapter = (
+    adapter: Pick<Adapter, "matcher" | "plugins">,
+    ...extensions: readonly (Extension | undefined)[]
+  ): Instance =>
+    create({ definitions: Adapter.definitions(adapter) }, adapter.matcher, ...extensions);
+
   export const create = (
     ...extensions: readonly (Extension | undefined)[]
   ): Instance => {
     const ops: { [op: string]: OpEvaluator } = { ...defaults };
     const customs: { [name: string]: CustomCondition.Evaluator<any> } = {};
     const derivations: { [name: string]: Derived.Evaluator<any> } = {};
+    const mounted = new Map<string, Derived.Definition<any>>();
     let tables: Extension["tables"];
     let columns: Extension["columns"];
     for (const extension of extensions) {
@@ -306,6 +341,7 @@ namespace Matcher {
         Object.assign(customs, extension.conditions.custom);
       if (extension?.derivations)
         Object.assign(derivations, extension.derivations);
+      for (const [name, definition] of extension?.definitions ?? []) mounted.set(name, definition);
       if (extension?.tables) tables = extension.tables;
       if (extension?.columns) columns = extension.columns;
     }
@@ -332,7 +368,7 @@ namespace Matcher {
               : Column.ofKind(select.kind);
           return operandColumn(select.operand, scalar.table);
         },
-        derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node.kind),
+        derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node),
       });
 
     /** The declared kind an operand yields, through `operandColumn`. */
@@ -345,14 +381,29 @@ namespace Matcher {
     };
 
     /** A derivation's evaluator: the override by wire name wins, then the
-     * definition the node carries in process, then core's built-in table
-     * (a rehydrated core node). */
+     * definition the node carries in process, then the one the adapter's
+     * plugins mount under that name, then core's built-in table (a
+     * rehydrated core node). */
     const derivationEvaluator = (
       node: Query.Derived<unknown>,
     ): Derived.Evaluator<any> | undefined =>
       derivations[node.name] ??
       Derived.of(node)?.evaluate ??
+      mounted.get(node.name)?.evaluate ??
       Derived.builtins.get(node.name)?.evaluate;
+
+    /** One column of a row in its wire form (`Column.wireOf`: a driver may
+     * hand an array back as text). */
+    const columnValue = (
+      row: Frame["row"],
+      table: string | undefined,
+      name: string,
+    ): unknown => {
+      const value = row[name];
+      return typeof value === "string" && table !== undefined && columns !== undefined
+        ? Column.wireOf(() => columns(table)?.[name], value)
+        : value;
+    };
 
     /** An operand's wire-form value for the current frame. */
     const operandValue = (
@@ -360,7 +411,10 @@ namespace Matcher {
       stack: readonly Frame[],
     ): unknown =>
       Query.Operand.fold<unknown>(operand, {
-        column: (name) => stack[stack.length - 1]!.row[name],
+        column: (name) => {
+          const frame = stack[stack.length - 1]!;
+          return columnValue(frame.row, frame.table, name);
+        },
         scalar: (scalar) => scalarValue(scalar, stack),
         derived: (inner, node) => {
           const evaluator = derivationEvaluator(node);
@@ -368,11 +422,17 @@ namespace Matcher {
             throw new Adapter.Refusal(
               `The derivation "${node.name}" has no in-memory semantics ` +
                 `here: its definition carries no \`evaluate\` (or never ` +
-                `traveled) and no override is configured. Add \`evaluate\` ` +
-                `at the Derivation.define declaration, or configure ` +
+                `traveled, and no mounted plugin carries it) and no override ` +
+                `is configured. Add \`evaluate\` at the Derivation.define ` +
+                `declaration, mount a plugin that carries the definition, or configure ` +
                 `Orm.configure({ matcher: { derivations: { "${node.name}": ... } } }).`,
             );
-          return Derived.evaluate(node, inner, evaluator);
+          return Derived.evaluate(
+            node,
+            inner,
+            evaluator,
+            operandColumn(node.of as Query.StatementOperand, stack[stack.length - 1]!.table),
+          );
         },
       });
 
@@ -402,7 +462,8 @@ namespace Matcher {
       outerTable: string,
       outerColumn: string,
       from: number,
-    ): unknown => outerScope(stack, outerTable, outerColumn, from).at(-1)!.row[outerColumn];
+    ): unknown =>
+      columnValue(outerScope(stack, outerTable, outerColumn, from).at(-1)!.row, outerTable, outerColumn);
 
     /** The stack as the enclosing scope over `table` sees it: every frame
      * up to and including that one. `what` names the read in the refusal. */
@@ -680,6 +741,10 @@ namespace Matcher {
           column: operandColumn(operand, table),
         });
       }
+      if ("predicate" in condition) {
+        const value = operandValue(condition.predicate, stack);
+        return isNullish(value) ? undefined : value === true;
+      }
       if ("operand" in condition) {
         const left = operandValue(condition.operand, stack);
         const context = { column: operandColumn(condition.operand, stack[stack.length - 1]!.table) };
@@ -697,7 +762,7 @@ namespace Matcher {
                   true,
               ),
             )
-            .map((candidate) => candidate[sub.select])
+            .map((candidate) => columnValue(candidate, sub.table, sub.select))
             .filter((value) => !isNullish(value));
           return ops["in"]!(left, values, context);
         }
@@ -778,6 +843,7 @@ namespace Matcher {
         );
       if ("outer" in condition)
         return ops[condition.op] !== undefined && operandOk(condition.outer.operand);
+      if ("predicate" in condition) return operandOk(condition.predicate);
       if ("operand" in condition) {
         if (ops[condition.op] === undefined) return false;
         const leafOk = operandOk(condition.operand);

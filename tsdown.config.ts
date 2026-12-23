@@ -8,7 +8,8 @@ import { defineConfig } from "tsdown";
 // cure; forward-scopes / lower-scopes: the two edges of by-name scope
 // travel; flatten-scopes: the pre-grouping normalization;
 // lower-composite-comparisons: the row-value comparison or-tree;
-// lower-includes: the batched include plan). Separate entries
+// lower-includes: the batched include plan; arrays: the array operators'
+// in-memory semantics). Separate entries
 // keep kysely out of frontend bundles entirely — and each plugin out of
 // every bundle that doesn't mount it.
 export default defineConfig({
@@ -25,6 +26,7 @@ export default defineConfig({
     "./src/plugins/translate-driver-dates.ts",
     "./src/plugins/lower-composite-comparisons.ts",
     "./src/plugins/lower-includes.ts",
+    "./src/plugins/arrays.ts",
   ],
   format: ["esm"],
   // Declarations are NOT bundled here: the dts bundler renamed colliding

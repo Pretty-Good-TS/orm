@@ -1,0 +1,13 @@
+{
+  // A Registry augmentation merges program-wide, so an adapter registered with a plugin's array columns
+  // needs its own tsc program. Compiled by
+  // tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  // Override the inherited exclude, see ../fixture/tsconfig.json.
+  "exclude": [],
+  "include": ["."]
+}

@@ -73,3 +73,13 @@ async function handles() {
   void Account.popular().filterAs("a");
 }
 void handles;
+
+// Array operators read as available: only a registration says what the
+// database lacks, and the run time refuses each one by name.
+class Tagged extends Model.define("Tagged", "taggeds", {
+  id: Column.Int32,
+  tags: Column.Array(Column.String),
+}).base() {}
+void Tagged.where((t) => t.tags.has("a"));
+void Tagged.where({ tags: ["a"] });
+void Tagged.where((t) => t.tags.length().gt(1));

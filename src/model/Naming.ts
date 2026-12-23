@@ -62,22 +62,36 @@ export type MissingColumns<Cols, Row> = {
  * the integer and float kinds are numbers; int64 is a number, a bigint,
  * or text by driver; boolean is boolean. A custom column (Column.decodeTo)
  * carries its base's kind and needs no arm of its own. An unkinded model
- * column follows the plain rule: it must extend the DB type. */
+ * column follows the plain rule: it must extend the DB type. An array
+ * column's DB type is an array its element fits, or text (what a driver
+ * hands back for an array type it does not parse). Whether elements may be
+ * null is not compared: Postgres cannot declare it, so a generated schema
+ * never says. */
 type ColumnCompatible<M, D> = [Column.KindOf<M>] extends [never]
   ? [M] extends [D]
     ? true
     : false
-  : [NonNullable<D>] extends [WireOf<Column.KindOf<M>>]
+  : DriverFormFits<M, NonNullable<D>> extends true
     ? null extends M
       ? null extends D
         ? true
         : false
       : true
     : false;
+type DriverFormFits<M, D> = [Column.KindOf<M>] extends [infer K extends Exclude<Column.Kind, "array">]
+  ? [D] extends [WireOf<K>]
+    ? true
+    : false
+  : [D] extends [string]
+    ? true
+    : [D] extends [readonly (infer E)[]]
+      ? ColumnCompatible<NonNullable<Column.ElementOf<M>>, E>
+      : false;
 
 /** A kind's wire type as a kysely schema spells it: what the seam accepts,
- * and what `KyselyAdapter.Table` writes for the kind by default. */
-export type WireOf<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
+ * and what `KyselyAdapter.Table` writes for the kind by default. An array's
+ * is an array of its element kind's. */
+export type WireOf<K extends Exclude<Column.Kind, "array">> = K extends "int16" | "int32" | "float32" | "float64"
   ? number
   : K extends "int64"
     ? number | bigint | string

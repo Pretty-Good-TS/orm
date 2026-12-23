@@ -25,6 +25,7 @@ import {
 import Derivation from "../model/Derivation.js";
 import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
+import ArrayText from "../query/ArrayText.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
 import type { ColumnsMatch, WireOf } from "../model/Naming.js";
@@ -32,9 +33,12 @@ import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
 import { classifySqlError } from "./kysely-errors.js";
+import { postgresArrays } from "./kysely-arrays.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
+
+export { postgresArrays };
 
 /** One value crossing into the driver, in WIRE form already: the builders
  * encode through the column at the door (Column.encode), so a temporal
@@ -44,10 +48,23 @@ import Wire from "../query/Wire.js";
  * carrying an instance where the IR is plain JSON) is a contract
  * violation and is refused by name rather than JSON.stringified into
  * something the database would mismatch silently or reject with a less
- * useful error. */
-const bindValue = (value: unknown): unknown => {
+ * useful error. An array is an array column's value (a json one is text
+ * already) and binds as Postgres array text, whose type the database infers
+ * from the other side: a driver knows how to bind a JS array only for the
+ * array types it knows, which leaves out every enum. An array holding
+ * arrays or objects is no `Column.Array` value (a column declared with a
+ * plain schema can hold one) and stays the driver's to bind. */
+const bindValue = (dialect: Dialect, value: unknown): unknown => {
   Wire.assert(value, "KyselyAdapter");
-  return value;
+  if (!Array.isArray(value)) return value;
+  if (dialect !== "postgres")
+    throw new Adapter.Refusal(
+      `KyselyAdapter (${dialect}): an array value cannot be bound: ${dialect} has no array ` +
+        `columns. Declare the column as Column.Json with an array schema.`,
+    );
+  return value.some((element) => typeof element === "object" && element !== null)
+    ? value
+    : ArrayText.format(value);
 };
 
 /** IR ops with a direct kysely binary operator — the shared spine of the
@@ -63,6 +80,9 @@ const FIRST_COLUMN = "$first";
  * and its one column. */
 const GROUP_SOURCE = "$groups";
 const GROUP_KEY = "$key";
+/** The most groups a lateral `Select.first` is driven by; more use the
+ * window form. */
+const LATERAL_MAX_GROUPS = 1000;
 
 /** The groups a `Select.first` statement asks for, when it names them: a
  * top-level `per IN (values)` condition over plain non-null values. The
@@ -131,16 +151,12 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
 
 // A custom condition's args are opaque to qualification except the ones
 // its definition declares as column names (`columns`): those are
-// qualified with the table or alias like a bare column leaf. The
-// definition rides the condition in process; a rehydrated core condition
-// resolves by wire name through the built-in table.
+// qualified with the table or alias like a bare column leaf.
 const qualifyCustom = (
   table: string,
   condition: Extract<Query.Condition, { readonly custom: string }>
 ): Query.Condition => {
-  const definition =
-    CustomCondition.of(condition) ?? CustomCondition.builtins.get(condition.custom);
-  const columns = definition?.columns;
+  const columns = CustomCondition.of(condition)?.columns;
   if (columns === undefined || columns.length === 0) return condition;
   const args = { ...(condition.args as { readonly [key: string]: unknown }) };
   for (const key of columns)
@@ -432,7 +448,7 @@ const castTypes: { readonly [dialect in Dialect]: { readonly [kind in Column.Kin
   sqlite: { int64: "integer", float64: "real" },
 };
 
-/** Core's json predicates, bound for Postgres and mounted as a default
+/** Core's json derivations, bound for Postgres and mounted as a default
  * plugin beside `orm.derivations` (json.md grain 2). `at` is `#>>` with
  * the path bound as a text array, then the cast the kind names; the
  * other dialects carry no bindings yet, so they refuse by name at
@@ -441,25 +457,6 @@ const coreJson = (
   dialect: Dialect,
 ): Adapter.Plugin<NativePredicate<any, any>, NativeExpression<any, any>> => ({
   name: "orm.json",
-  // `contains` is jsonb `@>` over the canonical needle text; `has` is
-  // jsonb `?` (the literal `?` in the template is SQL, kysely binds `$n`).
-  conditions:
-    dialect !== "postgres"
-      ? []
-      : [
-          Adapter.Conditions.binder<NativePredicate<any, any>>().custom(
-            Json.contains,
-            ({ column, value }) =>
-              (eb, sqlTag) =>
-                sqlTag<SqlBool>`${eb.ref(column)} @> ${value}::jsonb`,
-          ),
-          Adapter.Conditions.binder<NativePredicate<any, any>>().custom(
-            Json.has,
-            ({ column, key }) =>
-              (eb, sqlTag) =>
-                sqlTag<SqlBool>`${eb.ref(column)} ? ${key}`,
-          ),
-        ],
   derivations:
     dialect !== "postgres"
       ? []
@@ -478,6 +475,23 @@ const coreJson = (
                   path.map((step) => String(step)),
                 )}]::text[])::${sqlTag.raw(type)}`;
               },
+          ),
+          // `contains` is jsonb `@>` over the canonical needle text; `has` is
+          // jsonb `?` (the literal `?` in the template is SQL, kysely binds
+          // `$n`).
+          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
+            Json.contains,
+            ({ value }) =>
+              (of) =>
+              (eb, sqlTag) =>
+                sqlTag<SqlBool>`(${of(eb, sqlTag)} @> ${value}::jsonb)`,
+          ),
+          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
+            Json.has,
+            ({ key }) =>
+              (of) =>
+              (eb, sqlTag) =>
+                sqlTag<SqlBool>`(${of(eb, sqlTag)} ? ${key})`,
           ),
         ],
 });
@@ -517,7 +531,12 @@ export class KyselyAdapter<
     readonly db: Kysely<DB>,
     options: KyselyAdapter.Options<D, Declared>,
   ) {
-    super(options, [coreDerivations(options.dialect), coreJson(options.dialect), lowerIncludes()]);
+    super(options, [
+      coreDerivations(options.dialect),
+      coreJson(options.dialect),
+      ...(options.dialect === "postgres" ? [postgresArrays()] : []),
+      lowerIncludes(),
+    ]);
     this.dialect = options.dialect;
     this.capabilities = dialectCapabilities(options.dialect, options);
   }
@@ -553,6 +572,12 @@ export class KyselyAdapter<
       native: NativePredicate<DB, T>;
     };
   };
+
+  /** What the default plugin set contributes, for the types: the array
+   * operators on Postgres (`postgresArrays`). */
+  declare readonly [Adapter.contributes]: [D] extends ["postgres"]
+    ? { readonly arrayColumns: true }
+    : {};
 
   /** The IR speaks dynamic table/column strings; the typed `db` is for the
    * app's benefit, not the adapter's own plumbing. */
@@ -645,6 +670,9 @@ export class KyselyAdapter<
       eb.and(conditions.map((c) => this.compile(eb, c)));
   }
 
+  /** One wire value as this dialect's driver takes it (`bindValue`). */
+  private readonly bind = (value: unknown): unknown => bindValue(this.dialect, value);
+
   private compile(
     eb: ExpressionBuilder<any, any>,
     condition: Query.Condition
@@ -693,9 +721,13 @@ export class KyselyAdapter<
       return (
         condition.op === "isNull"
           ? eb(left, "is", null)
-          : eb(left, OPERATORS[condition.op], bindValue(condition.value))
+          : eb(left, OPERATORS[condition.op], this.bind(condition.value))
       ) as Expression<SqlBool>;
     }
+    if ("predicate" in condition)
+      // The operand is the condition: nothing around it, so an index on the
+      // column serves the operator inside.
+      return this.compileOperand(eb, condition.predicate);
     if ("composite" in condition) {
       // kysely's tuple builders are variadic at runtime; their overloads
       // stop at five, so they are called through a loose signature.
@@ -712,15 +744,15 @@ export class KyselyAdapter<
         // list is one. Postgres and MySQL take the tuple list natively.
         if (this.dialect === "sqlite")
           return sql<SqlBool>`${left} in (values ${sql.join(
-            condition.value.map((row) => sql`(${sql.join(row.map((value) => sql`${bindValue(value)}`))})`),
+            condition.value.map((row) => sql`(${sql.join(row.map((value) => sql`${this.bind(value)}`))})`),
           )})`;
-        const rows = condition.value.map((row) => builder.tuple(...row.map(bindValue)));
+        const rows = condition.value.map((row) => builder.tuple(...row.map(this.bind)));
         return eb(left as never, "in", rows as never) as Expression<SqlBool>;
       }
       return eb(
         left as never,
         OPERATORS[condition.op],
-        builder.tuple(...condition.value.map(bindValue)) as never,
+        builder.tuple(...condition.value.map(this.bind)) as never,
       ) as Expression<SqlBool>;
     }
     if ("operand" in condition) {
@@ -757,7 +789,7 @@ export class KyselyAdapter<
         const values = ("value" in condition ? condition.value : []) as readonly unknown[];
         return values.length === 0
           ? eb.lit(false)
-          : (eb(left, "in", values.map(bindValue)) as Expression<SqlBool>);
+          : (eb(left, "in", values.map(this.bind)) as Expression<SqlBool>);
       }
       const operator = OPERATORS[condition.op as keyof typeof OPERATORS];
       if (!operator)
@@ -770,7 +802,7 @@ export class KyselyAdapter<
       return eb(
         left,
         operator,
-        rhs ?? bindValue("value" in condition ? condition.value : null)
+        rhs ?? this.bind("value" in condition ? condition.value : null)
       ) as Expression<SqlBool>;
     }
     throw new Adapter.Refusal(
@@ -986,7 +1018,8 @@ export class KyselyAdapter<
    * - **A lateral join**, on Postgres and MySQL, when the statement names
    *   the groups it wants as a top-level `per IN (values)` condition (what
    *   the include plan sends: the parents' keys). One derived row per
-   *   value drives a correlated `ORDER BY … LIMIT 1` subquery, so with an
+   *   value (up to `LATERAL_MAX_GROUPS`) drives a correlated
+   *   `ORDER BY … LIMIT 1` subquery, so with an
    *   index on (per, order columns) the database reads one row per group.
    *   The driver's first arm selects `per` from the table with a false
    *   WHERE: it returns nothing and gives the bound values the column's
@@ -999,10 +1032,15 @@ export class KyselyAdapter<
     query: Query.Select,
     first: NonNullable<Query.Select["first"]>,
   ): SelectQueryBuilder<any, any, any> {
-    const groups = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    const named = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    // The driver is one UNION ALL arm per group, and a statement of a few
+    // thousand arms is refused by Postgres' parser (probed on PGlite:
+    // 3,000 run, 5,000 do not). Past the bound the window form runs,
+    // which takes any number of keys in its IN list.
+    const groups = named !== undefined && named.values.length <= LATERAL_MAX_GROUPS ? named : undefined;
     if (groups !== undefined) {
       const driver = sql`(select ${sql.ref(first.per)} as ${sql.ref(GROUP_KEY)} from ${sql.table(query.table)} where 1 = 0${sql.join(
-        groups.values.map((value) => sql` union all select ${bindValue(value)}`),
+        groups.values.map((value) => sql` union all select ${this.bind(value)}`),
         sql``,
       )})`;
       const one = this.applyOrderFragments(
@@ -1012,8 +1050,11 @@ export class KyselyAdapter<
         first.order,
       ).limit(1);
       return this.withConditions(
-        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).crossJoinLateral(
+        // `innerJoinLateral … on 1 = 1`, not `crossJoinLateral`: the
+        // latter is newer than the kysely peer floor
+        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).innerJoinLateral(
           one.as(query.table),
+          (join) => join.on(sql<SqlBool>`1 = 1`),
         ) as SelectQueryBuilder<any, any, any>,
         first.filter ?? [],
       );
@@ -1077,13 +1118,13 @@ export class KyselyAdapter<
         if (having.op === "in")
           return (having.value as readonly unknown[]).length === 0
             ? eb.lit(false)
-            : eb(expr, "in", (having.value as readonly unknown[]).map(bindValue));
+            : eb(expr, "in", (having.value as readonly unknown[]).map(this.bind));
         const operator = OPERATORS[having.op as keyof typeof OPERATORS];
         if (!operator)
           throw new Adapter.Refusal(
             `KyselyAdapter: unsupported having operator "${String(having.op)}".`,
           );
-        return eb(expr, operator, bindValue(having.value));
+        return eb(expr, operator, this.bind(having.value));
       });
     return qb.execute();
   }
@@ -1129,7 +1170,7 @@ export class KyselyAdapter<
     _options?: Adapter.Options,
   ): Promise<readonly Adapter.Row[] | number> {
     if (query.rows.length === 0) return query.returning ? [] : 0;
-    const rows = query.rows.map((row) => Object.fromEntries(Object.entries(row).map(([c, v]) => [c, bindValue(v)])));
+    const rows = query.rows.map((row) => this.bindRow(row));
     if (this.dialect === "mysql") return this.insertMysql(query, rows);
     let qb = this.raw.insertInto(query.table).values(rows);
     const onConflict = query.onConflict;
@@ -1155,6 +1196,11 @@ export class KyselyAdapter<
     if (query.returning) return qb.returningAll().execute();
     const result = await qb.executeTakeFirst();
     return Number(result.numInsertedOrUpdatedRows ?? 0n);
+  }
+
+  /** A write's column values, each bound for the driver. */
+  private bindRow(row: { readonly [column: string]: unknown }): { [column: string]: unknown } {
+    return Object.fromEntries(Object.entries(row).map(([column, value]) => [column, this.bind(value)]));
   }
 
   private async insertMysql(
@@ -1211,7 +1257,7 @@ export class KyselyAdapter<
   ): Promise<readonly Adapter.Row[] | number> {
     // Change values arrive in wire form (encoded at the door, like
     // condition values): json changes are canonical text already.
-    let qb = this.raw.updateTable(query.table).set({ ...query.changes });
+    let qb = this.raw.updateTable(query.table).set(this.bindRow(query.changes));
     qb = this.withConditions(qb, query.conditions);
     if (query.returning && this.dialect !== "mysql") return qb.returningAll().execute();
     if (query.returning) {
@@ -1237,7 +1283,7 @@ export class KyselyAdapter<
       // Nothing matched (the row is gone, or its lock version moved): no
       // row comes back, as RETURNING would give none.
       if (Number(updated?.numUpdatedRows ?? 0n) === 0) return [];
-      return this.raw.selectFrom(query.table).selectAll().where("id", "=", bindValue(idArm.value)).execute();
+      return this.raw.selectFrom(query.table).selectAll().where("id", "=", this.bind(idArm.value)).execute();
     }
     const result = await qb.executeTakeFirst();
     return Number(result?.numUpdatedRows ?? 0n);
@@ -1311,7 +1357,9 @@ export namespace KyselyAdapter {
    * as the ORM's wire contract has it (`Naming.WireOf`: text for text,
    * numeric, json and the temporal kinds, numbers for the integer and
    * float kinds, `boolean`, and `number | bigint | string` for int64, whose
-   * form is the driver's), or by `W` where it names the kind. A nullable
+   * form is the driver's; an array of the element's type for an array), or
+   * by `W` where it names the kind (`{ array: string }` for a driver that
+   * hands arrays back as text). A nullable
    * column adds `null`; a column without a kind (a literal union of
    * numbers) is its own value type. A column the database fills
    * (`Column.generated`, `Column.defaultTo`) is Kysely's `Generated<T>`,
@@ -1336,8 +1384,15 @@ export namespace KyselyAdapter {
       : WireValue<V, W>;
   type WireValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
     ? Column.Untagged<V>
-    : WireIn<Column.KindOf<V>, W> | (null extends V ? null : never);
-  type WireIn<K extends Column.Kind, W extends Wire> = K extends keyof W ? W[K] : WireOf<K>;
+    :
+        | (Column.KindOf<V> extends infer K extends Column.Kind
+            ? K extends keyof W
+              ? W[K]
+              : K extends Exclude<Column.Kind, "array">
+                ? WireOf<K>
+                : WireValue<Column.ElementOf<V>, W>[]
+            : never)
+        | (null extends V ? null : never);
 
   /**
    * The Kysely schema of a list of models: each model's `Table`, keyed by

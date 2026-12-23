@@ -561,8 +561,14 @@ namespace Reflect_ {
         // A relation target is built here once, so a target that breaks
         // the rules is loud at first reflection. This model is cached by
         // now, so a target that reads back into it (or into itself)
-        // resolves.
-        relationTarget(cls, key, association);
+        // resolves. A target whose own callbacks read a path through a
+        // member that is still code-split cannot be built yet: that is
+        // left to the member's first use, which says so.
+        try {
+          relationTarget(cls, key, association);
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes("has not resolved yet")) throw error;
+        }
       }
     }
   };
@@ -1089,6 +1095,16 @@ namespace Reflect_ {
     if (globalThis.Reflect.ownKeys(relation.includes).length > 0)
       refuse("carries includes or annotations (load beneath the member through the include tree)");
     if (relation.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
+    // The descriptor's `first` is read off the chain's method names at
+    // the declaration; the writes and the anchor go by it. The code-split
+    // form cannot see an order set inside a custom static of the target
+    // (`Version.newestDrafts()`), so a disagreement is refused here, by
+    // name, rather than leave a first-row member that takes writes.
+    if (relation.order.length > 0 !== association.first)
+      refuse(
+        "sets its order where the declaration cannot see it (inside a static of the target); " +
+          "write the order call in the target itself, Target.scope().order(...)",
+      );
     if (relation.order.length === 0) return { conditions: relation.conditions };
     const targetColumns = of(relation.model).columnsByName;
     const neverNull = (operand: Query.StatementOperand): boolean => {

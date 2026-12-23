@@ -17,23 +17,34 @@ namespace Derived {
    * the result must be the wire form of; `at`'s cast reads its kind), the
    * result is that wire form. Never called with null (the framework
    * returns null first); returning `undefined` means SQL UNKNOWN, carried
-   * as null. */
+   * as null. `input` is the column the value was read from, for a
+   * derivation whose result depends on more than its input's kind (an
+   * array's element); undefined when it is not known: the node crossed a
+   * JSON boundary and the matcher has no `columns` hook. */
   export type Evaluator<Args, In = unknown> = (
     value: In,
     args: Args,
     output: Column.Any,
+    input: Column.Any | undefined,
   ) => unknown;
+
+  /** What a builder must know to build a node: the wire name and the
+   * accepted kinds. Core holds only this for an operator whose definition
+   * arrives with a plugin (`Adapter.Plugin.definitions`, or a binding's
+   * own definition); executors then find the definition by wire name. */
+  export type Signature = {
+    readonly name: string;
+    /** The kinds this derivation accepts; the builder refuses a node whose
+     * operand yields anything else. */
+    readonly input: readonly Column.Kind[];
+  };
 
   declare const argsType: unique symbol;
 
   /** One definition, the identity unit bindings and built nodes reference.
    * The phantom keeps `Args` invariant so binding sites infer the exact
    * authored type even when `evaluate` is absent. */
-  export interface Definition<Args> {
-    readonly name: string;
-    /** The kinds this derivation accepts; the builder refuses a node whose
-     * operand yields anything else. */
-    readonly input: readonly Column.Kind[];
+  export interface Definition<Args> extends Signature {
     readonly evaluate?: Evaluator<Args>;
     /** Refuses arguments no executor could run, when a node is built
      * (`node` below), by throwing an error that starts with `what`. Core's
@@ -58,6 +69,12 @@ namespace Derived {
    * through. In process only; the wire carries `kind`. */
   export const output = Symbol("orm.derived.output");
   export const outputOf = (node: object): Column.Any | undefined => (node as any)[output];
+
+  /** The input column annex, beside `output`: the column the operand was
+   * read from, as the builder's ref knew it. An evaluator reads its input
+   * through it wherever rows are read with no `columns` hook (the
+   * client-side plugins over a database adapter). In process only. */
+  const inputColumn = Symbol("orm.derived.input");
 
   /** Core's own derivations by wire name, so a node that crossed a JSON
    * boundary (no reference) still evaluates with no configuration. Third
@@ -210,6 +227,81 @@ namespace Derived {
   };
   register(at);
 
+  const parseStored = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      return undefined;
+    }
+  };
+  const isObject = (value: unknown): value is { readonly [key: string]: unknown } =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const isPrimitive = (value: unknown): boolean => !Array.isArray(value) && !isObject(value);
+
+  /** jsonb `@>`, quirk for quirk (json.md grain 2's table, verified
+   * against PGlite): recursive subset for objects; every needle element
+   * contained in some haystack element for arrays; a primitive needle
+   * contained in a TOP-LEVEL array that holds it, nowhere deeper. */
+  const containsValue = (haystack: unknown, needle: unknown, top: boolean): boolean => {
+    if (Array.isArray(needle))
+      return (
+        Array.isArray(haystack) &&
+        needle.every((element) =>
+          haystack.some((candidate) => containsValue(candidate, element, false)),
+        )
+      );
+    if (isObject(needle))
+      return (
+        isObject(haystack) &&
+        Object.keys(needle).every(
+          (key) => Object.hasOwn(haystack, key) && containsValue(haystack[key], needle[key], false),
+        )
+      );
+    if (Array.isArray(haystack))
+      return top && haystack.some((candidate) => isPrimitive(candidate) && candidate === needle);
+    return isPrimitive(haystack) && haystack === needle;
+  };
+
+  // The needle is one constant per condition and the evaluator runs per
+  // row, so its parse is kept on the args object the node carries.
+  const needles = new WeakMap<object, unknown>();
+  const needleOf = (args: { readonly value: string }): unknown => {
+    if (needles.has(args)) return needles.get(args);
+    const parsed = JSON.parse(args.value) as unknown;
+    needles.set(args, parsed);
+    return parsed;
+  };
+
+  /** Core's json containment, jsonb `@>`: the needle is canonical text (the
+   * json column's subset encoder). The public carrier is `Json.contains`;
+   * the builder sugar is `r.col.contains(needle)`. */
+  export const jsonContains: Definition<{ readonly value: string }> = {
+    name: "orm.json.contains",
+    input: ["json"],
+    evaluate: (stored, args) => {
+      const haystack = parseStored(stored);
+      return haystack === undefined ? undefined : containsValue(haystack, needleOf(args), true);
+    },
+  };
+  register(jsonContains);
+
+  /** Core's json key test, jsonb `?`: the key is a top-level object key, a
+   * string element of an array, or the string scalar itself. The public
+   * carrier is `Json.has`; the builder sugar is `r.col.has(key)`. */
+  export const jsonHas: Definition<{ readonly key: string }> = {
+    name: "orm.json.has",
+    input: ["json"],
+    evaluate: (stored, { key }) => {
+      const value = parseStored(stored);
+      if (value === undefined) return undefined;
+      if (isObject(value)) return Object.hasOwn(value, key);
+      if (Array.isArray(value)) return value.includes(key);
+      return value === key;
+    },
+  };
+  register(jsonHas);
+
   /** The calendar units `startOf` truncates to. */
   export const startOfUnits = ["hour", "day", "week", "month", "year"] as const;
   export type StartOfUnit = (typeof startOfUnits)[number];
@@ -302,20 +394,58 @@ namespace Derived {
   register(startOf);
 
   /** One node's in-memory step: strict null first, then the evaluator,
-   * whose UNKNOWN (`undefined`) is carried as null to the next node. */
+   * whose UNKNOWN (`undefined`) is carried as null to the next node. `known`
+   * is the input column as the matcher knows it, for a node that does not
+   * carry its own. */
   export const evaluate = (
     node: Query.Derived<unknown>,
     inner: unknown,
     evaluator: Evaluator<any>,
-  ): unknown =>
-    inner === null || inner === undefined
-      ? null
-      : (evaluator(inner, node.args, outputOf(node) ?? Column.ofKind(node.kind)) ?? null);
+    known?: Column.Any,
+  ): unknown => {
+    if (inner === null || inner === undefined) return null;
+    const input = ((node as any)[inputColumn] as Column.Any | undefined) ?? known;
+    const value = Column.wireOf(() => input, inner);
+    return evaluator(value, node.args, outputOf(node) ?? Column.ofKind(node), input) ?? null;
+  };
 
-  /** Builds a derived operand over `of`, refusing an input kind the
-   * definition does not accept (`ofKind` undefined means the operand's
-   * kind is undeclared, refused too: declared over inferred). The output
-   * column decides the node's kind and rides the annex. */
+  /** Builds a derived operand over `of` from its signature, refusing an
+   * input kind the signature does not accept (`ofKind` undefined means the
+   * operand's kind is undeclared, refused too: declared over inferred). The
+   * output column decides the node's kind and rides the annex, as the
+   * operand's own column does where the builder knows it. The node carries
+   * no definition: executors resolve it by wire name, as they do a node
+   * that crossed a JSON boundary. */
+  export const named = <Leaf>(
+    signature: Signature,
+    args: unknown,
+    of: Query.Operand<Leaf>,
+    ofKind: Column.Kind | undefined,
+    outputColumn: Column.Any,
+    what: string,
+    ofColumn?: Column.Any,
+  ): Query.Operand<Leaf> => {
+    if (ofKind === undefined || !signature.input.includes(ofKind))
+      throw new Error(
+        `${what}: the derivation "${signature.name}" takes ` +
+          `${signature.input.join("/")} input, and the operand yields ` +
+          `${ofKind ?? "an undeclared kind"}.`,
+      );
+    const kinded = Column.kindedOf(outputColumn);
+    if (kinded === undefined)
+      throw new Error(
+        `${what}: the output column of "${signature.name}" declares no column ` +
+          `kind; pass a Column constructor (Column.Int32, Column.String).`,
+      );
+    const derived = Object.assign(
+      { of, name: signature.name, args, ...kinded },
+      { [output]: outputColumn, ...(ofColumn === undefined ? {} : { [inputColumn]: ofColumn }) },
+    );
+    return { derived } as Query.Operand<Leaf>;
+  };
+
+  /** `named`, for a builder that holds the definition: the node carries it,
+   * and the definition's own argument check runs. */
   export const node = <Leaf>(
     definition: Definition<any>,
     args: unknown,
@@ -323,25 +453,12 @@ namespace Derived {
     ofKind: Column.Kind | undefined,
     outputColumn: Column.Any,
     what: string,
+    ofColumn?: Column.Any,
   ): Query.Operand<Leaf> => {
-    if (ofKind === undefined || !definition.input.includes(ofKind))
-      throw new Error(
-        `${what}: the derivation "${definition.name}" takes ` +
-          `${definition.input.join("/")} input, and the operand yields ` +
-          `${ofKind ?? "an undeclared kind"}.`,
-      );
+    const built = named(definition, args, of, ofKind, outputColumn, what, ofColumn);
     definition.check?.(args, what);
-    const kind = Column.info(outputColumn).kind;
-    if (kind === undefined)
-      throw new Error(
-        `${what}: the output column of "${definition.name}" declares no column ` +
-          `kind; pass a Column constructor (Column.Int32, Column.String).`,
-      );
-    const derived = Object.assign(
-      { of, name: definition.name, args, kind },
-      { [ref]: definition, [output]: outputColumn },
-    );
-    return { derived } as Query.Operand<Leaf>;
+    Object.assign((built as { readonly derived: object }).derived, { [ref]: definition });
+    return built;
   };
 }
 

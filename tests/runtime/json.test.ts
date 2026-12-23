@@ -9,7 +9,7 @@ import Derived from "../../src/query/Derived.js";
 import Json from "../../src/query/Json.js";
 import Matcher from "../../src/query/Matcher.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { json } from "../helpers/ir.js";
+import { json, predicate } from "../helpers/ir.js";
 
 const InstantText = Schema.String.pipe(
   Schema.decodeTo(Schema.instanceOf(Temporal.Instant), {
@@ -379,7 +379,7 @@ describe("json columns on FakeAdapter", () => {
 });
 
 describe("orm.json.at evaluation", () => {
-  const at = (text: string | null, path: readonly (string | number)[], kind: Column.Kind) =>
+  const at = (text: string | null, path: readonly (string | number)[], kind: Exclude<Column.Kind, "array">) =>
     Derived.evaluate(
       { of: { column: "data" }, name: "orm.json.at", args: { path }, kind },
       text,
@@ -841,10 +841,12 @@ describe("Column.jsonNullAsNull keeps the wrapper's own annotations", () => {
 
 describe("orm.json.contains and orm.json.has (the jsonb quirk table)", () => {
   const matcher = Matcher.create();
+  const containing = (value: string): any => predicate("orm.json.contains", "data", { value });
+  const having = (key: string): any => predicate("orm.json.has", "data", { key });
   const contains = (haystack: string | null, needle: string) =>
-    matcher.evaluate(Json.contains({ column: "data", value: needle }) as any, { data: haystack });
+    matcher.evaluate(containing(needle), { data: haystack });
   const has = (haystack: string | null, key: string) =>
-    matcher.evaluate(Json.has({ column: "data", key }) as any, { data: haystack });
+    matcher.evaluate(having(key), { data: haystack });
 
   test("object containment is recursive subset; keys and types are strict", () => {
     expect(contains('{"a":1,"b":{"c":2,"d":3}}', '{"b":{"c":2}}')).toBe(true);
@@ -886,18 +888,32 @@ describe("orm.json.contains and orm.json.has (the jsonb quirk table)", () => {
     expect(has("1", "1")).toBe(false);
   });
 
-  test("a null column is UNKNOWN for both, and the wire form is plain JSON", () => {
+  test("a null column is UNKNOWN for both", () => {
     // `evaluate` collapses to boolean; UNKNOWN is the row selected by
     // neither the condition nor its negation.
     expect(contains(null, "{}")).toBe(false);
-    expect(matcher.evaluate({ not: Json.contains({ column: "data", value: "{}" }) } as any, { data: null })).toBe(false);
+    expect(matcher.evaluate({ not: containing("{}") }, { data: null })).toBe(false);
     expect(has(null, "a")).toBe(false);
-    expect(matcher.evaluate({ not: Json.has({ column: "data", key: "a" }) } as any, { data: null })).toBe(false);
-    expect(JSON.parse(JSON.stringify(Json.contains({ column: "data", value: "{}" })))).toEqual({
-      custom: "orm.json.contains",
-      args: { column: "data", value: "{}" },
-    });
-    expect(matcher.supports([Json.has({ column: "data", key: "a" }) as any])).toBe(true);
+    expect(matcher.evaluate({ not: having("a") }, { data: null })).toBe(false);
+    expect(matcher.supports([having("a")])).toBe(true);
+  });
+
+  test("the carriers are derived booleans over a json ref", async () => {
+    class Doc extends Model.define("CarrierDoc", "docs", {
+      id: Column.Int32,
+      data: Column.Json(Schema.Json),
+    }).base() {}
+    const a = new FakeAdapter({ docs: [] }, { models: [Doc] });
+    await Doc.on(a)
+      .select((d) => ({
+        contains: Json.contains(d.data, { value: "{}" }),
+        has: Json.has(d.data, { key: "a" }),
+      }))
+      .all();
+    expect(json(a.lastSelect().projection!.entries.map((entry) => entry.value))).toEqual([
+      containing("{}").predicate,
+      having("a").predicate,
+    ]);
   });
 });
 
@@ -941,10 +957,7 @@ describe("contains and has on the json column ref", () => {
       ).map((d) => d.id),
     ).toEqual([2]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      {
-        custom: "orm.json.contains",
-        args: { column: "data", value: '{"meta":{"at":"2026-02-01T00:00:00Z"}}' },
-      },
+      predicate("orm.json.contains", "data", { value: '{"meta":{"at":"2026-02-01T00:00:00Z"}}' }),
     ]);
     expect(
       (await Doc.on(a).where((d) => d.blob.contains({ z: [2] })).all()).map((d) => d.id),
@@ -965,8 +978,8 @@ describe("contains and has on the json column ref", () => {
     expect(json(a.lastSelect().conditions)).toEqual([
       {
         or: [
-          { custom: "orm.json.has", args: { column: "blob", key: "k" } },
-          { custom: "orm.json.has", args: { column: "data", key: "tags" } },
+          predicate("orm.json.has", "blob", { key: "k" }),
+          predicate("orm.json.has", "data", { key: "tags" }),
         ],
       },
     ]);
@@ -1014,17 +1027,14 @@ describe("contains and has on the json column ref", () => {
     const jan = Temporal.Instant.from("2026-01-01T00:00:00+00:00");
     expect((await Log.on(a).where((l) => l.stamps.contains(jan)).all()).map((l) => l.id)).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "stamps", value: '"2026-01-01T00:00:00Z"' } },
+      predicate("orm.json.contains", "stamps", { value: '"2026-01-01T00:00:00Z"' }),
     ]);
     const feb = Temporal.Instant.from("2026-02-01T00:00:00+00:00");
     expect(
       (await Log.on(a).where((l) => l.events.contains([{ at: feb }])).all()).map((l) => l.id),
     ).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      {
-        custom: "orm.json.contains",
-        args: { column: "events", value: '[{"at":"2026-02-01T00:00:00Z"}]' },
-      },
+      predicate("orm.json.contains", "events", { value: '[{"at":"2026-02-01T00:00:00Z"}]' }),
     ]);
     // an object is not an element jsonb reads as contained in a top-level
     // array (the type refuses it; forced through, both executors say no)
@@ -1037,7 +1047,7 @@ describe("contains and has on the json column ref", () => {
     const a = adapter();
     expect((await Doc.on(a).where((d) => d.data.contains({ extra: 1 } as any)).all()).map((d) => d.id)).toEqual([]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "data", value: '{"extra":1}' } },
+      predicate("orm.json.contains", "data", { value: '{"extra":1}' }),
     ]);
     expect(() =>
       Doc.where((d) => d.data.contains({ extra: Temporal.Instant.from("2026-01-01T00:00:00Z") } as any)),
@@ -1059,11 +1069,11 @@ describe("contains and has on the json column ref", () => {
     const a = new FakeAdapter({ docs: [{ id: 1, data: '{"level":"high","v":5}' }] }, { models: [Leveled] });
     expect((await Leveled.on(a).where((d) => d.data.contains({ level: "high" })).all()).map((d) => d.id)).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "data", value: '{"level":"high"}' } },
+      predicate("orm.json.contains", "data", { value: '{"level":"high"}' }),
     ]);
     expect((await Leveled.on(a).where((d) => d.data.contains({ v: 5 })).all()).map((d) => d.id)).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "data", value: '{"v":5}' } },
+      predicate("orm.json.contains", "data", { value: '{"v":5}' }),
     ]);
   });
 
@@ -1084,7 +1094,7 @@ describe("contains and has on the json column ref", () => {
     const a = new FakeAdapter({ docs: [{ id: 1, data: '{"nested":{"a":"q"}}' }] }, { models: [Wrapped] });
     expect((await Wrapped.on(a).where((d) => d.data.contains({ nested: { upper: "Q" } })).all()).map((d) => d.id)).toEqual([1]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "data", value: '{"nested":{"a":"q"}}' } },
+      predicate("orm.json.contains", "data", { value: '{"nested":{"a":"q"}}' }),
     ]);
   });
 

@@ -1,6 +1,10 @@
 import { Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
 import { Bookable, BookableTemplate, narrowingModels, narrowingSeed, narrowingTables } from "../helpers/narrowing.js";
@@ -75,5 +79,71 @@ describe("Preload.is(Target, …) on real SQL", () => {
       const rows = await load(adapter, parts());
       expect(observe(rows)).toEqual(expected);
     });
+  });
+});
+
+describe("a target with an array column", () => {
+  class Crate extends Model.define("Crate", "crates", { id: Column.Int32, labels: Column.Array(Column.String) })
+    .scope({ labelled: (q) => (label: string) => q.where((c) => c.labels.has(label)) })
+    .base() {}
+  class Barrel extends Model.define("Barrel", "barrels", { id: Column.Int32 }).base() {}
+  class Parcel extends Model.define("Parcel", "parcels", {
+    id: Column.Int32,
+    ...Column.PolymorphicRef.columns({ itemType: "type", itemId: "id" }, () => [Crate, Barrel]),
+  })
+    .associations(
+      (Base) =>
+        class extends Base {
+          item = Association.belongsTo.polymorphic([Crate, Barrel]);
+        },
+    )
+    .base() {}
+  const fragile = Parcel.where((p) => p.item.is(Crate).labels.has("fragile"));
+  let stored: FakeAdapter;
+
+  beforeAll(async () => {
+    for (const statement of [
+      sql`create table crates (id integer primary key, labels text[] not null)`,
+      sql`create table barrels (id integer primary key)`,
+      sql`create table parcels (id integer primary key, item_type text not null, item_id integer not null)`,
+      sql`insert into crates values (1, '{fragile,heavy}'), (2, '{heavy}')`,
+      sql`insert into barrels values (1)`,
+      sql`insert into parcels values (1, 'Crate', 1), (2, 'Crate', 2), (3, 'Barrel', 1)`,
+    ])
+      await statement.execute(db);
+    const tables: { [table: string]: { [column: string]: unknown }[] } = {};
+    for (const table of ["crates", "barrels", "parcels"])
+      tables[table] = (await db.selectFrom(table).selectAll().execute()) as { [column: string]: unknown }[];
+    stored = new FakeAdapter(tables, { models: [Crate, Barrel, Parcel] });
+  });
+
+  test("its operators work through is, as a path and inside some, on both adapters", async () => {
+    for (const on of [adapter, stored]) {
+      const parcels = Parcel.on(on).order((p) => p.id);
+      const ids = async (relation: any): Promise<number[]> => (await relation.all()).map((p: any) => p.id);
+      expect(await ids(parcels.where((p) => p.item.is(Crate).labels.has("fragile")))).toEqual([1]);
+      expect(await ids(parcels.where((p) => p.item.is(Crate).some((c) => c.labels.has("heavy"))))).toEqual([1, 2]);
+      expect(await ids(parcels.where((p) => p.item.is(Crate).none((c) => c.labels.has("fragile"))))).toEqual([2, 3]);
+      expect(await ids(parcels.where((p) => p.item.is(Crate).labels.length().gte(2)))).toEqual([1]);
+    }
+  });
+
+  test("a scoped entry filters by it, on both adapters", async () => {
+    for (const on of [adapter, stored]) {
+      const rows = await Parcel.on(on)
+        .includes({ item: Preload.is(Crate, Crate.scopes.labelled("fragile")) })
+        .order((p) => p.id)
+        .all();
+      expect(rows.map((p) => p.item.is(Crate).labelled("fragile")?.labels)).toEqual([
+        ["fragile", "heavy"],
+        undefined,
+        undefined,
+      ]);
+    }
+  });
+
+  test("filterAs: the condition follows the alias", async () => {
+    const query = db.selectFrom("parcels as k").select("k.id").where(adapter.filter(fragile, "k") as never);
+    expect(await query.execute()).toEqual([{ id: 1 }]);
   });
 });

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
-import { json } from "../helpers/ir.js";
+import { json, predicate } from "../helpers/ir.js";
 
 // A custom column is an effect codec piped onto a base column
 // (docs/designing/custom-columns.md "The declaration"): the base supplies
@@ -291,7 +291,7 @@ describe("Column.decodeTo over a json base", () => {
     ]);
     expect((await Package.on(a).where((p) => p.version.contains({ minor: 9 })).all()).map((p) => p.id)).toEqual([2]);
     expect(json(a.lastSelect().conditions)).toEqual([
-      { custom: "orm.json.contains", args: { column: "version", value: '{"minor":9}' } },
+      predicate("orm.json.contains", "version", { value: '{"minor":9}' }),
     ]);
     expect((await Package.on(a).where((p) => p.counts.has("b")).all()).map((p) => p.id)).toEqual([2]);
   });

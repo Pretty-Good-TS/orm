@@ -49,7 +49,7 @@ const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? hasSubquery(node.scalar.conditions)
     : Query.IncludeNode.branches(node).some(
-        (branch) => hasSubquery(branch.conditions) || branch.children.some(nodeHasSubquery),
+        (branch) => hasSubquery(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasSubquery),
       );
 
 /** The inner select of one subquery, as its own round trip. Its conditions
@@ -173,6 +173,9 @@ const node = async (
             branch,
             {
               conditions: await conditions(run, branch.conditions),
+              ...(branch.first?.filter === undefined
+                ? {}
+                : { first: { ...branch.first, filter: await conditions(run, branch.first.filter) } }),
               children: await Promise.all(branch.children.map((child) => node(run, child))),
               ...(branch.annotations !== undefined && annotationsHaveSubquery(branch.annotations)
                 ? { annotations: await annotations(run, branch.annotations) }
@@ -207,6 +210,7 @@ const execute = (request: Adapter.Request, next: Adapter.Next, run: Adapter.Exec
     const query = request.query;
     if (
       !hasSubquery(query.conditions) &&
+      !hasSubquery(Query.First.filterOf(query.first)) &&
       !query.includes.some(nodeHasSubquery) &&
       !projectionHasSubquery(query.projection) &&
       !annotationsHaveSubquery(query.annotations) &&
@@ -235,6 +239,9 @@ const lowerSelect = async (
         ...query,
         conditions: lowered,
         includes: await Promise.all(query.includes.map((n) => node(run, n))),
+        ...(query.first?.filter === undefined
+          ? {}
+          : { first: { ...query.first, filter: await conditions(run, query.first.filter) } }),
         ...(query.projection !== undefined &&
         projectionHasSubquery(query.projection)
           ? { projection: await projection(run, query.projection) }

@@ -728,8 +728,16 @@ namespace Write {
             const slot = slotOf(model, key, association, element);
             switch (slot.kind) {
               case "record": {
-                if (!alreadyPoints(slot.record, injected))
-                  return { kind: "node", node: yield* nested(updateNode(slot.record, injected, tx), ...prefix) };
+                // A relation target's plain-value conditions are written
+                // onto the record beside the key, the values a new row
+                // gets (has-one-relation-target.md): the member must be
+                // what was written.
+                const written = {
+                  ...defaults(target, Reflect_.relationTarget(model, key, association)?.conditions ?? []),
+                  ...injected,
+                };
+                if (!alreadyPoints(slot.record, written))
+                  return { kind: "node", node: yield* nested(updateNode(slot.record, written, tx), ...prefix) };
                 // already pointing: not written, but a NEW record over the
                 // same row, since the parent is served as its inverse and a
                 // record is never changed in place

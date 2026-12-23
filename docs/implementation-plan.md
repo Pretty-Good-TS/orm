@@ -3694,3 +3694,138 @@ Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.m
    annotation and filters. That is slice 4, not built; nor are slice 5
    (the type column narrows the member) and
    [polymorphic-doors.md](designing/polymorphic-doors.md).
+
+## 2026-12-21: Array columns, designed
+
+Design record: [array-columns.md](partially-implemented/array-columns.md), status
+DESIGN, nothing built. Scope decided by Patrick the same day (Postgres
+behind an adapter capability, three slices); crux-warden's schedule
+endpoint needs slice 1.
+
+1. **Slice 1.** `Column.Array(element)` with kinds `` `${ScalarKind}[]` ``,
+   a wire form that is a JS array of element wire forms, a codec reading
+   a parsed array or Postgres array text (`ArrayText`), the binder
+   writing array literal text on Postgres, identity parsers for the
+   temporal array OIDs, and the `arrayColumns` typed dialect capability.
+   `eq`/`neq`/`in` are the existing operand arm; `has`, `contains`,
+   `containedBy`, `overlaps` are boolean derivations compared to `true`
+   (compiled as the bare operand); `length` and zero-based `at` are
+   derivations. No new IR arm.
+2. **Slice 2.** One condition arm (element existence, with `none` and
+   `every` as `not` around it, the association rule), the derivations
+   `append`/`remove`/`concat`, and the aggregate verb `collect` at all
+   three grains (NULLs skipped, `[]` over zero rows, an explicit order
+   always in the IR). Atomic appends wait on computed values in writes;
+   the record lists the five things slice 2 needs from that change.
+3. **Slice 3.** A fan-out group key arm (`{ each, kind }`), compiled as
+   an inner lateral join over `SELECT DISTINCT` of `unnest`; one
+   membership per distinct element per row; the bucket form needs no
+   new IR.
+
+Fifteen choices are listed for Patrick in the record's "Choices for
+Patrick". Every cited Postgres behaviour was probed on PGlite and the
+type surface was probed in a scratch program; neither probe is kept.
+
+## 2026-12-21 (later): Array columns, revised after review
+
+[array-columns.md](partially-implemented/array-columns.md) revised after the design
+review in session b4eaab82 and Patrick's rulings; still DESIGN, nothing
+built. This entry amends the previous one.
+
+1. **No new aggregate verb.** The first draft's `collect` is gone:
+   `pluck` extends to per record (a plural ref, a handle, an aggregate
+   preload) and per group, keeping NULLs, with `order` taking the
+   arguments `order()` takes and `distinct` as projection spells it.
+   Zero rows give `[]`; every IR order entry carries explicit `nulls`.
+2. **NULL arrays in `append`/`concat` act as empty, as in Postgres**
+   (`remove` stays NULL in, NULL out, also as in Postgres), through a
+   "called on NULL input" flag on core definitions; `length()` and the
+   other total derivations are nullable only when their input is. Both
+   amend derived-values.md's contract at build time; neither changes
+   the IR.
+3. **Three capability flags** (`arrayColumns`, `arrayAggregates`,
+   `elementGroupKeys`), one per arm a plugin could cure; an unregistered
+   program reads as capable.
+4. **Built in rather than refused**: parent-column references inside
+   element predicates, `having` over an aggregate operand, derived arrays
+   as group keys, element aggregates (`min`/`max`/`sum`/`avg`). Json
+   `has`/`contains` move to boolean derivations so they reach through a
+   path like the array predicates.
+5. **Settled**: criteria narrowing of literal-element arrays, frozen
+   decoded arrays, change detection (none, as for every column),
+   introspection (`element` in `Column.info`), traits (the existing
+   value-type rule), driver `Date` arrays (identity parsers and
+   `translate-driver-dates`), and a text-order rule (SQL uses the
+   collation; the matcher reports a text-ordered value unsupported
+   unless the adapter's matcher extension supplies a comparison).
+6. **Renamed**: `each()` to `element()`, one IR word for both new arms;
+   helpers moved from new top-level exports onto `Column.Array`.
+7. **Tickets**: one gaps.md §4 entry per item left out, and a §6 note
+   that decoded json values are not frozen. Eight IR questions are
+   listed for Patrick in the record.
+
+## 2026-12-22: Array columns, the operators as a plugin
+
+[array-columns.md](partially-implemented/array-columns.md) revised after Patrick's
+rulings on the previous revision; still DESIGN, nothing built. This entry
+amends the two before it.
+
+1. **The array operators are a plugin.** Definitions and evaluators in
+   `@pretty-good/orm/plugins/arrays`, SQL in `postgresArrays()` from the
+   kysely entry, mounted by default on Postgres and contributing
+   `arrayColumns`. Core keeps the column, codec, types and ref methods,
+   which build nodes by wire name; the matcher finds evaluators through
+   the definitions mounted on the adapter (a new lookup layer and a
+   `Plugin.definitions` facet). Element existence, the `pluck` aggregate,
+   the `element` group key and parameter binding cannot leave core or the
+   adapter; the record says why. A type-only `Adapter.contributes` member
+   makes a default plugin's capability visible to the types.
+2. **One new condition form, `{ predicate: operand }`**, replaces a
+   boolean derivation compared to `true`. Seven functions change; json's
+   `has` and `contains` move to it.
+3. **Kind `"array"` with an `element` field** replaces `"text[]"`. One
+   existing IR node (`Query.Derived`) and one new one (the `pluck`
+   aggregate) carry the pair; six places that would silently accept the
+   new kind are listed.
+4. **NULLs last by default, both directions**, in `pluck`. The same rule
+   for `order()` is ticketed in gaps.md §4, with a measured cost: `DESC
+   NULLS LAST` skips an ordinary Postgres index even on a `NOT NULL`
+   column.
+5. **Corrected**: an evaluator needs the input column to compare elements
+   by kind, which the previous revision missed; it becomes the
+   evaluator's fourth argument.
+
+Three IR questions were listed and decided the same day: the condition
+form keeps the name `predicate`; `element` keeps its three positions; and
+an order entry over a column the model declares non-nullable carries no
+NULL placement, while every value that can be NULL states it (ORM-wide;
+`order()` itself stays a gaps.md ticket for Patrick, because it changes
+released behaviour). No IR question is open. The build waits for the
+hasOne branch to be merged.
+
+## 2026-12-22: Array columns, slice 1 BUILT
+
+[array-columns.md](partially-implemented/array-columns.md), moved to
+`partially-implemented/`; its "As built, slice 1" lists what the build
+changed.
+
+1. **`Column.Array(element)`** over any scalar column, with the kind
+   `"array"` and an `element` beside it. It reads a parsed array or
+   Postgres array text, writes array text, and freezes decoded arrays.
+2. **Operators**: `eq`, `neq`, `in`, `has`, `contains`, `containedBy`,
+   `overlaps`, `length()`, `at(index)`, on an own column and through a
+   singular association, equal in the matcher and on PGlite.
+3. **They are a plugin.** `@pretty-good/orm/plugins/arrays` holds the
+   definitions, `postgresArrays()` the SQL and the `arrayColumns`
+   capability. Core builds each node from a signature, and executors find
+   the mounted definition by wire name (`Plugin.definitions`, a matcher
+   lookup layer, `Adapter.contributes` for the types).
+4. **The condition form `{ predicate: operand }`.** Json's `has` and
+   `contains` use it and now work through a singular association;
+   `CustomCondition.builtins` is gone.
+5. **Criteria narrow** an array of a literal union.
+6. **`numeric` equality in the matcher is by value** for every column
+   (`"1.0"` equals `"1"`), as on Postgres; it was by text.
+7. **Tickets** in gaps.md §4: scalar temporal equality in the matcher, a
+   distinct projection ordered by a derived value that binds a parameter,
+   and `Column.declarationOrder` on a Postgres enum column.

@@ -5,7 +5,7 @@ import Association from "./Association.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
 import type { HooksOf, IsAssociationKey, PolyIs, RecordType, Refuse, RefuseValue } from "./Record.js";
-import type { ColumnValues, ValidTags } from "./Relation.js";
+import type { ArraysRefused, CanUseArrays, ColumnValues, IsArray, ValidTags } from "./Relation.js";
 
 // The type level of writes (writes.md §3): the payload a write takes,
 // derived from the model's columns block through the write-side brands
@@ -67,6 +67,13 @@ namespace Payload {
         : never
       : never]: CreateSlot<Inst, M>;
   };
+  /** What a payload takes for one column: its plain value, or the refusal
+   * for an array column where the registered adapter has no arrays. */
+  type Written<V> = CanUseArrays extends true
+    ? Column.Untagged<V>
+    : IsArray<V> extends true
+      ? ArraysRefused
+      : Column.Untagged<V>;
   /** The columns-only payload of the slot-less doors (`insertAll`,
    * `upsert`, `upsertAll`, `findOrCreateBy`, writes.md §2): the same
    * column rules as `Values`, with no association slots and so no member
@@ -88,7 +95,7 @@ namespace Payload {
                 : K
               : K
         : never
-    >]: RefuseValue<Inst, Column.Untagged<Inst[K]>>;
+    >]: RefuseValue<Inst, Written<Inst[K]>>;
   } & {
     [K in keyof Inst as K extends ColumnKey<Inst>
       ? K extends SuppliedByN<N>
@@ -100,7 +107,7 @@ namespace Payload {
               ? K
               : never
             : never
-      : never]?: Column.Untagged<Inst[K]>;
+      : never]?: Written<Inst[K]>;
   } & {
     [K in keyof Inst as K extends ColumnKey<Inst> ? (K extends SuppliedByN<N> ? K : never) : never]?: K extends keyof N
       ? N[K]
@@ -238,7 +245,7 @@ namespace Payload {
       ? never
       : Column.IsLockVersion<Inst[K]> extends true
         ? never
-        : Column.Untagged<Inst[K]>;
+        : Written<Inst[K]>;
   };
   type NoExcessPatch<P, Inst> = { readonly [K in keyof P as K extends keyof CreatePatch<Inst> ? never : K]: never };
   /** What a before-hook on update may patch, and what the update-side
@@ -246,7 +253,7 @@ namespace Payload {
   export type UpdatePatch<Inst> = {
     readonly [K in keyof Inst as K extends ColumnKey<Inst> ? K : never]?: AbsentOnUpdate<Inst[K]> extends true
       ? never
-      : Column.Untagged<Inst[K]>;
+      : Written<Inst[K]>;
   };
 
   export const hookTypesKey = Symbol("orm.hooks.types");
@@ -621,7 +628,7 @@ namespace Payload {
   export type FindCriteria<Inst> = {
     [K in keyof Inst as Refuse<Inst, K extends ColumnKey<Inst> ? K : never>]?: RefuseValue<
       Inst,
-      Exclude<Column.Untagged<Inst[K]>, null>
+      Exclude<Written<Inst[K]>, null>
     >;
   };
   type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];
@@ -665,7 +672,7 @@ namespace Payload {
     [K in keyof Inst as Refuse<
       Inst,
       K extends ColumnKey<Inst> ? (AbsentOnUpdate<Inst[K]> extends true ? never : K) : never
-    >]?: RefuseValue<Inst, Column.Untagged<Inst[K]>>;
+    >]?: RefuseValue<Inst, Written<Inst[K]>>;
   } & {
     // keyed by name, the kind test in the value: a plural or through
     // member's slot is `never`
@@ -1022,10 +1029,15 @@ namespace Payload {
    * child's row (re-parented through its update pipeline when its key
    * moved, unwritten when it already pointed at the receiver), with the
    * passed record's loaded tree, the injected columns re-typed as
-   * declared (their narrowing is gone), and the parent served as the
-   * inverse. */
-  export type Reparented<R, Owner, A> = Omit<R, InjectedOf<R, A> | RoutedThrough<R, A>> & {
+   * declared (their narrowing is gone), the columns a relation target's
+   * plain-value conditions fill typed as those values, and the parent
+   * served as the inverse. */
+  export type Reparented<R, Owner, A> = Omit<R, InjectedOf<R, A> | RoutedThrough<R, A> | FilledOf<R, A>> & {
     readonly [K in InjectedOf<R, A> & keyof RecordInst<R>]: RecordInst<R>[K];
+  } & {
+    // a relation target's plain-value conditions are written onto the
+    // record too, and typed as written (has-one-relation-target.md)
+    readonly [K in FilledOf<R, A>]: RecordInst<R>[K] & Association.NarrowsOf<A>[K & keyof Association.NarrowsOf<A>];
   } & {
     readonly [K in RoutedThrough<R, A> & keyof RecordInst<R>]: BuiltMember<
       RecordInst<R>,
@@ -1034,6 +1046,9 @@ namespace Payload {
     >;
   };
   type InjectedOf<R, A> = InjectedKeys<RecordInst<R>, A>;
+  /** The columns a relation target's narrowing pins, the injected ones
+   * aside. */
+  type FilledOf<R, A> = Exclude<keyof Association.NarrowsOf<A> & keyof RecordInst<R>, InjectedOf<R, A>>;
   type RoutedThrough<R, A> = RoutedMembers<RecordInst<R>, InjectedOf<R, A>>;
 
   /** The include tree a write's payload built: each association key of

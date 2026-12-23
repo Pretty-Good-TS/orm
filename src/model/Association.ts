@@ -501,12 +501,6 @@ namespace Association {
     association.kind === "hasOne" && association.relation
       ? (association.target as { [targetRecipe]?: () => TargetRelation })[targetRecipe]?.()
       : undefined;
-  /** Whether the member's target was given as a relation whose import is
-   * still pending. */
-  export const relationPending = (association: Any): boolean =>
-    association.kind === "hasOne" &&
-    association.relation &&
-    (association.target as { [targetRecipe]?: unknown })[targetRecipe] === undefined;
 
   // Normalizes a declared through path to a hop list; the value shape is
   // checked here so an untyped caller passing the retired forms (a bare join
@@ -797,7 +791,7 @@ namespace Association {
     if (!promise) {
       promise = resolveThunk(association.target).then((cls) => {
         // The one deferred form of a relation target is the transform's
-        // `{ query }` wrapper, which hands back the model; a thunk that
+        // `{ target, relation }` wrapper, which hands back the model; a thunk that
         // resolves to a relation is not a form the runtime takes.
         if (stateOfRelation(cls) !== undefined)
           throw new Error(

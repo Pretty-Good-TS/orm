@@ -33,10 +33,10 @@ import Scope from "./Scope.js";
 namespace Serialize {
   /** One column value as JSON.stringify would render it after the ORM's
    * own conversions: a bigint as a string (JSON.stringify throws on a
-   * bigint), everything else as is. Scalars only, by design: a non-json
-   * column never holds a composite, a temporal column converts through its
-   * codec and a json column through its schema (`column`), so a
-   * value-shape walk here would be a second, divergent conversion path.
+   * bigint), everything else as is. Scalars only, by design: a temporal
+   * column converts through its codec, a json column through its schema and
+   * an array column element by element (`column`), so a value-shape walk
+   * here would be a second, divergent conversion path.
    * Applied on the explicit call too, so an explicit `toJSON()` and the
    * protocol yield the same object. */
   export const value = (input: unknown): unknown =>
@@ -45,13 +45,16 @@ namespace Serialize {
   /** One column's serialized value: the wire form through the column's
    * own codec (`Column.encode`), then by kind: a json column's canonical
    * text parsed back to its object form (the schema's encoded side, unknown
-   * keys kept, as the json encode keeps them), every other kind through
+   * keys kept, as the json encode keeps them), an array column's elements
+   * each through `value`, every other kind through
    * `value` (ISO text for a temporal column, the base's wire form for a
    * custom column, identity for a plain one). */
   export const column = (schema: Column.Any, input: unknown): unknown => {
     if (input === null || input === undefined) return input;
     const wire = Column.encode(schema, input);
-    return Column.info(schema).kind === "json" ? (JSON.parse(wire as string) as unknown) : value(wire);
+    const { kind } = Column.info(schema);
+    if (kind === "json") return JSON.parse(wire as string) as unknown;
+    return kind === "array" ? (wire as readonly unknown[]).map(value) : value(wire);
   };
 
   /** The record's serialization: columns by property name, then every
@@ -107,9 +110,12 @@ namespace Serialize {
    * `ids()` yields, so a serialized id is still an id), then the kind's
    * wire type when the decoded type is not already it (a Temporal, a
    * custom column's value) and bigint to string always, the tag riding
-   * the result. A value with no kind is left as it is. */
+   * the result. An array column is an array of its element's serialized
+   * type. A value with no kind is left as it is. */
   export type Value<V> = "json" extends Column.KindOf<V>
     ? (V extends null ? null : never) | Column.JsonSchemaOf<V>["Encoded"]
+    : "array" extends Column.KindOf<V>
+    ? (V extends null ? null : never) | readonly Value<Column.ElementOf<V>>[]
     : Column.Unkinded<V> extends infer U
       ? U extends null
         ? null
@@ -117,15 +123,16 @@ namespace Serialize {
           ? Tagged<string, V>
           : [Column.KindOf<V>] extends [never]
             ? U
-            : U extends Wire<Column.KindOf<V>>
+            : U extends Wire<ScalarKindOf<V>>
               ? U
-              : Tagged<Wire<Column.KindOf<V>>, V>
+              : Tagged<Wire<ScalarKindOf<V>>, V>
       : never;
   type Tagged<T, V> = [Column.TagOf<V>] extends [never] ? T : T & Brand.Brand<Column.TagOf<V>>;
   /** A kind's JSON wire type: numbers for the number kinds (int64's
    * number form included; its bigint form is caught above), boolean,
    * else text. */
-  type Wire<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
+  type ScalarKindOf<V> = Extract<Column.KindOf<V>, Column.ScalarKind>;
+  type Wire<K extends Column.ScalarKind> = K extends "int16" | "int32" | "float32" | "float64"
     ? number
     : K extends "int64"
       ? number | string

@@ -44,7 +44,13 @@ export class Branch extends Model.define("Branch", "branches", {
         rooms = Association.hasMany(Room, { inverse: (r) => r.branch });
       },
   )
-  .scope({ inCity: (q) => (city: string) => q.where({ city }) })
+  .scope({
+    inCity: (q) => (city: string) => q.where({ city }),
+    // an uncorrelated subquery, and a correlated exists, for the plugin
+    // and gate tests over a scoped include's filter
+    roomy: (q) => q.where((b: any) => b.rooms.some()),
+    withRooms: (q) => q.where((b: any) => b.rooms.some((r: any) => r.branchId.eq(b.id))),
+  })
   .base() {}
 
 export class Room extends Model.define("Room", "rooms", {

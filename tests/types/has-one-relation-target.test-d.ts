@@ -164,6 +164,9 @@ describe("scopes on the member, and the native anchor", () => {
     expectTypeOf(template.draftVersion.ranked().query).toBeNever();
     expectTypeOf(loaded.draftVersion!.ranked()!.query).toBeNever();
     expectTypeOf(template.plain.query).not.toBeNever();
+    // nor when the member was included under a scope
+    const scoped = (await Template.includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) }).first())!;
+    expectTypeOf(scoped.lowestRanked.drafts()!.query).toBeNever();
     // presence survives: the loaded optional member is still possibly undefined
     // @ts-expect-error optional
     void loaded.draftVersion.body;
@@ -206,6 +209,17 @@ describe("no writes on a first-row member", () => {
     void template.cover.create({});
     // @ts-expect-error a model-class target pins nothing
     void template.plain.create({ title: "t" });
+  });
+
+  test("a record passed to the slot comes back with the relation's plain-value conditions as written", async () => {
+    const template = (await Template.first())!;
+    const sheet = (await Sheet.first())!;
+    expectTypeOf(sheet.kind).toEqualTypeOf<Column.Branded<"page" | "cover", "text">>();
+    const updated = await template.update({ cover: sheet });
+    expectTypeOf(updated.cover.kind).toEqualTypeOf<Column.Branded<"cover", "text">>();
+    // a model-class target writes the key only
+    const plain = await template.update({ plain: sheet });
+    expectTypeOf(plain.plain.kind).toEqualTypeOf<Column.Branded<"page" | "cover", "text">>();
   });
 
   test("a required first-row member is not a required slot", () => {

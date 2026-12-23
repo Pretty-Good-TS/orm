@@ -194,6 +194,13 @@ interface Adapter {
    * Absent, core refuses a query carrying that form before any round
    * trip.
    *
+   * `arrayColumns`: the stack executes the operators of an array column
+   * (`Column.Array`: `has`, `contains`, `length`, `at`, …). Contributed by
+   * the plugin that carries them (`postgresArrays()` on the kysely adapter)
+   * rather than declared by the adapter, and read at the type level like
+   * `jsonEquality`: without it every array operator and an array column's
+   * slot in a write payload are refused at compile time.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -212,6 +219,7 @@ interface Adapter {
     readonly firstRowSubqueries?: boolean;
     readonly firstRowPerGroup?: boolean;
     readonly polymorphicTargetIncludes?: boolean;
+    readonly arrayColumns?: boolean;
     readonly jsonEquality: boolean;
   };
   /**
@@ -424,6 +432,12 @@ namespace Adapter {
      * them at construction, identity-first resolution and wire-name
      * collision refusals as for conditions. */
     readonly derivations?: readonly Derivations.Binding<E>[];
+    /** Derivation definitions with no compiler: in-memory semantics only,
+     * for an adapter that compiles nothing itself (an in-memory one, or one
+     * that sends the IR over HTTP and serves preloads from loaded records).
+     * What `Derivation.define` returns, listed as it is. A `derivations`
+     * binding already carries its definition. */
+    readonly definitions?: readonly Derived.Carrier<any>[];
     readonly execute?: <R extends Request>(
       request: R,
       next: (request: R) => EffectPromise<Result<R>, Failure, never>,
@@ -495,6 +509,48 @@ namespace Adapter {
       for (const [flag, value] of Object.entries(plugin.capabilities ?? {}))
         if (value === true) merged[flag] = true;
     return merged as Adapter["capabilities"];
+  };
+
+  /** The derivation definitions the stack mounts, by wire name: those its
+   * plugins list (`Plugin.definitions`) and those their bindings carry.
+   * What the matcher evaluates a node by when the node carries no
+   * definition of its own. Two different definitions under one name are
+   * refused; `owner` names the adapter in that error. */
+  export const definitions = (
+    adapter: Pick<Adapter, "plugins">,
+    owner = "The adapter",
+  ): ReadonlyMap<string, Derived.Definition<any>> => {
+    const mounted = new Map<
+      string,
+      { readonly definition: Derived.Definition<any>; readonly plugin: string }
+    >();
+    for (const plugin of adapter.plugins ?? [])
+      for (const definition of [
+        ...(plugin.definitions ?? []).map((carrier) => carrier[Derived.ref]),
+        ...(plugin.derivations ?? []).map((binding) => binding.definition),
+      ]) {
+        const existing = mounted.get(definition.name);
+        if (existing !== undefined && existing.definition !== definition)
+          throw new Error(
+            `${owner}: two different derivations are mounted under the wire ` +
+              `name "${definition.name}" (plugins "${existing.plugin}" and ` +
+              `"${plugin.name}"). Wire names must be unique per adapter, so ` +
+              `package-prefix them (e.g. "app.twice").`,
+          );
+        if (existing === undefined)
+          mounted.set(definition.name, { definition, plugin: plugin.name });
+      }
+    return new Map([...mounted].map(([name, { definition }]) => [name, definition]));
+  };
+
+  /** What an adapter's default plugins contribute to its capabilities, for
+   * the types (a type-only member beside `queryTypes`): a plugin's
+   * contribution is a run-time value the types cannot see. An app that
+   * mounts such a plugin itself registers `SomeAdapter &
+   * Adapter.Contributes<{ arrayColumns: true }>`. */
+  export declare const contributes: unique symbol;
+  export type Contributes<C extends Partial<Adapter["capabilities"]>> = {
+    readonly [contributes]: C;
   };
 
   /** The custom-condition mounting vocabulary shared by every adapter that
@@ -645,10 +701,7 @@ namespace Adapter {
       Derived.Definition<any>,
       Derivations.Binding<E>
     >();
-    private readonly derivationsByName = new Map<
-      string,
-      { readonly binding: Derivations.Binding<E>; readonly plugin: string }
-    >();
+    private readonly derivationsByName = new Map<string, Derivations.Binding<E>>();
 
     constructor(
       protected readonly options?: Base.Options<P, E>,
@@ -664,6 +717,8 @@ namespace Adapter {
         typeof given === "function"
           ? flattenPlugins(given(flatDefaults))
           : [...flattenPlugins(given ?? []), ...flatDefaults];
+      // Refuses two definitions under one wire name, across both facets.
+      definitions(this, this.constructor.name);
       for (const plugin of this.plugins) {
         for (const binding of plugin.conditions ?? []) {
           const name = binding.definition.name;
@@ -683,18 +738,8 @@ namespace Adapter {
           });
         }
         for (const binding of plugin.derivations ?? []) {
-          const name = binding.definition.name;
-          const existing = this.derivationsByName.get(name);
-          if (existing && existing.binding.definition !== binding.definition)
-            throw new Error(
-              `${this.constructor.name}: two different derivations are ` +
-                `mounted under the wire name "${name}" (plugins ` +
-                `"${existing.plugin}" and "${plugin.name}"). Wire names ` +
-                `must be unique per adapter, so package-prefix them (e.g. ` +
-                `"app.twice").`,
-            );
           this.derivations.set(binding.definition, binding);
-          this.derivationsByName.set(name, { binding, plugin: plugin.name });
+          this.derivationsByName.set(binding.definition.name, binding);
         }
       }
     }
@@ -750,7 +795,7 @@ namespace Adapter {
         );
       const binding = definition
         ? this.derivations.get(definition)
-        : byName?.binding;
+        : byName;
       if (!binding)
         throw new Error(
           `${this.constructor.name}: no binding mounted for the derivation ` +

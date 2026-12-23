@@ -43,7 +43,8 @@ const select = (run: Adapter.Execute, query: Query.Select) => run({ kind: "selec
  * the batching condition, its children as the next level's tree, and its
  * annotations at root level (where the adapter, or lower-projection,
  * handles them as a root list). `scope` is dropped: the IR documents that
- * the equivalent row filter is always in `conditions`. A node with `first`
+ * the equivalent row filter is always in `conditions` (for a node with
+ * `first`, in `first.filter`). A node with `first`
  * (a hasOne whose target is an ordered relation) asks for the first row
  * per value of its foreign key column, so one statement answers every
  * parent. */

@@ -58,6 +58,9 @@ override the column (`{ column?: Column.Any }`) rather than a kind string,
 so an override reads the kind, the comparator, and the encoder through
 `Column` like every other surface (landed in derived-values slice 2,
 2026-10-11, with `Matcher.Instance.operandColumn` beside `operandKind`).
+Since 2026-12-22 the matcher also finds the definitions mounted on the
+adapter by wire name (derived-values.md, "Rehydrated nodes"), so this
+table is only for overriding an evaluator.
 
 The adapter's `matcher` option narrows to `{ columns?, tables? }`, or is
 renamed to say that is all it carries. Resolution is "defaults, then the
@@ -81,8 +84,8 @@ is the layering the matcher already implements for `ops`.
   only adapter and folding it costs nothing now.
 - **Third-party derivations over a JSON boundary.** derived-values.md
   resolves in-process nodes through their symbol reference and core's own
-  derivations by name from a built-in table; everything else needs this
-  facet's `derivations` table or is reported unsupported.
+  derivations by name from a built-in table. *Closed 2026-12-22*: a
+  mounted definition is found by wire name, with no entry here.
 
 ## Sequencing & testing obligations
 

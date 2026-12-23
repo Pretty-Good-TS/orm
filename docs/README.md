@@ -52,6 +52,11 @@
     pair, `Preload.is`, `is` on the record's member); left are `is` in
     query refs over the single-column layouts and the type column
     narrowing the member's type.
+  - [array-columns.md](partially-implemented/array-columns.md) — slice 1
+    shipped (`Column.Array`, its operators as a plugin, the `predicate`
+    condition form); slices 2 (element predicates, derived arrays,
+    `pluck` per record and per group) and 3 (grouping by element) are
+    designed there and not built.
 - **[designing/](designing/)** — designs awaiting build (typed
   capabilities, the eslint plugin,
   the plugin matcher, narrowed where-refs, adapter authoring, an ordered
