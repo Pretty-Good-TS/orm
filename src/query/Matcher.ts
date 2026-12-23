@@ -906,8 +906,12 @@ namespace Matcher {
         // is the subquery's row.
         const { table, operand } = condition.outer;
         const scope = outerScope(stack, table, Query.Operand.columnName(operand) ?? "<derived>", stack.length - 2);
-        return evaluatorFor(condition.op)(operandValue(operand, scope), condition.value, {
-          column: operandColumn(operand, { table }),
+        const outer = operandValue(operand, scope);
+        const outerColumn = operandColumn(operand, { table });
+        if (!("operand" in condition))
+          return evaluatorFor(condition.op)(outer, condition.value, { column: outerColumn });
+        return evaluatorFor(condition.op)(operandValue(condition.operand, stack), outer, {
+          column: operandColumn(condition.operand, stack[stack.length - 1]!) ?? outerColumn,
         });
       }
       if ("predicate" in condition) {
@@ -1024,7 +1028,11 @@ namespace Matcher {
           condition.composite.every(operandOk)
         );
       if ("outer" in condition)
-        return ops[condition.op] !== undefined && operandOk(condition.outer.operand);
+        return (
+          ops[condition.op] !== undefined &&
+          operandOk(condition.outer.operand) &&
+          (!("operand" in condition) || operandOk(condition.operand))
+        );
       if ("predicate" in condition) return operandOk(condition.predicate);
       if ("element" in condition)
         return operandOk(condition.element.of) && condition.element.conditions.every(supportsOne);

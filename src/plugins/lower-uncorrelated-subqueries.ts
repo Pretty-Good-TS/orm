@@ -195,6 +195,7 @@ const knownEmpty = (cs: readonly Query.Condition[]): boolean =>
       "operand" in c &&
       !("subquery" in c) &&
       !("outerColumn" in c) &&
+      !("outer" in c) &&
       c.op === "in" &&
       Array.isArray(c.value) &&
       c.value.length === 0,

@@ -161,21 +161,36 @@ namespace Payload {
    * `Patch`: a column the patch always sets takes the patch's type, one
    * it may set (a `void` arm, or an optional key) takes the payload or
    * kept narrowing unioned with the patch's type, and an untyped patch
-   * (`any`) may set anything, so no narrowing survives. */
+   * (`any`) may set anything, so no narrowing survives. A polymorphic
+   * member the payload names writes its reference columns, so what `N` said
+   * about them is dropped. */
   export type Narrowed<Inst, C, N, Patch = never> = IsAny<Patch> extends true
     ? {}
     : {
         [K in keyof Inst as K extends ColumnKey<Inst>
-          ? K extends keyof C | keyof N | PatchKeys<Patch>
+          ? K extends keyof C | Exclude<keyof N, WrittenByMember<Inst, C>> | PatchKeys<Patch>
             ? K
             : never
           : never]: AlwaysSets<Patch, K> extends true
           ? PatchValue<Patch, K>
           : K extends PatchKeys<Patch>
-            ? BaseNarrowing<C, N, K> | PatchValue<Patch, K>
+            ? BaseNarrowing<C, N, K, WrittenByMember<Inst, C>> | PatchValue<Patch, K>
             : BaseNarrowing<C, N, K>;
       };
-  type BaseNarrowing<C, N, K> = K extends keyof C
+  /** The reference columns of the polymorphic members a payload names. Over
+   * the payload's keys, not the instance's, as `NoDoubleReference` is. */
+  type WrittenByMember<Inst, C> = {
+    [M in keyof C]: M extends AssocKey<Inst>
+      ? M extends keyof Inst
+        ? Inst[M] extends { readonly kind: "polymorphicBelongsTo" }
+          ? ReferenceKeyColumns<Inst, M>
+          : never
+        : never
+      : never;
+  }[keyof C];
+  type BaseNarrowing<C, N, K, Dropped = never> = K extends Dropped
+    ? unknown
+    : K extends keyof C
     ? [Exclude<C[K], undefined>] extends [never]
       ? K extends keyof N
         ? N[K]

@@ -233,7 +233,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (existence filters need a single target), and associations riding a
     single-column `Column.PolymorphicRef` preset are refused (ref values
     are computed — no semi-join over a raw column). *Update 2026-12-21:
-    designed — [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md):
+    designed — [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
     refs, on every layout (the single-column layouts parse the stored
     reference strictly into the target id, `orm.polymorphic.id`), and
@@ -242,15 +242,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     answers `is(Target)` loaded or not. Has sides and through doors over
     polymorphic members, every layout, are designed in
     [polymorphic-doors.md](designing/polymorphic-doors.md), which lifts
-    the single-column refusal above.* *Update 2026-12-22: BUILT for the
-    type/id column pair (`is` in filters, orders, annotations and
-    projections), and for every layout in include trees (`Preload.is`) and
-    on the record (`row.member.is(Target)`). What is left:*
-    - **`is` in query refs on the delimited and JSON layouts**: refused by
-      name; slice 4 of the narrowing record. Loading works.
-    - **The type column does not narrow the member's type**:
-      `where({ templateType: X.modelName })` leaves `row.template` a union;
-      slice 5. `row.template.is(X)` meanwhile.
+    the single-column refusal above.* *Update 2026-12-23: BUILT for every
+    layout: `is` in filters, orders, annotations and projections, in
+    include trees (`Preload.is`) and on the record
+    (`row.member.is(Target)`); and `where({ templateType: X.modelName })`
+    narrows the type of `row.template`. What is left:*
     - **Reading one column from whichever target the member names**
       (`order((b) => b.template.name)` across targets): needs a value
       read from every target, `COALESCE` of one scalar per target, which
@@ -261,9 +257,13 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     - **A single-column `is` filter over a whole table scans it**: the
       filter parses the stored reference, which a plain index on that
       column cannot serve (181 ms per 1,000,000 rows on Postgres, against
-      0.4 ms for a comparison that could use it). A hand-written
-      expression index over the parsed id cures it; the ORM has no way to
-      declare one (polymorphic-narrowing.md, "Measurement").
+      0.4 ms for a comparison that could use it, and `some` parses each
+      reference twice, about 1.5 to 1.9 times the time of one parse). A
+      hand-written expression index over the parsed id helps the first
+      parse; the ORM has no way to declare one (polymorphic-narrowing.md,
+      "Measurement").
+    - **The MySQL form of a single-column `is` has never run on a MySQL
+      server**: only its SQL text is tested.
     - **Non-canonical single-column references read and compare
       differently**: the read path parses `Owner:01` (or a JSON id
       stored as text) leniently and loads the record, while queries
@@ -663,6 +663,21 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   and the backend gets the whitelist wire contract; the HTTP adapter
   itself remains unbuilt, and the two-edge round trip is simulated in
   tests over a JSON hop.*
+- **forward-scopes and lower-scopes on the same adapter never finish** —
+  mounted as `plugins: [forwardScopes(), lowerScopes({ models })]`, any
+  query that calls a scope runs until the process is out of memory, with
+  no error that names the cause. Found 2026-12-23; older than polymorphic
+  narrowing and independent of it. The cause: forward-scopes replaces the
+  scope's conditions with the scope's name; lower-scopes replaces the name
+  with the conditions again and, by design, runs the new statement from the
+  first plugin (`context.run`), so that the capability checks see it;
+  forward-scopes then replaces the conditions with the name again. The
+  comment in lower-scopes that says this ends assumes no plugin before it
+  puts names back. In the other order the query fails with a clear error
+  (the scope name reaches the adapter unresolved). The two plugins belong
+  on different adapters, the client's and the backend's, so this is a
+  setup mistake; the gap is that nothing refuses it by name. A check for
+  both plugins when the adapter's plugins are mounted would do that.
 
 ## 8. Tooling & ecosystem
 

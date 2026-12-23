@@ -189,6 +189,20 @@ namespace Query {
         readonly value: unknown;
       }
     | {
+        /** An operand of the subquery's own row compared with one of an
+         * ENCLOSING scope's: `operand <op> outer.table's operand`, valid
+         * wherever an `outerColumn` reference is. It says what
+         * `outerColumn` cannot: the outer side may be a derivation. Core
+         * builds it for a polymorphic member whose reference is one
+         * column, where the target's id is parsed out of the enclosing
+         * row's reference (`services.id = <id in reviews.subject_ref>`,
+         * polymorphic-narrowing.md); the subquery's side stays a bare
+         * column, so its index applies. NULL on either side is UNKNOWN. */
+        readonly operand: LocalOperand;
+        readonly op: Exclude<Op, "in" | "isNull" | "like">;
+        readonly outer: { readonly table: string; readonly operand: LocalOperand };
+      }
+    | {
         /** Row-value comparison: `(a, b) <op> ($1, $2)`, every component an
          * orderable operand and the value a row of wire forms, one per
          * component. SQL's rules, which the matcher mirrors: the ordering
@@ -878,7 +892,9 @@ namespace Query {
       "composite" in c
         ? { ...c, composite: operands }
         : "operand" in c
-          ? { ...c, operand: operands[0]! }
+          ? // The arm with an `outer` side takes a column's operand only; a
+            // rewrite of an operand keeps its leaf.
+            ({ ...c, operand: operands[0]! } as Condition)
           : "predicate" in c
             ? { ...c, predicate: operands[0]! }
             : "element" in c

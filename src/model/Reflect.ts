@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
+import Derived from "../query/Derived.js";
 import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
@@ -1281,14 +1282,20 @@ namespace Reflect_ {
 
   /** What a polymorphic belongsTo narrowed to one of its targets
    * (`b.template.is(BookableTemplate)`, polymorphic-narrowing.md) reads: a
-   * plain belongsTo to `target` over `foreignKey`, for exactly the rows
-   * whose `typeColumn` holds `type`. Both columns are on the OWNER's
-   * table. */
+   * plain belongsTo to `target`. Everything here is about the OWNER's row. */
   export type NarrowedRouting = {
     readonly target: any;
-    readonly foreignKey: string;
-    readonly typeColumn: string;
+    /** The target's model name, as references store it. */
     readonly type: string;
+    /** The target's id as the row holds it: the id column of the type and
+     * id pair, or the id parsed out of a reference stored in one column,
+     * which is NULL when the reference names another target. */
+    readonly reference: Query.LocalOperand;
+    /** The pair's type column: the row names this target only when it
+     * holds `type`. Absent for a single column, whose parse says so. */
+    readonly typeColumn?: string;
+    /** The single column that holds the whole reference. */
+    readonly refColumn?: string;
   };
 
   /** The class given to a polymorphic member's `is(Target)`, checked to be
@@ -1330,13 +1337,32 @@ namespace Reflect_ {
           `member once, then narrow it.`,
       );
     const ref = polymorphicRef(ownerCls, key, association);
-    if (ref.layout !== "columns")
-      throw new Error(
-        `${what}: the member stores its reference in one column (the ${ref.layout} layout), and is(...) reads ` +
-          `only the type and id column pair so far. Load the member and test it with Model.is, or use the ` +
-          `adapter's native query.`,
-      );
-    return { target: cls, foreignKey: ref.idColumn, typeColumn: ref.typeColumn, type };
+    if (ref.layout === "columns")
+      return { target: cls, type, reference: { column: ref.idColumn }, typeColumn: ref.typeColumn };
+    const idKind = referenceIdKind(cls, ref)!;
+    const args: Derived.PolymorphicIdArgs = {
+      ...(ref.layout === "json"
+        ? { layout: ref.layout }
+        : { layout: ref.layout, delimiter: ref.delimiter }),
+      type,
+      idKind,
+      ...(idKind === "string" && Column.info(of(cls).columns["id"]!).dbType === "uuid"
+        ? { dbType: "uuid" as const }
+        : {}),
+    };
+    return {
+      target: cls,
+      type,
+      reference: Derived.node(
+        Derived.polymorphicId,
+        args,
+        { column: ref.column },
+        ref.layout === "json" ? "json" : "text",
+        idKind === "number" ? Column.Int64.number : idKind === "bigint" ? Column.Int64.bigint : Column.String,
+        what,
+      ),
+      refColumn: ref.column,
+    };
   };
 
   /** Foreign-key column on the target table for a hasMany/hasOne whose

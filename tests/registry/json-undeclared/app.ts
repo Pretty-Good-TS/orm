@@ -62,3 +62,39 @@ void Doc.groupBy((d) => d.data);
 void Doc.select((d) => ({ data: d.data })).distinct().all();
 // @ts-expect-error a json column reached through a singular path is gated the same way
 void Doc.where((d) => d.detail.extra.eq({ a: 1 }));
+
+// One target of a polymorphic member, by layout (polymorphic-narrowing.md):
+// every layout is read, the json one too. Nothing compares json whole there:
+// the target's id is read out of the reference.
+class Owner extends Model.define("Owner", "owners", { id: Column.Int32, name: Column.String }).base() {}
+class Tag extends Model.define("Tag", "tags", {
+  id: Column.Int32,
+  jsonRef: Column.Nullable(Column.PolymorphicRef.json(() => [Owner])),
+  textRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Owner])),
+  picked: Column.PolymorphicRef.json(() => [Owner]),
+  ...Column.PolymorphicRef.columns({ pairType: "type", pairId: "id" }, () => [Owner]),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        json = Association.belongsTo.polymorphic([Owner]);
+        text = Association.belongsTo.polymorphic([Owner]);
+        pair = Association.belongsTo.polymorphic([Owner]);
+        other = Association.belongsTo.polymorphic([Owner], { ref: () => this.picked });
+      },
+  )
+  .base() {}
+class Pin extends Model.define("Pin", "pins", { id: Column.Int32, tagId: Column.Int32 })
+  .associations(
+    (Base) =>
+      class extends Base {
+        tag = Association.belongsTo(Tag);
+      },
+  )
+  .base() {}
+void Tag.where((t) => t.text.is(Owner).some());
+void Tag.where((t) => t.pair.is(Owner).some());
+void Pin.order((p) => p.tag.text.is(Owner).name);
+void Tag.where((t) => t.json.is(Owner).some());
+void Tag.where((t) => t.other.is(Owner).some());
+void Pin.order((p) => p.tag.json.is(Owner).name);

@@ -886,7 +886,7 @@ member is `PolymorphicIncludeValue` (only `{}` is assignable): scopes and
 children are per-model, so branches load whole or not at all (also enforced
 at runtime for dynamic specs). No scope-call surface on the handle.
 (Superseded 2026-12-22: `Preload.is(Target, value)` gives one target its
-children and scope, [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md).)
+children and scope, [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md).)
 
 **Narrowing.** `Model.is(record, User)` is the precise guard (user-defined
 predicates filter unions by the SUBTYPE relation, which works). Plain
@@ -3570,7 +3570,7 @@ relation target with `through`; a relation as a `hasMany` target; the
 
 ## 2026-12-21: Polymorphic narrowing, designed
 
-Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md).
+Record: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md).
 Requested by crux-warden's schedule endpoint. Design only; nothing built.
 
 1. **Refs.** `r.member.is(Target)` returns a belongsTo's ref surface
@@ -3590,7 +3590,7 @@ Requested by crux-warden's schedule endpoint. Design only; nothing built.
 
 ## 2026-12-21: Polymorphic narrowing, rulings on choices 1–3
 
-Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+Record: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md)
 ("Rulings"). Design only; nothing built.
 
 1. **Include-tree form**: `Preload.is(Model, value)`, returning the plain
@@ -3613,7 +3613,7 @@ Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.m
 
 ## 2026-12-21: Polymorphic narrowing revised after review; polymorphic doors designed
 
-Records: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+Records: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md)
 (revised) and [polymorphic-doors.md](designing/polymorphic-doors.md)
 (new). Design only; nothing built. Driven by Patrick's second batch of
 rulings and the review of 2026-12-21 (session b4eaab82, "Record 2" and
@@ -3646,7 +3646,7 @@ section F).
 
 ## 2026-12-22: Polymorphic narrowing and doors, IR rulings and the build-or-parse measurement
 
-Records: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+Records: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md)
 ("Measurement") and [polymorphic-doors.md](designing/polymorphic-doors.md).
 Design only; nothing built.
 
@@ -3674,7 +3674,7 @@ Design only; nothing built.
 
 ## 2026-12-22: Polymorphic narrowing, slices 1 to 3 built
 
-Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+Record: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md)
 ("What building changed" lists the corrections).
 
 1. **Filters**: `r.member.is(Target).some/none/every` on the type/id pair.
@@ -3869,6 +3869,33 @@ built, slice 2" lists what the build changed.
    `m.things.pluck(pick, options?)`.
 7. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
    and text `min` and `max` in the matcher.
+
+## 2026-12-23: Polymorphic narrowing, slices 4 and 5 BUILT
+
+Record: [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md),
+now complete ("What building changed", items 16 to 25).
+
+1. **`is(Target)` in queries on the delimited and JSON layouts**: filters,
+   orders, annotations, projections and aggregates. Core reads the
+   target's id out of the stored reference with the derivation
+   `orm.polymorphic.id`, on Postgres, SQLite and MySQL (the MySQL form has
+   not run on a server).
+2. **`Query.Condition` gains the operand-to-operand `outer` arm**,
+   `{ operand, op, outer: { table, operand } }`, which
+   [polymorphic-doors.md](designing/polymorphic-doors.md) reuses.
+3. **`some` on a single column carries a second condition**, so that
+   `Model.not(r.member.is(T).some())` gives the same rows on every layout.
+   A filter over a whole table takes about 1.5 to 1.9 times as long for it;
+   a page of 50 rows does not change.
+4. **`where({ templateType: X.modelName })` narrows the type of
+   `row.template`** to X's record, for a type column that is not nullable.
+5. **A write that names a polymorphic member no longer keeps the old
+   narrowing of its type column.**
+6. **`is` on the JSON layout needs no `jsonEquality`**, so it runs on
+   SQLite without `canonicalJson`. The record had planned a refusal there;
+   parsing removed its reason.
+7. **Tickets** in gaps.md: the MySQL form that has not run on a server, and
+   forward-scopes with lower-scopes on one adapter, which never ends.
 
 ## 2026-12-23: Text ordering in memory, owned by the adapter
 

@@ -126,6 +126,15 @@ describe("rename propagation through one target of a polymorphic member", () => 
     expectSite(fullName, fixture("usage.ts"), '.is(Author).some((a) => a.fullName.eq("x"))', "fullName");
     const slug = at("Author.ts", "slug: Column.String", "slug");
     expectSite(slug, fixture("usage.ts"), "b.holder.is(Author).slug", "slug");
+    // the member of a chain whose type column is pinned
+    expectSite(slug, fixture("usage.ts"), "    .slug;", "slug");
+    const owner = at("Book.ts", "owner = Association.belongsTo", "owner");
+    expectSite(owner, fixture("usage.ts"), ".first())!.owner", "owner");
+    // a reference stored in one column
+    expectSite(slug, fixture("usage.ts"), "b.cover.is(Author).slug", "slug");
+    const cover = at("Book.ts", "cover = Association.belongsTo", "cover");
+    expectSite(cover, fixture("usage.ts"), "b.cover.is(Author).some(", "cover");
+    expectSite(cover, fixture("usage.ts"), "b.cover.is(Author).slug", "cover");
   });
 
   test("the target's members ↔ the children of its entry, alone and in a list", () => {
@@ -140,6 +149,7 @@ describe("rename propagation through one target of a polymorphic member", () => 
   test("the target class ↔ the argument of is and of Preload.is", () => {
     const author = at("Author.ts", "class Author ", "Author");
     expectSite(author, fixture("usage.ts"), "b.holder.is(Author).slug", "Author");
+    expectSite(author, fixture("usage.ts"), "b.cover.is(Author).slug", "Author");
     expectSite(author, fixture("usage.ts"), "Preload.is(Author, { latestBook", "Author");
     expectSite(author, fixture("usage.ts"), "holder?.is(Author)", "Author");
   });

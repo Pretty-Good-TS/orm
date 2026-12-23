@@ -36,6 +36,7 @@ import Collation from "../query/Collation.js";
 import type Matcher from "../query/Matcher.js";
 import { classifySqlError } from "./kysely-errors.js";
 import { ELEMENTS, postgresArrays } from "./kysely-arrays.js";
+import { polymorphicId } from "./kysely-polymorphic.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
@@ -230,6 +231,8 @@ const aliasOuterRefs = (
       Query.Condition.mapScalars(
         "outerColumn" in condition && condition.outerTable === from
           ? { ...condition, outerTable: to }
+          : "outer" in condition && condition.outer.table === from
+          ? { ...condition, outer: { ...condition.outer, table: to } }
           : "element" in condition
           ? {
               element: {
@@ -442,6 +445,8 @@ const coreDerivations = (
                 sqlTag` `
               )} end)`
     ),
+    // Every dialect: a reference in one column is a core column layout.
+    polymorphicId(dialect),
     // `startOf` is Postgres' three-argument `date_trunc`, which truncates
     // in the named zone. MySQL and SQLite have no portable equivalent, so
     // they carry no binding and refuse the statement by name
@@ -836,14 +841,20 @@ export class KyselyAdapter<
       // The enclosing scope's side is qualified explicitly, as for an outer
       // column: an unqualified name resolves to the innermost FROM.
       const { table, operand } = condition.outer;
-      const left = this.compileOperand(
+      const outer = this.compileOperand(
         eb,
         Query.Operand.mapColumn(operand, (column) => `${table}.${column}`),
       );
+      if ("operand" in condition)
+        return eb(
+          this.compileOperand(eb, condition.operand),
+          OPERATORS[condition.op],
+          outer,
+        ) as Expression<SqlBool>;
       return (
         condition.op === "isNull"
-          ? eb(left, "is", null)
-          : eb(left, OPERATORS[condition.op], this.bind(condition.value))
+          ? eb(outer, "is", null)
+          : eb(outer, OPERATORS[condition.op], this.bind(condition.value))
       ) as Expression<SqlBool>;
     }
     if ("predicate" in condition)

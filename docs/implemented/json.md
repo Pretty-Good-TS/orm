@@ -390,6 +390,11 @@ produced; imported rows are the developer's to vouch for, which is the
 trade the declaration exists to make explicit. The polymorphic docs say
 so where `layout` is introduced.
 
+`is(Target)` in a query over a json-layout member is not gated (built
+2026-12-23, [polymorphic-narrowing.md](polymorphic-narrowing.md)): it reads
+the target's id out of the reference and compares no json, so it runs on a
+SQLite adapter without the declaration.
+
 ## Grain 2: predicates inside the value
 
 *Narrowed 2026-08-01 by [derived-values.md](derived-values.md) and
