@@ -236,6 +236,56 @@ describe("pluck per record", () => {
   });
 });
 
+describe("pluck per record with a filter", () => {
+  const scored = (i: any) => i.score.isNotNull();
+
+  test("a builder, a scope expression, and the options after either", async () => {
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, scored))).toEqual([["b", "c", "d"], ["e"], []]);
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, (Item as any).scopes.scored))).toEqual([
+      ["b", "c", "d"],
+      ["e"],
+      [],
+    ]);
+    const order = [(i: any) => i.name, "desc"];
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, scored, { order }))).toEqual([["d", "c", "b"], ["e"], []]);
+    expect(
+      await perShelf((s) => s.items.pluck((i: any) => i.score, (Item as any).scopes.scored, { distinct: true })),
+    ).toEqual([[1, 5], [7], []]);
+    // no filter, as sum(pick, undefined) has none
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, undefined, { order }))).toEqual([
+      ["d", "c", "b", "a"],
+      ["e"],
+      [],
+    ]);
+  });
+
+  test("nothing passes: an empty array", async () => {
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, (i: any) => i.id.gt(4)))).toEqual([[], ["e"], []]);
+  });
+
+  test("a column of the row, through a join model and behind a singular association", async () => {
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name, (i: any) => i.label.eq(s.favourite)))).toEqual([
+      ["b", "c"],
+      [],
+      [],
+    ]);
+    expect(await perShelf((s) => s.aisle.items.pluck((i: any) => i.name, scored))).toEqual([["c", "e"], ["c", "e"], []]);
+  });
+
+  test("in where, over the elements, and in order", async () => {
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name, scored).has("a"))).toEqual([]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name, scored).eq([]))).toEqual([3]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name, scored).some((n: any) => n.gt("d")))).toEqual([2]);
+    for (const on of [adapter, fake])
+      expect(
+        await (Shelf as any)
+          .on(on)
+          .order((s: any) => s.items.pluck((i: any) => i.name, scored).length(), "desc")
+          .ids(),
+      ).toEqual([1, 2, 3]);
+  });
+});
+
 describe("pluck per group", () => {
   test("beside the other aggregates, with its options", async () => {
     expect(
@@ -495,6 +545,8 @@ describe("beside the plugins that rewrite statements, and in a query of one's ow
     const having = (build: (s: any) => any) => (Shelf as any).on(lowered).where(build).order((s: any) => s.id).ids();
     expect(await having((s) => s.items.pluck((i: any) => i.name).eq([]))).toEqual([3]);
     expect(await having((s) => s.items.pluck((i: any) => i.name).has("e"))).toEqual([2]);
+    const top = (i: any) => i.score.gte(5);
+    expect(await having((s) => s.items.pluck((i: any) => i.name, top).eq(["b", "c"]))).toEqual([1]);
   });
 
   test("lower-projection refuses it by name", async () => {

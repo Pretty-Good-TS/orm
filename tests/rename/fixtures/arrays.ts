@@ -39,6 +39,7 @@ void Shelf.where((s) => s.labels.some((label) => label.eq("new")));
 void Shelf.where((s) => s.labels.append("used").has("new"));
 void Shelf.order((s) => s.labels.max());
 void Shelf.where((s) => s.slots.pluck((slot) => slot.code).has("a"));
+void Shelf.where((s) => s.slots.pluck((k) => k.code, (f) => f.code.neq("x"), { order: [(t) => t.code] }).has("a"));
 void Shelf.select((s) => ({ codes: s.slots.pluck((o) => o.id, { order: [(o) => o.code, "desc"] }) }));
 void Slot.groupBy((s) => s.shelfId)
   .aggregate((g) => ({ codes: g.pluck((s) => s.code, { distinct: true }) }))

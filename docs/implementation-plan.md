@@ -3860,6 +3860,8 @@ built, slice 2" lists what the build changed.
 5. **Fixed on the way**: a distinct projection ordered by a selected
    expression that binds a parameter, unchecked order words in the kysely
    adapter's SQL, and NaN's place in the matcher's order.
-6. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
-   text `min` and `max` in the matcher, and a filter for the per-record
-   `pluck`.
+6. **A filter for the per-record `pluck`**, as the other aggregates of an
+   association take: `m.things.pluck(pick, filter, options?)`, beside
+   `m.things.pluck(pick, options?)`.
+7. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
+   and text `min` and `max` in the matcher.

@@ -394,12 +394,6 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     requires a DISTINCT aggregate's ORDER BY to use only the aggregated
     value; the general case needs a subquery that deduplicates first, and
     a rule for which duplicate's order counts.
-  - **A filter for the per-record `pluck`** — a question for Patrick,
-    found 2026-12-23. `m.things.sum(pick, filter)` takes a filter;
-    `m.things.pluck(pick, options)` does not. A scope chain on a handle
-    or in `Preload.aggregate` filters it; a `where` or an annotation
-    cannot. A `where` option or a third argument would add it without
-    breaking a caller.
   - **More than one `element()` key in one grouping** (the cross product
     of two arrays). Refused by name.
   - **A client-side cure for `arrayAggregates`** (a plugin computing a

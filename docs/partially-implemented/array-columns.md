@@ -1575,15 +1575,31 @@ Not fixed. It has a ticket in [gaps.md](../gaps.md) §4:
   per group and from loaded records) compare by code point. The text rule
   above covers the values this work added; these predate it.
 
-### Open for Patrick
+### The filter (decided 2026-12-23)
 
-The other aggregates of a plural association take a filter as their last
-argument (`m.things.sum(pick, filter)`); `m.things.pluck(pick, options)`
-takes its options there and has no filter. A filtered list is written on
-the handle or in a preload, whose scopes chain
-(`record.things.recent().pluck(...)`), and has no spelling in a `where`
-or an annotation. Adding a third argument or a `where` option later
-breaks nothing. Ticketed in gaps.md §4.
+A feature must not be narrower than its neighbours, so `pluck` on a
+plural association takes the filter `sum`, `avg`, `min` and `max` take:
+
+```ts
+m.things.pluck(pick, options?)
+m.things.pluck(pick, filter, options?)
+
+SomeModel.where((m) => m.things.pluck((t) => t.name, (t) => t.archived.eq(false)).has("intro"));
+SomeModel.annotate((m) => ({
+  recent: m.things.pluck((t) => t.name, Thing.scopes.recent, { order: [(t) => t.createdAt, "desc"] }),
+}));
+```
+
+The filter is a scope expression or a builder callback, which may compare
+with a column of the row. It stands where `sum`'s stands, and the options
+stay last, as at the other grains. Options are a plain object, so the two
+forms cannot be confused, and `undefined` in the filter's place means no
+filter. Alternatives: a `where` option, a second spelling of what the
+other verbs take as an argument; the filter after the options, which
+gives one argument two positions within the family. The filter applies
+wherever the ref does: `where`, `order`, `select` and annotations. A
+handle, a preload demand and a group builder take none, for any verb;
+there the scope chain or the relation filters.
 
 ## Slice 3: grouping by element
 

@@ -20,6 +20,7 @@ class Shelf extends Model.define("PluckTypesShelf", "shelves", {
         items = Association.hasMany(Item, { inverse: (i) => i.shelf });
       },
   )
+  .scope({ liked: (q) => q.where((s) => s.favourite.isNotNull()) })
   .base() {}
 
 class Item extends Model.define("PluckTypesItem", "items", {
@@ -98,6 +99,33 @@ describe("pluck per record and per group", () => {
     groups.having((g) => g.pluck((i) => i.name).length());
     // @ts-expect-error what is read off the array is no aggregate entry
     Item.groupBy((i) => i.shelfId).aggregate((g) => ({ n: g.pluck((i) => i.name).length() }));
+  });
+
+  test("a filter as sum's, before the options", async () => {
+    const [row] = await Shelf.select((s) => ({
+      built: s.items.pluck((i) => i.label, (i) => i.score.gt(1)),
+      scoped: s.items.pluck((i) => i.kind, Item.scopes.named("a")),
+      both: s.items.pluck((i) => i.id, (i) => i.label.eq(s.favourite), { order: [(i) => i.score, "desc"] }),
+      distinct: s.items.pluck((i) => i.name, Item.scopes.named("a"), { distinct: true, order: [(i) => i.name] }),
+      none: s.items.pluck((i) => i.name, undefined, { distinct: true }),
+    })).all();
+    expectTypeOf(row!.built).toEqualTypeOf<readonly (string | null)[]>();
+    expectTypeOf(row!.scoped).toEqualTypeOf<readonly ("card" | "cash")[]>();
+    expectTypeOf(row!.both).toEqualTypeOf<readonly number[]>();
+    expectTypeOf(row!.distinct).toEqualTypeOf<readonly string[]>();
+    expectTypeOf(row!.none).toEqualTypeOf<readonly string[]>();
+    Shelf.where((s) => s.items.pluck((i) => i.kind, (i) => i.score.isNotNull()).has("card"));
+    Shelf.order((s) => s.items.pluck((i) => i.name, (i) => i.score.isNotNull()).length());
+    // @ts-expect-error a filter is a condition
+    Shelf.annotate((s) => ({ x: s.items.pluck((i) => i.name, (i) => i.score) }));
+    // @ts-expect-error a scope of another model
+    Shelf.annotate((s) => ({ x: s.items.pluck((i) => i.name, Shelf.scopes.liked) }));
+    // @ts-expect-error the options come last
+    Shelf.annotate((s) => ({ x: s.items.pluck((i) => i.name, { distinct: true }, (i) => i.score.gt(1)) }));
+    // @ts-expect-error another column, with distinct
+    Shelf.annotate((s) => ({ x: s.items.pluck((i) => i.name, (i) => i.score.gt(1), { distinct: true, order: [(i) => i.score] }) }));
+    // @ts-expect-error a group's aggregates take no filter
+    Item.groupBy((i) => i.shelfId).aggregate((g) => ({ x: g.pluck((i) => i.name, (i) => i.score.gt(1)) }));
   });
 
   test("what can be picked", () => {

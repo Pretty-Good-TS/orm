@@ -328,6 +328,12 @@ describe("pluck as an aggregate", () => {
     );
     expect(pluck((d: any) => d.id, { order: [(d: any) => d.owner.id] })).toThrow(/ordered by an association value/);
     expect(pluck((d: any) => d.id, { order: ["id"] })).toThrow(/takes what order\(\) takes/);
+    // the options come last: after a filter, or alone
+    const filtered = (...rest: any[]) => () =>
+      (Owner as any).where((o: any) => o.docs.pluck((d: any) => d.id, ...rest).has(1));
+    expect(filtered({ distinct: true }, (d: any) => d.id.eq(1))).toThrow(/takes a filter .* before its options/);
+    expect(filtered((d: any) => d.id.eq(1), (d: any) => d.id.eq(1))).toThrow(/takes \{ order, distinct \}/);
+    expect(filtered("id")).toThrow(/takes \{ order, distinct \}/);
     expect(pluck((d: any) => d.id, { order: "id" })).toThrow(/takes \{ order, distinct \}/);
     expect(pluck((d: any) => d.id, { order: [(d: any) => d.id, "asc", { nulls: "last; drop" }] })).toThrow(
       /`nulls` is "first" or "last"/,

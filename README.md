@@ -892,6 +892,8 @@ PaymentMethod.where((pm) => pm.charges.pluck((c) => c.amount).has(500));
 PaymentMethod.annotate((pm) => ({
   latest: pm.charges.pluck((c) => c.id, { order: [(c) => c.amount, "desc"] }),
   amounts: pm.charges.pluck((c) => c.amount, { distinct: true }),
+  // a filter goes second, as in sum(pick, filter), and the options last
+  large: pm.charges.pluck((c) => c.id, (c) => c.amount.gte(500), { order: [(c) => c.amount] }),
 }));
 ```
 

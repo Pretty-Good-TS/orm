@@ -690,6 +690,9 @@ describe("rename propagation", () => {
     const declaration = "code: Column.String";
     const sites = [
       "slot.code",
+      "k.code",
+      "f.code",
+      "t.code",
       "o.code",
       "s.code, { distinct",
       "h.code",

@@ -156,10 +156,10 @@ export type PluralRef<TI> = {
 };
 ```
 
-- *Update 2026-12-23: `pluck(pick, { order?, distinct? })` joins the
-  family, giving the target's values as an array
-  ([array-columns.md](../partially-implemented/array-columns.md)). It
-  takes no `filter`.*
+- *Update 2026-12-23: `pluck(pick, filter?, { order?, distinct? })` joins
+  the family, giving the target's values as an array
+  ([array-columns.md](../partially-implemented/array-columns.md)). Without
+  a filter the options can stand second.*
 - The `filter` argument is `some`'s, verbatim — a target scope
   expression or a nested builder, resolved through
   `existsFilterConditions` with the same parent scope, so correlated

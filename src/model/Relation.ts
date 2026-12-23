@@ -1315,16 +1315,33 @@ type PluckedArray<V, Kind> = Column.Branded<
   "array"
 >;
 
+/** What follows the pick in an association's `pluck`: the options, or a
+ * filter and then the options. One signature and not two overloads, which
+ * would leave a filter callback's parameter untyped. */
+type PluckRest<TI, K> =
+  | readonly [options?: PluckOptions<TI, K>]
+  | readonly [
+      filter: Scope.ExprFor<TI> | WhereBuild<TI> | undefined,
+      options?: PluckOptions<TI, K>,
+    ];
+
 type PluralPluck<TI> = CanAggregateArrays extends true
   ? {
       /** The target rows' values as one array, never NULL: nulls kept, no
-       * rows an empty array, in `order` and then by the value. */
+       * rows an empty array, in `order` and then by the value. A filter
+       * goes where `sum`'s does, before the options. */
       pluck<V, Kind, K>(
         pick: (refs: WhereRefs<TI>) => PluckRef<V, Kind, K>,
-        options?: PluckOptions<TI, NoInfer<K>>,
+        ...rest: PluckRest<TI, NoInfer<K>>
       ): ScalarRef<PluckedArray<V, Kind>>;
     }
-  : { pluck(pick: (refs: WhereRefs<TI>) => unknown, options?: unknown): PluckRefused };
+  : {
+      pluck(
+        pick: (refs: WhereRefs<TI>) => unknown,
+        filterOrOptions?: unknown,
+        options?: unknown,
+      ): PluckRefused;
+    };
 
 /** The aggregate family on a PLURAL association member (scalar.md): each
  * verb builds a per-outer-row scalar subquery over the target. The
@@ -3225,8 +3242,21 @@ const pluralAggregates = (
       ref("min", aggregate("min", pick), filter),
     max: (pick: unknown, filter?: unknown) =>
       ref("max", aggregate("max", pick), filter),
-    pluck: (pick: unknown, options?: unknown) => {
-      const plucked = ref("pluck", aggregate("pluck", pick, options), undefined);
+    pluck: (pick: unknown, ...rest: readonly unknown[]) => {
+      // pluck(pick, options?) or pluck(pick, filter, options?): a filter is
+      // a builder callback or a scope expression, options are neither
+      const [first, second] = rest;
+      const filtered = first === undefined || typeof first === "function" || Scope.isExpr(first);
+      if (!filtered && second !== undefined)
+        throw new Error(
+          `"${path}".pluck(...) on ${owner} takes a filter (a scope expression or a ` +
+            `builder callback) before its options: pluck(pick, filter, options).`,
+        );
+      const plucked = ref(
+        "pluck",
+        aggregate("pluck", pick, filtered ? second : first),
+        filtered ? first : undefined,
+      );
       return {
         ...plucked,
         ...structuredOperators(plucked, plucked[refSchemaSym], `"${path}".pluck(...) on ${owner}`),
@@ -4443,7 +4473,12 @@ const pluckOptions = (
     readonly order?: unknown;
     readonly distinct?: unknown;
   };
-  if (typeof options !== "object" || typeof distinct !== "boolean" || !Array.isArray(order))
+  if (
+    typeof options !== "object" ||
+    Scope.isExpr(options) ||
+    typeof distinct !== "boolean" ||
+    !Array.isArray(order)
+  )
     throw new Error(
       `${what} takes { order, distinct } as its options, got ${JSON.stringify(options)}.`,
     );
