@@ -440,14 +440,15 @@ applied to the write that just ran; settled 2026-10-21):
   key and touches no row of the target. The branch IS the passed record,
   by reference (`charge.paymentMethod === pm`), with its own loaded tree,
   narrowing, annotations and adapter, and `IncludesOf<C>` carries its
-  type through unchanged. (Changed 2026-12-22: on a polymorphic slot the
-  member is a view over the passed record, not the same object, so
-  `note.subject === user` is false. The view adds `is(Target)`, which
-  every loaded polymorphic member has:
-  [polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md).
-  Its columns, loaded branches and annotations are the passed record's.)
-  No extra select, so a plain create stays one
-  statement. A record keeps the adapter it was loaded through, so a
+  type through unchanged. No extra select, so a plain create stays one
+  statement. **Amended 2026-12-22 (Patrick), for polymorphic slots
+  only:** the member is a view over the passed record, not the same
+  object, so `note.subject === user` is false. The view adds
+  `is(Target)`, which every loaded polymorphic member has
+  ([polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md));
+  its columns, loaded branches and annotations are the passed record's.
+  A plain belongsTo slot is unchanged: its member is still the passed
+  record itself. A record keeps the adapter it was loaded through, so a
   graph assembled across a transaction boundary is mixed only because
   the caller mixed it; the doc says so.
 - A has-side slot given a record writes the child's key, so the child's

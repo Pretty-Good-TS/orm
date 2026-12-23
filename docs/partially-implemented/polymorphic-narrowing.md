@@ -101,6 +101,18 @@ that building the reference was to be measured against parsing it first.
     with it. Confirmed the same day: `is` parses in filters, orders and
    annotations, and the full-table filter cost stays a gaps.md entry.
 
+From Patrick, 2026-12-22, after slices 1 to 3 were built; both keep what
+was built:
+
+14. **A created record's polymorphic member is a view that adds `is`**, so
+    it is not the same object as the record passed in ("What building
+    changed", item 9). This amends the 2026-10-21 ruling in
+    [writes.md](../implemented/writes.md) §3; plain belongsTo members are
+    unchanged.
+15. **An entry for one target does not load the other targets whole when
+    another entry is scoped** ("What building changed", item 14). Merge
+    test 4 stands, and merge test 6 is corrected to match it.
+
 ## What building changed (2026-12-22)
 
 1. **Only the first step of a path carries the `outer` arm.** Its
@@ -149,12 +161,13 @@ that building the reference was to be measured against parsing it first.
     or after, and the bare member stays loaded. The mark records it as
     `"*"`.
 14. **An entry alone does not ask for the other targets whole once another
-    entry scopes one of them.** Merge tests 4 and 6 below disagree here:
-    `Preload.is(BookableTemplate, {…})` merged with a scoped `Service`
+    entry scopes one of them.** Merge tests 4 and 6 disagreed here as first
+    written: `Preload.is(BookableTemplate, {…})` merged with a scoped `Service`
     entry leaves the bare member unloaded (test 4), so the merged record
-    does not satisfy a function that asked for the first entry alone
-    (test 6). Built as test 4 says; the compiler refuses the call, and
-    adding `{}` to the merge makes it valid.
+    does not satisfy a function that asked for the first entry alone,
+    which test 6 required. Built as test 4 says; the compiler refuses the
+    call, and adding `{}` to the merge makes it valid. Patrick kept this
+    (ruling 15), and test 6 now states the exception.
 15. **Type cost.** The loaded state is chosen by testing the include value
     against a pattern (`UnscopedEntries`). Reading the entries by index
     instead made equal record types stop being identical and added 37%
@@ -1065,6 +1078,12 @@ which children, whether the bare member is loaded, and what
    accepted by each component's `Preload.Resolved` type and each
    component's `Preload.fn` (type tests), and serves each component's
    reads without a statement (runtime tests, counting adapter calls).
+   One exception (ruling 15): when the merge leaves an entry for another
+   target scoped, the bare member is unloaded, so a component with no
+   scoped entry of its own does not accept the merged record, and the
+   compiler refuses the call. Its target is still served through
+   `row.template.is(Target)`. Adding `{}` to the merge loads every target
+   whole, and the component accepts the record again.
 
 ### Other tests
 
