@@ -337,7 +337,22 @@ Template.where((t) => t.tags.length().gte(2));
 Template.order((t) => t.tags.at(0));                            // zero-based; at(-1) is the last
 Booking.where((b) => b.template.methods.has("card"));           // through a belongsTo or hasOne
 Template.select((t) => [t.id, Column.Array.has(t.tags, { value: "urgent" })]); // as a boolean value
+
+// Conditions on the elements. A NULL array counts as empty.
+Template.where((t) => t.tags.some((tag) => tag.like("urgent%")));
+Template.where((t) => t.methods.every((m) => m.neq("credits"))); // true for an empty array
+Template.where((t) => t.tags.none());                           // has no elements
+
+// A changed copy, as a value: the stored array stays as it is
+Template.select((t) => [t.id, t.tags.append("new")]);           // also concat([...]), remove("x")
+Template.where((t) => t.tags.remove("draft").length().gte(1));
+
+// Aggregates of the elements: min, max, and sum and avg of numbers
+Template.order((t) => t.tags.max());
 ```
+
+`has` and `some` differ on a NULL array: `not has("a")` leaves its row
+out, and `none((tag) => tag.eq("a"))` keeps it.
 
 A null needle and ordering by a whole array are compile errors, and arrays
 of arrays or of json are refused at the declaration (use `Column.Json`).
@@ -871,7 +886,19 @@ Charge.where((c) => c.paymentMethod.user.email.eq("a@x.com"));
 // ordering by association values — same refs, no new verb
 PaymentMethod.order((pm) => pm.charges.count(), "desc");
 User.order((u) => u.profile.bio);
+
+// the target's values as an array, with an array column's operators
+PaymentMethod.where((pm) => pm.charges.pluck((c) => c.amount).has(500));
+PaymentMethod.annotate((pm) => ({
+  latest: pm.charges.pluck((c) => c.id, { order: [(c) => c.amount, "desc"] }),
+  amounts: pm.charges.pluck((c) => c.amount, { distinct: true }),
+}));
 ```
+
+`pluck` keeps nulls and gives an empty array for no rows, never null.
+Without an `order` the list is sorted by its values, nulls last. It needs
+Postgres. In a grouping, `g.pluck(pick, options)` lists each group's
+values and can be tested in `having`.
 
 SQL's semantics hold in every executor: over an empty set `count()` is 0
 and `sum`/`avg`/`min`/`max` are NULL (a NULL scalar fails every
@@ -1138,8 +1165,9 @@ the recommended one.
 ### Aggregate preloads
 
 Plural association handles carry the aggregate verbs — `count()`,
-`sum(pick)`, `avg(pick)`, `min(pick)`, `max(pick)` — with SQL's semantics
-(empty set: `count` 0, everything else `null`). Unpreloaded they cost one
+`sum(pick)`, `avg(pick)`, `min(pick)`, `max(pick)`, `pluck(pick, options)`
+— with SQL's semantics (empty set: `count` 0, `pluck` an empty array,
+everything else `null`). Unpreloaded they cost one
 aggregate statement each; the classic N+1 (a count per row of a list) is
 cured by demanding the aggregate in the include tree. A demand is written
 **exactly like its access site** — the same scope chain, the same verb:
@@ -1166,9 +1194,12 @@ fan-out cannot multiply them). A served demand types as
 `Model.Aggregate.Loaded<T>` — `await` yields the bare value exactly like
 the lazy path, and `.value` is the sync door that exists only when the type
 can prove the demand was loaded. The proof is exact identity: verb, picked
-column (by property name, so renames propagate), and the chain's scope set.
+column (by property name, so renames propagate), the chain's scope set, and
+for `pluck` its `order` and `distinct`.
 Loading the *records* serves every aggregate on that chain too — the fold
-runs in memory over the loaded rows.
+runs in memory over the loaded rows. `pluck` is the exception: only the
+database knows how it sorts text, so its list always comes from a query or
+from its own preload.
 
 The builder is anchored to the target model (the callback is fully typed —
 scope names, scope args, and picks all check against `PaymentMethod`), and

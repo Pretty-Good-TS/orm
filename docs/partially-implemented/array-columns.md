@@ -1,7 +1,8 @@
 # Array columns: `Column.Array`, its predicates, `pluck` per record and per group, grouping by element
 
-Status: **slice 1 BUILT** (2026-12-22; the record is "As built, slice 1"
-below); slices 2 and 3 are designed and not built. Date: 2026-12-21, revised the same
+Status: **slices 1 and 2 BUILT** (2026-12-22 and 2026-12-23; the records
+are "As built, slice 1" and "As built, slice 2" below); slice 3 is
+designed and not built. Date: 2026-12-21, revised the same
 day after a design review (session b4eaab82, "Record 1" and section F)
 and Patrick's rulings, and again on 2026-12-22 after his rulings on that
 revision (operators as a plugin, one new condition form, kind `array`
@@ -1166,7 +1167,7 @@ SomeModel.groupBy((r) => r.tags.remove(null)).aggregate((g) => ({ n: g.count() }
 
 | Derivation | Args | Postgres | Matcher | NULL array |
 | --- | --- | --- | --- | --- |
-| `orm.array.append` | `{ value }` | `array_append(of, $1)` | `[...a, value]` | acts as empty: `[value]` |
+| `append` (as built: `orm.array.concat` with one element) | `{ list }` | `array_cat(of, $1)` | `[...a, value]` | acts as empty: `[value]` |
 | `orm.array.concat` | `{ list }` | `array_cat(of, $1)` | `[...a, ...list]` | acts as empty: `list` |
 | `orm.array.remove` | `{ value }` | `array_remove(of, $1)` | elements not distinct from `value` dropped | NULL |
 
@@ -1309,7 +1310,8 @@ SomeModel.groupBy((m) => m.kind)
   with another.
 
 **IR.** `Aggregate.Verb` gains `"pluck"`; the kind table gives
-`kindOf("pluck", k)` = `{ kind: "array", element: k }`. This is the
+`kindOf("pluck", k)` = `{ kind: "array", element: k }` (as built, one
+builder writes the pair and `kindOf` does not know `pluck`). This is the
 existing verb's name, not a new verb at the API: the IR needs a member for the aggregate form
 because the whole-relation `pluck` is a projection, not an aggregate.
 The pluck form of `GroupAggregate` and of `Scalar.select`:
@@ -1473,6 +1475,99 @@ guarded by `Column.lockVersion` where concurrency matters.
   `pluck` result type at each grain (`readonly E[]`, never null),
   `distinct` with another order a compile error, the
   `arrayAggregates` gate.
+
+## As built, slice 2 (2026-12-23)
+
+Built as designed, on the merged polymorphic narrowing slices (e7137f9).
+
+### The five unproven parts
+
+1. **The element-existence arm: holds**, at every place a condition can
+   sit: beside other conditions, inside an association's `some`, over an
+   array reached through a singular association, over a derived array and
+   over a plucked one. An outer column resolves to the row the arm sits
+   in, and `filterAs` rewrites its table.
+2. **`pluck` at each grain: holds**, with the same arrays on PGlite and in
+   the matcher, through a join model too.
+3. **`having` over an operand with an aggregate leaf: holds**, and the
+   entries `having` took before changed shape to the same form.
+4. **Called on NULL input through a singular association: holds.** A
+   missing row gives NULL, a row whose array is NULL gives the list.
+5. **A preload demand's identity with order and distinct: holds**, at run
+   time and in the types.
+
+Type-check cost, three alternating runs on e7137f9 and on the finished
+slice: 4.6 s of check time before and 4.9 s after on average; 22.04
+million type instantiations before and 23.00 million after (4.3 % more),
+the slice's test files included.
+
+### Where the build differs from the text above
+
+- **`append` has no wire operation of its own.** It is
+  `orm.array.concat` with a list of one. `array_append($1)` needs a
+  parameter of the element's type, which the adapter does not know for an
+  enum; a list is bound as array text, which Postgres reads as the
+  column's own type.
+- **`Aggregate.kindOf` does not know `pluck`.** It maps a kind to a kind,
+  and `pluck`'s result is a pair, so its parameter is now the reducing
+  verbs only and the one builder of the `pluck` form writes the pair. The
+  value of an empty set has a function of its own (`Aggregate.empty`: 0,
+  `[]` or NULL).
+- **A handle's `pluck` is never computed from loaded records**, whatever
+  the element's kind, where the text above left it lazy for text only. A
+  loaded record's `count()` or `sum()` cannot differ from the database's;
+  a list's order can, so one rule for all kinds is easier to rely on. An
+  aggregate preload of the same `pluck` serves it.
+- **What makes two demands the same** is the order as written (columns,
+  directions, `nulls` with "last" filled in) and `distinct`, beside the
+  verb, column and scopes. Two orders that would sort alike but are
+  written differently are two demands. An order or a `distinct` whose
+  value is known only at run time serves nothing in the types, so the
+  access stays a promise. A demand with a derived pick or a derived order
+  is refused: a derivation has no name to serve by.
+- **`distinct` over anything but a plain column** (a derivation, a
+  declared order) compiles to `array_agg` over a subquery that has
+  already removed the duplicates. Postgres compares the aggregated
+  expression and the `ORDER BY` expression as text with their parameters,
+  and two placeholders of one value are not the same expression.
+- **A whole relation's `distinct` must be ordered by the plucked value
+  itself**, so a column with a declared order cannot be plucked distinct
+  in that order there: `SELECT DISTINCT` has no place for the position.
+  Per record and per group it works.
+- **The text rule has two flags.** A definition whose result depends on
+  how its input sorts says `picksByOrder` (the element `min` and `max`),
+  and the matcher refuses it over text unless its extension supplies
+  `compareText`. A definition that wants NULL inputs says `calledOnNull`.
+  Neither is offered by `Derivation.define`.
+- **`having` offers the array's own operators over a `pluck`, and no
+  other derivation over an aggregate.** The IR, the adapter and the
+  matcher take any (a `startOf` over `max` works in a hand-built
+  statement); the refs do not have it. Ticketed.
+- **`lower-scalar-aggregates` refuses an element filter that compares
+  with a column of the row** when the array is the plugin's to compute:
+  the plugin replaces the condition by a list of ids, computed before any
+  row is known.
+- **`translate-driver-dates` converts a plucked list in an annotation,
+  not in a group row or a preload demand**, as with `min` and `max`; a
+  `Date` left there fails to decode, it is not misread.
+
+### Found on the way
+
+Not fixed. Each has a ticket in [gaps.md](../gaps.md) §4:
+
+- The matcher's `min` and `max` of a text column over rows (per record,
+  per group and from loaded records) compare by code point. The text rule
+  above covers the values this work added; these predate it.
+
+### Open for Patrick
+
+The other aggregates of a plural association take a filter as their last
+argument (`m.things.sum(pick, filter)`); `m.things.pluck(pick, options)`
+takes its options there and has no filter. A filtered list is written on
+the handle or in a preload, whose scopes chain
+(`record.things.recent().pluck(...)`), and has no spelling in a `where`
+or an annotation. Adding a third argument or a `where` option later
+breaks nothing. Ticketed in gaps.md §4.
 
 ## Slice 3: grouping by element
 
@@ -1804,7 +1899,7 @@ slice 2 uses its generic `OrderEntry<O>` and its matcher sort.
    layer and the evaluator's input column; the arrays plugin with
    `Adapter.contributes`, the type gates and the isolated program; the
    signatures and the ref block; criteria narrowing.
-2. **Slice 2**, not waiting on computed writes: the element arm, the
+2. **Slice 2, built 2026-12-23**, not waiting on computed writes: the element arm, the
    derived arrays with the called-on-NULL flag, element aggregates (both
    added to the plugin), `pluck` at the per-record and per-group grains
    on the hasOne branch's `OrderEntry<O>`, `having` over an aggregate

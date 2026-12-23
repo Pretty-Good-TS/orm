@@ -22,6 +22,11 @@ results unified on record-tuple's `RecordTuple.Map`, structurally keyed
 via `RecordTuple.deep` over bare/tuple/object picks; implemented later
 the same day).
 
+*(Update 2026-12-23: `pluck` works at all three grains, and `having`
+compares an operand whose leaf is an aggregate, so an array's operators
+apply to a group's `pluck`: [array-columns.md](array-columns.md), slice
+2.)*
+
 An aggregate value can be asked for at three grains, and each is its own
 form with its own result shape:
 

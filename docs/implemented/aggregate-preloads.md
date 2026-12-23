@@ -138,7 +138,9 @@ scope-set)` identity only** (`aggregateServeKey`; the set is order-free,
 `Scope.setKey`). A loaded RECORD branch additionally serves any aggregate
 on a chain it serves, by the in-memory fold (`foldAggregate` — SQL
 semantics over decoded records: count 0 / others null on empty, NULL data
-never contributes, Temporal total order for min/max); derived subsets
+never contributes, Temporal total order for min/max; *update 2026-12-23:
+not `pluck`, whose order of text is the database's, and whose identity
+also holds its order and distinct*); derived subsets
 matcher-filter first, exactly like record serving. Aggregate preloads never
 serve record demands. Both halves of this rule are what a `Preload.fn`
 demand checks at the record level, through the aggregate serves-phantom

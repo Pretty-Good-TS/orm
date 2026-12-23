@@ -317,6 +317,11 @@ Three rules, enforced by the framework rather than trusted to authors:
    see null. An evaluator returns `undefined` for SQL UNKNOWN on a
    non-null input (an absent json path, a non-scalar hit, an `among`
    miss), and the framework carries that as null to the next node.
+   *Update 2026-12-23: two definitions of the package's own, an array's
+   `append` and `concat`, are called on a NULL input, as Postgres'
+   functions are (`calledOnNull` on the definition; `Derivation.define`
+   does not offer it). Through a singular association a missing row still
+   gives NULL, because the derivation sits inside the scalar.*
 3. **Wire in, wire out.** `evaluate` receives the wire form of its input
    kind (json text, ISO text for a temporal kind, a number for a numeric
    kind) and returns the wire form of its output kind. Rows hold wire

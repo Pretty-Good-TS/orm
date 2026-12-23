@@ -368,16 +368,20 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   semantics.*
 - **Array columns: left out by the design** — each item below is a
   ticket of its own, recorded 2026-12-21 with the Postgres design
-  ([array-columns.md](partially-implemented/array-columns.md), slice 1
-  built 2026-12-22). None is designed or started.
+  ([array-columns.md](partially-implemented/array-columns.md), slices 1
+  and 2 built 2026-12-23). None is designed or started.
   - **Nested arrays** (`Column.Array(Column.Array(...))`, Postgres'
     multi-dimensional arrays). Refused at the declaration. Postgres
     requires rectangular shapes and subscripts across dimensions, which
     the operators, the codec and the matcher would each have to model.
-    Until built: `Column.Json` with a nested array schema.
+    Until built: `Column.Json` with a nested array schema. The same
+    ticket covers `pluck` of an array column per record or per group,
+    which would be an array of arrays; a whole relation's `pluck` of one
+    works.
   - **Json elements** (`Column.Array(Column.Json(...))`, `jsonb[]`).
     Refused at the declaration; a json array column (`Column.Json` with
-    an array schema) covers the need with json's operators.
+    an array schema) covers the need with json's operators. The same
+    ticket covers `pluck` of a json value per record or per group.
   - **Arrays of foreign keys as associations** (a `tagIds` array
     behaving as a hasMany). Out of scope by decision; the column works as
     a plain array, and `some`/`every` over its elements work.
@@ -388,7 +392,14 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     rule. Until built: order by `length()` or `at(0)`.
   - **`distinct` with an order over another pick in `pluck`**. Postgres
     requires a DISTINCT aggregate's ORDER BY to use only the aggregated
-    value; the general case needs a subquery that deduplicates first.
+    value; the general case needs a subquery that deduplicates first, and
+    a rule for which duplicate's order counts.
+  - **A filter for the per-record `pluck`** — a question for Patrick,
+    found 2026-12-23. `m.things.sum(pick, filter)` takes a filter;
+    `m.things.pluck(pick, options)` does not. A scope chain on a handle
+    or in `Preload.aggregate` filters it; a `where` or an annotation
+    cannot. A `where` option or a third argument would add it without
+    breaking a caller.
   - **More than one `element()` key in one grouping** (the cross product
     of two arrays). Refused by name.
   - **A client-side cure for `arrayAggregates`** (a plugin computing a
@@ -401,6 +412,19 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (a pinned divergence for `eq` and `at`).
   - **Array slicing** (Django's `tags__0_2`, Postgres' `col[a:b]`), a
     derivation not yet designed.
+- **Derivations over an aggregate in `having`** — found 2026-12-23,
+  not started. The statement, the kysely adapter and the matcher take any
+  derivation over an aggregate; the refs offer an array's own operators
+  over `pluck` and nothing else, so `having((g) =>
+  Derivation.startOf(g.max(...), ...))` cannot be written. *Fit:
+  natural.*
+- **The matcher's `min` and `max` of a text column** — found 2026-12-23,
+  not started. Over rows (a scalar, a group, a fold of loaded records)
+  they compare text by code point, where the database uses the column's
+  collation, so a value served from memory can differ. The `pluck` order
+  and the `min`/`max` of an array's text elements already refuse to
+  answer in memory; the cure is the same rule, which makes an access that
+  is synchronous today run a query. *Fit: natural, with a visible cost.*
 - **NULLs last by default in `order()`** — **Patrick's decision**, since
   it changes the results of released queries; ticketed 2026-12-22, not
   started. The ORM-wide rule: an order entry over a value that can be
@@ -410,7 +434,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   default instead (Postgres puts NULLs first when descending; MySQL and
   SQLite first when ascending;
   [derived-values.md](implemented/derived-values.md) "NULL placement").
-  The hasOne branch's picked row and the designed array `pluck` follow
+  The hasOne branch's picked row and the array `pluck` follow
   the rule. Cost, measured: on Postgres `DESC NULLS LAST` does not use an
   ordinary index, so a descending `order()` with a limit on a *nullable*
   column would sort the table unless its index is declared `DESC NULLS

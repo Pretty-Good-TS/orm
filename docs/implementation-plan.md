@@ -3836,3 +3836,27 @@ changed.
 7. **Tickets** in gaps.md §4: scalar temporal equality in the matcher, a
    distinct projection ordered by a derived value that binds a parameter,
    and `Column.declarationOrder` on a Postgres enum column.
+
+## 2026-12-23: Array columns, slice 2 BUILT
+
+[array-columns.md](partially-implemented/array-columns.md); its "As
+built, slice 2" lists what the build changed.
+
+1. **`some`, `none` and `every` over an array's elements**, with a new
+   condition arm (`element`) whose inner conditions are a closed type of
+   their own. The element compares with a literal or with a column of the
+   row. A NULL array counts as empty.
+2. **`pluck` per record and per group**: on a plural association in every
+   builder, on a handle, in `Preload.aggregate` and in a grouping's
+   `aggregate`. The result is an array, never NULL, with an array
+   column's operators. Options `order` and `distinct`, on the
+   whole-relation `pluck` too. Without an order the list is sorted by the
+   value, NULLs last. New capability `arrayAggregates`.
+3. **`having` takes an operand over an aggregate.** `GroupHaving` is
+   `{ operand, op, value }` or `{ predicate }`; it was `{ agg, op, value }`.
+4. **`append`, `concat` and `remove`** as derived arrays, and **`min`,
+   `max`, `sum` and `avg`** of an array's elements. `append` and `concat`
+   are the first derivations called on a NULL input.
+5. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
+   text `min` and `max` in the matcher, and a filter for the per-record
+   `pluck`.

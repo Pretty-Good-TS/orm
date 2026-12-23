@@ -124,7 +124,8 @@ const kinds = await SomeModel.select((m) => ({ kind: m.kind }))
 - The projected builder keeps `where`/`order`/`limit`/`offset`
   (ordering by an unselected column is fine — SQL allows it; the order
   surface is unchanged, scalar order entries included).
-- `pluck(pick)` is chain-terminating like `count()`: a single ref
+- *(Update 2026-12-23: `pluck(pick, { order?, distinct? })`; the order
+  follows the relation's own.)* `pluck(pick)` is chain-terminating like `count()`: a single ref
   (column, singular path, or aggregate), returned unwrapped as `T[]`.
   `ids()` is `pluck` of the primary key (`id` — the hardcoded-PK gap in
   gaps.md §4 applies here unchanged).
