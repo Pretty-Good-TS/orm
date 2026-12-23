@@ -68,6 +68,7 @@ describe("column metadata", () => {
       id: Column.Int32.pipe(Column.primaryKey, Column.generated),
       serialNumber: Column.String.pipe(Column.dbType("uuid")),
       status: Column.Literal("ok", "retired").pipe(Column.defaultTo("ok")),
+      retiredAt: Column.Nullable(Column.Instant),
     }).base() {}
     expect(Model.columns(Device)).toEqual([
       {
@@ -90,6 +91,13 @@ describe("column metadata", () => {
         default: "ok",
         kind: "text",
         literals: ["ok", "retired"],
+      },
+      // nullable only when declared Column.Nullable (SQL NULL); absent otherwise
+      {
+        name: "retiredAt",
+        column: "retired_at",
+        nullable: true,
+        kind: "instant",
       },
     ]);
   });
@@ -165,6 +173,7 @@ describe("column metadata", () => {
       Column.dbType("timestamptz(3)"),
     );
     expect(Column.info(outer)).toEqual({
+      nullable: true,
       default: null,
       kind: "instant",
       dbType: "timestamptz(3)",
@@ -172,10 +181,12 @@ describe("column metadata", () => {
     // the wrapped member's annotations surface (constructor kinds live
     // there; a temporal column is a codec and carries no `encode`)
     expect(Column.info(Column.Nullable(Column.Instant))).toEqual({
+      nullable: true,
       kind: "instant",
     });
     const buried = Column.Nullable(Column.Instant.pipe(Column.dbType("timestamptz(3)")));
     expect(Column.info(buried)).toEqual({
+      nullable: true,
       kind: "instant",
       dbType: "timestamptz(3)",
     });
@@ -184,6 +195,7 @@ describe("column metadata", () => {
       Column.Instant.pipe(Column.dbType("inner"), Column.defaultTo(null)),
     ).pipe(Column.dbType("outer"));
     expect(Column.info(both)).toEqual({
+      nullable: true,
       default: null,
       kind: "instant",
       dbType: "outer",

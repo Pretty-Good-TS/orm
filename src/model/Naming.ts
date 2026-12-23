@@ -2,8 +2,8 @@ import type Case from "../utils/Case.mts";
 import type Column from "./Column.js";
 
 // Model ↔ schema naming at the type level: the runtime speaks
-// `Reflect_.snakeCase`; this module is its type-space twin plus what's built
-// on it — column-reference literals (`Model.cols` / `Model.alias`) and the
+// `Reflect_.columnName` (a `Column.name` override, else `Reflect_.snakeCase`);
+// this module is its type-space twin plus what's built on it — column-reference literals (`Model.cols` / `Model.alias`) and the
 // column seam check adapters apply at composition sites. Type-only on
 // purpose: nothing here emits code.
 
@@ -16,12 +16,19 @@ export type SnakeCase<S extends string> = Case.FromCamel<S> extends infer Words 
   ? Case.ToSnake<Words>
   : never;
 
+/** The type-level twin of `Reflect_.columnName`: the stored column name a
+ * column's value type carries (`Column.name`, the `orm/column:<name>`
+ * brand), else the snake_case rule over the property name. */
+export type StoredName<K extends string, V> = [Column.ColumnNameOf<V>] extends [never]
+  ? SnakeCase<K>
+  : Column.ColumnNameOf<V>;
+
 /** Qualified column references in MODEL space: property accesses that
- * evaluate to `qualifier.snake_column` strings for hand-written native
+ * evaluate to `qualifier.stored_column` strings for hand-written native
  * queries. Homomorphic over the columns, so a reference co-renames with its
  * column definition — the rename-safe alternative to raw column strings. */
 export type ColumnRefs<Q extends string, Cols> = {
-  readonly [K in keyof Cols]: `${Q}.${SnakeCase<K & string>}`;
+  readonly [K in keyof Cols]: `${Q}.${StoredName<K & string, Cols[K]>}`;
 };
 
 /** One aliased occurrence of a model's table (`User.alias("u")`): the
@@ -37,14 +44,14 @@ export type Alias<Table extends string, A extends string, Cols> = {
 
 // The model ↔ schema column seam, verified where model-space conditions
 // cross into an adapter's schema: every model column must exist in the
-// schema's table (snake_cased) with a compatible type. `Row` is the
+// schema's table (under its stored name) with a compatible type. `Row` is the
 // adapter's READ projection of the table (for kysely: `Selectable`, so
 // codegen wrappers like `Generated<number>` compare by their read type).
 
 export type MissingColumns<Cols, Row> = {
-  [K in keyof Cols as SnakeCase<K & string> extends keyof Row
+  [K in keyof Cols as StoredName<K & string, Cols[K]> extends keyof Row
     ? never
-    : K]: SnakeCase<K & string>;
+    : K]: StoredName<K & string, Cols[K]>;
 };
 /** Whether one model column's type is compatible with the DB's read type.
  * A kind-branded model column accepts a DB column of its kind's WIRE type,
@@ -68,8 +75,9 @@ type ColumnCompatible<M, D> = [Column.KindOf<M>] extends [never]
       : true
     : false;
 
-/** A kind's wire type as a kysely schema spells it. */
-type WireOf<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
+/** A kind's wire type as a kysely schema spells it: what the seam accepts,
+ * and what `KyselyAdapter.Table` writes for the kind by default. */
+export type WireOf<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "float64"
   ? number
   : K extends "int64"
     ? number | bigint | string
@@ -78,13 +86,13 @@ type WireOf<K extends Column.Kind> = K extends "int16" | "int32" | "float32" | "
       : string;
 
 export type MismatchedColumns<Cols, Row> = {
-  [K in keyof Cols as SnakeCase<K & string> extends keyof Row
-    ? ColumnCompatible<Cols[K], Row[SnakeCase<K & string> & keyof Row]> extends true
+  [K in keyof Cols as StoredName<K & string, Cols[K]> extends keyof Row
+    ? ColumnCompatible<Cols[K], Row[StoredName<K & string, Cols[K]> & keyof Row]> extends true
       ? never
       : K
     : never]: {
     model: Cols[K];
-    db: Row[SnakeCase<K & string> & keyof Row];
+    db: Row[StoredName<K & string, Cols[K]> & keyof Row];
   };
 };
 /** `unknown` when the columns line up; an explanatory error object when they

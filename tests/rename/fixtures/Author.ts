@@ -16,6 +16,15 @@ export default class Author extends Model.define("Author", "authors", {
         books = Association.hasMany(Book, { inverse: (b) => b.author });
         latestBook = Association.hasOne(Book, { inverse: (b) => b.author });
         ownedBooks = Association.hasMany(Book, { inverse: (b) => b.owner });
+        // hasOne targets written as queries (has-one-relation-target.md): a
+        // scope call, a criteria key and an order pick in the target, and
+        // the inverse selector beside it
+        topBook = Association.hasOne(Book.fiction().order((b) => b.rating, "desc"), {
+          inverse: (pick) => pick.author,
+        });
+        firstTitled = Association.hasOne(Book.where({ genre: "nonfiction" }).order((b) => b.title), {
+          inverse: (b) => b.author,
+        });
       },
   )
   // traits: an association-bearing one, and one requiring a member

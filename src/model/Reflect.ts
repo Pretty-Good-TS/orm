@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import type Adapter from "../query/Adapter.js";
 import Polymorphic from "../query/Polymorphic.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
@@ -79,12 +79,26 @@ namespace Reflect_ {
     readonly rowOf: (record: any) => { [column: string]: unknown };
   };
 
-  /** Database column name for a model property. */
+  /** The snake_case rule: the database column name for a model property
+   * whose column states no name of its own. */
   export const snakeCase = (name: string): string =>
     name
       .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
       .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
       .toLowerCase();
+
+  /** The database column name for one model property: the name the column
+   * states (`Column.name`), else the snake_case rule. Every place that
+   * turns a property into a column name goes through this or through
+   * `Meta.columnNames`, which is built from it. */
+  export const columnName = (prop: string, column: Column.Any | undefined): string =>
+    (column === undefined ? undefined : Column.info(column).columnName) ?? snakeCase(prop);
+
+  /** The database column name for a property of a model class: its entry
+   * in `columnNames`, else the snake_case rule (a property that is not a
+   * column, which the statement then names as written). */
+  export const columnOf = (cls: any, prop: string): string =>
+    of(cls).columnNames.get(prop) ?? snakeCase(prop);
 
   const cache = new WeakMap<object, Meta>();
 
@@ -95,6 +109,34 @@ namespace Reflect_ {
   // initializer reads a key, not a value, when reflection calls it.
   let echoDepth = 0;
   export const echoing = (): boolean => echoDepth > 0;
+  // The window in which an `.associations` step's field initializers run.
+  // They run for the reflection instance only: a record's construction
+  // skips the step class altogether (Define.ts `layerOf`). In the window a
+  // model's relation-starting statics record the chain for
+  // `Association.hasOne` to replay later, and its other statics refuse
+  // (RelationState.ts, Define.ts).
+  //
+  // One module-level flag, safe because construction is synchronous: it
+  // is set and restored around one `super()` call, with the restore in a
+  // `finally`, so no `await` can run between the two and a throwing
+  // initializer leaves it as it was. A reflection nested inside the
+  // window saves the flag, clears it and restores it (`collect`).
+  let stepFlag = false;
+  export const inStep = (): boolean => stepFlag;
+  export const enterStep = (): boolean => {
+    const previous = stepFlag;
+    stepFlag = true;
+    return previous;
+  };
+  /** Sets the window aside for a construction of its own. */
+  export const suspendStep = (): boolean => {
+    const previous = stepFlag;
+    stepFlag = false;
+    return previous;
+  };
+  export const leaveStep = (previous: boolean): void => {
+    stepFlag = previous;
+  };
   /** The selectors' argument: every key echoes itself. */
   export const keyEcho: any = new Proxy({}, { get: (_target, key) => key });
 
@@ -110,37 +152,23 @@ namespace Reflect_ {
         `${cls?.name ?? String(cls)} is not a model class (it has no Model.define(...) metadata).`,
       );
     const associations = new Map<string, Association.Any>();
-    let instance: any;
-    echoDepth += 1;
-    try {
-      instance = new cls();
-    } catch (error) {
-      // Field initializers reference association targets directly; the one
-      // way that dereference can be too early is reflecting at MODULE SCOPE
-      // inside a circular import (the target's binding is still in its TDZ).
-      if (error instanceof ReferenceError)
-        throw new Error(
-          `Reflecting on model ${definition.name} failed while running its ` +
-            `field initializers: ${error.message}. This usually means ` +
-            `module-scope reflection (a top-level query, Model.scopes(...), ` +
-            `a registry) inside a circular import — move that call out of ` +
-            `module scope, or break the import cycle.`,
-          { cause: error },
-        );
-      throw error;
-    } finally {
-      echoDepth -= 1;
-    }
-    for (const [key, value] of Object.entries(instance))
-      if (Association.is(value)) associations.set(key, value);
-    verifyLayers(cls, definition, instance);
     const columnNames = new Map(
-      Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
+      Object.entries(definition.columns).map(([prop, column]) => [prop, columnName(prop, column)]),
     );
-    const propNames = new Map([...columnNames].map(([prop, column]) => [column, prop]));
+    const propNames = new Map<string, string>();
+    for (const [prop, column] of columnNames) {
+      const taken = propNames.get(column);
+      if (taken !== undefined)
+        throw new Error(
+          `Model ${definition.name}: properties "${taken}" and "${prop}" both map to ` +
+            `the column "${column}". State a different column name on one of them ` +
+            `with Column.name(...).`,
+        );
+      propNames.set(column, prop);
+    }
     const declaredByName: { readonly [column: string]: Column.Any } = Object.fromEntries(
       Object.entries(definition.columns).map(([prop, column]) => [
-        snakeCase(prop),
+        columnNames.get(prop)!,
         column,
       ]),
     );
@@ -172,6 +200,10 @@ namespace Reflect_ {
         return out;
       },
     };
+    // Nothing reflects while the instance is built: a query written as a
+    // hasOne target is recorded there and replayed on use, so every model
+    // it reads has finished collecting its members by then.
+    collect(cls, definition, associations);
     cache.set(cls, meta);
     // After caching, so the cross-model lookups below can re-enter `of`
     // on mutual topologies without cycling.
@@ -184,6 +216,39 @@ namespace Reflect_ {
       Trait.construct(trait, {}, cls, definition.name);
     }
     return meta;
+  };
+
+  /** Builds the one throwaway instance and reads its association members
+   * into `associations`. */
+  const collect = (cls: any, definition: Definition, associations: Map<string, Association.Any>): void => {
+    let instance: any;
+    // A construction of its own: whatever window the caller is in is
+    // set aside until this instance is built.
+    const outer = suspendStep();
+    echoDepth += 1;
+    try {
+      instance = new cls();
+    } catch (error) {
+      // Field initializers reference association targets directly; the one
+      // way that dereference can be too early is reflecting at MODULE SCOPE
+      // inside a circular import (the target's binding is still in its TDZ).
+      if (error instanceof ReferenceError)
+        throw new Error(
+          `Reflecting on model ${definition.name} failed while running its ` +
+            `field initializers: ${error.message}. This usually means ` +
+            `module-scope reflection (a top-level query, Model.scopes(...), ` +
+            `a registry) inside a circular import — move that call out of ` +
+            `module scope, or break the import cycle.`,
+          { cause: error },
+        );
+      throw error;
+    } finally {
+      echoDepth -= 1;
+      leaveStep(outer);
+    }
+    for (const [key, value] of Object.entries(instance))
+      if (Association.is(value)) associations.set(key, value);
+    verifyLayers(cls, definition, instance);
   };
 
   // Each `.associations` layer's wrapper (Define.ts) records, under
@@ -449,7 +514,12 @@ namespace Reflect_ {
       // ref) is refused at reflection, before any query touches it; its
       // target checks run at resolution.
       if (association.kind === "polymorphicBelongsTo") {
-        bindPolymorphic(cls, key, association);
+        const binding = bindPolymorphic(cls, key, association);
+        // The delimited layout's target names, when the targets are known
+        // without an import; split targets are checked at resolution.
+        const targets = Association.peekPolymorphicTargets(association);
+        if (binding.layout === "delimited" && targets !== undefined)
+          checkDelimitedNames(meta.name, key, binding, targets);
         continue;
       }
       if (association.kind === "belongsTo") {
@@ -468,6 +538,11 @@ namespace Reflect_ {
         const target = Association.peekTarget(association);
         if (target === undefined) continue;
         inverseMember(cls, key, association, target);
+        // A relation target is built here once, so a target that breaks
+        // the rules is loud at first reflection. This model is cached by
+        // now, so a target that reads back into it (or into itself)
+        // resolves.
+        relationTarget(cls, key, association);
       }
     }
   };
@@ -635,6 +710,50 @@ namespace Reflect_ {
     return binding;
   };
 
+  /** The delimiter a delimited binding uses now: the column's own, else
+   * the configured default, else ":". */
+  const delimiterOf = (binding: Extract<PolymorphicBinding, { layout: "delimited" }>): string =>
+    binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":";
+
+  /** The delimited layout stores `<model name><delimiter><id>` and reads it
+   * back by splitting on the FIRST delimiter (Polymorphic.read), so a
+   * target whose model name contains the delimiter (`Booking::BookableTemplate`
+   * under ":") would be read back as another type. Refused by name, with
+   * the model, the member and the delimiter. The columns and json layouts
+   * store the name whole and accept any name. */
+  const checkDelimitedNames = (
+    ownerName: string,
+    key: string,
+    binding: Extract<PolymorphicBinding, { layout: "delimited" }>,
+    targets: readonly unknown[],
+  ): void => {
+    const delimiter = delimiterOf(binding);
+    if (delimiter.length === 0)
+      throw new Error(
+        `"${key}" on ${ownerName}: the delimited reference column "${binding.prop}" has an empty ` +
+          `delimiter; declare a non-empty one (Column.PolymorphicRef.delimited.delimiter("|") or ` +
+          `Orm.configure({ polymorphic: { delimiter } })).`,
+      );
+    for (const target of targets) {
+      const name = (target as { readonly modelName?: unknown }).modelName;
+      // The first delimiter in "<name><delimiter>" must be the one appended:
+      // this also catches a name ending in the start of a self-overlapping
+      // delimiter ("Foo:" under "::" stores "Foo:::7", read as "Foo").
+      if (typeof name === "string" && (name + delimiter).indexOf(delimiter) !== name.length)
+        throw new Error(
+          `"${key}" on ${ownerName}: the target model "${name}" contains the delimiter ` +
+            `"${delimiter}" of the delimited reference column "${binding.prop}". The column stores ` +
+            `"<model name>${delimiter}<id>" and splits on the first "${delimiter}", so this model's ` +
+            `references would be read back as another type. Declare a delimiter the name does not ` +
+            `contain (Column.PolymorphicRef.delimited.delimiter("|")), or use the columns or json layout.`,
+        );
+    }
+  };
+
+  /** The delimiters each delimited member's target names were checked
+   * against in `polymorphicRef`. */
+  const delimitersChecked = new WeakMap<Association.PolymorphicBelongsTo<any>, ReadonlySet<string>>();
+
   /** The member's storage layout as the IR speaks it, from its binding:
    * database column names, and for the delimited layout the delimiter
    * (the column's own, else the configured default, else ":", read now). */
@@ -654,12 +773,21 @@ namespace Reflect_ {
         };
       case "json":
         return { layout: "json", column: column(binding.prop) };
-      case "delimited":
-        return {
-          layout: "delimited",
-          column: column(binding.prop),
-          delimiter: binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":",
-        };
+      case "delimited": {
+        // The delimiter is read per use, so the name check runs again
+        // whenever it differs from the last one checked for this member
+        // (a delimiter configured after first reflection).
+        const delimiter = delimiterOf(binding);
+        const checked = delimitersChecked.get(association);
+        if (checked === undefined || !checked.has(delimiter)) {
+          const targets = Association.peekPolymorphicTargets(association);
+          if (targets !== undefined) {
+            checkDelimitedNames(of(ownerCls).name, key, binding, targets);
+            delimitersChecked.set(association, new Set(checked).add(delimiter));
+          }
+        }
+        return { layout: "delimited", column: column(binding.prop), delimiter };
+      }
     }
   };
 
@@ -684,6 +812,7 @@ namespace Reflect_ {
     idTags: readonly string[] | undefined,
   ): void => {
     const meta = of(ownerCls);
+    if (binding.layout === "delimited") checkDelimitedNames(meta.name, key, binding, targets);
     const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
     const column = binding.layout === "columns" ? "discriminator" : "reference";
     const names = declared.map((cls) => of(cls).name);
@@ -876,6 +1005,86 @@ namespace Reflect_ {
       );
     }
     return kind;
+  };
+
+  // ------------------------- relation targets ---------------------------
+
+  /** What a hasOne whose target is a relation reads
+   * (has-one-relation-target.md): the conditions that say which of the
+   * parent's rows belong to the member, and, when the relation is
+   * ordered, the order that says which of them is first. */
+  export type RelationTarget = {
+    readonly conditions: readonly Query.Condition[];
+    /** Present when the relation carries an order: the member is the
+     * first row under it. Every entry states its NULL placement and the
+     * list ends in `id`, so the same row is first on every dialect and
+     * in memory. */
+    readonly first?: { readonly order: readonly Query.OrderEntry<Query.LocalOperand>[] };
+  };
+
+  /** A hasOne's relation target, undefined when its target is a model
+   * class. The target must be known (a relation written in place, or a
+   * split import that has settled): every caller holds the resolved
+   * target class. The relation is BUILT AT EACH CALL from the member's
+   * recipe (`Association.relationOf`), never kept: a scope body or a
+   * `where` in the target that reads changing state (the clock) is
+   * evaluated when the member is used, as the same scope called on a
+   * relation is. The rules are checked on each build, and once at first
+   * reflection when the target is known by then: a `limit`, an `offset`,
+   * an include tree, a bound adapter and an order entry over an
+   * association value are each refused by name.
+   *
+   * The order as the member uses it: an entry over a nullable column or
+   * a derived value states its NULL placement, `"last"` when none was
+   * written (a row with a value is first before a row without one, in
+   * both directions, on every dialect); an entry over a column declared
+   * non-nullable carries none; and `id` ascending is appended
+   * as the tie-break unless some entry already is the bare `id` column
+   * (rows cannot tie beyond `id`, so nothing after it could matter). */
+  export const relationTarget = (ownerCls: any, key: string, association: Association.Any): RelationTarget | undefined => {
+    if (association.kind !== "hasOne" || !association.relation) return undefined;
+    const relation = Association.relationOf(association);
+    const owner = of(ownerCls).name;
+    if (relation === undefined)
+      throw new Error(
+        `"${key}" on ${owner}: the association's code-split target has not resolved yet; ` +
+          `await any query touching it once, then use the member.`,
+      );
+    const refuse = (what: string): never => {
+      throw new Error(
+        `"${key}" on ${owner}: the hasOne target ${what}. A relation as a hasOne target ` +
+          `takes scope calls, where and order, and nothing else.`,
+      );
+    };
+    if (relation.limit !== undefined) refuse("carries a limit");
+    if (relation.offset !== undefined) refuse("carries an offset");
+    if (globalThis.Reflect.ownKeys(relation.includes).length > 0)
+      refuse("carries includes or annotations (load beneath the member through the include tree)");
+    if (relation.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
+    if (relation.order.length === 0) return { conditions: relation.conditions };
+    const targetColumns = of(relation.model).columnsByName;
+    const neverNull = (operand: Query.StatementOperand): boolean => {
+      const name = Query.Operand.columnName(operand);
+      const column = name === undefined ? undefined : targetColumns[name];
+      return column !== undefined && !Column.isNullable(column);
+    };
+    const order: Query.OrderEntry<Query.LocalOperand>[] = relation.order.map((entry) => {
+      if (Query.Operand.hasScalar(entry.operand))
+        return refuse(
+          "is ordered by an association value (an aggregate or a path through another member); " +
+            "its order reads the target's own columns",
+        );
+      const { nulls, ...rest } = entry as Query.OrderEntry<Query.LocalOperand>;
+      // A column the model declares non-nullable has no NULL to place: the
+      // entry carries no placement, so an ordinary index serves the order
+      // (`ORDER BY x DESC NULLS LAST` does not use one, even over a NOT
+      // NULL column). A nullable column, and a derived value, keep an
+      // explicit placement, NULLs last by default.
+      return neverNull(entry.operand) ? rest : { ...rest, nulls: nulls ?? "last" };
+    });
+    if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
+      order.push({ operand: { column: "id" }, direction: "asc" });
+    return { conditions: relation.conditions, first: { order } };
   };
 
   /** The member a has side named as its inverse, on the (already resolved)
@@ -1174,17 +1383,18 @@ namespace Reflect_ {
       };
     });
 
-  /** One column's declarations (Column.Info — kind, primaryKey, tags, the
-   * author's own `meta`) plus where it lives. */
+  /** One column's declarations (Column.Info — kind, nullable, primaryKey,
+   * tags, the author's own `meta`) plus where it lives. */
   export type ColumnInfo = {
     /** Property name on the record. */
     readonly name: string;
-    /** Database column name (the snake_cased property name). */
+    /** Database column name: the name `Column.name` stated, else the
+     * snake_cased property name. */
     readonly column: string;
   } & Column.Info;
 
   /** Enumerate a model's columns for data-driven tooling: `Model.columns(User)`
-   * → `[{ name, column, kind, primaryKey, meta }, ...]` — the ORM's own
+   * → `[{ name, column, kind, nullable, primaryKey, meta }, ...]` — the ORM's own
    * declarations flat, the author's own bag under `meta`. */
   export const columns = (cls: any): ColumnInfo[] => {
     const meta = of(cls);

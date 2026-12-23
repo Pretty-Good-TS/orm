@@ -19,6 +19,20 @@ import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import Adapter from "../../src/query/Adapter.js";
 import Statements from "../helpers/statements.js";
+import {
+  Company,
+  Folder,
+  Remark,
+  Shelf,
+  Template,
+  Version,
+  memoModels,
+  memoSeed,
+  memoTables,
+  pickModels,
+  pickSeed,
+  pickTables,
+} from "../helpers/picks.js";
 import Model from "../../src/Model.js";
 import Preload from "../../src/model/Preload.js";
 import { Album, Photo, Post, Tagging } from "../helpers/traits.js";
@@ -3723,5 +3737,557 @@ describe("write statements on real SQL", () => {
       );
       expect(captured.at(-1)).toMatch(/on duplicate key update "name" = values\("name"\)/i);
     });
+  });
+});
+
+// A hasOne whose target is a relation (has-one-relation-target.md), on real SQL:
+// every form runs through the kysely adapter and through the in-memory
+// adapter over the same rows, and must select the same rows. The emitted
+// SQL is pinned once per form.
+describe("a hasOne whose target is a relation", () => {
+  let fake: FakeAdapter;
+  const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()) as { [column: string]: unknown }[];
+
+  beforeAll(async () => {
+    await sql`create table companies (id integer primary key, name text not null)`.execute(db);
+    await sql`create table branches (
+      id integer primary key,
+      company_id integer not null references companies(id),
+      city text not null,
+      opened integer not null
+    )`.execute(db);
+    await sql`create table rooms (
+      id integer primary key,
+      branch_id integer not null references branches(id),
+      seats integer not null
+    )`.execute(db);
+    await sql`create table templates (id integer primary key, name text not null)`.execute(db);
+    await sql`create table versions (
+      id integer primary key,
+      template_id integer not null references templates(id),
+      body text not null,
+      rank integer,
+      saved_at timestamptz,
+      created_at timestamptz not null
+    )`.execute(db);
+    await sql`create table remarks (
+      id integer primary key,
+      version_id integer not null references versions(id),
+      text text not null
+    )`.execute(db);
+    await sql`create table sheets (
+      id integer primary key,
+      template_id integer not null references templates(id),
+      title text not null,
+      kind text not null
+    )`.execute(db);
+    const seeded = pickSeed();
+    for (const table of pickTables)
+      for (const row of seeded[table]!) await db.insertInto(table).values(row).execute();
+    const stored: { [table: string]: { [column: string]: unknown }[] } = {};
+    for (const table of pickTables) stored[table] = await rows(table);
+    fake = new FakeAdapter(stored, { models: pickModels });
+  }, 60000);
+
+  /** The same read on both executors. */
+  const both = async <T>(read: (executor: Adapter) => PromiseLike<T>): Promise<T> => {
+    const fromSql = await read(adapter);
+    const fromMemory = await read(fake);
+    expect(fromSql).toEqual(fromMemory);
+    return fromSql;
+  };
+  const captured = async (read: (executor: Adapter) => PromiseLike<unknown>): Promise<string[]> => {
+    capturedSql.length = 0;
+    await read(capturing);
+    return [...capturedSql];
+  };
+
+  test("preload: one lateral-join statement for every parent", async () => {
+    const picked = await both(async (executor) =>
+      (
+        await Company.on(executor)
+          .order((c) => c.id)
+          .includes({ primaryBranch: {}, oldestBranch: { rooms: {} }, newestBranch: {} })
+          .all()
+      ).map((c) => [
+        c.primaryBranch?.id ?? null,
+        c.oldestBranch?.id ?? null,
+        c.oldestBranch?.rooms.map((r) => r.id).sort() ?? null,
+        c.newestBranch?.id ?? null,
+      ]),
+    );
+    expect(picked).toEqual([
+      [10, 11, [], 10],
+      [20, 21, [5, 6, 7], 20],
+      [null, null, null, null],
+    ]);
+    const statements = await captured((executor) => Company.on(executor).includes({ oldestBranch: {} }).all());
+    expect(statements).toEqual([
+      'select * from "companies"',
+      'select "branches".* from (select "company_id" as "$key" from "branches" where 1 = 0 union all select $1 union all select $2 union all select $3) as "$groups" ' +
+        'cross join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc, "id" asc limit $4) as "branches"',
+    ]);
+  });
+
+  test("preload: scope, descending order, tie, nullable order column, explicit NULL placement, ad hoc where", async () => {
+    const picked = await both(async (executor) =>
+      (
+        await Template.on(executor)
+          .order((t) => t.id)
+          .includes({
+            draftVersion: { remarks: {} },
+            firstDraft: {},
+            lowestRanked: {},
+            rankedNullsFirst: {},
+            longest: {},
+            plain: {},
+            savedVersion: {},
+          })
+          .all()
+      ).map((t) => [
+        t.draftVersion?.id ?? null,
+        t.draftVersion?.remarks.length ?? null,
+        t.firstDraft?.id ?? null,
+        t.lowestRanked?.id ?? null,
+        t.rankedNullsFirst?.id ?? null,
+        t.longest?.id ?? null,
+        t.plain?.id ?? null,
+        // a relation with no order: an ordinary hasOne over the saved rows
+        t.savedVersion?.id ?? null,
+      ]),
+    );
+    expect(picked).toEqual([
+      [4, 2, 2, 1, 2, 4, 1, 1],
+      [5, 1, 5, 5, 5, 5, null, null],
+      [null, null, null, null, null, null, null, null],
+      [null, null, null, 7, 7, null, null, 7],
+    ]);
+    const statements = await captured((executor) => Template.on(executor).includes({ longest: {} }).all());
+    expect(statements[1]).toBe(
+      'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1 union all select $2 union all select $3 union all select $4) as "$groups" ' +
+        'cross join lateral (select * from "versions" where "body" like $5 and "template_id" = "$groups"."$key" ' +
+        'order by "rank" desc nulls last, "created_at" asc, "id" asc limit $6) as "versions"',
+    );
+    // the numbering column never reaches the records
+    const [template] = await Template.on(adapter).where({ id: 1 }).includes({ longest: {} }).all();
+    expect(Object.keys(template!.longest!)).not.toContain("$first");
+  });
+
+  test("lazy load agrees with the preload on both executors", async () => {
+    for (const executor of [adapter, fake]) {
+      const loaded = await Template.on(executor).order((t) => t.id).includes({ draftVersion: {}, lowestRanked: {}, longest: {} }).all();
+      const lazy = await Template.on(executor).order((t) => t.id).all();
+      for (const [index, template] of lazy.entries()) {
+        expect((await template.draftVersion)?.id).toBe(loaded[index]!.draftVersion?.id);
+        expect((await template.lowestRanked)?.id).toBe(loaded[index]!.lowestRanked?.id);
+        expect((await template.longest)?.id).toBe(loaded[index]!.longest?.id);
+      }
+    }
+    const statements = await captured(async (executor) => {
+      const template = (await Template.on(executor).where({ id: 1 }).first())!;
+      return template.draftVersion;
+    });
+    expect(statements[1]).toBe(
+      'select * from "versions" where ("template_id" = $1 and "saved_at" is null) order by "created_at" desc, "id" asc limit $2',
+    );
+  });
+
+  test("where and order by a column of the picked row", async () => {
+    const ids = (read: (executor: Adapter) => PromiseLike<readonly { readonly id: number }[]>) =>
+      both(async (executor) => (await read(executor)).map((record) => record.id));
+    expect(await ids((e) => Template.on(e).where((t) => t.draftVersion.body.eq("long b")).order((t) => t.id).all())).toEqual([1]);
+    expect(await ids((e) => Template.on(e).where((t) => t.draftVersion.body.eq("short")).all())).toEqual([]);
+    expect(await ids((e) => Template.on(e).where((t) => t.draftVersion.body.isNull()).order((t) => t.id).all())).toEqual([3, 4]);
+    expect(await ids((e) => Template.on(e).where((t) => t.lowestRanked.rank.isNull()).order((t) => t.id).all())).toEqual([3, 4]);
+    expect(await ids((e) => Company.on(e).where((c) => c.oldestBranch.city.eq("Tromso")).all())).toEqual([1]);
+    expect(await ids((e) => Company.on(e).order((c) => c.newestBranch.opened, "desc", { nulls: "last" }).all())).toEqual([2, 1, 3]);
+    expect(await ids((e) => Company.on(e).order((c) => c.oldestBranch.opened).order((c) => c.id).all())).toEqual([2, 1, 3]);
+    const statements = await captured((executor) =>
+      Template.on(executor).where((t) => t.draftVersion.body.eq("long b")).all(),
+    );
+    expect(statements).toEqual([
+      'select * from "templates" where (select "body" as "value" from "versions" where ("template_id" = "templates"."id" and "saved_at" is null) ' +
+        'order by "versions"."created_at" desc, "versions"."id" asc limit $1) = $2',
+    ]);
+  });
+
+  test("annotate and pluck read the picked row", async () => {
+    expect(
+      await both(async (executor) =>
+        (
+          await Template.on(executor)
+            .order((t) => t.id)
+            .annotate((t) => ({ draftBody: t.draftVersion.body, lowest: t.lowestRanked.rank }))
+            .all()
+        ).map((t) => [t.draftBody, t.lowest]),
+      ),
+    ).toEqual([
+      ["long b", 2],
+      ["long d", 1],
+      [null, null],
+      [null, null],
+    ]);
+    expect(
+      await both((executor) => Company.on(executor).order((c) => c.id).pluck((c) => c.primaryBranch.city)),
+    ).toEqual(["Bergen", "Lima", null]);
+  });
+
+  test("some, none and every: existence of a candidate, and filters on the picked row", async () => {
+    const ids = (build: (t: any) => unknown) =>
+      both(async (executor) =>
+        (await Template.on(executor).where(build as never).order((t) => t.id).all()).map((t) => t.id),
+      );
+    expect(await ids((t: any) => t.draftVersion.some())).toEqual([1, 2]);
+    expect(await ids((t: any) => t.draftVersion.none())).toEqual([3, 4]);
+    expect(await ids((t: any) => t.draftVersion.some((v: any) => v.rank.gte(5)))).toEqual([1]);
+    expect(await ids((t: any) => t.draftVersion.some((v: any) => v.body.eq("short")))).toEqual([]);
+    expect(await ids((t: any) => t.draftVersion.some(Version.scopes.ranked))).toEqual([1, 2]);
+    expect(await ids((t: any) => t.draftVersion.none((v: any) => v.rank.gte(5)))).toEqual([2, 3, 4]);
+    expect(await ids((t: any) => t.draftVersion.every((v: any) => v.rank.gte(5)))).toEqual([1, 3, 4]);
+    // NULL data: version 2 (rank NULL) is template 1's first draft by id
+    expect(await ids((t: any) => t.firstDraft.some((v: any) => v.rank.gte(0)))).toEqual([2]);
+    expect(await ids((t: any) => t.firstDraft.none((v: any) => v.rank.gte(0)))).toEqual([1, 3, 4]);
+    // a NULL rank is UNKNOWN, which never witnesses against `every`
+    expect(await ids((t: any) => t.firstDraft.every((v: any) => v.rank.gte(0)))).toEqual([1, 2, 3, 4]);
+    const statements = await captured((executor) =>
+      Template.on(executor).where((t) => t.draftVersion.some((v) => v.rank.gte(5))).all(),
+    );
+    expect(statements).toEqual([
+      'select * from "templates" where exists (select * from "versions" where ((select "id" as "value" from "versions" ' +
+        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc, "versions"."id" asc limit $1) = "versions"."id" and "rank" >= $2))',
+    ]);
+  });
+
+  test("a correlated filter, an aggregate beneath the picked row, and the member reached through other members", async () => {
+    expect(
+      await both(async (executor) =>
+        (
+          await Company.on(executor)
+            .where((c) => c.primaryBranch.some((b) => b.companyId.eq(c.id)))
+            .order((c) => c.id)
+            .all()
+        ).map((c) => c.id),
+      ),
+    ).toEqual([1, 2]);
+    const counts = (member: "primaryBranch" | "oldestBranch" | "newestBranch", floor: number) =>
+      both(async (executor) =>
+        (
+          await Company.on(executor)
+            .where((c) => c[member].rooms.count().gte(floor))
+            .order((c) => c.id)
+            .all()
+        ).map((c) => c.id),
+      );
+    expect(await counts("primaryBranch", 2)).toEqual([1]);
+    expect(await counts("oldestBranch", 2)).toEqual([2]);
+    expect(await counts("oldestBranch", 0)).toEqual([1, 2, 3]);
+    expect(
+      await both(async (executor) =>
+        (
+          await Company.on(executor)
+            .order((c) => c.id)
+            .annotate((c) => ({ seats: c.oldestBranch.rooms.sum((r) => r.seats) }))
+            .all()
+        ).map((c) => c.seats),
+      ),
+    ).toEqual([null, 3, null]);
+    expect(
+      await both(async (executor) =>
+        (
+          await Remark.on(executor)
+            .where((r) => r.version.template.draftVersion.body.eq("long b"))
+            .order((r) => r.id)
+            .all()
+        ).map((r) => r.id),
+      ),
+    ).toEqual([1, 2, 3]);
+    const statements = await captured((executor) =>
+      Company.on(executor).where((c) => c.oldestBranch.rooms.count().gte(2)).all(),
+    );
+    expect(statements).toEqual([
+      'select * from "companies" where (select count(*)::bigint as "value" from "rooms" where exists (select * from "branches" ' +
+        'where ("id" = "rooms"."branch_id" and (select "id" as "value" from "branches" where "company_id" = "companies"."id" ' +
+        'order by "branches"."opened" asc, "branches"."id" asc limit $1) = "branches"."id"))) >= $2',
+    ]);
+  });
+
+  test("a target ordered by a column named like the subquery's own alias", async () => {
+    class Device extends Model.define("PickDevice", "pick_devices", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            highest = Association.hasOne(Reading.order((r) => r.value, "desc"), { inverse: (r) => r.device });
+          },
+      )
+      .base() {}
+    class Reading extends Model.define("PickReading", "pick_readings", {
+      id: Column.Int32,
+      deviceId: Column.Int32.pipe(Column.foreignKey(() => Device)),
+      value: Column.Int32,
+      label: Column.String,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            device = Association.belongsTo(Device);
+          },
+      )
+      .base() {}
+    await sql`create table pick_devices (id integer primary key)`.execute(db);
+    await sql`create table pick_readings (
+      id integer primary key, device_id integer not null, value integer not null, label text not null
+    )`.execute(db);
+    await sql`insert into pick_devices (id) values (1)`.execute(db);
+    await sql`insert into pick_readings (id, device_id, value, label) values (1, 1, 3, 'z'), (2, 1, 9, 'a')`.execute(db);
+    const memory = new FakeAdapter(
+      { pick_devices: await rows("pick_devices"), pick_readings: await rows("pick_readings") },
+      { models: [Device, Reading] },
+    );
+    for (const executor of [adapter, memory]) {
+      const on = Device.on(executor);
+      expect((await on.annotate((d) => ({ label: d.highest.label })).all()).map((d) => d.label)).toEqual(["a"]);
+      expect((await on.where((d) => d.highest.label.eq("a")).all()).length).toBe(1);
+      expect((await on.where((d) => d.highest.some((r) => r.label.eq("a"))).all()).length).toBe(1);
+      expect((await on.includes({ highest: {} }).first())!.highest?.id).toBe(2);
+    }
+    capturedSql.length = 0;
+    await Device.on(capturing).where((d) => d.highest.label.eq("a")).all();
+    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc, "pick_readings"."id" asc limit');
+  });
+
+  test("a polymorphic inverse, declared by a trait: each host picks among its own rows", async () => {
+    await sql`create table folders (id integer primary key, name text not null)`.execute(db);
+    await sql`create table shelves (id integer primary key, name text not null)`.execute(db);
+    await sql`create table memos (
+      id integer primary key, subject_type text not null, subject_id integer not null,
+      text text not null, starred boolean not null
+    )`.execute(db);
+    const seeded = memoSeed();
+    for (const table of memoTables)
+      for (const row of seeded[table]!) await db.insertInto(table).values(row).execute();
+    const stored: { [table: string]: { [column: string]: unknown }[] } = {};
+    for (const table of memoTables) stored[table] = await rows(table);
+    const memory = new FakeAdapter(stored, { models: memoModels });
+    for (const executor of [adapter, memory]) {
+      const folders = await Folder.on(executor).order((f) => f.id).includes({ latestMemo: {}, latestStarred: {} }).all();
+      expect(folders.map((f) => [f.latestMemo?.id ?? null, f.latestStarred?.id ?? null])).toEqual([
+        [3, 1],
+        [null, null],
+      ]);
+      const shelf = (await Shelf.on(executor).includes({ latestMemo: {} }).first())!;
+      expect(shelf.latestMemo?.id).toBe(4);
+      expect((await (await Folder.on(executor).where({ id: 1 }).first())!.latestStarred)?.id).toBe(1);
+      expect((await Folder.on(executor).where((f) => f.latestMemo.text.eq("newest")).all()).map((f) => f.id)).toEqual([1]);
+      expect((await Shelf.on(executor).where((s) => s.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(1);
+      expect((await Folder.on(executor).where((f) => f.latestMemo.some((m) => m.starred.eq(true))).all()).length).toBe(0);
+    }
+    capturedSql.length = 0;
+    await Folder.on(capturing).includes({ latestMemo: {} }).all();
+    expect(capturedSql[1]).toBe(
+      'select "memos".* from (select "subject_id" as "$key" from "memos" where 1 = 0 union all select $1 union all select $2) as "$groups" ' +
+        'cross join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc limit $4) as "memos"',
+    );
+  });
+
+  test("a scoped include and a scope call: the first row, if it is in the scope", async () => {
+    for (const executor of [adapter, fake]) {
+      const scoped = await Template.on(executor)
+        .order((t) => t.id)
+        .includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) })
+        .all();
+      expect(scoped.map((t) => t.lowestRanked.drafts()?.id ?? null)).toEqual([null, 5, null, null]);
+      const lazy = await Template.on(executor).order((t) => t.id).all();
+      const ids: (number | null)[] = [];
+      for (const template of lazy) ids.push((await template.lowestRanked.drafts())?.id ?? null);
+      expect(ids).toEqual([null, 5, null, null]);
+    }
+    const statements = await captured(async (executor) => {
+      const [template] = await Template.on(executor)
+        .where({ id: 2 })
+        .includes({ lowestRanked: Model.scoped(Version.scopes.drafts, {}) })
+        .all();
+      return (await Template.on(executor).where({ id: 2 }).first())!.lowestRanked.drafts().then(() => template);
+    });
+    expect(statements[1]).toBe(
+      'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1) as "$groups" ' +
+        'cross join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc limit $2) as "versions" ' +
+        'where "saved_at" is null',
+    );
+    expect(statements[3]).toBe(
+      'select * from "versions" where ((select "id" as "value" from "versions" where "template_id" = $1 ' +
+        'order by "versions"."rank" asc nulls last, "versions"."id" asc limit $2) = "versions"."id" and "saved_at" is null) limit $3',
+    );
+  });
+
+  test("a relation with no order: an ordinary hasOne, where two rows are the loud error on both executors", async () => {
+    for (const executor of [adapter, fake])
+      expect(
+        (await Template.on(executor).where((t) => t.savedVersion.body.eq("plain")).all()).map((t) => t.id),
+      ).toEqual([4]);
+    // a second saved version for template 4: the path now sees two rows,
+    // which is the loud error in SQL and in memory
+    await db
+      .insertInto("versions")
+      .values({ id: 99, template_id: 4, body: "again", rank: null, saved_at: "2026-03-03T00:00:00Z", created_at: "2026-03-03T00:00:00Z" })
+      .execute();
+    try {
+      const memory = new FakeAdapter(
+        { templates: await rows("templates"), versions: await rows("versions") },
+        { models: pickModels },
+      );
+      for (const executor of [adapter, memory])
+        await expect(
+          Template.on(executor).where((t) => t.savedVersion.body.eq("plain")).all(),
+        ).rejects.toThrow(/more than one row|returned 2 rows/);
+    } finally {
+      await db.deleteFrom("versions").where("id", "=", 99).execute();
+    }
+  });
+
+  test("Select.first composes with count, projection, order and limit, as over a table of the first rows", async () => {
+    const first: Query.Select = {
+      type: "select",
+      model: "Version",
+      table: "versions",
+      conditions: [{ operand: { column: "body" }, op: "like", value: "long%" }],
+      order: [{ operand: { column: "id" }, direction: "desc" }],
+      includes: [],
+      first: {
+        per: "template_id",
+        order: [
+          { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
+          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+        ],
+        filter: [{ operand: { column: "rank" }, op: "gte", value: 1 }],
+      },
+    };
+    for (const executor of [adapter, fake]) {
+      // first rows of the "long%" versions: 4 (template 1) and 5 (template 2)
+      expect((await Statements.select(executor, first)).map((row) => row["id"])).toEqual([5, 4]);
+      expect(await Statements.count(executor, first)).toBe(2);
+      expect(await Statements.count(executor, { ...first, limit: 1 })).toBe(1);
+      expect(
+        await Statements.select(executor, {
+          ...first,
+          limit: 1,
+          projection: { entries: [{ key: "body", value: { column: "body" } }] },
+        }),
+      ).toEqual([{ "$p:0": "long d" }]);
+      // the filter applies to the first row only: rank >= 5 keeps version 4 alone
+      expect(
+        (
+          await Statements.select(executor, {
+            ...first,
+            first: { ...first.first!, filter: [{ operand: { column: "rank" }, op: "gte", value: 5 }] },
+          })
+        ).map((row) => row["id"]),
+      ).toEqual([4]);
+    }
+  });
+
+  test("the three compilations agree: lateral join, window function (SQLite's form), and memory", async () => {
+    // the same adapter declared as SQLite compiles the window form, which
+    // Postgres runs too
+    const windowed = new KyselyAdapter(
+      new Kysely({ dialect: capturingDialect(pgliteDialect(client), capturedSql) }),
+      { dialect: "sqlite", canonicalJson: true },
+    );
+    const read = async (executor: Adapter) =>
+      (
+        await Template.on(executor)
+          .order((t) => t.id)
+          .includes({
+            draftVersion: { remarks: {} },
+            lowestRanked: Model.scoped(Version.scopes.drafts, {}),
+            rankedNullsFirst: {},
+            longest: {},
+          })
+          .all()
+      ).map((t) => [
+        t.draftVersion?.id ?? null,
+        t.draftVersion?.remarks.length ?? null,
+        t.lowestRanked.drafts()?.id ?? null,
+        t.rankedNullsFirst?.id ?? null,
+        t.longest?.id ?? null,
+      ]);
+    const lateral = await read(adapter);
+    capturedSql.length = 0;
+    expect(await read(windowed)).toEqual(lateral);
+    expect(capturedSql.filter((statement) => statement.includes("row_number() over")).length).toBe(4);
+    expect(capturedSql.some((statement) => statement.includes("lateral"))).toBe(false);
+    expect(await read(fake)).toEqual(lateral);
+  });
+
+  test("the lateral preload reads one row per parent through an index on (parent key, order column, id)", async () => {
+    await sql`create table plan_branches (
+      id integer primary key, company_id integer not null, city text not null, opened integer not null
+    )`.execute(db);
+    await sql`insert into plan_branches (id, company_id, city, opened)
+      select n, n % 200, 'c', n % 37 from generate_series(1, 20000) as n`.execute(db);
+    await sql`create index plan_branches_first on plan_branches (company_id, opened, id)`.execute(db);
+    await sql`analyze plan_branches`.execute(db);
+    const plan = await sql<{ "QUERY PLAN": string }>`explain (analyze, costs off, timing off, summary off)
+      select "plan_branches".* from (select "company_id" as "$key" from "plan_branches" where 1 = 0
+        union all select 1 union all select 2 union all select 3) as "$groups"
+      cross join lateral (select * from "plan_branches" where "company_id" = "$groups"."$key"
+        order by "opened" asc, "id" asc limit 1) as "plan_branches"`.execute(db);
+    const lines = plan.rows.map((row) => row["QUERY PLAN"]);
+    process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], lines.join("\n") + "\n");
+    const text = lines.join("\n");
+    expect(text).toMatch(/Index Scan using plan_branches_first/);
+    // one row read per parent: the index scan runs three times, one row each
+    expect(text).toMatch(/Index Scan using plan_branches_first[^\n]*rows=1(\.00)? loops=3/);
+    expect(text).not.toMatch(/Sort|WindowAgg/);
+  });
+
+  test("a descending order over a non-nullable column carries no NULL placement, so an ordinary ascending index serves it", async () => {
+    class PlanCompany extends Model.define("PlanCompany", "plan_companies", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            newest = Association.hasOne(PlanBranch.order((b) => b.opened, "desc"), { inverse: (b) => b.company });
+          },
+      )
+      .base() {}
+    class PlanBranch extends Model.define("PlanBranch", "plan_branches", {
+      id: Column.Int32,
+      companyId: Column.Int32.pipe(Column.foreignKey(() => PlanCompany)),
+      city: Column.String,
+      opened: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            company = Association.belongsTo(PlanCompany);
+          },
+      )
+      .base() {}
+    await sql`create table plan_companies (id integer primary key)`.execute(db);
+    await sql`insert into plan_companies (id) values (1), (2), (3)`.execute(db);
+    capturedSql.length = 0;
+    const loaded = await PlanCompany.on(capturing).order((c) => c.id).includes({ newest: {} }).all();
+    // opened = n % 37: the newest branch of each company has opened 36, lowest id first
+    expect(loaded.map((c) => [c.newest?.opened, c.newest?.companyId])).toEqual([[36, 1], [36, 2], [36, 3]]);
+    const statement = capturedSql[1]!;
+    expect(statement).toContain('order by "opened" desc, "id" asc limit');
+    // the adapter's own statement, with its parameters written in
+    const literal = statement.replace("$1", "1").replace("$2", "2").replace("$3", "3").replace("$4", "1");
+    const plan = await sql<{ "QUERY PLAN": string }>`explain (analyze, costs off, timing off, summary off, buffers off) ${sql.raw(literal)}`.execute(db);
+    const text = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+    process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], statement + "\n" + text + "\n");
+    // the index is (company_id, opened, id), all ascending: the mixed
+    // order desc/asc is served by reading the prefix, with at most an
+    // incremental sort over one company's equal-opened rows, never the table
+    expect(text).toMatch(/plan_branches_first/);
+    expect(text).not.toMatch(/Seq Scan on plan_branches|WindowAgg/);
+  });
+
+  test("composed into a hand-written kysely query through relation.filter", async () => {
+    const filtered = await db
+      .selectFrom("templates")
+      .select("id")
+      .where(adapter.filter(Template.where((t) => t.draftVersion.rank.gte(5))))
+      .execute();
+    expect(filtered.map((row) => row.id)).toEqual([1]);
   });
 });

@@ -158,3 +158,45 @@ describe("the chain step's declaration", () => {
     ]);
   });
 });
+
+describe("a .generate entry over a column's own generator", () => {
+  // A column's generator is declared in one place (writes.md §5): refused by
+  // name at the step, override included, rather than accepted and never run.
+  const columns = () => ({
+    id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+    code: Column.String.pipe(Column.generate(() => "column")),
+  });
+  const refusal = (step: string) =>
+    `${step}: "code" has a generator piped on its column (Column.generate); a column's generator is declared in one place`;
+
+  test("is refused on a model, with and without { override: true }", () => {
+    expect(() =>
+      Model.define("Piped", "pipeds", columns())
+        // @ts-expect-error `code` pipes its own generator
+        .generate({ code: () => "block" }),
+    ).toThrow(refusal(".generate on model Piped"));
+    expect(() =>
+      Model.define("Piped", "pipeds", columns())
+        // @ts-expect-error `code` pipes its own generator, and an override cannot replace it
+        .generate({ code: Model.generate(() => "block", { override: true }) }),
+    ).toThrow(refusal(".generate on model Piped"));
+  });
+
+  test("is refused on a trait", () => {
+    expect(() =>
+      Model.trait({ code: columns().code })
+        // @ts-expect-error `code` pipes its own generator
+        .generate({ code: () => "block" }),
+    ).toThrow(refusal(".generate on a trait"));
+  });
+
+  test("is refused at .with when the trait generates a column the host pipes a generator on", () => {
+    class Coded extends Model.trait({ code: Column.String }).generate({ code: () => "trait" }).base() {}
+    expect(() =>
+      Model.define("Piped", "pipeds", columns())
+        .with(Coded)
+        // @ts-expect-error `.with` returned the refusal, not the chain
+        .base(),
+    ).toThrow(refusal(".with(Coded) on model Piped"));
+  });
+});

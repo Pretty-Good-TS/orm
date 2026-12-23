@@ -4,9 +4,11 @@ import type {
   DeleteResult,
   Expression,
   ExpressionBuilder,
+  Generated,
   InsertQueryBuilder,
   InsertResult,
   Kysely,
+  RawBuilder,
   Selectable,
   SelectQueryBuilder,
   Sql,
@@ -25,7 +27,7 @@ import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
-import type { ColumnsMatch } from "../model/Naming.js";
+import type { ColumnsMatch, WireOf } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
@@ -53,6 +55,38 @@ const bindValue = (value: unknown): unknown => {
  * special-cased there (empty-list guard, IS NULL); the satisfies keeps the
  * map exhaustive, so a new Query.Op fails here instead of at a runtime
  * default. */
+/** The row-number column a `Select.first` statement numbers its rows
+ * under; never returned. */
+const FIRST_COLUMN = "$first";
+
+/** The derived table of group keys a lateral `Select.first` is driven by,
+ * and its one column. */
+const GROUP_SOURCE = "$groups";
+const GROUP_KEY = "$key";
+
+/** The groups a `Select.first` statement asks for, when it names them: a
+ * top-level `per IN (values)` condition over plain non-null values. The
+ * distinct values, and the statement's other conditions. */
+const groupValues = (
+  conditions: readonly Query.Condition[],
+  per: string,
+): { readonly values: readonly unknown[]; readonly rest: readonly Query.Condition[] } | undefined => {
+  const index = conditions.findIndex(
+    (c) =>
+      "operand" in c &&
+      "column" in c.operand &&
+      c.operand.column === per &&
+      c.op === "in" &&
+      "value" in c &&
+      Array.isArray(c.value) &&
+      c.value.length > 0 &&
+      c.value.every((value) => value !== null && typeof value !== "object"),
+  );
+  if (index === -1) return undefined;
+  const values = [...new Set((conditions[index] as { readonly value: readonly unknown[] }).value)];
+  return { values, rest: conditions.filter((_c, i) => i !== index) };
+};
+
 const OPERATORS = {
   eq: "=",
   neq: "!=",
@@ -206,7 +240,8 @@ export type AliasedFilter<DB, T extends keyof DB, A extends string> = (
  * interpolations become bound parameters). Raw SQL is deliberately NOT a
  * core IR kind; it enters through the adapter that can host it, so it
  * exists exactly where a SQL database does. The callback runs in DB space
- * (snake_case columns) on the UNCHECKED side of the model ↔ schema seam,
+ * (stored column names: `Column.name`, else snake_case) on the UNCHECKED
+ * side of the model ↔ schema seam,
  * like `.query` anchors. Inside composed filters the enclosing query may
  * bind more tables: unqualified columns resolve against the innermost
  * scope — qualify explicitly when composing into joins. */
@@ -224,7 +259,8 @@ export type NativeExpression<DB, T extends keyof DB> = (
 ) => Expression<any>;
 
 // The model ↔ schema seam (Naming.ColumnsMatch), verified at the composition
-// site: every model column must exist in the DB table (snake_cased) with a
+// site: every model column must exist in the DB table (under its stored
+// name: `Column.name`, else snake_case) with a
 // compatible type. Comparison is against kysely's `Selectable` projection,
 // so codegen wrappers (`Generated<number>`, `ColumnType<Date, ...>`) compare
 // by their read type.
@@ -282,6 +318,9 @@ export type DialectCapabilities<
   readonly scalarSubqueries: true;
   readonly orderableDurations: [D] extends ["postgres"] ? true : false;
   readonly compositeComparisons: true;
+  /** Ordered scalar subqueries and window functions, on all three. */
+  readonly firstRowSubqueries: true;
+  readonly firstRowPerGroup: true;
   /** Postgres and SQLite name the conflict target (`ON CONFLICT (cols)`);
    * MySQL resolves against any unique key (writes.md §2, §10). */
   readonly conflictTargets: [D] extends ["postgres" | "sqlite"] ? true : false;
@@ -302,6 +341,8 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     scalarSubqueries: true,
     orderableDurations: dialect === "postgres",
     compositeComparisons: true,
+    firstRowSubqueries: true,
+    firstRowPerGroup: true,
     conflictTargets: dialect !== "mysql",
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
@@ -773,7 +814,39 @@ export class KyselyAdapter<
         : from.select((eb: ExpressionBuilder<any, any>) =>
             (this.compileOperand(eb, select.operand) as any).as("value")
           );
-    return this.withConditions(selected, scalar.conditions);
+    const filtered = this.withConditions(selected, scalar.conditions);
+    // `first` reads the first row under the order (has-one-relation-target.md).
+    // Its columns are qualified with the scalar's table: the subquery
+    // selects under the alias "value", and an unqualified ORDER BY name
+    // resolves to an output alias before a table column, so a target
+    // ordered by a column named `value` would sort by the selected
+    // expression.
+    return scalar.first === undefined
+      ? filtered
+      : this.applyOrder(
+          filtered,
+          scalar.first.order.map((entry) => ({
+            ...entry,
+            operand: Query.Operand.mapColumn(entry.operand, (column) => `${scalar.table}.${column}`),
+          })),
+        ).limit(1);
+  }
+
+  /** One ORDER BY entry list as SQL fragments, for a window's own ORDER BY
+   * (`applyOrder` is the statement-level form, with the same NULL
+   * placement rules). */
+  private orderFragments(order: readonly Query.OrderEntry[]): RawBuilder<unknown>[] {
+    return order.flatMap((entry) => {
+      const compiled = this.compileOperand(expressionBuilder(), entry.operand);
+      const direction = sql.raw(entry.direction);
+      if (entry.nulls === undefined) return [sql`${compiled} ${direction}`];
+      return this.dialect === "mysql"
+        ? [
+            sql`(${compiled} is null) ${sql.raw(entry.nulls === "first" ? "desc" : "asc")}`,
+            sql`${compiled} ${direction}`,
+          ]
+        : [sql`${compiled} ${direction} nulls ${sql.raw(entry.nulls)}`];
+    });
   }
 
   /** ORDER BY over operands. An entry without `nulls` takes the dialect's
@@ -827,10 +900,13 @@ export class KyselyAdapter<
    * appended: every entry compiles like a projection entry, under the
    * positional alias (`$a:<index>`, never a caller key). */
   private selectRows(
-    table: string,
-    annotations: Query.Annotations | undefined
+    from: SelectQueryBuilder<any, any, any>,
+    annotations: Query.Annotations | undefined,
+    /** Named when the source is a `first` (`firstRows`), which may join
+     * a driver table beside the rows: the table's columns only. */
+    table?: string
   ): SelectQueryBuilder<any, any, any> {
-    const all = this.raw.selectFrom(table).selectAll();
+    const all = table === undefined ? from.selectAll() : from.selectAll(table);
     if (annotations === undefined || annotations.entries.length === 0) return all;
     return all.select((eb) =>
       annotations.entries.map((entry, index) =>
@@ -860,20 +936,95 @@ export class KyselyAdapter<
     // compile. `distinct` is SQL DISTINCT. Include trees never reach this
     // method: the lower-includes plugin in the default set turns them into
     // the flat child statements this method runs.
+    // With `first` the statement reads from the first rows (`firstRows`),
+    // under the table's own name, so everything below compiles unchanged.
+    const first = query.first;
+    const from = (): SelectQueryBuilder<any, any, any> =>
+      first === undefined
+        ? this.withConditions(this.raw.selectFrom(query.table) as SelectQueryBuilder<any, any, any>, query.conditions)
+        : this.firstRows(query, first);
     let qb: SelectQueryBuilder<any, any, any> =
       projection === undefined
-        ? this.selectRows(query.table, query.annotations)
-        : this.raw.selectFrom(query.table).select((eb) =>
+        ? this.selectRows(from(), query.annotations, first === undefined ? undefined : query.table)
+        : from().select((eb) =>
             projection.entries.map((entry, index) =>
               (this.compileOperand(eb, entry.value) as any).as(`$p:${index}`),
             ),
           );
     if (projection?.distinct) qb = qb.distinct();
-    qb = this.withConditions(qb, query.conditions);
     qb = this.applyOrder(qb, query.order);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
-    return qb.execute();
+    const rows = (await qb.execute()) as { [column: string]: unknown }[];
+    // `select *` over the derived table carries its numbering column
+    if (first !== undefined && projection === undefined) for (const row of rows) delete row[FIRST_COLUMN];
+    return rows;
+  }
+
+  /** `Select.first` (has-one-relation-target.md) as the FROM of a
+   * statement: the first row under `first.order` for each value of
+   * `first.per` among the rows passing the statement's conditions, under
+   * the table's own name, with `first.filter` applied to those rows. Two
+   * compilations, the same rows:
+   *
+   * - **A lateral join**, on Postgres and MySQL, when the statement names
+   *   the groups it wants as a top-level `per IN (values)` condition (what
+   *   the include plan sends: the parents' keys). One derived row per
+   *   value drives a correlated `ORDER BY … LIMIT 1` subquery, so with an
+   *   index on (per, order columns) the database reads one row per group.
+   *   The driver's first arm selects `per` from the table with a false
+   *   WHERE: it returns nothing and gives the bound values the column's
+   *   type.
+   * - **A window function** otherwise (SQLite has no lateral join; a
+   *   statement with no such condition has no list of groups to drive
+   *   one): the rows numbered within each group by the order, keeping
+   *   row 1. It reads every candidate row. */
+  private firstRows(
+    query: Query.Select,
+    first: NonNullable<Query.Select["first"]>,
+  ): SelectQueryBuilder<any, any, any> {
+    const groups = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    if (groups !== undefined) {
+      const driver = sql`(select ${sql.ref(first.per)} as ${sql.ref(GROUP_KEY)} from ${sql.table(query.table)} where 1 = 0${sql.join(
+        groups.values.map((value) => sql` union all select ${bindValue(value)}`),
+        sql``,
+      )})`;
+      const one = this.applyOrderFragments(
+        this.withConditions(this.raw.selectFrom(query.table).selectAll(), groups.rest).where(
+          sql<SqlBool>`${sql.ref(first.per)} = ${sql.ref(`${GROUP_SOURCE}.${GROUP_KEY}`)}`,
+        ),
+        first.order,
+      ).limit(1);
+      return this.withConditions(
+        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).crossJoinLateral(
+          one.as(query.table),
+        ) as SelectQueryBuilder<any, any, any>,
+        first.filter ?? [],
+      );
+    }
+    const numbered = this.withConditions(
+      this.raw
+        .selectFrom(query.table)
+        .selectAll()
+        .select(
+          sql<number>`row_number() over (partition by ${sql.ref(first.per)} order by ${sql.join(
+            this.orderFragments(first.order),
+          )})`.as(FIRST_COLUMN),
+        ),
+      query.conditions,
+    ).as(query.table);
+    return this.withConditions(
+      (this.raw.selectFrom(numbered as any) as SelectQueryBuilder<any, any, any>).where(FIRST_COLUMN, "=", 1),
+      first.filter ?? [],
+    );
+  }
+
+  private applyOrderFragments<QB extends SelectQueryBuilder<any, any, any>>(
+    qb: QB,
+    order: readonly Query.OrderEntry[],
+  ): QB {
+    for (const fragment of this.orderFragments(order)) qb = qb.orderBy(fragment as any) as QB;
+    return qb;
   }
 
   /** The aggregation statement: WHERE from the relation, GROUP BY the key
@@ -922,11 +1073,16 @@ export class KyselyAdapter<
   }
 
   async count(query: Query.Select, _options?: Adapter.Options): Promise<number> {
+    // `first`: the counted set is the first rows (`firstRows`).
+    const first = query.first;
+    const filtered = (): SelectQueryBuilder<any, any, any> =>
+      first === undefined
+        ? this.withConditions(this.raw.selectFrom(query.table) as SelectQueryBuilder<any, any, any>, query.conditions)
+        : this.firstRows(query, first);
     // limit/offset in the IR bound the counted set (count the page, not the
     // table) — that needs a subquery.
     if (query.limit !== undefined || query.offset !== undefined) {
-      let inner = this.raw.selectFrom(query.table).selectAll();
-      inner = this.withConditions(inner, query.conditions);
+      let inner = first === undefined ? filtered().selectAll() : filtered().selectAll(query.table);
       inner = this.applyOrder(inner, query.order);
       if (query.limit !== undefined) inner = inner.limit(query.limit);
       if (query.offset !== undefined) inner = inner.offset(query.offset);
@@ -936,11 +1092,9 @@ export class KyselyAdapter<
         .executeTakeFirst();
       return Number((row as { count: unknown } | undefined)?.count ?? 0);
     }
-    let qb = this.raw
-      .selectFrom(query.table)
-      .select((eb) => eb.fn.countAll().as("count"));
-    qb = this.withConditions(qb, query.conditions);
-    const row = await qb.executeTakeFirst();
+    const row = await filtered()
+      .select((eb) => eb.fn.countAll().as("count"))
+      .executeTakeFirst();
     return Number((row as { count: unknown } | undefined)?.count ?? 0);
   }
 
@@ -1119,4 +1273,79 @@ export namespace KyselyAdapter {
   > = Adapter.Base.Options<NativePredicate<any, any>, NativeExpression<any, any>> & {
     readonly dialect: D;
   } & Declared;
+
+  /** A wire form per column kind, overriding `Table`'s default for a
+   * driver that reads one form: `{ int64: string }` for node-postgres,
+   * which hands `bigint` columns back as text. */
+  export type Wire = { readonly [K in Column.Kind]?: unknown };
+
+  /** A model class as `Table` reads it: its table and its column
+   * references (`Model.cols`). */
+  export type ModelClass = (abstract new (...args: any) => any) & {
+    readonly table: string;
+    readonly cols: object;
+  };
+
+  /**
+   * A model's table as a Kysely schema declares it (Kysely's table
+   * interface; the row a select reads is `Selectable<Table<M>>`, the
+   * insert payload `Insertable<Table<M>>`). One key per column, under its
+   * stored name (the name `Model.cols` qualifies, so it follows the ORM's
+   * naming rule wherever that rule is stated), typed by the column's kind
+   * as the ORM's wire contract has it (`Naming.WireOf`: text for text,
+   * numeric, json and the temporal kinds, numbers for the integer and
+   * float kinds, `boolean`, and `number | bigint | string` for int64, whose
+   * form is the driver's), or by `W` where it names the kind. A nullable
+   * column adds `null`; a column without a kind (a literal union of
+   * numbers) is its own value type. A column the database fills
+   * (`Column.generated`, `Column.defaultTo`) is Kysely's `Generated<T>`,
+   * so a native insert may leave it out; an app-side generator
+   * (`Column.generate`) runs only through the ORM, so a native insert must
+   * supply that column. The model ↔ schema seam reads `Selectable`, so it
+   * accepts every table this produces.
+   *
+   *     type Gadgets = KyselyAdapter.Table<typeof Gadget, { int64: string }>;
+   *     type GadgetRow = Selectable<Gadgets>;
+   */
+  export type Table<M extends ModelClass, W extends Wire = {}> = {
+    -readonly [K in keyof M["cols"] as StoredName<M, K>]: TableColumn<InstanceType<M>[K & keyof InstanceType<M>], W>;
+  };
+  type StoredName<M extends ModelClass, K extends keyof M["cols"]> = M["cols"][K] extends `${M["table"]}.${infer Name}`
+    ? Name
+    : never;
+  type TableColumn<V, W extends Wire> = Column.IsGenerated<V> extends true
+    ? Generated<WireValue<V, W>>
+    : Column.IsDefaulted<V> extends true
+      ? Generated<WireValue<V, W>>
+      : WireValue<V, W>;
+  type WireValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
+    ? Column.Untagged<V>
+    : WireIn<Column.KindOf<V>, W> | (null extends V ? null : never);
+  type WireIn<K extends Column.Kind, W extends Wire> = K extends keyof W ? W[K] : WireOf<K>;
+
+  /**
+   * The Kysely schema of a list of models: each model's `Table`, keyed by
+   * its table name. Models sharing a table (single-table inheritance, a
+   * narrower model over the same rows) merge their columns into one
+   * table. Register the adapter over it instead of writing the schema by
+   * hand:
+   *
+   *     const models = [Organization, TaxSettings] as const;
+   *     declare module "@pretty-good/orm" {
+   *       interface Registry {
+   *         adapter: KyselyAdapter<KyselyAdapter.Database<typeof models, { int64: string }>, "postgres">;
+   *       }
+   *     }
+   */
+  export type Database<Models extends readonly ModelClass[], W extends Wire = {}> = {
+    -readonly [T in Models[number]["table"]]: Merged<TablesOn<Extract<Models[number], { readonly table: T }>, W>>;
+  };
+  // One table per model on the name, intersected: mapping the union of the
+  // models straight to `Table` would keep only the columns all of them have.
+  type TablesOn<M, W extends Wire> = (M extends ModelClass ? (table: Table<M, W>) => void : never) extends (
+    table: infer Tables,
+  ) => void
+    ? Tables
+    : never;
+  type Merged<Tables> = { [K in keyof Tables]: Tables[K] };
 }

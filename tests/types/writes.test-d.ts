@@ -196,6 +196,79 @@ describe("Column.generate", () => {
     void Column.String.pipe(Column.generate(() => null));
   });
 
+  test("the check holds across column shapes: json, nullable, foreign keys, codecs, temporals, literals", () => {
+    class A extends Model.define("A", "as", { id: Column.Int32 }).base() {}
+    class B extends Model.define("B", "bs", { id: Column.Int32 }).base() {}
+    class Rule {
+      constructor(readonly text: string) {}
+    }
+    const Shape = Schema.Struct({ x: Schema.Number });
+    const ruled = Column.String.pipe(
+      Column.decodeTo(Schema.instanceOf(Rule), { decode: (text) => new Rule(text), encode: (rule) => rule.text }),
+    );
+    void Column.Json(Shape).pipe(Column.generate(() => ({ x: 1 })));
+    void Column.Nullable(Column.Json(Shape)).pipe(Column.generate(() => null));
+    void Column.Nullable(Column.String).pipe(Column.generate((): string | null => null));
+    void Column.Int32.pipe(Column.foreignKey(() => [A, B]), Column.generate(() => 1));
+    void ruled.pipe(Column.generate(() => new Rule("x")));
+    void Column.Instant.pipe(Column.generate(() => Temporal.Now.instant()));
+    void Column.Literal("a", "b").pipe(Column.generate(() => Effect.succeed("b" as const)));
+    void Column.Int64.bigint.pipe(Column.generate(() => 1n));
+    // @ts-expect-error the json shape is checked
+    void Column.Json(Shape).pipe(Column.generate(() => ({ x: "1" })));
+    // @ts-expect-error null on a non-nullable json column
+    void Column.Json(Shape).pipe(Column.generate(() => null));
+    // @ts-expect-error undefined is never a column's value
+    void Column.String.pipe(Column.generate(() => undefined));
+    // @ts-expect-error a string on a foreign key listing two models
+    void Column.Int32.pipe(Column.foreignKey(() => [A, B]), Column.generate(() => "1"));
+    // @ts-expect-error another class than the codec's
+    void ruled.pipe(Column.generate(() => new Date()));
+    // @ts-expect-error another temporal
+    void Column.Instant.pipe(Column.generate(() => Temporal.Now.plainDateISO()));
+    // @ts-expect-error a widened string on a literal column
+    void Column.Literal("a", "b").pipe(Column.generate((): string => "a"));
+    // @ts-expect-error a number on a bigint column
+    void Column.Int64.bigint.pipe(Column.generate(() => 1));
+  });
+
+  test("a column whose type depends on a type parameter takes a generator, checked against that type", () => {
+    // a prefixed id built per prefix (the consumer's public-id trait): the
+    // column's type stays generic inside the builder
+    const prefixed = <const Prefix extends string>(prefix: Prefix) => {
+      const is = (value: unknown): value is `${Prefix}${string}` =>
+        typeof value === "string" && value.startsWith(prefix);
+      const column = Column.String.pipe(
+        Column.decodeTo(Schema.declare(is), {
+          decode: (text) => {
+            if (is(text)) return text;
+            throw new Error("unprefixed");
+          },
+          encode: (id) => id,
+        }),
+      );
+      const generated = column.pipe(Column.generate((): `${Prefix}${string}` => `${prefix}abc`));
+      const effectful = column.pipe(Column.generate(() => Effect.succeed<`${Prefix}${string}`>(`${prefix}abc`)));
+      // @ts-expect-error a plain string is not the prefixed type
+      void column.pipe(Column.generate((): string => "abc"));
+      // @ts-expect-error a number is not the prefixed type
+      void column.pipe(Column.generate(() => 1));
+      return { generated, effectful };
+    };
+    // a literal-typed column whose literal is the parameter
+    const fixed = <const T extends string>(value: T) =>
+      Column.Literal(value).pipe(Column.generate(() => value));
+    class Prefixed extends Model.define("Prefixed", "prefixed", {
+      id: Column.Int32.pipe(Column.primaryKey, Column.generated),
+      code: prefixed("p_").generated,
+      kind: fixed("one"),
+    }).base() {}
+    expectTypeOf<Column.Untagged<Prefixed["code"]>>().toEqualTypeOf<`p_${string}`>();
+    expectTypeOf<Column.IsGenerate<Prefixed["code"]>>().toEqualTypeOf<true>();
+    expectTypeOf<Model.Values<Prefixed>["code"]>().toEqualTypeOf<`p_${string}` | undefined>();
+    expectTypeOf<Model.Values<Prefixed>["kind"]>().toEqualTypeOf<"one" | undefined>();
+  });
+
   test("E and R are read off the brand", () => {
     class Boom extends Error {
       readonly _tag = "Boom";

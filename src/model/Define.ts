@@ -9,6 +9,7 @@ import type * as Naming from "./Naming.js";
 import type { Includes, RecordType } from "./Record.js";
 import type * as Record_ from "./Record.js";
 import * as Relation_ from "./Relation.js";
+import { recordRelation, type RecordedCall } from "./RelationState.js";
 import type {
   ColumnRef,
   ColumnValues,
@@ -125,26 +126,26 @@ export type ModelStatics<
   on<This extends Class>(
     this: This,
     adapter: Adapter,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   relation<This extends Class>(
     this: This,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   where<This extends Class>(
     this: This,
     expr: NativeWhereExpr<Table>,
-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
   where<This extends Class>(
     this: This,
     expr: CustomWhereExpr & OpaqueWhereExpr,
-  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Scope.OpaqueN, Table, This>;
   where<This extends Class>(
     this: This,
     expr: CustomWhereExpr,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   where<This extends Class, R extends Relation_.WhereExpr>(
     this: This,
     build: (refs: WhereRefs<InstanceType<This>>) => R,
-  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, Relation_.BuildOpaqueN<R>, Table, This>;
   where<This extends Class, const C extends Criteria<InstanceType<This>>>(
     this: This,
     criteria: C & Criteria<InstanceType<This>> & ValidTags<InstanceType<This>, C>,
@@ -153,24 +154,25 @@ export type ModelStatics<
     Scopes,
     {},
     CriteriaNarrow<InstanceType<This>, C>,
-    Table
+    Table,
+    This
   >;
   includes<This extends Class, const I extends Includes<InstanceType<This>>>(
     this: This,
     tree: I & Includes<InstanceType<This>> & LinkIncludes<InstanceType<This>, I>,
-  ): Relation<InstanceType<This>, Scopes, I, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, I, {}, Table, This>;
   includes<
     This extends Class,
     const Trees extends readonly [Includes<InstanceType<This>>, ...Includes<InstanceType<This>>[]],
   >(
     this: This,
     trees: IncludeTrees<InstanceType<This>, Trees>,
-  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, FoldIncludes<Trees>, {}, Table, This>;
   annotate<This extends Class, R extends ProjectionPick>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => R & RefusePick<InstanceType<This>, R>,
     options?: { readonly enumerable?: boolean },
-  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, AnnotationTree<R>, {}, Table, This>;
   order<This extends Class>(
     this: This,
     pick: (
@@ -178,15 +180,15 @@ export type ModelStatics<
     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
     options?: { readonly nulls?: "first" | "last" },
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This, true>;
   limit<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   offset<This extends Class>(
     this: This,
     count: number,
-  ): Relation<InstanceType<This>, Scopes, {}, {}, Table>;
+  ): Relation<InstanceType<This>, Scopes, {}, {}, Table, This>;
   find<This extends Class, V extends IdOf<InstanceType<This>>>(
     this: This,
     id: V & ValidId<InstanceType<This>, V>,
@@ -433,7 +435,8 @@ export type ModelStatics<
     Scopes,
     {},
     Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
-    Table
+    Table,
+    This
   >;
 };
 
@@ -520,11 +523,42 @@ type NoReservedScopes = { readonly [K in ReservedScopeName]?: never };
 
 // ---- the .generate chain step (writes.md §5) --------------------------------
 
-/** What one `.generate` entry returns: the column's decoded type (untagged)
- * or an Effect of it, with any E and R. */
-type GenerateReturn<C> = C extends Column.Any
-  ? Column.Untagged<C["Type"]> | Effect.Effect<Column.Untagged<C["Type"]>, any, any>
-  : never;
+/** What one `.generate` entry may return, as its contextual type: the
+ * column's decoded type (untagged) or an Effect of it, with any E and R,
+ * and an open arm (`{} | null | undefined`). `GeneratorsFit` is the
+ * check; this type only types the entry. Its literal members keep a
+ * returned literal from widening (`() => "draft"` on a literal column);
+ * the open arm leaves the decision to the check, which decides also when
+ * the column's type depends on a type parameter (a column built inside a
+ * trait factory), where `Untagged` does not resolve and a return checked
+ * against it alone would be refused. The column is read by intersection,
+ * not by a conditional, for the same reason. Shared by the model's step
+ * and the trait's. */
+export type GenerateReturn<C> =
+  | Column.Untagged<(C & Column.Any)["Type"]>
+  | Effect.Effect<Column.Untagged<(C & Column.Any)["Type"]>, any, any>
+  | {}
+  | null
+  | undefined;
+/** The `.generate` step's return check, per entry: the entry's value
+ * (`Column.GeneratorValue`) must be its column's decoded type
+ * (`Column.GeneratorFits`), else a named error at the entry.
+ *
+ * It rides the block's type parameter as its constraint
+ * (`G extends GenerateBlock<...> & GeneratorsFit<G, Columns>`), never the
+ * parameter's type: a conditional over `G[K]` in the parameter's type is
+ * consulted while the untyped parameters of an entry (`(draft) => ...`)
+ * are typed, which fixes `G` to its constraint before it is inferred
+ * (probed 2026-12-21). As a constraint it is checked once `G` is
+ * inferred; an entry that fails it makes the compiler check the block
+ * against the constraint, so the named error lands on that entry. */
+export type GeneratorsFit<G, Columns> = {
+  readonly [K in keyof G as K extends keyof Columns ? K : never]: Column.GeneratorFits<
+    (Columns[K & keyof Columns] & Column.Any)["Type"],
+    Column.GeneratorValue<G[K]>,
+    `.generate: the entry for "${K & string}" does not return its column's type`
+  >;
+};
 /** One entry: `(draft, q) => value`, or `Model.generate(fn, options)`. */
 type GenerateEntry<C, Draft, Rel> = ((draft: Draft, q: Rel) => GenerateReturn<C>) & {
   readonly [Write.generateOptionsKey]?: Write.GenerateOptions;
@@ -560,11 +594,12 @@ type EntryR<D> = [EntryEffect<D>] extends [never]
 /** The columns type after a `.generate` block: the named columns carry
  * the `orm/generate` brand and the entry's E and R, exactly as
  * `Column.generate` would mark them, so `Model.Values` makes them optional
- * and the E and R readers see them. */
+ * and the E and R readers see them, plus `orm/generateBlock`, which the
+ * collision checks read (`Column.IsGenerateBlock`). */
 export type Generated<Columns, G> = {
   [K in keyof Columns]: K extends keyof G
     ? Columns[K] extends Column.Any
-      ? Column.Generate<Columns[K], EntryE<G[K]>, EntryR<G[K]>, EntryOnUpdate<G[K]>>
+      ? Column.Marked<Column.Generate<Columns[K], EntryE<G[K]>, EntryR<G[K]>, EntryOnUpdate<G[K]>>, "orm/generateBlock">
       : Columns[K]
     : Columns[K];
 };
@@ -633,9 +668,11 @@ export type Applied<
     FreeSteps<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits>
   : [Trait.ColumnsMismatch<Trait.ColumnsOf<T>, Columns, Name>] extends [never]
     ? [Trait.MemberOverColumn<T, Columns>] extends [never]
-      ? [Trait.Collisions<T, Columns, Members, Traits, Scopes, Statics, Required>] extends [never]
-        ? Merged<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
-        : Pending<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
+      ? [Extract<Trait.OwnGeneratedKeys<T>, Trait.PipedGeneratedKeys<Columns>>] extends [never]
+        ? [Trait.Collisions<T, Columns, Members, Traits, Scopes, Statics, Required>] extends [never]
+          ? Merged<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
+          : Pending<Name, Table, Columns, Scopes, Members, Hooks, Statics, Traits, Required, AppliedTraits, T>
+        : Trait.PipedGeneratorRefusal<Extract<Trait.OwnGeneratedKeys<T>, Trait.PipedGeneratedKeys<Columns>>>
       : Orm.TypeError<`"${Trait.MemberOverColumn<T, Columns> & string}" on the trait is named like a column of model ${Name}; a member cannot shadow a column`>
     : Orm.TypeError<Trait.ColumnsMismatch<Trait.ColumnsOf<T>, Columns, Name>>;
 
@@ -657,7 +694,7 @@ type Merged<
 > = FreeSteps<
   Name,
   Table,
-  Trait.WithGenerated<Columns, Trait.ColumnsOf<T>>,
+  Trait.WithGenerated<Columns, T>,
   Omit<Scopes, keyof Trait.ScopesOf<T>> & Trait.BoundScopes<Trait.ScopesOf<T>>,
   Members,
   [...Hooks, ...Trait.HooksOf<T>],
@@ -703,13 +740,18 @@ type NoScopeCollision<S, Scopes> = {
     : Orm.TypeError<`scope "${K & string}" is already declared, by an earlier .scope block or an applied trait; mark the later definition with Model.scope(body, { override: true }) to replace it`>;
 };
 /** A host generator for a column an earlier block already generates is
- * refused unless the entry carries `{ override: true }`. */
+ * refused unless the entry carries `{ override: true }`; one for a column
+ * with a generator piped on it is refused either way. */
 type NoGenerateCollision<G, Columns> = {
-  readonly [K in keyof G as K extends Trait.GeneratedColumns<Columns> ? K : never]: G[K] extends {
-    readonly [Write.generateOptionsKey]: { readonly override: true };
-  }
-    ? unknown
-    : Orm.TypeError<`"${K & string}" is already generated by an earlier block; mark the host's entry with Model.generate(fn, { override: true }) to replace it`>;
+  readonly [K in keyof G as K extends Trait.GeneratedColumns<Columns> | Trait.PipedGeneratedKeys<Columns>
+    ? K
+    : never]: K extends Trait.PipedGeneratedKeys<Columns>
+    ? Trait.PipedGeneratorRefusal<K>
+    : G[K] extends {
+          readonly [Write.generateOptionsKey]: { readonly override: true };
+        }
+      ? unknown
+      : Orm.TypeError<`"${K & string}" is already generated by an earlier block; mark the host's entry with Model.generate(fn, { override: true }) to replace it`>;
 };
 
 export type FreeSteps<
@@ -785,7 +827,7 @@ export type FreeSteps<
    * `orm/generate`, so `Model.Values` makes them optional and their E and
    * R reach the write's terminal. Repeatable.
    */
-  generate<G extends GenerateBlock<Columns, Scopes, Table, Members, Traits>>(
+  generate<G extends GenerateBlock<Columns, Scopes, Table, Members, Traits> & GeneratorsFit<G, Columns>>(
     // the block type rides the argument too (the `where` door's shape), so
     // the literal's keys are contextually linked to the columns for rename
     block: G & GenerateBlock<Columns, Scopes, Table, Members, Traits> & NoExcessKeys<G, Columns> & NoGenerateCollision<G, Columns>,
@@ -843,6 +885,19 @@ export const relationMethods = [
   "upsertAll",
   "findOrCreateBy",
 ] as const;
+
+/** The statics that start a relation and return one: what a hasOne
+ * target written as a query may begin with (scopes do too). */
+const chainStarts: ReadonlySet<string> = new Set<(typeof relationMethods)[number]>([
+  "relation",
+  "where",
+  "narrow",
+  "includes",
+  "annotate",
+  "order",
+  "limit",
+  "offset",
+]);
 
 export const reservedScopeNames = new Set<string>([
   ...relationMethods,
@@ -1074,6 +1129,8 @@ const defineChain = (state: ChainState): any => {
         return defineChain(
           resolver === undefined ? state : { ...state, resolvers: new Map([...state.resolvers, [trait, resolver]]) },
         );
+      for (const block of traitMeta.generators)
+        for (const prop of Object.keys(block)) refusePipedGenerator(columns[prop]!, prop, `.with(${trait.name}) on model ${name}`);
       const overridesOwn = composedMemberKeys(trait);
       // a composed trait's scope or generator met again through its
       // composer is the same definition, by identity
@@ -1145,6 +1202,7 @@ const defineChain = (state: ChainState): any => {
             `.generate on model ${name}: the entry for "${prop}" is not a function; ` +
               `an entry is (draft, q) => value, or Model.generate(fn, options).`,
           );
+        refusePipedGenerator(columns[prop]!, prop, `.generate on model ${name}`);
         if (state.generated.has(prop)) {
           if (generator[Write.generateOptionsKey]?.override !== true)
             throw new Error(
@@ -1162,6 +1220,18 @@ const defineChain = (state: ChainState): any => {
     },
     base: () => buildBase(state),
   };
+};
+
+/** Refuses a `.generate` entry for a column with a generator piped on it.
+ * A column's own generator runs before every block and fills the column,
+ * so the entry would never run; the generator is declared in one place
+ * (user ruling 2026-12-22, writes.md §5). */
+export const refusePipedGenerator = (column: Column.Any, prop: string, step: string): void => {
+  if (Column.info(column).generate !== undefined)
+    throw new Error(
+      `${step}: "${prop}" has a generator piped on its column (Column.generate); a column's generator is ` +
+        `declared in one place: remove the .generate entry, or the Column.generate.`,
+    );
 };
 
 /** The blocks with the named columns' entries removed: an override drops
@@ -1197,7 +1267,7 @@ const buildBase = (state: ChainState): any => {
     Object.fromEntries(
       Object.keys(columns).map((prop) => [
         prop,
-        `${qualifier}.${Reflect_.snakeCase(prop)}`,
+        `${qualifier}.${Reflect_.columnName(prop, columns[prop])}`,
       ]),
     );
   const statics: any = {
@@ -1236,13 +1306,45 @@ const buildBase = (state: ChainState): any => {
       });
     },
   };
+  // Inside an `.associations` step's field initializers, which run under
+  // reflection only (`Reflect_.inStep`), a query is a hasOne target and
+  // is not built (RelationState.ts): the statics that start a relation
+  // (`relation`, `where`, `order`, …, and every scope) record the chain,
+  // to be replayed when the member is used. Every other static (a
+  // terminal such as `count` or `find`, a write such as `create`) has no
+  // meaning in a declaration and is refused by name there, rather than
+  // run a statement while a model is being reflected.
+  const replay = (cls: any) => (calls: readonly RecordedCall[]) => {
+    let relation: any = Relation_.create(cls);
+    for (const [method, args] of calls) {
+      if (method === "relation") continue;
+      if (typeof relation?.[method] !== "function")
+        throw new Error(
+          `A hasOne target on model ${name}: ".${method}(...)" is not something a relation of ${name} offers.`,
+        );
+      relation = relation[method](...args);
+    }
+    return relation;
+  };
+  const standIn = (cls: any, method: string, args: readonly unknown[]): unknown =>
+    recordRelation(cls, replay(cls), [[method, args]]);
   for (const method of relationMethods)
     statics[method] = function (this: any, ...args: unknown[]) {
+      if (Reflect_.inStep()) {
+        if (!chainStarts.has(method))
+          throw new Error(
+            `${name}.${method}(...) was called inside an .associations step. A step declares ` +
+              `associations; a query there is a hasOne target, which takes scope calls, where ` +
+              `and order. Run ${method} outside the step.`,
+          );
+        return standIn(this, method, args);
+      }
       const relation = Relation_.create(this);
       return method === "relation" ? relation : relation[method](...args);
     };
   for (const scopeName of Object.keys(scopes))
     statics[scopeName] = function (this: any, ...args: unknown[]) {
+      if (Reflect_.inStep()) return standIn(this, scopeName, args);
       return Relation_.create(this)[scopeName](...args);
     };
   Object.assign(Base, statics);
@@ -1301,8 +1403,25 @@ const buildBase = (state: ChainState): any => {
     Object.defineProperty(next, "name", { value: name });
     class Layer extends next {
       constructor() {
-        super();
-        if (Reflect_.echoing()) Reflect_.snapshot(this);
+        // A record (materialization, a write's draft) does not run the
+        // step's field initializers at all: association members are read
+        // off the reflection instance only, and a record's are handles
+        // installed by name. The layers beneath are constructed directly,
+        // with the final class's prototype, and that object is the
+        // instance (a derived constructor may return one in place of
+        // calling `super()`). So no record allocates a descriptor, and a
+        // hasOne target written as a query is evaluated for reflection
+        // only.
+        if (!Reflect_.echoing()) return Reflect.construct(cls, [], new.target) as never;
+        // Reflection: the step's field initializers run inside this
+        // `super()`, which is the window `Reflect_.inStep` names.
+        const previous = Reflect_.enterStep();
+        try {
+          super();
+        } finally {
+          Reflect_.leaveStep(previous);
+        }
+        Reflect_.snapshot(this);
       }
     }
     Object.defineProperty(Layer, "name", { value: name });
@@ -1329,7 +1448,9 @@ const buildBase = (state: ChainState): any => {
         super();
         // under reflection the echo instance carries no trait fields (a
         // field may read the parameters, resolved after the class
-        // reflects); records built later carry them
+        // reflects); records built later carry them. (The step window,
+        // `Reflect_.inStep`, exists under reflection only, so a trait's
+        // fields are never built inside one.)
         if (!Reflect_.echoing()) Trait.construct(trait, this, new.target, name);
         if (Reflect_.echoing()) Reflect_.snapshot(this);
       }
@@ -1483,6 +1604,23 @@ export const define = <
         `IR's include/anchor contract assumes it). Name the property "id", ` +
         `or drop the Column.primaryKey annotation.`,
     );
+  // The same contract fixes the identity COLUMN to "id" (includes, belongsTo
+  // loads, record dedupe and the MySQL returning emulation address it by
+  // that name), so `Column.name` may not move `id` off it, nor put another
+  // property on it.
+  for (const [prop, column] of Object.entries(columns)) {
+    const stated = Column.info(column).columnName;
+    if (prop === "id" && stated !== undefined && stated !== "id")
+      throw new Error(
+        `Model ${name} states the column name "${stated}" for "id", but the runtime ` +
+          `currently fixes identity to the "id" column. Drop the Column.name on "id".`,
+      );
+    if (prop !== "id" && stated === "id")
+      throw new Error(
+        `Model ${name} states the column name "id" for "${prop}", but the "id" column ` +
+          `is the identity, which only the "id" property may hold.`,
+      );
+  }
   // The ownership pass (Owned): the self sentinel becomes this model's id
   // tag and a tag list learns the owner's name, then the id schema carries
   // the automatic tag, so introspection (Column.info(...).tags) agrees

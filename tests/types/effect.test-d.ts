@@ -7,7 +7,7 @@ import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
 import Association from "../../src/model/Association.js";
 import Preload from "../../src/model/Preload.js";
-import { Charge, PaymentMethod, User } from "../helpers/models.js";
+import { Charge, PaymentMethod, Profile, User } from "../helpers/models.js";
 
 describe("adapter failure typing", () => {
   test("an adapter without the phantom types QueryFailed", () => {
@@ -220,6 +220,32 @@ describe("aggregate and load types", () => {
     expectTypeOf(program).toMatchTypeOf<
       Effect.Effect<Model.RecordType.Strict<PaymentMethod>[], Orm.ReadError, never>
     >();
+  });
+
+  test("a record held by a written type: Strict yields directly, the accepting form lifts (README)", () => {
+    // a service holding a query's result with no associations loaded
+    class CurrentUser extends Context.Service<CurrentUser, Model.RecordType.Strict<User>>()("test/CurrentUser") {}
+    const direct = Effect.gen(function* () {
+      const user = yield* CurrentUser;
+      return yield* user.profile;
+    });
+    expectTypeOf(direct).toMatchTypeOf<
+      Effect.Effect<Model.RecordType.Strict<Profile> | undefined, Orm.ReadError, CurrentUser>
+    >();
+    // a helper taking any User record, loaded or not
+    const profileOf = (user: Model.RecordType<User>) =>
+      Effect.gen(function* () {
+        return yield* Association.load(user.profile);
+      });
+    expectTypeOf(profileOf).returns.toMatchTypeOf<
+      Effect.Effect<Model.RecordType<Profile> | undefined, Orm.ReadError, never>
+    >();
+    const unlifted = (user: Model.RecordType<User>) =>
+      Effect.gen(function* () {
+        // @ts-expect-error the accepting form's unserved member is the union, not an Effect
+        return yield* user.profile;
+      });
+    void unlifted;
   });
 });
 

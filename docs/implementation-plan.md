@@ -3223,6 +3223,349 @@ bound on Postgres only. The alternatives are a plugin export
 binding), or amending principle 3 to "computable by the matcher, bound
 where the dialect can".
 
+## 2026-12-21: Per-column name override, `Column.name`
+
+The first of the ORM changes crux-warden's TypeScript backend design asks
+for. Record: [column-names.md](implemented/column-names.md).
+
+1. **`Column.name("address_line_1")`** in `src/model/Column.ts`: the
+   `orm/columnName` annotation for the runtime (`Info.columnName`) and the
+   `orm/column:<name>` brand for the types (`Column.ColumnNameOf`).
+2. **`Reflect_.columnName`** decides every column name; `Meta.columnNames`,
+   `propNames` and `columnsByName` are built from it, and the five direct
+   `snakeCase` callers (`Model.cols`, the ref builder, the path scalar,
+   the criteria door, the scalar decoder) go through it.
+3. **`Naming.StoredName`** replaces `SnakeCase` in `ColumnRefs` and the
+   schema seam.
+4. Refusals: a non-literal name (type error), an empty name (throws at
+   the pipe), two properties on one column (throws at reflection).
+5. Tests: `tests/integration/column-names.test.ts` (PGlite and the
+   FakeAdapter compared), type pins in
+   `tests/types/kysely-compose.test-d.ts`, the rename harness.
+
+## 2026-12-21: Model names containing the delimited layout's delimiter
+
+The second ORM change crux-warden's TypeScript backend design asks for.
+Record: [renamable-references.md](implemented/renamable-references.md),
+"Amendment 2026-12-21".
+
+1. **`checkDelimitedNames`** in `src/model/Reflect.ts` refuses a
+   delimited member whose target's model name contains the delimiter,
+   naming the owner, the member, the target, the delimiter and the column.
+2. It runs at first reflection when the targets are known, and at target
+   resolution for code-split targets. The delimiter lookup is shared with
+   `polymorphicRef` (`delimiterOf`).
+3. The columns and json layouts accept any name; a two-column end-to-end
+   test with `Booking::BookableTemplate` pins it.
+
+## 2026-12-21: Review fixes for `Column.name` and the delimiter guard
+
+An independent review of the two changes above found:
+
+1. A `Column.name` on `id` broke includes, belongsTo loads, dedupe and the
+   MySQL returning emulation, which address the literal "id" column.
+   `define` now refuses a stated name on `id` other than "id", and "id"
+   stated for another property.
+2. The delimiter guard ran only at reflection and resolution while the
+   delimiter is read per use; `polymorphicRef` now re-checks per member
+   and delimiter.
+3. The guard tested `name.includes(delimiter)`, which misses `Foo:`
+   under `::`; it now tests that the delimiter first appears where it was
+   appended. An empty delimiter is refused with its own message.
+4. Two kysely adapter comments still said column names are always
+   snake_case.
+
+Not changed: MySQL compares column names case-insensitively, so two
+stated names differing only in case are one column there; the
+duplicate-column check compares exactly, as Postgres does.
+
+## 2026-12-21: Generators on a column typed by a type parameter
+
+The first of four items the first consumer (crux-warden, its
+`PublicId.trait(prefix)`) found. Record:
+[writes.md](implemented/writes.md) §5 "Columns typed by a type
+parameter".
+
+1. **Defect**: `Column.generate` and the `.generate` step refused every
+   generator on a column whose type depends on a type parameter
+   (TS2345/TS2322), because the check compared with `Column.Untagged`,
+   an `infer` conditional that stays unresolved over a generic type.
+2. **`Column.GeneratorFits<V, T, Message>`** is the one check for all
+   three doors: the column's brand map copied onto the value and
+   compared with the branded type, the `Untagged` test second as a
+   floor. **`Column.GeneratorValue<F>`** reads an entry's value by
+   inference over both arms.
+3. The `.generate` step (Define.ts, Trait.ts, one shared
+   `GenerateReturn` and `GeneratorsFit` in Define.ts) carries the check
+   as the block type parameter's constraint; in the parameter's type it
+   fixed `G` to its constraint before entries with untyped parameters
+   were inferred. A wrong entry is refused at the entry, by name.
+4. Tests: `tests/types/writes.test-d.ts` ("the check holds across column
+   shapes", "a column whose type depends on a type parameter ...") and
+   `tests/types/traits.test-d.ts` ("a trait built per type parameter
+   ..."). Every existing `@ts-expect-error` pin still fires.
+5. Left: `Model.define` inside a generic function still fails at its
+   `SelfIdAgrees` check (same cause); not the consumer's case.
+
+## 2026-12-21: Trait statics on hosts of a registered adapter
+
+The second consumer item. Record: [traits.md](implemented/traits.md)
+"Statics and `Model.Trait.With<I>`", amended 2026-12-21.
+
+1. **Defect**: a generic trait static (`this: T extends
+   Model.Trait.With<I>`) failed with TS2684 on every host once a Kysely
+   adapter was registered. The view's table-shaped statics are typed at
+   the `string` table, and `Adapter.QueryEntry` typed `string` as the
+   missing-table error type, which no typed table's surface matches.
+2. **Fix** (`src/query/Adapter.ts`): `QueryEntry` at the wide `string`
+   table is `unknown`. Literal tables are unchanged, the missing-table
+   pin in the fixture program still fires.
+3. **Coverage**: the suite's hosts sat on tables absent from
+   `TestDatabase`, whose error type matched the view's by accident. Now
+   a host on `users` in `tests/types/traits.test-d.ts` (with `this.query`
+   pinned `unknown`), and `Findable` on `Account` in
+   `tests/registry/traits.ts`, called from the fixture program under
+   both compilers.
+
+## 2026-12-21: `Model.columns` reports nullability
+
+The third consumer item (a gap): its schema-drift test compares each
+model column with `information_schema.columns` and had no way to read
+whether a column is nullable. Record: [gaps.md](gaps.md) §3.
+
+1. **`Column.Info.nullable?: true`**, set by `Column.info` when the
+   column is `Column.Nullable` (the test `Column.isNullable` already
+   made), so `Model.columns` reports it. Absent on a NOT NULL column, as
+   `primaryKey` and `generated` are absent when false.
+2. A `jsonNullAsNull` column reports `nullable` only through its
+   `Column.Nullable` wrapper, which `jsonNullAsNull` requires: a stored
+   json null is not SQL NULL.
+3. Tests: `tests/runtime/columns.test.ts` (`Model.columns` with a
+   nullable column; the `Column.info` expectations over `Nullable`).
+   README "Everything declared is introspectable" shows the key.
+
+## 2026-12-21: The models' Kysely schema, `KyselyAdapter.Database`
+
+The fourth consumer item (a gap): the consumer derived its registered
+Kysely schema from its models by hand, re-implementing the snake_case
+rule and the per-kind wire types. README "Registering the adapter type".
+
+1. **`KyselyAdapter.Row<M, W>`** (renamed `Table` the same day, see the
+   next record) (`src/adapters/kysely.ts`): one key per
+   column under its stored name, read off the model's `cols` static
+   (`${table}.${name}`), so it follows the naming rule wherever that rule
+   is stated; typed by kind through `Naming.WireOf` (now exported), the
+   seam check's own vocabulary, so the derived schema passes the seam;
+   `null` added when nullable; a column without a kind is its own value
+   type. **`KyselyAdapter.Database<Models, W>`** keys the rows by table
+   over a list (`as const` or a tuple); models sharing a table merge
+   their columns into one row (the final review found the first cut kept
+   only the columns they had in common). **`KyselyAdapter.Wire`** overrides
+   the form per kind (`{ int64: string }` for node-postgres).
+2. **Decision taken here, open to the user**: `int64` defaults to the
+   seam's `number | bigint | string`, since its form is the driver's; the
+   consumer passes `{ int64: string }`. The row is the select shape:
+   database-filled columns are not wrapped in Kysely's `Generated`, so a
+   native `insertInto` still asks for them.
+3. **Merging with `conic/column-name-override`** (`Column.name`): that
+   branch routes `Naming.ColumnRefs`, and so `Model.cols`, through
+   `Naming.StoredName`, and `Row` reads its keys from `cols`, so the
+   override reaches `Row` without an edit. A test with `Column.name` on a
+   `Row` belongs to the merge.
+4. Tests: `tests/types/kysely-compose.test-d.ts` ("KyselyAdapter.Row and
+   KyselyAdapter.Database"), including equality with the suite's
+   hand-written `TestDatabase` and an adapter over the derived schema
+   passing the seam.
+
+## 2026-12-21: A trait column's own generator no longer collides
+
+Record: [traits.md](implemented/traits.md) "Collisions", amended
+2026-12-21.
+
+1. **Defect** (found while checking the consumer's shape): a trait whose
+   required column carries `Column.generate` collided with itself once
+   the host spread `...T.columns`; `.with` returned the pending value.
+   Type only: the runtime counts `.generate` blocks alone.
+2. **Fix**: `Trait.OwnGeneratedKeys<T>` (generated in the trait's columns,
+   not in `Declared`) replaces the full generated set in
+   `GenerateCollisions`, the composed-trait exclusion and `WithGenerated`.
+3. Tests: `tests/types/traits.test-d.ts` (the spread host compiles, the
+   column is optional, a `.generate` trait still collides) and
+   `tests/runtime/traits.test.ts` (the column's generator fills it).
+4. Left: a host declaring the column without the generator is typed as
+   generating it (through the trait's instance type); recorded in
+   traits.md.
+
+## 2026-12-21: `KyselyAdapter.Table`, with Kysely's `Generated`
+
+Decided by the user after the first report: the derived schema follows
+Kysely's conventions, and `int64` keeps the driver-agnostic default
+`number | bigint | string`.
+
+1. **`KyselyAdapter.Row` is renamed `KyselyAdapter.Table`**: it is a
+   Kysely table interface, and Kysely spells the row
+   `Selectable<Table>` and the insert payload `Insertable<Table>`, so no
+   row type of the ORM's own is needed.
+2. **`Generated<T>`** wraps a column the database fills
+   (`Column.generated`, `Column.defaultTo`); `Insertable` then makes it
+   optional. A column the app generates (`Column.generate`, the
+   timestamp presets) is not wrapped: a native insert bypasses its
+   generator. The seam check reads `Selectable`, so it still passes.
+3. Two models on one table that disagree on whether the database fills
+   a column intersect `Generated<T>` with `T`; not handled, since such
+   models describe the column differently.
+4. Tests: `tests/types/kysely-compose.test-d.ts` ("KyselyAdapter.Table
+   and KyselyAdapter.Database"): the `Generated` columns, `Selectable`
+   rows equal to the hand-written `TestDatabase`, and an `Insertable`
+   that leaves out the database-filled columns and refuses to leave out
+   an app-generated one.
+5. Merging with `conic/column-name-override`: as before, `Table` reads
+   its keys from `cols`; the test with `Column.name` belongs to the merge.
+
+## 2026-12-21: A `string`-typed table keeps its explanatory error
+
+Asked for by the user after the first report. The fix for trait statics
+(above) typed every `string` table's native surface `unknown`, so a model
+whose table name is not a literal lost the error explaining why it has no
+`query`. `Adapter.UnknownTable` (`string & {}`) is now the table of
+`Model.Trait.With` and its `HostQueries`, and `QueryEntry` gives
+`unknown` only there (an exact-type test, since `string & {}` and
+`string` accept the same names). Every place that means "no table known"
+uses it too (the review of this change found the rest): the default
+table of `Relation`, `FilterRelation` and `Model.Relation`, and the
+trait's own view (its statics, scope bodies and `.generate` entries).
+Without that, a parameter typed `Model.Relation<User, {}>` refused
+`User.where(...)`. Record: [traits.md](implemented/traits.md), the
+2026-12-21 amendment under "Statics and `Model.Trait.With<I>`". Test:
+`tests/types/kysely-compose.test-d.ts` ("a model whose table is typed
+string keeps the explanatory error"); the trait-static pins and the
+registry programs still pass.
+
+## 2026-12-21: Generator bookkeeping by `.generate` block (review follow-up)
+
+The review of the trait-column fix found that "generated in the trait's
+columns and not in `Declared`" missed a trait `.generate` entry on a
+column that also pipes a generator, so the types missed a collision the
+runtime reports. Record: [traits.md](implemented/traits.md)
+"Collisions", amended 2026-12-21.
+
+1. **`orm/generateBlock`** (`Column.IsGenerateBlock`): the `.generate`
+   step marks its columns with it, and `.with` carries it with a trait's
+   block generators. `Trait.OwnGeneratedKeys` reads it, so `.with`'s
+   collision check counts exactly the trait's `.generate` entries.
+2. The host side is unchanged: a host `.generate` entry on a column that
+   has any generator, piped or added by a block, is refused at compile
+   time (user ruling 2026-10-27). A first cut of this follow-up made
+   such an entry replace the column's generator at runtime; the second
+   review found it reversed that ruling and lost the entry's E and R,
+   stopped a `Column.updatedAt` refresh and hid the column's value from
+   earlier blocks, so it was withdrawn before commit.
+3. **Open for the user**, pre-existing: the runtime does not refuse such
+   an entry, and with `{ override: true }` it never runs, because the
+   column's generator fills the column first. Options: (A) the runtime
+   refuses it too, and `override` makes the entry replace the column's
+   generator; (B) the entry replaces the column's generator without
+   `override`.
+4. Left, type only: a host declaring the trait's column itself, without
+   the piped generator, is typed as generating it. The cause is
+   `InstanceType<T> & Traits` in `.with`'s result; leaving the trait's
+   column keys out of that intersection (`Omit`) turns the trait's
+   methods into properties, which breaks host overrides (TS2425) and the
+   abstract-requirement checks, so it stays recorded.
+5. Tests: `tests/types/traits.test-d.ts` (the review's two scenarios).
+
+## 2026-12-21: Option A for a `.generate` entry over a piped generator, not built
+
+User decision: option A (a runtime refusal by name; `{ override: true }`
+makes the entry replace the column's generator), on condition that it
+satisfies the 2026-10-27 ruling and the four problems of the withdrawn
+attempt. It satisfies the ruling. It does not satisfy the entry's E and
+R, the `Column.updatedAt` refresh typing, and the earlier blocks'
+visibility cleanly, so it stopped before code. Why, and the options:
+[gaps.md](gaps.md) §1, "A host `.generate` entry on a column that pipes
+its own generator". The not-fixed trait case has its own entry there too.
+
+## 2026-12-22: A column's generator is declared in one place
+
+User ruling, replacing option A above: a `.generate` entry on a column
+that pipes its own generator (`Column.generate`) is not supported,
+`{ override: true }` included. Record: [writes.md](implemented/writes.md)
+§5; [gaps.md](gaps.md) lists it under "Covered differently".
+
+1. The types and the runtime refuse it by name in the model's step, the
+   trait's step, and at `.with` (a trait's entry over a host column with a
+   piped generator, which the runtime accepted and never ran).
+   `refusePipedGenerator` in Define.ts is the one runtime check.
+2. The trait's type check reads brand keys by index
+   (`Column.OwnBrandKeys`), so it resolves for a column typed by a type
+   parameter; `Column.UngeneratedFits` decides an unresolved
+   `Column.Literal(prefix)`. A trait entry returning only `null` or `any`
+   passes the types and is refused at runtime.
+3. Tests: `tests/runtime/generation.test.ts` and
+   `tests/types/traits.test-d.ts`.
+
+## 2026-12-22: `Column.name` merged with the derived Kysely schema
+
+`KyselyAdapter.Table` reads its keys from `Model.cols`, so a stated
+column name reached it without an edit, as planned above. Pinned in
+`tests/types/kysely-compose.test-d.ts` ("a stated column name
+(Column.name) is the table's key").
+
+## 2026-12-21: A `hasOne` whose target is a relation
+
+The first ORM change crux-warden's backend design asks for that touches
+the IR. Record:
+[has-one-relation-target.md](implemented/has-one-relation-target.md),
+written and committed before the build, moved to `implemented/` after
+it, and amended the same day after a code review and a design review
+(its "As built" lists what each changed).
+
+1. **Declaration.** `Association.hasOne` and `hasOne.required` take a
+   relation as the target. `Relation` carries its model class (`Cls`) and
+   whether `order` was called (`O`) as type parameters. The descriptor
+   gains `first: boolean`: true for an ordered relation. A relation with
+   no order is an ordinary hasOne with the relation's conditions.
+2. **The target is recorded where it is written and built when the
+   member is used.** Inside a step's initializers, under reflection, a
+   model's relation-starting statics return a recording
+   (`Reflect_.inStep`, `RelationState.ts`) and its other statics refuse.
+   A record does not run a step's initializers at all.
+3. **`Reflect_.relationTarget`** replays the recording: conditions, and
+   for an ordered relation the order with `nulls` stated on every entry
+   that can meet a NULL (none over a non-nullable column) and `id`
+   ascending appended. A `limit`, an `offset`, includes, a
+   bound adapter and an order over an association value are refused by
+   name.
+4. **IR.** `OrderEntry` is generic over its operand. `Scalar.first`,
+   `IncludeNode.first` and `Select.first` (the last two with an optional
+   `filter` applied after the first row is taken). Capabilities
+   `firstRowSubqueries` and `firstRowPerGroup`.
+5. **Emission.** A column through the member is a scalar with `first`.
+   `some(filter)`, a deeper path and an aggregate beneath the member tie
+   an `exists` level to the first row by id. The lazy load is an
+   ordinary ordered select with `limit 1`. A scope call on the member
+   and a scoped include are "the first row, if it is in the scope".
+6. **Executors.** `lower-includes` sends the node as one child statement
+   with `Select.first`; the kysely adapter compiles it as a lateral join
+   on Postgres and MySQL and as
+   `row_number() OVER (PARTITION BY fk ORDER BY …)` in a derived table
+   on SQLite
+   (with `projection` and `count` over it) and `Scalar.first` as
+   `ORDER BY … LIMIT 1`. The matcher evaluates `Scalar.first`, exposes
+   `sorted`, and declines (`supports`) an order over text.
+7. **Writes.** A first-row member has no create slot, no update slot, no
+   `create` and no `.query`, in the types and at runtime.
+8. **Transform.** A call chain rooted at an imported model becomes
+   `{ target: () => import(...).then((m) => m.default), relation: (_Model) => _Model.<chain> }`.
+   `hasOne.required` is split now, for a model class too.
+9. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
+
+Not built, each in the record's "Not built" and in gaps.md section 2: a
+relation target with `through`; a relation as a `hasMany` target; the
+`.query` anchor of a first-row member; a client-side plan for
+`Select.first`. An ordered `hasMany` is designed, not built
+([ordered-has-many.md](designing/ordered-has-many.md)).
+
 ## 2026-12-21: Polymorphic narrowing, designed
 
 Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md).
