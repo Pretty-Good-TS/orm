@@ -1,3 +1,4 @@
+import type Adapter from "./query/Adapter.js";
 import type Class from "./model/Class.js";
 import * as Define_ from "./model/Define.js";
 // A value import (aggKey — the aggregate-demand symbol, for scoped's
@@ -129,8 +130,10 @@ namespace Model {
   export type HookBlock<T extends Payload_.WithPhantom> = Payload_.HookBlock<T>;
 
   /** Enumerate a model's columns for data-driven tooling:
-   * `Model.columns(User)` → `[{ name, column, meta }, ...]` — the property
-   * name, database column name, and declared Column metadata. */
+   * `Model.columns(User)` → `[{ name, column, kind, nullable, meta }, ...]`
+   * — the property name, database column name, and declared Column
+   * metadata (`Column.Info`: `nullable: true` for a `Column.Nullable`
+   * column, absent otherwise). */
   export const columns: typeof Reflect_.columns = Reflect_.columns;
 
   /** Attach a nested include tree to a scoped preload branch. RECORD
@@ -247,8 +250,15 @@ namespace Model {
     Scopes extends Scope_.AnyScopes,
     I = {},
     N = {},
-    Table extends string = string
-  > = Relation_.Relation<Inst, Scopes, I, N, Table>;
+    Table extends string = Adapter.UnknownTable,
+    /** The model class the relation was built from. A relation that
+     * carries it can be the target of `Association.hasOne`
+     * (has-one-relation-target.md); every relation a model class builds
+     * does. */
+    Cls = unknown,
+    /** Whether `order` was called on it. */
+    Ordered extends boolean = false
+  > = Relation_.Relation<Inst, Scopes, I, N, Table, Cls, Ordered>;
 
   /** A record of the model with at least `I` loaded, narrowed by `N`: the
    * type of a parameter that takes a record in any preload state at or

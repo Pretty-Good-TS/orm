@@ -17,6 +17,7 @@ import Failure from "../query/Failure.js";
 import Query from "../query/Query.js";
 import Orm from "../Orm.js";
 import Association from "./Association.js";
+import { relState } from "./RelationState.js";
 import {
   $state,
   aggKey,
@@ -1432,6 +1433,8 @@ interface RelationBase<
   I,
   N,
   T extends string,
+  Cls = unknown,
+  O extends boolean = false,
 > {
   /** A forwarded native predicate (`Condition.native`), checked against this
    * relation's table. Never narrows — its meaning is the adapter's. Marks
@@ -1439,15 +1442,15 @@ interface RelationBase<
    * body loses derived preload serving at the type level too. */
   where(
     expr: NativeWhereExpr<T>,
-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, Cls, O>;
   /** An OPAQUE custom condition — declared without `matches`, so the
    * matcher cannot evaluate it: marks the relation like `native` does. */
   where(
     expr: CustomWhereExpr & OpaqueWhereExpr,
-  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T>;
+  ): Relation<Inst, Scopes, I, N & Scope.OpaqueN, T, Cls, O>;
   /** A custom condition (`Condition.custom`) as a value. Never narrows —
    * its meaning lives in its definition and the adapter's binding. */
-  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T>;
+  where(expr: CustomWhereExpr): Relation<Inst, Scopes, I, N, T, Cls, O>;
   /** The builder form, generic over its RETURN so opacity rides a
    * conditional rather than overload choice: a build returning an opaque
    * expression (a native or opaque custom, possibly through
@@ -1457,10 +1460,10 @@ interface RelationBase<
    * the mark — degrade to TRANSPARENT, never spuriously opaque. */
   where<R extends WhereExpr>(
     build: (refs: WhereRefs<Inst>) => R,
-  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T>;
+  ): Relation<Inst, Scopes, I, N & BuildOpaqueN<R>, T, Cls, O>;
   where<const C extends Criteria<Inst>>(
     criteria: C & Criteria<Inst> & ValidTags<Inst, C>,
-  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T>;
+  ): Relation<Inst, Scopes, I, N & CriteriaNarrow<Inst, C>, T, Cls, O>;
   /** Explicit, subtype-checked narrowing escape hatch (the expression builder
    * never narrows automatically). */
   narrow<N2 extends Partial<ColumnValues<Inst>>>(): Relation<
@@ -1468,18 +1471,20 @@ interface RelationBase<
     Scopes,
     I,
     N & N2,
-    T
+    T,
+    Cls,
+    O
   >;
   // `const` keeps ARRAY demand values as tuples — a widened element-union
   // array would normalize to nothing at the type level.
   includes<const I2 extends Includes<Inst>>(
     tree: I2 & Includes<Inst> & LinkIncludes<Inst, I2>,
-  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, I2>, N, T, Cls, O>;
   /** One array of trees, folded left to right exactly as chained calls
    * fold (annotations.md "The include door"); no variadic form. */
   includes<const Trees extends readonly [Includes<Inst>, ...Includes<Inst>[]]>(
     trees: IncludeTrees<Inst, Trees>,
-  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, FoldIncludes<Trees>>, N, T, Cls, O>;
   /** Computed members beside the records, ad hoc: sugar for
    * `includes(Preload.annotate(Self, pick, options))` (annotations.md). The
    * pick surface is projection's; `enumerable` is the member's visibility
@@ -1487,7 +1492,7 @@ interface RelationBase<
   annotate<R extends ProjectionPick>(
     pick: (refs: WhereRefs<Inst>) => R & RefusePick<Inst, R>,
     options?: { readonly enumerable?: boolean },
-  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T>;
+  ): Relation<Inst, Scopes, MergeIncludes<I, AnnotationTree<R>>, N, T, Cls, O>;
   /** Order by an own column — or by an association scalar (an aggregate
    * over a plural member, a singular path's column): the pick surface is
    * `where`'s refs. Rows with no scalar value (empty set, missing row)
@@ -1498,9 +1503,9 @@ interface RelationBase<
     ) => SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef,
     direction?: "asc" | "desc",
     options?: { readonly nulls?: "first" | "last" },
-  ): Relation<Inst, Scopes, I, N, T>;
-  limit(count: number): Relation<Inst, Scopes, I, N, T>;
-  offset(count: number): Relation<Inst, Scopes, I, N, T>;
+  ): Relation<Inst, Scopes, I, N, T, Cls, true>;
+  limit(count: number): Relation<Inst, Scopes, I, N, T, Cls, O>;
+  offset(count: number): Relation<Inst, Scopes, I, N, T, Cls, O>;
   /** The adapter's native surface with this relation's WHERE pre-applied —
    * `User.admins().query.update.set(...)`. Statement kinds a row filter
    * cannot scope (insert) are absent; includes/order/limit stay behind (add
@@ -1815,17 +1820,23 @@ export type Relation<
   Scopes extends Scope.AnyScopes,
   I = {},
   N = {},
-  T extends string = string,
-> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T } } & {
+  T extends string = Adapter.UnknownTable,
+  Cls = unknown,
+  /** Whether `order` was called: what makes a relation given to
+   * `Association.hasOne` a first-row target (has-one-relation-target.md). */
+  O extends boolean = false,
+> = { readonly [relTypes]?: { inst: Inst; i: I; n: N; table: T; cls: Cls; ordered: O } } & {
   [K in keyof Scopes]: (...args: Scope.Params<Scopes[K]>) => Relation<
     Inst,
     Scopes,
     I,
     // Composition carries opacity: a body calling an opaque scope is opaque.
     N & Scope.NarrowsOf<Scopes[K]> & Scope.OpaqueNOf<Scopes[K]>,
-    T
+    T,
+    Cls,
+    O
   >;
-} & RelationBase<Inst, Scopes, I, N, T>;
+} & RelationBase<Inst, Scopes, I, N, T, Cls, O>;
 
 // ==================== the filter-shaped scope body =======================
 // forwarded-scopes.md, "the filter-shaped body type": scope bodies receive
@@ -1886,7 +1897,7 @@ export type FilterRelation<
   Inst,
   Scopes extends Scope.AnyScopes,
   N = {},
-  T extends string = string,
+  T extends string = Adapter.UnknownTable,
 > = { readonly [relTypes]?: { inst: Inst; n: N; table: T } } & {
   [K in keyof Scopes]: (
     ...args: Scope.Params<Scopes[K]>
@@ -1918,7 +1929,6 @@ export type InstOf<R> = R extends { readonly [relTypes]?: infer P }
 
 // ============================== runtime ==================================
 
-const relState = Symbol("orm.relation.state");
 
 export type State = {
   readonly model: any;
@@ -2219,8 +2229,42 @@ const existsRef = (
     const foreignKey =
       routing?.foreignKey ??
       Reflect_.hasForeignKey(model, key, association, target);
-    const typeConditions =
-      routing?.typeCondition === undefined ? [] : [routing.typeCondition];
+    // A hasOne whose target is a relation (has-one-relation-target.md)
+    // adds the relation's conditions. When the relation is ordered the
+    // member is its FIRST row: with no filter the question is whether any
+    // row belongs to the member, which the ordinary emission below
+    // answers; with a filter the question is whether the first row passes
+    // it: `EXISTS (target WHERE <first row's id> = target.id AND filter)`,
+    // the first row's id being the member's own scalar. That form is
+    // correlated by construction, so the shadow refusal applies whatever
+    // the filter references.
+    const related = Reflect_.relationTarget(model, key, association);
+    if (related?.first !== undefined && inner.length > 0) {
+      const what = `"${key}".${verb} on ${ownerName}`;
+      const levels = stepLevels(model, key, association, what);
+      assertNoShadow(scope, levels, what);
+      return {
+        exists: {
+          model: targetMeta.name,
+          table: targetMeta.table,
+          conditions: [
+            {
+              operand: {
+                scalar: buildScalar(scope, levels, { operand: { column: "id" } }, []),
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: targetMeta.table,
+            },
+            ...inner,
+          ],
+        },
+      };
+    }
+    const typeConditions = [
+      ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+      ...(related?.conditions ?? []),
+    ];
     if (correlated) {
       refuseShadow();
       return {
@@ -2309,6 +2353,11 @@ type ScalarLevel = {
   readonly thisColumn: string;
   readonly prevColumn: string;
   readonly extra: readonly Query.Condition[];
+  /** Present when the step is a hasOne whose target is an ordered relation
+   * (has-one-relation-target.md): the level stands for ONE row, the first
+   * under this order among the rows `extra` and the link admit. `extra`
+   * already holds the relation's conditions. */
+  readonly first?: { readonly order: readonly Query.OrderEntry<Query.LocalOperand>[] };
 };
 
 /** One association step's levels: a singular/plural step is one level; a
@@ -2388,6 +2437,7 @@ const stepLevels = (
         `layout ("${routing.via.ref.layout}"), whose ref values are ` +
         `computed — not expressible as a scalar subquery over a raw column.`,
     );
+  const related = Reflect_.relationTarget(source, key, association);
   return [
     {
       model: targetMeta.name,
@@ -2396,8 +2446,11 @@ const stepLevels = (
         routing?.foreignKey ??
         Reflect_.hasForeignKey(source, key, association, target),
       prevColumn: "id",
-      extra:
-        routing?.typeCondition === undefined ? [] : [routing.typeCondition],
+      extra: [
+        ...(routing?.typeCondition === undefined ? [] : [routing.typeCondition]),
+        ...(related?.conditions ?? []),
+      ],
+      ...(related?.first === undefined ? {} : { first: related.first }),
     },
   ];
 };
@@ -2435,7 +2488,15 @@ const assertNoShadow = (
  * (a) the equality to the level above it (an outer ref one scope out) and
  * (b) — on the innermost level — the root equality, whose ref reaches the
  * owner's table across every enclosing level (synthesized routing; the
- * one-level limit binds user-written refs only). */
+ * one-level limit binds user-written refs only).
+ *
+ * A level with `pick` (a hasOne whose target is a query,
+ * has-one-relation-target.md) stands for one row. As the TERMINAL of a
+ * singular read it is the scalar's own `pick` (`ORDER BY … LIMIT 1` over
+ * exactly the conditions built here). Anywhere else its `exists` level is
+ * tied to that one row by id, `<first row's id> = level.id`, that
+ * id being this same function over the levels up to it; that scalar
+ * already walks back to the owner, so the level carries nothing else. */
 const buildScalar = (
   scope: RefScope,
   levels: readonly ScalarLevel[],
@@ -2446,6 +2507,36 @@ const buildScalar = (
   for (let index = 0; index < levels.length - 1; index += 1) {
     const level = levels[index]!;
     const above = levels[index + 1]!;
+    if (level.first !== undefined) {
+      nested = {
+        exists: {
+          model: level.model,
+          table: level.table,
+          conditions: [
+            {
+              operand: { column: above.prevColumn },
+              op: "eq",
+              outerColumn: above.thisColumn,
+              outerTable: above.table,
+            },
+            {
+              operand: {
+                scalar: buildScalar(
+                  scope,
+                  levels.slice(0, index + 1),
+                  { operand: { column: "id" } },
+                  [],
+                ),
+              },
+              op: "eq",
+              outerColumn: "id",
+              outerTable: level.table,
+            },
+          ],
+        },
+      };
+      continue;
+    }
     const conditions: Query.Condition[] = [
       {
         operand: { column: above.prevColumn },
@@ -2474,6 +2565,7 @@ const buildScalar = (
   return {
     model: terminal.model,
     table: terminal.table,
+    ...(terminal.first === undefined ? {} : { first: terminal.first }),
     select,
     conditions: [
       ...(levels.length === 1
@@ -2736,7 +2828,7 @@ const pathRef = (
           stepLevels(step.source, step.key, step.association, what),
         );
         assertNoShadow(scope, levels, what);
-        const column = Reflect_.snakeCase(prop);
+        const column = Reflect_.columnOf(target, prop);
         const node = buildScalar(scope, levels, { operand: { column } }, []);
         const declared = declaredOrder(target, prop);
         // A declaration-ordered column through a path: the positional
@@ -3000,7 +3092,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
               p in target ? Reflect.get(target, p, receiver) : path[p],
           });
         }
-        const column = Reflect_.snakeCase(prop);
+        const column = Reflect_.columnOf(model, prop);
         const schema = Reflect_.of(model).columns[prop];
         if (
           schema !== undefined &&
@@ -3456,7 +3548,7 @@ const criteriaConditions = (
     // must read it the same way.
     .filter(([, value]) => value !== undefined)
     .map(([prop, value]) => {
-      const column = Reflect_.snakeCase(prop);
+      const column = Reflect_.columnOf(model, prop);
       const schema = Reflect_.of(model).columns[prop];
       if (
         schema !== undefined &&
@@ -4269,6 +4361,14 @@ const resolveEntry = (
       association.kind === "belongsTo"
         ? undefined
         : Reflect_.polymorphicRouting(model, key, association, target);
+    // A hasOne whose target is a relation (has-one-relation-target.md): the
+    // node carries the relation's conditions, and `first` when it is
+    // ordered. A scoped include of a first-row member means "the first
+    // row, if it is in the scope" (what a scope call on the loaded member
+    // gives): the scope's condition is applied AFTER the first row is
+    // taken (`first.filter`), not to the candidates.
+    const related = Reflect_.relationTarget(model, key, association);
+    const first = related?.first;
     const node: Query.IncludeNode = {
       key,
       kind: association.kind,
@@ -4281,14 +4381,21 @@ const resolveEntry = (
             Reflect_.hasForeignKey(model, key, association, target)),
       scope: expr === null ? null : Scope.toScopeExpr(expr),
       conditions: [
-        ...(scopeCondition === undefined ? [] : [scopeCondition]),
+        ...(scopeCondition === undefined || first !== undefined ? [] : [scopeCondition]),
         ...(routing?.typeCondition === undefined
           ? []
           : [routing.typeCondition]),
+        ...(related?.conditions ?? []),
       ],
       children: includeNodesOf(children),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
       ...nodeAnnotations(children),
+      ...(first === undefined
+        ? {}
+        : {
+            first:
+              scopeCondition === undefined ? first : { ...first, filter: [scopeCondition] },
+          }),
     };
     return [
       key,
@@ -4566,11 +4673,9 @@ const modelByName = (root: any, name: string): any => {
 };
 
 /** The property behind a database column on one model — scalar decode works
- * from the IR (snake space), and column codecs are keyed by property. */
+ * from the IR (column names), and column codecs are keyed by property. */
 const propForColumn = (model: any, column: string): string => {
-  const prop = Object.keys(Reflect_.of(model).columns).find(
-    (candidate) => Reflect_.snakeCase(candidate) === column,
-  );
+  const prop = Reflect_.of(model).propNames.get(column);
   if (!prop)
     throw new Error(
       `Unknown column "${column}" on model ${Reflect_.of(model).name}.`,

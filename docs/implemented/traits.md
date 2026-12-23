@@ -904,6 +904,28 @@ refused like the trait's own, naming the owner. The trait's scope
 statics are not its own statics (`OwnStatics` excludes them): the host
 rebuilds every scope static from its own `Scopes`.
 
+*Amended 2026-12-21.* A generator piped on a required column
+(`Model.trait({ code: Column.String.pipe(Column.generate(make)) })`) is
+the column's, not the trait's: it is in `Declared`, so `...T.columns`
+carries it into the host, which then generates the column itself. The
+collision check counted every generated column of the trait, so such a
+trait collided with itself once the host spread its columns (`.with`
+returned the pending value naming `code`). A `.generate` step now marks
+its columns `orm/generateBlock` (`Column.IsGenerateBlock`), and `.with`
+carries the mark with a trait's block generators onto the host;
+`.with`'s collision check and the composed-trait exclusion read that
+mark to find the trait's own generators. A first cut read "generated in
+the trait's columns and not in `Declared`", which missed a `.generate`
+entry on a column that also pipes a generator (found by the review). A
+`.generate` entry on a column that pipes its own generator is not
+supported (user ruling 2026-12-22): the model's step, the trait's step
+and `.with` all refuse it by name, with no override
+([writes.md](writes.md) §5).
+Known leftover, type only: a host that declares the
+column itself, without the generator, is still typed as generating it,
+because the host instance is intersected with the trait's instance, whose
+column carries the brand; nothing fills it at runtime.
+
 **Statics and `Model.Trait.With<I>`.** Over the trait's INSTANCE type,
 as `.extends<T>` is. The design's candidate (the model statics minus
 `scopes`) accepts a host but types no body: a by-name refs type over a
@@ -918,6 +940,27 @@ where builder is unrelatable to the host's own signature either way),
 generic criteria parameter makes the host unassignable). A generic
 static needing `order` is a non-generic static at the trait's view, or
 a scope on the host.
+
+*Amended 2026-12-21 (the first consumer).* The view types its
+table-shaped statics at the `string` table (`Model.query`, and the
+`query`, `filter` and `filterAs` of every relation it returns). Once an
+adapter was registered, `Adapter.QueryEntry` typed `string` like a
+literal table missing from the schema, as an explanatory error type, and
+no host whose table the adapter types has a surface assignable to it:
+every call of a generic static failed with TS2684. The suite missed it
+because its hosts sat on tables absent from the registered
+`TestDatabase`, whose error type does match. `Model.Trait.With` now
+types its table as `Adapter.UnknownTable` (`string & {}`, which every
+table name is assignable to and the compiler keeps distinct from
+`string`), and `QueryEntry` gives `unknown` there: every table's surface
+is assignable to it and nothing can be read from it. A model whose table
+is typed `string` keeps the explanatory error; the trait's own view and the default table of `Relation`, `FilterRelation` and `Model.Relation` use the marker too (a first cut typed every
+`string` table `unknown`; corrected the same day). Inside a generic
+static, `this.query` and
+`this.relation().query` are `unknown`: a typed native query belongs on
+the host, which knows its table. Pinned in
+`tests/types/traits.test-d.ts` (a host on `users`) and in the
+registry programs (`Findable` on `Account`, `tests/registry/traits.ts`).
 
 **Composition.** A trait applied twice, directly and through a composing
 trait, is applied once at both levels (`AppliedTraits` tuple on the

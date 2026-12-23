@@ -65,6 +65,12 @@ export type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
 
+/** A singular handle's anchor. A first-row hasOne
+ * (has-one-relation-target.md) has none, on the member and on every scope
+ * call on it: its `query` reads as `never`, so any use is a compile
+ * error. */
+type OneQuery<T, Anchored extends boolean> = Anchored extends false ? { readonly query: never } : HandleQuery<T>;
+
 /** Preloaded plural values are the plain array (effect.md §3). */
 export type LoadedMany<R> = R[];
 
@@ -463,6 +469,7 @@ type OneScopeCalls<
   Children,
   NAcc,
   L extends Loadedness,
+  Anchored extends boolean = true,
 > = ChainAtCap<Chain> extends true
   ? unknown
   : [keyof ScopesOf<T>] extends [never]
@@ -473,7 +480,7 @@ type OneScopeCalls<
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, L>
+      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, L, Anchored>
     : never;
 };
 
@@ -489,11 +496,12 @@ type OneSubHandle<
   Children,
   NAcc,
   L extends Loadedness,
+  Anchored extends boolean = true,
 > = ChainServed<B, Chain> extends true
   ?
       | (RecordType<InstanceType<T>, Children, NAcc, L> &
-          OneScopeCalls<T, B, Chain, Children, NAcc, L> &
-          HandleQuery<T>)
+          OneScopeCalls<T, B, Chain, Children, NAcc, L, Anchored> &
+          OneQuery<T, Anchored>)
       | undefined
   : MaybeUnloaded<
       false,
@@ -503,8 +511,8 @@ type OneSubHandle<
         RecordType<InstanceType<T>, {}, NAcc, L>,
         RecordType<InstanceType<T>, {}, NAcc, L> | undefined
       > &
-        OneScopeCalls<T, B, Chain, Children, NAcc, L> &
-        HandleQuery<T>
+        OneScopeCalls<T, B, Chain, Children, NAcc, L, Anchored> &
+        OneQuery<T, Anchored>
     >;
 
 // Loadedness at the record level is decided by this phantom, not by the
@@ -770,13 +778,14 @@ export type SingularHandle<
   Creatable extends boolean = false,
   Owner = never,
   Assoc = never,
-> = SingularBranch<T, NormalizeValue<IV>, Required, L, Creatable, Owner, Assoc>;
+  Anchored extends boolean = true,
+> = SingularBranch<T, NormalizeValue<IV>, Required, L, Creatable, Owner, Assoc, Anchored>;
 // Only the EXACT unloaded form creates: the accepting form (`"atLeast"`)
 // may hold the loaded record, which is the record itself and has no
 // `create`, and a loaded record must stay assignable to it.
 type MaybeCreate<T extends Class, Creatable extends boolean, Owner, L extends Loadedness, Assoc> = Creatable extends true
   ? L extends "exact"
-    ? Payload.HandleCreate<T, Owner, {}, Assoc>
+    ? Payload.HandleCreate<T, Owner, Association.NarrowsOf<Assoc>, Assoc>
     : unknown
   : unknown;
 
@@ -797,14 +806,15 @@ type SingularBranch<
   Creatable extends boolean = false,
   Owner = never,
   Assoc = never,
+  Anchored extends boolean = true,
 > = [IV] extends [never]
   ? MaybeUnloaded<
       Required,
       L,
       UnloadedOne<T, Required, L> &
         MaybeCreate<T, Creatable, Owner, L, Assoc> &
-        OneScopeCalls<T, "none", [], {}, {}, L> &
-        HandleQuery<T> &
+        OneScopeCalls<T, "none", [], {}, {}, L, Anchored> &
+        OneQuery<T, Anchored> &
         ServesPhantom<never> &
         ChildrenPhantom<T, {}, L>
     >
@@ -815,7 +825,7 @@ type SingularBranch<
         UnloadedOne<T, Required, L> &
           MaybeCreate<T, Creatable, Owner, L, Assoc> &
           OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L> &
-          HandleQuery<T> &
+          OneQuery<T, Anchored> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}, L>
       >
@@ -826,15 +836,15 @@ type SingularBranch<
           UnloadedOne<T, Required, L> &
             MaybeCreate<T, Creatable, Owner, L, Assoc> &
             OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L> &
-            HandleQuery<T> &
+            OneQuery<T, Anchored> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>, L>
         >
       : MaybeHandle<
           Required,
           RecordType<InstanceType<T>, IV, {}, L> &
-            OneScopeCalls<T, "all", [], IV, {}, L> &
-            HandleQuery<T> &
+            OneScopeCalls<T, "all", [], IV, {}, L, Anchored> &
+            OneQuery<T, Anchored> &
             ServesPhantom<unknown> &
             ChildrenPhantom<T, IV, L>
         >;
@@ -1132,9 +1142,13 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
         K extends keyof I ? NonNullable<I[K]> : never,
         Association.IsRequired<Inst[K], Inst, K>,
         L,
-        true,
+        // the first row of an ordered relation takes no `create`
+        // (has-one-relation-target.md)
+        Inst[K] extends { readonly first: true } ? false : true,
         Inst,
-        Inst[K]
+        Inst[K],
+        // nor a native anchor, on the member or on a scope call on it
+        Inst[K] extends { readonly first: true } ? false : true
       >
     : Inst[K] extends {
             readonly [Association.brand]: true;
@@ -1889,6 +1903,16 @@ const missingRequired = (
   });
 };
 
+/** A hasOne that is the first row of an ordered relation
+ * (has-one-relation-target.md) takes no writes and has no native anchor:
+ * the refusal each of those doors raises, by name. */
+const firstRowRefusal = (cls: any, key: string, what: string, instead: string): Error =>
+  new Error(
+    `"${key}" on ${Reflect_.of(cls).name} is the first row of an ordered relation: ${what}. ${instead}`,
+  );
+const isFirstRow = (association: Association.Any): boolean =>
+  association.kind === "hasOne" && association.first;
+
 const handleFor = (
   record: any,
   key: string,
@@ -2002,6 +2026,34 @@ export const handleConditions = (
         op: "eq",
         value: id,
       });
+    // A relation target's own conditions say which of the owner's rows
+    // belong to the member (has-one-relation-target.md).
+    const related = Reflect_.relationTarget(state.cls, key, association);
+    conditions.push(...(related?.conditions ?? []));
+    // A scope call on a first-row member is "the first row, if it is in
+    // the scope": the scope applies to that one row, not to the rows the
+    // first is taken from. The row is named by id, through the scalar
+    // that reads the first row's id for this owner.
+    if (related?.first !== undefined && chain.length > 0) {
+      const targetMeta = Reflect_.of(target);
+      return [
+        {
+          operand: {
+            scalar: {
+              model: targetMeta.name,
+              table: targetMeta.table,
+              first: related.first,
+              select: { operand: { column: "id" } },
+              conditions,
+            },
+          },
+          op: "eq",
+          outerColumn: "id",
+          outerTable: targetMeta.table,
+        },
+        ...scopeChainConditions(target, chain),
+      ];
+    }
   }
   conditions.push(...scopeChainConditions(target, chain));
   return conditions;
@@ -2073,6 +2125,16 @@ const handleQuery = (
   // Callers guard the kind at the proxy layer (poly members fall through to
   // the record); the cast records that guarantee.
   const targeted = association as Association.Targeted;
+  // The anchor's builders carry the member's WHERE, which for a first-row
+  // member admits every row the first is taken from: an update or delete
+  // built on it would not be confined to the first row.
+  if (isFirstRow(association))
+    throw firstRowRefusal(
+      state.cls,
+      key,
+      "it has no native .query anchor (the anchor's WHERE would cover every row the first is taken from)",
+      "Anchor on the target model, or load the member and write the record.",
+    );
   const target = Association.syncTarget(targeted);
   if (!target)
     throw new Error(
@@ -2472,7 +2534,16 @@ const oneHandle = (
       // An unloaded hasOne handle creates (writes.md §2); belongsTo,
       // polymorphic and through handles do not.
       if (prop === "create" && association.kind === "hasOne" && chain.length === 0)
-        return handleCreate(record, key, association, chain);
+        return association.first
+          ? () => {
+              throw firstRowRefusal(
+                stateOf(record).cls,
+                key,
+                "it takes no create (a created row is the member only if it also sorts first)",
+                "Create the row through the hasMany over the same table, or on the target model.",
+              );
+            }
+          : handleCreate(record, key, association, chain);
       if (prop === "ref" && association.kind === "polymorphicBelongsTo")
         return polymorphicReference(record, key, association);
       return chainProp(record, key, association, chain, prop);
@@ -2651,12 +2722,16 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
       conditions.push(...scopeChainConditions(target, chain));
     const plural =
       association.kind === "hasMany" || association.kind === "hasManyThrough";
+    // A first-row hasOne is its first row under the relation's order
+    // (has-one-relation-target.md): an ordinary ordered select, limit 1.
+    // (Under a scope call the conditions already name that one row.)
+    const first = chain.length === 0 ? Reflect_.relationTarget(state.cls, key, association)?.first : undefined;
     const rows = yield* Execute.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
       conditions,
-      order: [],
+      order: first?.order ?? [],
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });

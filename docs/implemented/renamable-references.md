@@ -663,3 +663,53 @@ for an unsettled split tag; a hand-written `Column.Literal` discriminator
 bound by convention is not checked against the targets; `hasForeignKey`
 memoizes its sole-unverified-inverse guess; the transform's unsplit thunk
 shapes are undocumented.
+
+## Amendment 2026-12-21: model names containing the delimiter
+
+The delimited layout stores `<model name><delimiter><id>` and
+`Polymorphic.read` splits on the FIRST delimiter, which is right for ids
+that contain it but wrong for a model name that does: a target named with
+a Rails class name, `Booking::BookableTemplate`, under ":" was read back as
+type `Booking`. crux-warden names its models with Rails class names
+because Rails stores them in its type columns (its TypeScript backend
+design, "ORM changes").
+
+- **Refused by name.** `Reflect_` `checkDelimitedNames` throws when a
+  target's `modelName` contains the delimiter the binding uses (the
+  column's own, else `Orm.config.polymorphic.delimiter`, else ":"). The
+  message names the owner model, the member, the target model, the
+  delimiter and the column, and gives both cures: a delimiter the name
+  does not contain, or the columns or json layout.
+- **When.** At first reflection (`verifyAssociationTags`) when the targets
+  are known without an import, and again in `checkPolymorphicColumns` at
+  resolution, which is the first point a code-split target's name is
+  known and which reads the delimiter at that time.
+- **The other layouts are unchanged**: the columns layout stores the name
+  whole in the type column and the json layout in the `type` field, so
+  both accept any model name.
+- **Per use too.** The delimiter is read per use, so `polymorphicRef`
+  runs the check again whenever the delimiter differs from the ones
+  already checked for that member (a default configured after first
+  reflection), memoized per member and delimiter. A delimiter set later
+  can therefore never let a name through that it would split. The one
+  leftover: the first reflection checks against the default as it reads
+  then, so a model reflected before `Orm.configure` changes the default
+  can be refused once at that reflection (the refusal is not cached;
+  the next use checks the current delimiter).
+- **The test is "the delimiter first appears where it was appended"**:
+  `(name + delimiter).indexOf(delimiter) === name.length`, not
+  `name.includes(delimiter)`, so a name ending in the start of a
+  self-overlapping delimiter (`Foo:` under `::` stores `Foo:::7`, read as
+  `Foo`) is refused too. An empty delimiter is refused with its own
+  message. (Both from the review of 2026-12-21.)
+- Tests: "model names containing the delimited layout's delimiter" in
+  `tests/runtime/polymorphic-layouts.test.ts` (refused at reflection, the
+  configured default, a default changed after first reflection, a
+  self-overlapping delimiter, an empty delimiter, a split target refused
+  at resolution, an accepted "|" delimiter, the json layout accepting the
+  name), and
+  `tests/integration/polymorphic-model-names.test.ts`, the two-column
+  layout end to end against PGlite and the FakeAdapter (includes and lazy
+  loads both ways, `some`, per-record counts, a discriminator filter, a
+  write through the member and through `handle.create`).
+

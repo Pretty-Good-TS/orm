@@ -31,7 +31,14 @@
   one home for associations, requirement-checked columns, parameters,
   scopes and generators with override hatches, hooks as chain blocks on
   models and traits with `afterCommit`, collisions resolved by a pending
-  override, `Model.Trait.With` for generic statics, composition).
+  override, `Model.Trait.With` for generic statics, composition),
+  column-names (`Column.name`, the per-column override of the snake_case
+  rule, read by the runtime and the types alike),
+  has-one-relation-target (a `hasOne` whose target is a relation: with
+  an order, the first row of that relation per parent, preloaded with a
+  lateral join (a window function on SQLite) and read in `where` and `order` as an ordered scalar,
+  behind the `firstRowPerGroup` and `firstRowSubqueries` capabilities,
+  with no writes through it; with no order, an ordinary hasOne).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped
@@ -42,8 +49,8 @@
     built 2026-10-14.
 - **[designing/](designing/)** — designs awaiting build (typed
   capabilities, the eslint plugin,
-  the plugin matcher, narrowed where-refs, adapter authoring, and array
-  columns).
+  the plugin matcher, narrowed where-refs, adapter authoring, an ordered
+  hasMany, and array columns).
   Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations, the include collapse ladder, required

@@ -167,6 +167,24 @@ interface Adapter {
    * `conflict` at the type level under a MySQL registration (writes.md
    * §2). Dialect-dependent, like `orderableDurations`.
    *
+   * `firstRowSubqueries`: the adapter executes `Scalar.first`
+   * (has-one-relation-target.md), a scalar subquery reading its first row
+   * under an order (`ORDER BY … LIMIT 1`): what a where, order or
+   * annotation through a hasOne whose target is an ordered relation
+   * compiles to. Its own flag, like `scalarSubqueries`: widening that one
+   * would change what a deployed forwarding adapter claims.
+   *
+   * `firstRowPerGroup`: the adapter executes `Select.first`, the first row
+   * per value of a column (a window function in SQL): what an include of
+   * such a member compiles to. Separate from `firstRowSubqueries` because
+   * the two can be had apart: a database with ordered subqueries and no
+   * window functions has the first only, and a plugin that cures this one
+   * client-side (load every candidate row and keep the first per group)
+   * would declare this flag alone.
+   *
+   * Absent, core refuses a query carrying that form before any round
+   * trip.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -182,6 +200,8 @@ interface Adapter {
      * Cured by @pretty-good/orm/plugins/lower-composite-comparisons. */
     readonly compositeComparisons?: boolean;
     readonly conflictTargets?: boolean;
+    readonly firstRowSubqueries?: boolean;
+    readonly firstRowPerGroup?: boolean;
     readonly jsonEquality: boolean;
   };
   /**
@@ -811,21 +831,40 @@ namespace Adapter {
    * over the adapter's GENERIC `query` method cannot work: conditional
    * inference does not instantiate generic signatures — probed). Resolves to
    * an explanatory error type when no adapter type is registered (or it is
-   * registered as `any`), or the adapter declares no native surface. */
+   * registered as `any`), or the adapter declares no native surface, or
+   * the table is not one it types (a missing literal, or `string` for a
+   * model whose table name is not a literal).
+   *
+   * At `UnknownTable` the entry is `unknown`: the surface every table's
+   * entry is assignable to and that nothing can be read from. */
   type NoSurface<A> = {
     "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@pretty-good/orm\" { interface Registry { adapter: ... } })": A;
   };
+  /** The table of a view that cannot know its table: `Model.Trait.With`,
+   * the host of a generic trait static. Every table name is assignable to
+   * it, and the native surface there is `unknown`, so every host's typed
+   * surface is assignable to the view's. Kept distinct from `string` (an
+   * intersection the compiler does not reduce), so a model whose table is
+   * typed `string` keeps the explanatory error: typed as the error, the
+   * view's surface matched no registered host and every generic trait
+   * static failed with TS2684. */
+  export type UnknownTable = string & {};
+  type IsUnknownTable<T> = (<G>() => G extends T ? 1 : 2) extends <G>() => G extends UnknownTable ? 1 : 2
+    ? true
+    : false;
   export type QueryEntry<A, T extends string> = IsAny<A> extends true
     ? NoSurface<A>
     : DeclaredOptional<A, typeof queryTypes> extends true
       ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
       : A extends { readonly [queryTypes]: infer M }
         ? M extends object
-          ? T extends keyof M
-            ? M[T]
-            : {
-                "the registered adapter declares no native query surface for this table": T;
-              }
+          ? IsUnknownTable<T> extends true
+            ? unknown
+            : T extends keyof M
+              ? M[T]
+              : {
+                  "the registered adapter declares no native query surface for this table": T;
+                }
           : NoSurface<A>
         : NoSurface<A>;
 

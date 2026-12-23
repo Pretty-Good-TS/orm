@@ -7,6 +7,7 @@ import Orm from "../../src/Orm.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import Polymorphic from "../../src/query/Polymorphic.js";
 import type Query from "../../src/query/Query.js";
+import { codeSplit } from "../helpers/codeSplit.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import {
   Badge,
@@ -555,6 +556,183 @@ describe("polymorphic storage layouts", () => {
         /the discriminator column "subjectType" names/,
       );
     });
+  });
+});
+
+describe("model names containing the delimited layout's delimiter", () => {
+  // The delimited layout stores "<model name><delimiter><id>" and splits on
+  // the first delimiter, so a Rails-style name such as
+  // Booking::BookableTemplate cannot ride it under ":".
+  class Template extends Model.define("Booking::BookableTemplate", "bookable_templates", {
+    id: Column.Int32,
+    name: Column.String,
+  }).base() {}
+
+  afterEach(() => {
+    Orm.configure({ polymorphic: undefined });
+  });
+
+  test("a delimited member targeting such a model is refused at first reflection, naming the model, the member and the delimiter", () => {
+    class Pin extends Model.define("DelimitedPin", "delimited_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(
+      '"subject" on DelimitedPin: the target model "Booking::BookableTemplate" contains the delimiter ":" ' +
+        'of the delimited reference column "subjectRef".',
+    );
+  });
+
+  test("the configured default delimiter is the one checked", () => {
+    Orm.configure({ polymorphic: { delimiter: "::" } });
+    class Pin extends Model.define("ConfiguredPin", "configured_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(/contains the delimiter "::"/);
+  });
+
+  test("a name ending in the start of a self-overlapping delimiter is refused (\"Foo:\" under \"::\")", () => {
+    class Foo extends Model.define("Foo:", "foos", { id: Column.Int32 }).base() {}
+    class Pin extends Model.define("OverlapPin", "overlap_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("::")(() => [Foo])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Foo]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(/the target model "Foo:" contains the delimiter "::"/);
+  });
+
+  test("an empty delimiter is refused with its own message", () => {
+    class Pin extends Model.define("EmptyPin", "empty_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("")(() => [Owner])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Owner]);
+          },
+      )
+      .base() {}
+    expect(() => Model.columns(Pin)).toThrow(
+      '"subject" on EmptyPin: the delimited reference column "subjectRef" has an empty delimiter',
+    );
+  });
+
+  test("a default delimiter configured after first reflection is checked when the reference is used", async () => {
+    Orm.configure({ polymorphic: { delimiter: "|" } });
+    class Pin extends Model.define("LatePin", "late_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    // reflected, and the targets resolved and checked, under "|", which
+    // the name does not contain
+    const piped = new FakeAdapter({
+      late_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate|1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    expect((await Pin.on(piped).includes({ subject: {} }).find(1))!.subject?.name).toBe("Yoga");
+    Orm.configure({ polymorphic: { delimiter: ":" } });
+    const adapter = new FakeAdapter({
+      late_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate:1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    await expect(Pin.on(adapter).includes({ subject: {} }).all()).rejects.toThrow(
+      /"subject" on LatePin: the target model "Booking::BookableTemplate" contains the delimiter ":"/,
+    );
+  });
+
+  test("a split target is checked when it resolves", async () => {
+    class Pin extends Model.define("SplitPin", "split_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited(() => [codeSplit(Template)])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([codeSplit(Template)]);
+          },
+      )
+      .base() {}
+    // nothing is known at reflection, so reflection passes
+    expect(Model.columns(Pin).map((column) => column.name)).toEqual(["id", "subjectRef"]);
+    const adapter = new FakeAdapter({
+      split_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate:1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    await expect(Pin.on(adapter).includes({ subject: {} }).all()).rejects.toThrow(
+      /"subject" on SplitPin: the target model "Booking::BookableTemplate" contains the delimiter ":"/,
+    );
+  });
+
+  test("a delimiter the name does not contain is accepted, and the reference round-trips", async () => {
+    class Pin extends Model.define("PipePin", "pipe_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.delimited.delimiter("|")(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    const adapter = new FakeAdapter({
+      pipe_pins: [{ id: 1, subject_ref: "Booking::BookableTemplate|1" }],
+      bookable_templates: [{ id: 1, name: "Yoga" }],
+    });
+    const pin = (await Pin.on(adapter).includes({ subject: {} }).find(1))!;
+    expect(pin.subject?.name).toBe("Yoga");
+  });
+
+  test("the json layout stores the name whole and accepts it", async () => {
+    class Pin extends Model.define("JsonPin", "json_pins", {
+      id: Column.Int32,
+      subjectRef: Column.Nullable(Column.PolymorphicRef.json(() => [Template])),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Template]);
+          },
+      )
+      .base() {}
+    const adapter = new FakeAdapter(
+      {
+        json_pins: [{ id: 1, subject_ref: '{"id":1,"type":"Booking::BookableTemplate"}' }],
+        bookable_templates: [{ id: 1, name: "Yoga" }],
+      },
+      { models: [Pin, Template] },
+    );
+    const pin = (await Pin.on(adapter).includes({ subject: {} }).find(1))!;
+    expect(pin.subject?.name).toBe("Yoga");
   });
 });
 

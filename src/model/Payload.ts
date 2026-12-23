@@ -753,7 +753,9 @@ namespace Payload {
     Partial<Pick<Values<InstanceType<T>, N>, InjectedKeys<InstanceType<T>, A> & keyof Values<InstanceType<T>, N>>>;
 
   /** The slot a member takes on create (writes.md §3's table). */
-  type CreateSlot<Inst, M extends keyof Inst> = Inst[M] extends { readonly kind: "belongsTo" }
+  type CreateSlot<Inst, M extends keyof Inst> = Inst[M] extends FirstRow
+    ? never
+    : Inst[M] extends { readonly kind: "belongsTo" }
     ?
         | RecordOf<TargetOf<Inst[M]>>
         | Values<InstanceType<TargetOf<Inst[M]>>>
@@ -764,7 +766,7 @@ namespace Payload {
       : Inst[M] extends { readonly kind: "hasOne" }
         ?
             | RecordOf<TargetOf<Inst[M]>>
-            | ChildValues<TargetOf<Inst[M]>, {}, Inst[M]>
+            | ChildValues<TargetOf<Inst[M]>, Association.NarrowsOf<Inst[M]>, Inst[M]>
             | ValuesOf<TargetOf<Inst[M]>>
         : Inst[M] extends { readonly kind: "hasMany" }
           ? readonly (
@@ -773,11 +775,19 @@ namespace Payload {
               | ValuesOf<TargetOf<Inst[M]>>
             )[]
           : never;
-  type RequiredSlot<Inst, M extends keyof Inst> = Inst[M] extends { readonly kind: "hasOne" }
-    ? IsRequiredMember<Inst, M>
-    : false;
+  type RequiredSlot<Inst, M extends keyof Inst> = Inst[M] extends FirstRow
+    ? false
+    : Inst[M] extends { readonly kind: "hasOne" }
+      ? IsRequiredMember<Inst, M>
+      : false;
+  /** A hasOne that is the first row of an ordered relation
+   * (has-one-relation-target.md): it takes no writes, so its create and
+   * update slots are `never` and a required one is not a required slot. */
+  type FirstRow = { readonly kind: "hasOne"; readonly first: true };
   /** The slot a member takes on update: singular members only. */
-  type UpdateSlot<Inst, M extends keyof Inst> = Inst[M] extends { readonly kind: "belongsTo" }
+  type UpdateSlot<Inst, M extends keyof Inst> = Inst[M] extends FirstRow
+    ? never
+    : Inst[M] extends { readonly kind: "belongsTo" }
     ?
         | RecordOf<TargetOf<Inst[M]>>
         | Values<InstanceType<TargetOf<Inst[M]>>>
@@ -793,7 +803,7 @@ namespace Payload {
       : Inst[M] extends { readonly kind: "hasOne" }
         ?
             | RecordOf<TargetOf<Inst[M]>>
-            | ChildValues<TargetOf<Inst[M]>, {}, Inst[M]>
+            | ChildValues<TargetOf<Inst[M]>, Association.NarrowsOf<Inst[M]>, Inst[M]>
             | ValuesOf<TargetOf<Inst[M]>>
             | ChangesOf<TargetOf<Inst[M]>>
         : never;

@@ -710,6 +710,14 @@ namespace Write {
             throw new Error(`"${key}" on ${meta.name}: a through member has no join row to write; it is not a payload slot.`);
           continue;
         }
+        // A hasOne that is the first row of an ordered relation
+        // (has-one-relation-target.md): a row written through it would be
+        // the member only if it also sorted first.
+        if (association.kind === "hasOne" && association.first)
+          throw new Error(
+            `"${key}" on ${meta.name} is the first row of an ordered relation: it is not a payload slot. ` +
+              `Write the row through the hasMany over the same table, or on the target model.`,
+          );
         const target = yield* targetOf(association);
         const injected = injectedColumns(model, key, association, target, parentId);
         const one = (
@@ -742,7 +750,20 @@ namespace Write {
                 return {
                   kind: "node",
                   node: yield* nested(
-                    createNode(target, { ...slot.values, ...injected }, Relation_.stateOf(Relation_.create(target, { adapter: tx }))!, tx),
+                    // a relation target's conditions ride the insert's
+                    // relation, so its plain-value equalities fill the row
+                    // as `Model.where({...}).create(...)` does
+                    createNode(
+                      target,
+                      { ...slot.values, ...injected },
+                      Relation_.stateOf(
+                        Relation_.create(target, {
+                          adapter: tx,
+                          conditions: Reflect_.relationTarget(model, key, association)?.conditions ?? [],
+                        }),
+                      )!,
+                      tx,
+                    ),
                     ...prefix,
                   ),
                 };

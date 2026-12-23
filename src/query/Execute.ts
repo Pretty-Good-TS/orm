@@ -83,6 +83,27 @@ namespace Execute {
       : "conditions" in node &&
         (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
 
+  /** A scalar leaf carrying `first` (has-one-relation-target.md), at any
+   * depth. */
+  const hasFirst = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some(
+      (c) =>
+        Query.Condition.operands(c).some((operand) => {
+          const leaf = Query.Operand.leaf(operand);
+          return "scalar" in leaf && leaf.scalar.first !== undefined;
+        }) || hasFirst(nested(c)),
+    );
+
+  const nodeHasFirst = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? node.scalar.first !== undefined || hasFirst(node.scalar.conditions)
+      : "conditions" in node &&
+        (hasFirst([...node.conditions, ...(node.first?.filter ?? [])]) || node.children.some(nodeHasFirst));
+
+  /** A record node that attaches the first row per parent, at any depth. */
+  const nodeHasFirstPerGroup = (node: Query.IncludeNode): boolean =>
+    "children" in node && (node.first !== undefined || node.children.some(nodeHasFirstPerGroup));
+
   /** Scalars appear in value positions too (order entries, projection
    * entries, annotation entries); each scalar-carrying operand there walks
    * as a pseudo-condition so every walker (exists/native inside a scalar's
@@ -126,6 +147,7 @@ namespace Execute {
     order?: readonly Query.OrderEntry[],
     projection?: Query.Select["projection"],
     annotations?: Query.Annotations,
+    first?: Query.Select["first"],
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
@@ -173,6 +195,30 @@ namespace Execute {
           `outer row, so it cannot be split client-side; execute through a ` +
           `capable adapter (the kysely adapter is one), or restructure the ` +
           `query without association scalars.`,
+      );
+    if (
+      capabilities.firstRowSubqueries !== true &&
+      (hasFirst([...conditions, ...(first?.filter ?? [])]) || includes?.some(nodeHasFirst))
+    )
+      throw new Error(
+        `This query carries a scalar subquery that reads the first row of an ` +
+          `ordered set (\`Scalar.first\`, ORDER BY with LIMIT 1: a where, order or ` +
+          `annotation through a hasOne whose target is an ordered relation), and ` +
+          `neither the adapter nor a mounted plugin declares the ` +
+          `\`firstRowSubqueries\` capability. Execute through a capable adapter ` +
+          `(the kysely adapter is one).`,
+      );
+    if (
+      capabilities.firstRowPerGroup !== true &&
+      (first !== undefined || includes?.some(nodeHasFirstPerGroup))
+    )
+      throw new Error(
+        `This query asks for the first row per group (\`Select.first\`, or an ` +
+          `include of a hasOne whose target is an ordered relation: the first ` +
+          `row per parent, a window function in SQL), and neither the adapter ` +
+          `nor a mounted plugin declares the \`firstRowPerGroup\` capability. ` +
+          `Execute through a capable adapter (the kysely adapter is one), or ` +
+          `load the member lazily.`,
       );
     if (
       capabilities.compositeComparisons !== true &&
@@ -369,6 +415,7 @@ namespace Execute {
             ? request.query.projection
             : undefined,
           request.kind === "select" ? request.query.annotations : undefined,
+          request.kind === "select" || request.kind === "count" ? request.query.first : undefined,
         );
       } catch (error) {
         return yield* Effect.die(error);

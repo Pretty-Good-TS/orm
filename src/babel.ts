@@ -34,6 +34,27 @@ import type { NodePath, PluginObject, PluginPass, types as t } from "@babel/core
 // is not a class import and is left alone. `Association.belongsTo.polymorphic([A, B])`
 // splits each element like the plain doors do.
 
+//
+// `Association.hasOne` also takes a RELATION as its target
+// (has-one-relation-target.md): a call chain whose root is an imported model,
+// `Association.hasOne(Branch.order((b) => b.id), { ... })`. The model's
+// import and the chain are emitted apart, in a wrapper object that tells
+// the runtime the target is a relation before the import settles, and lets
+// it build the relation from the imported model at each use:
+//
+//   Association.hasOne(
+//     {
+//       target: () => import("./Branch.js").then((m) => m.default),
+//       relation: (_Branch) => _Branch.order((b) => b.id),
+//     },
+//     { ... },
+//   );
+//
+// Only the chain's root is replaced; any other imported binding used inside
+// the chain keeps its static import. The root must be the receiver of a
+// method call: `audited(Profile)`, an imported function called directly, is
+// not a relation and is left as written.
+
 // `via` is the through-path hop constructor — its first argument is a join
 // model class reference, a split point exactly like an association target.
 const ASSOCIATION_METHODS = new Set(["hasMany", "hasOne", "belongsTo", "via"]);
@@ -227,13 +248,62 @@ export default function ormAssociationCodeSplit(
           else rewriteReference(body);
         };
 
+        // A hasOne target written as a relation: a call chain whose ROOT is an
+        // imported class (`Branch.order(...)`, `Version.drafts().order(...)`,
+        // `Models.Branch.order(...)`). The root must be the RECEIVER of a
+        // method call: an imported function called directly
+        // (`audited(Profile)`) is not a relation and is left alone. The model's
+        // import and the chain are emitted apart, the chain as a function
+        // of the model, so the runtime can build the relation at each use.
+        const rewriteRelationTarget = (target: NodePath<any>): boolean => {
+          if (!target.isCallExpression()) return false;
+          let root: NodePath<any> = target;
+          let viaMember = false;
+          for (;;) {
+            if (root.isCallExpression()) {
+              root = root.get("callee") as NodePath<any>;
+              viaMember = false;
+            } else if (root.isMemberExpression() && importedTargetOf(root.node as t.Node) === undefined) {
+              root = root.get("object") as NodePath<any>;
+              viaMember = true;
+            } else break;
+          }
+          if (!viaMember) return false;
+          const found = importedTargetOf(root.node as t.Node | null | undefined);
+          if (!found) return false;
+          const model = path.scope.generateUidIdentifier(
+            t.isValidIdentifier(found.imported, false) && found.imported !== "default"
+              ? found.imported
+              : found.localName,
+          );
+          root.replaceWith(t.cloneNode(model));
+          target.replaceWith(
+            t.objectExpression([
+              t.objectProperty(
+                t.identifier("target"),
+                t.arrowFunctionExpression([], dynamicImportOf(found.source, found.imported)),
+              ),
+              t.objectProperty(
+                t.identifier("relation"),
+                t.arrowFunctionExpression([model], target.node as t.Expression),
+              ),
+            ]),
+          );
+          state.ormRewrote!.add(found.localName);
+          return true;
+        };
+
         const last = names[names.length - 1]!;
-        if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
+        if (names.length === 2 && names[0] === "hasOne" && last === "required") {
+          // `Association.hasOne.required(Target, ...)` takes hasOne's targets.
+          const argument = args[0];
+          if (argument && !rewriteRelationTarget(argument)) rewriteTarget(argument);
+        } else if (names.length === 1 && ASSOCIATION_METHODS.has(last)) {
           const argument = args[0];
           if (!argument) return;
           if (argument.isArrayExpression())
             for (const element of argument.get("elements")) rewriteTarget(element);
-          else rewriteTarget(argument);
+          else if (last !== "hasOne" || !rewriteRelationTarget(argument)) rewriteTarget(argument);
         } else if (names.length === 2 && names[0] === "belongsTo" && last === "polymorphic") {
           const argument = args[0];
           if (argument?.isArrayExpression())

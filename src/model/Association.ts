@@ -3,6 +3,9 @@ import type Class from "./Class.js";
 import type * as Brand from "effect/Brand";
 import type Orm from "../Orm.js";
 import type Column from "./Column.js";
+import type Query from "../query/Query.js";
+import type { relTypes } from "./Relation.js";
+import { recordRelation, recordingOf, relState, type RecordedCall } from "./RelationState.js";
 import { isSelf } from "./Self.js";
 
 // Associations are declared as class member initializers. Classes are the one
@@ -194,6 +197,8 @@ namespace Association {
     T extends Class,
     Inv extends PropertyKey = PropertyKey,
     Required extends boolean = boolean,
+    First extends boolean = boolean,
+    Narrow = {},
   > = {
     readonly [brand]: true;
     readonly kind: "hasOne";
@@ -203,6 +208,45 @@ namespace Association {
      * sets it; the database cannot express "a child must exist", so the
      * default is optional. */
     readonly required: Required;
+    /** Whether the member is the FIRST row of an ordered relation
+     * (`Association.hasOne(Branch.order((b) => b.id), ...)`,
+     * has-one-relation-target.md): true when the target is a relation on
+     * which `order` was called. Such a member takes no writes and has no
+     * native anchor. False for a model class and for a relation with no
+     * order, which is an ordinary hasOne (with the relation's conditions).
+     * Known at the declaration, before a split import settles. */
+    readonly first: First;
+    /** Whether the target was given as a relation (run time only). */
+    readonly relation: boolean;
+    /** A relation target's narrowing (type level only): what its
+     * plain-value conditions pin, which a write through the member fills
+     * and so need not supply, as `Model.where({...}).create(...)` does. */
+    readonly narrows?: Narrow;
+  };
+  /** A relation as a `hasOne` target: matched by the phantom every
+   * relation carries, so `T` infers as the model class the relation was
+   * built from and the inverse selector is typed as for a bare class.
+   * `O` is whether `order` was called. `I` is the relation's include
+   * tree, which must be empty: what loads beneath a member is the
+   * caller's choice, made in the include tree. */
+  export type RelationTarget<T extends Class, I, O extends boolean, N = {}> = {
+    readonly [relTypes]?: { readonly cls: T; readonly i: I; readonly ordered: O; readonly n: N };
+  } & ([keyof I] extends [never]
+    ? unknown
+    : {
+        "a hasOne target takes scope calls, where and order; includes and annotate belong in the include tree that loads the member": I;
+      });
+  /** What a relation target contributes once it is known: the relation's
+   * state, as built. `Reflect_.relationTarget` checks it and derives the
+   * member's conditions and order from it. */
+  export type TargetRelation = {
+    readonly model: unknown;
+    readonly adapter: unknown;
+    readonly conditions: readonly Query.Condition[];
+    readonly order: readonly Query.OrderEntry[];
+    readonly limit: number | undefined;
+    readonly offset: number | undefined;
+    readonly includes: object;
   };
   /** `Key` is the value type of the own foreign-key column when a picker
    * named it (stamped with the column's name by `define`, see
@@ -326,6 +370,9 @@ namespace Association {
       : true
     : true;
 
+  /** The narrowing a member's relation target carries; `{}` otherwise. */
+  export type NarrowsOf<A> = A extends { readonly narrows?: infer N } ? ([unknown] extends [N] ? {} : NonNullable<N>) : {};
+
   export type Any =
     | HasMany<Class>
     | HasOne<Class>
@@ -359,10 +406,107 @@ namespace Association {
   // answer without calling a thunk (calling a babel thunk starts the
   // import, a side effect reflection-time checks must not have).
   const staticTarget = Symbol("orm.association.staticTarget");
-  const normalizeTarget = (value: any): (() => Class) =>
-    typeof value === "function" && value.prototype !== undefined
+  const targetRecipe = Symbol("orm.association.targetRecipe");
+  const stateOfRelation = (value: any): TargetRelation | undefined =>
+    value !== null && (typeof value === "object" || typeof value === "function")
+      ? (value[relState] as TargetRelation | undefined)
+      : undefined;
+  /** The babel transform's emission for a relation target:
+   * `{ target: () => import("./X.js").then((m) => m.default), relation: (X) => X.order(...) }`,
+   * the model's import and the chain as a function of the model. */
+  const isSplitRelation = (
+    value: any,
+  ): value is { readonly target: () => unknown; readonly relation: (model: unknown) => unknown } =>
+    value !== null &&
+    typeof value === "object" &&
+    stateOfRelation(value) === undefined &&
+    recordingOf(value) === undefined &&
+    typeof value.target === "function" &&
+    typeof value.relation === "function";
+  /** Any of the forms a relation target arrives in. */
+  const isRelation = (value: any): boolean =>
+    stateOfRelation(value) !== undefined || recordingOf(value) !== undefined || isSplitRelation(value);
+  const normalizeTarget = (value: any): (() => Class) => {
+    if (isRelation(value))
+      throw new Error(
+        "A relation as an association target is Association.hasOne's form " +
+          "(Association.hasOne(Target.order(...), { inverse })); hasMany, belongsTo and " +
+          "Association.via take the model class.",
+      );
+    return typeof value === "function" && value.prototype !== undefined
       ? Object.assign(() => value, { [staticTarget]: value })
       : value;
+  };
+  const builtRelation = (built: unknown): TargetRelation => {
+    const state = stateOfRelation(built);
+    if (state === undefined)
+      throw new Error("Association.hasOne: the relation target did not build a relation.");
+    return state;
+  };
+  const callsOrder = (calls: readonly RecordedCall[]): boolean => calls.some(([name]) => name === "order");
+  /** `hasOne`'s target: a class or the split thunk as `normalizeTarget`
+   * takes them, or a relation (has-one-relation-target.md). The thunk
+   * always hands back the model CLASS, so everything that resolves a
+   * target is unchanged, and it carries a RECIPE that builds the
+   * relation: the recorded chain replayed (a relation written in the
+   * step), the chain function applied to the imported model (the
+   * transform's wrapper), or the relation itself (one built elsewhere and
+   * passed in). The recipe runs at each use of the member, never at the
+   * declaration, so a scope body in the target is evaluated as often as
+   * the same scope called on a relation. Whether the relation is ordered
+   * is read off the chain's method names, with nothing built or imported:
+   * scope bodies are conditions only, so an order is an `order` call. */
+  const normalizeHasOneTarget = (
+    value: any,
+  ): { readonly target: () => Class; readonly relation: boolean; readonly first: boolean } => {
+    const recording = recordingOf(value);
+    if (recording !== undefined) {
+      const model = recording.model as Class;
+      return {
+        target: Object.assign(() => model, {
+          [staticTarget]: model,
+          [targetRecipe]: () => builtRelation(recording.build()),
+        }),
+        relation: true,
+        first: callsOrder(recording.calls),
+      };
+    }
+    const relation = stateOfRelation(value);
+    if (relation !== undefined) {
+      const model = relation.model as Class;
+      return {
+        target: Object.assign(() => model, { [staticTarget]: model, [targetRecipe]: () => relation }),
+        relation: true,
+        first: relation.order.length > 0,
+      };
+    }
+    if (isSplitRelation(value)) {
+      let pending: Promise<Class> | undefined;
+      const thunk: (() => Class) & { [targetRecipe]?: () => TargetRelation } = () =>
+        (pending ??= Promise.resolve(value.target()).then((model) => {
+          thunk[targetRecipe] = () => builtRelation(value.relation(model));
+          return model as Class;
+        })) as unknown as Class;
+      // the chain run against a recorder that only notes method names
+      const noted = recordingOf(value.relation(recordRelation(undefined, () => undefined, [])));
+      return { target: thunk, relation: true, first: noted !== undefined && callsOrder(noted.calls) };
+    }
+    return { target: normalizeTarget(value), relation: false, first: false };
+  };
+  /** A relation-target member's relation state, BUILT NOW from its recipe,
+   * once the target is known (at once for a relation written in place,
+   * after the import for a split one); undefined for a member whose
+   * target is a model class, and while a split import is pending. */
+  export const relationOf = (association: Any): TargetRelation | undefined =>
+    association.kind === "hasOne" && association.relation
+      ? (association.target as { [targetRecipe]?: () => TargetRelation })[targetRecipe]?.()
+      : undefined;
+  /** Whether the member's target was given as a relation whose import is
+   * still pending. */
+  export const relationPending = (association: Any): boolean =>
+    association.kind === "hasOne" &&
+    association.relation &&
+    (association.target as { [targetRecipe]?: unknown })[targetRecipe] === undefined;
 
   // Normalizes a declared through path to a hop list; the value shape is
   // checked here so an untyped caller passing the retired forms (a bare join
@@ -434,19 +578,38 @@ namespace Association {
   export function hasOne<T extends Class, Inv extends PropertyKey>(
     target: T,
     options: { readonly inverse: InverseSelector<T, Inv> },
-  ): HasOne<T, Inv, false>;
+  ): HasOne<T, Inv, false, false>;
+  /** The target as a relation (has-one-relation-target.md). Its scope
+   * calls and `where` say which of the parent's rows belong to the
+   * member. With an `order` the member is the FIRST of those rows, `id`
+   * ascending the final tie-break; it loads, filters and orders like any
+   * hasOne and takes no writes. With no `order` it is an ordinary hasOne
+   * over those rows. */
+  export function hasOne<T extends Class, Inv extends PropertyKey, I, O extends boolean, N>(
+    target: RelationTarget<T, I, O, N>,
+    options: { readonly inverse: InverseSelector<T, Inv> },
+  ): HasOne<T, Inv, false, O, N>;
   export function hasOne(
-    target: Class,
+    target: any,
     options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
-    if (options?.through !== undefined)
+    if (options?.through !== undefined) {
+      if (isRelation(target))
+        throw new Error(
+          "Association.hasOne: a relation target cannot be combined with through; " +
+            "a through member takes the model class.",
+        );
       return { ...through("hasOneThrough", target, options as { through: unknown }), required: false };
+    }
+    const normalized = normalizeHasOneTarget(target);
     return {
       [brand]: true,
       kind: "hasOne",
-      target: normalizeTarget(target),
+      target: normalized.target,
       inverse: resolveInverse(options),
       required: false,
+      first: normalized.first,
+      relation: normalized.relation,
     };
   }
 
@@ -464,8 +627,12 @@ namespace Association {
     export function required<T extends Class, Inv extends PropertyKey>(
       target: T,
       options: { readonly inverse: InverseSelector<T, Inv> },
-    ): HasOne<T, Inv, true>;
-    export function required(target: Class, options?: unknown): any {
+    ): HasOne<T, Inv, true, false>;
+    export function required<T extends Class, Inv extends PropertyKey, I, O extends boolean, N>(
+      target: RelationTarget<T, I, O, N>,
+      options: { readonly inverse: InverseSelector<T, Inv> },
+    ): HasOne<T, Inv, true, O, N>;
+    export function required(target: any, options?: unknown): any {
       return { ...(hasOne as any)(target, options), required: true };
     }
   }
@@ -620,6 +787,15 @@ namespace Association {
     let promise = resolved.get(association);
     if (!promise) {
       promise = resolveThunk(association.target).then((cls) => {
+        // The one deferred form of a relation target is the transform's
+        // `{ query }` wrapper, which hands back the model; a thunk that
+        // resolves to a relation is not a form the runtime takes.
+        if (stateOfRelation(cls) !== undefined)
+          throw new Error(
+            "An association target resolved to a relation. A relation target is written in place " +
+              "(Association.hasOne(Target.order(...), { inverse })); the code-splitting transform " +
+              "emits its deferred form.",
+          );
         settled.set(association, cls);
         return cls;
       });
