@@ -2,6 +2,10 @@
   "name": "@pretty-good/orm",
   "version": "0.1.0-alpha.1",
   "description": "An ActiveRecord-flavored, TypeScript-first ORM core that builds serializable queries and hands them to an adapter.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pretty-Good-TS/orm.git"
+  },
   "type": "module",
   "packageManager": "pnpm@12.3.4",
   "files": [
