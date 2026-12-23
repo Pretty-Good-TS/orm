@@ -47,7 +47,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      # The type-aware rule loads the whole program and needs more than 3 GB of
+      # heap; Node's default on this 8 GB runner is about 2 GB.
       - run: pnpm lint
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
   test:
     name: Test (${{ matrix.shard }}/4)
