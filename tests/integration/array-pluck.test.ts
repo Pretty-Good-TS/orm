@@ -8,6 +8,9 @@ import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import Preload from "../../src/model/Preload.js";
 import type Query from "../../src/query/Query.js";
+import { lowerProjection } from "../../src/plugins/lower-projection.js";
+import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
+import { pglite as pgliteZones, translateDriverDates } from "../../src/plugins/translate-driver-dates.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { agreeingIds } from "../helpers/parity.js";
@@ -16,13 +19,39 @@ import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGlite
 // `pluck` per record and per group (array-columns.md, slice 2) on Postgres
 // and in the matcher over the same driver rows.
 
+class Aisle extends Model.define("PluckAisle", "pluck_aisles", {
+  id: Column.Int32.pipe(Column.primaryKey),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        items = Association.hasMany(Item, { through: Association.via(Placement, (p) => [p.aisle, p.item]) });
+      },
+  )
+  .base() {}
+
+class Placement extends Model.define("PluckPlacement", "pluck_placements", {
+  aisleId: Column.Int32.pipe(Column.foreignKey(() => Aisle)),
+  itemId: Column.Int32.pipe(Column.foreignKey(() => Item)),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        aisle = Association.belongsTo(Aisle);
+        item = Association.belongsTo(Item);
+      },
+  )
+  .base() {}
+
 class Shelf extends Model.define("PluckShelf", "pluck_shelves", {
   id: Column.Int32.pipe(Column.primaryKey),
+  aisleId: Column.Int32.pipe(Column.foreignKey(() => Aisle)),
   favourite: Column.Nullable(Column.String),
 })
   .associations(
     (Base) =>
       class extends Base {
+        aisle = Association.belongsTo(Aisle);
         items = Association.hasMany(Item, { inverse: (i) => i.shelf });
       },
   )
@@ -58,12 +87,16 @@ beforeAll(async () => {
   client = pgliteClient();
   db = new Kysely({ dialect: capturingDialect(pgliteDialect(client), statements) });
   adapter = new KyselyAdapter(db, { dialect: "postgres" });
-  await sql`create table pluck_shelves (id integer primary key, favourite text)`.execute(db);
+  await sql`create table pluck_aisles (id integer primary key)`.execute(db);
+  await sql`create table pluck_placements (aisle_id integer not null, item_id integer not null)`.execute(db);
+  await sql`create table pluck_shelves (id integer primary key, aisle_id integer not null, favourite text)`.execute(db);
   await sql`create table pluck_items (
     id integer primary key, shelf_id integer not null, name text not null, label text,
     score integer, big bigint not null, rank text not null, at timestamptz
   )`.execute(db);
-  await sql`insert into pluck_shelves values (1, 'x'), (2, NULL), (3, 'x')`.execute(db);
+  await sql`insert into pluck_shelves values (1, 1, 'x'), (2, 1, NULL), (3, 2, 'x')`.execute(db);
+  await sql`insert into pluck_aisles values (1), (2)`.execute(db);
+  await sql`insert into pluck_placements values (1, 1), (1, 2), (1, 5)`.execute(db);
   await sql`insert into pluck_items values
     (1, 1, 'c', 'x', 5, 9007199254740993, 'top', '2026-01-02T00:00:00Z'),
     (2, 1, 'a', NULL, NULL, 2, 'low', NULL),
@@ -73,8 +106,13 @@ beforeAll(async () => {
   `.execute(db);
   const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()) as any[];
   fake = new FakeAdapter(
-    { pluck_shelves: await rows("pluck_shelves"), pluck_items: await rows("pluck_items") },
-    { models: [Shelf, Item] },
+    {
+      pluck_aisles: await rows("pluck_aisles"),
+      pluck_placements: await rows("pluck_placements"),
+      pluck_shelves: await rows("pluck_shelves"),
+      pluck_items: await rows("pluck_items"),
+    },
+    { models: [Aisle, Placement, Shelf, Item] },
   );
 }, 60000);
 
@@ -225,6 +263,29 @@ describe("pluck per group", () => {
   });
 });
 
+describe("temporal, bigint and derived elements at the grains a driver value reaches otherwise", () => {
+  const at = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "null"];
+  test("per group, in a preload demand and lazily", async () => {
+    for (const on of [adapter, fake]) {
+      const groups = await (Item as any)
+        .on(on)
+        .groupBy((i: any) => i.shelfId)
+        .aggregate((g: any) => ({ at: g.pluck((i: any) => i.at), big: g.pluck((i: any) => i.big) }))
+        .all();
+      expect(groups.get(1).at.map(String)).toEqual(at);
+      expect(groups.get(1).big).toEqual([2n, 3n, 4n, 9007199254740993n]);
+      const spec = {
+        items: (Preload as any).aggregate(Item, (p: any) => [p.pluck((i: any) => i.at), p.pluck((i: any) => i.big)]),
+      };
+      const [shelf] = await (Shelf as any).on(on).includes(spec).order((s: any) => s.id).all();
+      expect(shelf.items.pluck((i: any) => i.at).map(String)).toEqual(at);
+      expect(shelf.items.pluck((i: any) => i.big)).toEqual([2n, 3n, 4n, 9007199254740993n]);
+      const lazy = await (Shelf as any).on(on).find(1);
+      expect((await lazy.items.pluck((i: any) => i.at)).map(String)).toEqual(at);
+    }
+  });
+});
+
 describe("pluck of a whole relation", () => {
   const both = async (build: (items: any) => any) => {
     const onSql = await build((Item as any).on(adapter));
@@ -301,5 +362,94 @@ describe("a handle's pluck and an aggregate preload of it", () => {
     expect(Array.isArray(plucked)).toBe(false);
     expect(await plucked).toEqual(["a", "b", "c", "d"]);
     expect(statements.length).toBe(before + 1);
+  });
+});
+
+describe("pluck through longer paths", () => {
+  const read = async (model: any, pick: (r: any) => any) => {
+    const on = async (executor: any) =>
+      (await model.on(executor).order((r: any) => r.id).select((r: any) => ({ v: pick(r) })).all()).map((r: any) => r.v);
+    const onSql = await on(adapter);
+    expect(await on(fake)).toEqual(onSql);
+    return onSql;
+  };
+
+  test("a join model", async () => {
+    expect(await read(Aisle, (a) => a.items.pluck((i: any) => i.name))).toEqual([["a", "c", "e"], []]);
+    expect(await read(Aisle, (a) => a.items.pluck((i: any) => i.label, { distinct: true }))).toEqual([
+      ["x", "y", null],
+      [],
+    ]);
+    for (const on of [adapter, fake]) {
+      const spec = { items: (Preload as any).aggregate(Item, (p: any) => p.pluck((i: any) => i.name)) };
+      const [aisle] = await (Aisle as any).on(on).includes(spec).order((a: any) => a.id).all();
+      expect(aisle.items.pluck((i: any) => i.name)).toEqual(["a", "c", "e"]);
+    }
+  });
+
+  test("a plural behind a singular association", async () => {
+    expect(await read(Shelf, (s) => s.aisle.items.pluck((i: any) => i.score))).toEqual([
+      [5, 7, null],
+      [5, 7, null],
+      [],
+    ]);
+  });
+});
+
+describe("beside the plugins that rewrite statements, and in a query of one's own", () => {
+  const mounted = async (plugins: any[], capabilities = {}) =>
+    new FakeAdapter(
+      {
+        pluck_shelves: (await db.selectFrom("pluck_shelves").selectAll().execute()) as any[],
+        pluck_items: (await db.selectFrom("pluck_items").selectAll().execute()) as any[],
+      },
+      { models: [Shelf, Item], plugins, capabilities },
+    );
+
+  test("lower-scalar-aggregates computes the lists in a group statement", async () => {
+    const lowered = await mounted([lowerScalarAggregates()], { scalarSubqueries: false });
+    const rows = await (Shelf as any)
+      .on(lowered)
+      .order((s: any) => s.id)
+      .select((s: any) => ({ id: s.id, v: s.items.pluck((i: any) => i.name, { order: [(i: any) => i.name, "desc"] }) }))
+      .all();
+    expect(rows).toEqual([
+      { id: 1, v: ["d", "c", "b", "a"] },
+      { id: 2, v: ["e"] },
+      { id: 3, v: [] },
+    ]);
+    const having = (build: (s: any) => any) => (Shelf as any).on(lowered).where(build).order((s: any) => s.id).ids();
+    expect(await having((s) => s.items.pluck((i: any) => i.name).eq([]))).toEqual([3]);
+    expect(await having((s) => s.items.pluck((i: any) => i.name).has("e"))).toEqual([2]);
+  });
+
+  test("lower-projection refuses it by name", async () => {
+    const lowered = await mounted([lowerProjection()]);
+    await expect(
+      (Shelf as any).on(lowered).select((s: any) => ({ v: s.items.pluck((i: any) => i.name) })).all(),
+    ).rejects.toThrow(/lower-projection:.*scalar/s);
+  });
+
+  test("translate-driver-dates converts each element of an annotated list", async () => {
+    const dates = await mounted([translateDriverDates({ models: [Shelf, Item], ...pgliteZones })]);
+    const [shelf] = await (Shelf as any)
+      .on(dates)
+      .order((s: any) => s.id)
+      .annotate((s: any) => ({ at: s.items.pluck((i: any) => i.at) }))
+      .all();
+    expect(shelf.at.map(String)).toEqual([
+      "2026-01-01T00:00:00Z",
+      "2026-01-02T00:00:00Z",
+      "2026-01-03T00:00:00Z",
+      "null",
+    ]);
+  });
+
+  test("filterAs compiles a condition over one, and over an array's elements, under an alias", async () => {
+    const relation = (Shelf as any)
+      .on(adapter)
+      .where((s: any) => s.items.pluck((i: any) => i.label, { distinct: true }).some((l: any) => l.eq(s.favourite)));
+    const rows = await db.selectFrom("pluck_shelves as own").where(relation.filterAs("own")).select("own.id").execute();
+    expect(rows).toEqual([{ id: 1 }]);
   });
 });

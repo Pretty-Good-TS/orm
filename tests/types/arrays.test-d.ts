@@ -187,6 +187,56 @@ describe("the operators", () => {
     Template.where((t) => t.tags.length().eq("2"));
   });
 
+  test("append, concat and remove give an array of the same elements", async () => {
+    const [row] = await Template.select((t) => ({
+      appended: t.aliases.append("a"),
+      removed: t.aliases.remove("a"),
+      own: t.tags.remove("a"),
+      methods: t.methods.concat(["card"]),
+      scores: t.scores.remove(null),
+    })).all();
+    // a NULL array counts as empty for append, and stays NULL for remove
+    expectTypeOf(row!.appended).toEqualTypeOf<readonly string[]>();
+    expectTypeOf(row!.removed).toEqualTypeOf<readonly string[] | null>();
+    expectTypeOf(row!.own).toEqualTypeOf<readonly string[]>();
+    expectTypeOf(row!.methods).toEqualTypeOf<readonly Method[]>();
+    expectTypeOf(row!.scores).toEqualTypeOf<readonly (number | null)[]>();
+    Template.where((t) => t.tags.append("a").remove("b").length().gt(1));
+    Template.where((t) => t.tags.append("a").some((tag) => tag.eq(t.name)));
+    // @ts-expect-error not in the union
+    Template.where((t) => t.methods.append("cheque").has("card"));
+    // @ts-expect-error the element is not nullable
+    Template.where((t) => t.tags.append(null).has("a"));
+    // @ts-expect-error nor has the array a null to remove
+    Template.where((t) => t.tags.remove(null).has("a"));
+    // @ts-expect-error a derived array has no order either
+    Template.order((t) => t.tags.append("a"));
+    const [through] = await Booking.select((b) => ({ all: b.template.tags.append("a") })).all();
+    // no template row
+    expectTypeOf(through!.all).toEqualTypeOf<readonly string[] | null>();
+  });
+
+  test("min and max are elements; sum and avg are numbers of numbers", async () => {
+    const [row] = await Template.select((t) => ({
+      first: t.days.min(),
+      last: t.tags.max(),
+      big: t.bigs.max(),
+      sum: t.scores.sum(),
+      avg: t.small.avg(),
+    })).all();
+    expectTypeOf(row!.first).toEqualTypeOf<Temporal.PlainDate | null>();
+    expectTypeOf(row!.last).toEqualTypeOf<string | null>();
+    expectTypeOf(row!.big).toEqualTypeOf<bigint | null>();
+    expectTypeOf(row!.sum).toEqualTypeOf<number | null>();
+    expectTypeOf(row!.avg).toEqualTypeOf<number | null>();
+    Template.order((t) => t.scores.sum(), "desc", { nulls: "last" });
+    void Template.max((t) => t.scores.max());
+    // @ts-expect-error text has no sum
+    Template.where((t) => t.tags.sum().gt(1));
+    // @ts-expect-error nor has a date
+    Template.where((t) => t.days.avg().gt(1));
+  });
+
   test("the functions take an array ref and its element", () => {
     Template.select((t) => ({ n: Column.Array.length(t.tags), x: Column.Array.at(t.tags, { index: 0 }) }));
     // @ts-expect-error not in the union
