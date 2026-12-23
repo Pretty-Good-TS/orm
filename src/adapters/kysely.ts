@@ -265,14 +265,37 @@ type Tables<DB> = keyof DB & string;
  * the same builders with the relation's WHERE pre-applied — minus `insert`,
  * which a row filter cannot scope.
  */
-export type ScopedTableQuery<DB, T extends Tables<DB>> = {
-  readonly select: SelectQueryBuilder<DB, T, {}>;
-  readonly update: UpdateQueryBuilder<DB, T, T, UpdateResult>;
-  readonly delete: DeleteQueryBuilder<DB, T, DeleteResult>;
+// Each builder asks for its table, not the object that holds them: a model's
+// `query` is typed while model classes are still being resolved, when the
+// table names of a schema derived from the models cannot be known yet.
+export type ScopedTableQuery<DB, T extends string> = {
+  readonly select: T extends Tables<DB> ? SelectQueryBuilder<DB, T, {}> : Adapter.MissingTable<T>;
+  readonly update: T extends Tables<DB> ? UpdateQueryBuilder<DB, T, T, UpdateResult> : Adapter.MissingTable<T>;
+  readonly delete: T extends Tables<DB> ? DeleteQueryBuilder<DB, T, DeleteResult> : Adapter.MissingTable<T>;
 };
-export type TableQuery<DB, T extends Tables<DB>> = ScopedTableQuery<DB, T> & {
-  readonly insert: InsertQueryBuilder<DB, T, InsertResult>;
+export type TableQuery<DB, T extends string> = ScopedTableQuery<DB, T> & {
+  readonly insert: T extends Tables<DB> ? InsertQueryBuilder<DB, T, InsertResult> : Adapter.MissingTable<T>;
 };
+
+/** This adapter's native types for one table (`Adapter.QueryTypes`).
+ * `filterAs` is a generic FUNCTION type, which is how the alias type
+ * parameter survives projection. `row` is the table's read projection,
+ * published for the core-side column seam check. */
+export interface QueryTypes<DB> extends Adapter.QueryTypes {
+  readonly tables: Tables<DB>;
+  readonly model: TableQuery<DB, this["table"]>;
+  readonly relation: ScopedTableQuery<DB, this["table"]>;
+  readonly row: this["table"] extends Tables<DB> ? Selectable<DB[this["table"]]> : Adapter.MissingTable<this["table"]>;
+  readonly filter: this["table"] extends Tables<DB>
+    ? TableFilter<DB, this["table"]>
+    : Adapter.MissingTable<this["table"]>;
+  readonly filterAs: this["table"] extends Tables<DB>
+    ? <A extends string>(alias: A) => AliasedFilter<DB, this["table"], A>
+    : Adapter.MissingTable<this["table"]>;
+  readonly native: this["table"] extends Tables<DB>
+    ? NativePredicate<DB, this["table"]>
+    : Adapter.MissingTable<this["table"]>;
+}
 
 /** The predicate a composed filter compiles to: plugs into `.where(...)` /
  * `join.on(...)` / `.having(...)` of any query with the table in scope
@@ -652,23 +675,11 @@ export class KyselyAdapter<
    * `jsonEquality` follows the dialect plus the `canonicalJson` declaration. */
   readonly capabilities: DialectCapabilities<D, Declared>;
 
-  /** Phantom: the per-table native map `Adapter.QueryOf` / `RelationQuery` /
-   * `RelationFilter(As)` project — this is what types `Model.query`,
-   * `relation.query`, and `relation.filter` once the adapter is registered.
-   * `row` is the table's read projection, published for the core-side column
-   * seam check; `filterAs` is a generic FUNCTION type on a concrete entry,
-   * which is how the alias type parameter survives projection (no
-   * higher-kinded types needed). */
-  declare readonly [Adapter.queryTypes]: {
-    [T in Tables<DB>]: {
-      model: TableQuery<DB, T>;
-      relation: ScopedTableQuery<DB, T>;
-      row: Selectable<DB[T]>;
-      filter: TableFilter<DB, T>;
-      filterAs: <A extends string>(alias: A) => AliasedFilter<DB, T, A>;
-      native: NativePredicate<DB, T>;
-    };
-  };
+  /** Phantom: the native types `Adapter.QueryOf` / `RelationQuery` /
+   * `RelationFilter(As)` project for one table — this is what types
+   * `Model.query`, `relation.query`, and `relation.filter` once the adapter
+   * is registered. */
+  declare readonly [Adapter.queryTypes]: QueryTypes<DB>;
 
   /** What the default plugin set contributes, for the types: the array
    * operators and the time derivations on Postgres (`postgresArrays`,
@@ -1566,18 +1577,14 @@ export namespace KyselyAdapter {
    * narrower model over the same rows) merge their columns into one
    * table.
    *
-   * Not for the `Registry`: its keys come from the models, so reading the
-   * registered adapter resolves every model's class, and a scope written as
-   * an expression reads it while its own class is being resolved (TS2506).
-   * Register an interface that names the tables and derives each one:
+   * Register it through an INTERFACE. A `type` alias is circular (TS2456,
+   * TS2506) once a model has a scope written as an expression: the scope
+   * reads the registered adapter while its class is being resolved, when
+   * TypeScript would resolve the alias, and with it every model. An
+   * interface's members are resolved only when read.
    *
-   *     interface Database {
-   *       organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
-   *       tax_settings: KyselyAdapter.Table<typeof TaxSettings, { int64: string }>;
-   *     }
-   *
-   * (a table several models share is the intersection of their `Table`s)
-   *
+   *     const models = [Organization, TaxSettings] as const;
+   *     interface Database extends KyselyAdapter.Database<typeof models, { int64: string }> {}
    *     declare module "@pretty-good/orm" {
    *       interface Registry {
    *         adapter: KyselyAdapter<Database, "postgres">;

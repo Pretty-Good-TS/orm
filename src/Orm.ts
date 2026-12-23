@@ -33,7 +33,11 @@ namespace Orm {
    * the app registered none. Registering a non-Adapter is a loud error type
    * rather than a silent fallback. */
   export type DefaultAdapter = Registry extends { adapter: infer A }
-    ? A extends AdapterContract
+    ? // Without `query` and `filter`, whose signatures name the adapter's
+      // tables: comparing them resolves every model's class when the tables
+      // are derived from the models, and this type is read while a class is
+      // still being resolved.
+      A extends Omit<AdapterContract, "query" | "filter">
       ? A
       : {
           "the registered adapter type does not implement Adapter": A;

@@ -32,6 +32,7 @@
     "tests/registry/arrays-contributed",
     "tests/registry/arrays-sqlite",
     "tests/registry/derived",
+    "tests/registry/derived-list",
     "tests/registry/dialect-durations",
     "tests/registry/dialect-upsert",
     "tests/registry/fixture",

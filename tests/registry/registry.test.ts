@@ -61,6 +61,13 @@ describe("adapter registry", () => {
     },
   );
 
+  test.each(["typescript", "@pretty-good/typescript"])(
+    "tables derived from the list of those models, under %s",
+    (compiler) => {
+      compiles("tests/registry/derived-list", compiler);
+    },
+  );
+
   test("declaring canonicalJson on a byte-comparing dialect opens json equality", () => {
     compiles("tests/registry/json-canonical");
   });

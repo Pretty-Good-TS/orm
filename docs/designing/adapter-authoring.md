@@ -21,7 +21,7 @@ shouldn't own it.
 | chunk | ~lines | verdict |
 |---|---|---|
 | `attachIncludes` + `select` (the include walk: id dedup, distinct-fk batching, polymorphic ref parsing, `via` join values, grouping) | 160 | SHARED, DONE: the `lower-includes` plugin (kysely's copy deleted 2026-10-17) |
-| native-anchor machinery (`queryTypes` phantom, `query`, `filter`/`filterAs`, their types) | 180 | OPT-IN — only adapters exposing a native surface pay it |
+| native-anchor machinery (`queryTypes` phantom, `query`, `filter`/`filterAs`, their types) | 180 | OPT-IN — only adapters exposing a native surface pay it. Since 2026-12-23 `queryTypes` is an interface extending `Adapter.QueryTypes`, applied to one table name (`this["table"]`), not a map by table |
 | `compile` + `withConditions` + `compileScalar` | 130 | dialect's own; the walk skeleton is shareable |
 | `group`/`count`/`insert`/`update`/`delete`/`transaction` | 200 | dialect's own, plus IR fine print (see the kit); `insert` since 2026-10-22 with `returning` (emulated on MySQL: insert per row then select by the insert id, update then select by the id arm) and `onConflict` (Postgres/SQLite `ON CONFLICT`, MySQL `ON DUPLICATE KEY UPDATE` and the `id = id` no-op) |
 | `qualify` + `aliasOuterRefs` | 67 | SHARED — pure IR→IR, zero kysely imports |

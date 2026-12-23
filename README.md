@@ -1704,26 +1704,13 @@ checks the promise where it is made: configuring an adapter that doesn't match
 the registration is a type error. Unregistered, everything falls back to plain
 `Adapter`.
 
-Without a codegen schema, derive it from the models. `KyselyAdapter.Table`
-types one model's table, as a Kysely table interface: each column under its
-stored name (the name `Model.cols` qualifies), typed by its kind's wire form — text
-for text, numeric, json and the temporal kinds, numbers for the integer and
-float kinds, `boolean`, `number | bigint | string` for `int64`, and an
-array of the element's form for an array column — with
-`null` added for a `Column.Nullable` column, and Kysely's `Generated<T>`
-around a column the database fills (`Column.generated`, `Column.defaultTo`), so
-a native insert may leave it out. A column the app generates
-(`Column.generate`, `Column.createdAt`) stays required there: its generator
-runs only through the ORM. Name the forms your driver reads where they differ
-(node-postgres reads `int8` as text):
+Without a codegen schema, derive it from the list of models:
 
 ```ts
 import { KyselyAdapter } from "@pretty-good/orm/adapters/kysely";
 
-interface Database {
-  organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
-  tax_settings: KyselyAdapter.Table<typeof TaxSettings, { int64: string }>;
-}
+const models = [Organization, TaxSettings] as const;
+interface Database extends KyselyAdapter.Database<typeof models, { int64: string }> {}
 // a row, as Kysely spells it: Selectable<Database["organizations"]>
 
 declare module "@pretty-good/orm" {
@@ -1733,27 +1720,43 @@ declare module "@pretty-good/orm" {
 }
 ```
 
+**Write `interface ... extends`, not `type Database = ...`.** With the alias
+the compiler reports a circularity (TS2456, TS2506 or TS7022, on the alias and on
+models) as soon as a model has a scope written as an expression and an
+association to a model that points back. Such a scope reads the registered
+adapter while its own class is still being resolved; TypeScript resolves an
+alias at that moment, and an interface's members only when they are read.
+
+Each table is a Kysely table interface: each column under its stored name
+(the name `Model.cols` qualifies), typed by its kind's wire form: text for
+text, numeric, json and the temporal kinds, numbers for the integer and
+float kinds, `boolean`, `number | bigint | string` for `int64`, and an array of
+the element's form for an array column. `null` is added for a
+`Column.Nullable` column, and Kysely's `Generated<T>` goes around a column the
+database fills (`Column.generated`, `Column.defaultTo`), so a native insert may
+leave it out. A column the app generates (`Column.generate`,
+`Column.createdAt`) stays required there: its generator runs only through the
+ORM. Name the forms your driver reads where they differ (node-postgres reads
+`int8` as text). Models that share a table merge their columns into it.
+
+`KyselyAdapter.Table<typeof Organization>` is one table, for an interface you
+write yourself:
+
+```ts
+interface Database {
+  organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
+  audit_log: { id: string; entry: string }; // a table with no model
+}
+```
+
 With the default wire forms, or overrides the seam accepts (`int64` as
 `string`), the derived schema passes the model ↔ schema seam: it is the
 seam's own vocabulary, and the seam reads the `Selectable` row.
 
-Write the table names out in the interface, as above. `KyselyAdapter.Database`
-derives the names too, from a list of models, but do not register that type:
-TypeScript must then resolve every model's class to know the table names, and
-a scope written as an expression (`(q) => q.where((o) => ...)`) reads the
-registered adapter while its own class is still being resolved. The compiler
-reports a circularity (TS2506, TS7022). Outside the registry the list form is
-fine, for example to check that the interface names every table:
-
-```ts
-const models = [Organization, TaxSettings] as const;
-type Listed = keyof KyselyAdapter.Database<typeof models>;
-// both ways: no table missing, and none that no model has
-const complete: [Listed, keyof Database] extends [keyof Database, Listed] ? true : false = true;
-```
-
-When several models share a table, its entry is the intersection of theirs:
-`users: KyselyAdapter.Table<typeof User> & KyselyAdapter.Table<typeof Admin>`.
+One limit of a derived schema, in either form: a `Condition.native` predicate
+inside a model's own `.scope` needs the columns of the model that is being
+defined, which is circular. Write that predicate in a static method, or
+register that table's columns by hand.
 
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:

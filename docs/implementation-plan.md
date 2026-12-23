@@ -4025,3 +4025,29 @@ Two items from the first consumer's organization endpoint.
    `tests/runtime/foreign-keys.test.ts`.
 3. **Row locking is designed, not built**:
    [row-locking.md](designing/row-locking.md), waiting on four answers.
+
+## 2026-12-23: Native types applied to a table name; tables from the list
+
+Decided under Patrick's instruction to proceed: deriving the registered
+tables from the list of models is the documented form.
+
+1. **What changes for an adapter author.** `Adapter.queryTypes` was a map,
+   `{ [T in tables]: { model, relation, ... } }`. It is now an interface
+   extending `Adapter.QueryTypes`, with the same members (`model`,
+   `relation`, and optionally `row`, `filter`, `filterAs`, `native`) typed
+   for ONE table read as `this["table"]`, and `tables`, the names it types.
+   Core no longer checks a name against `tables` before it reads a member,
+   so a member says `Adapter.MissingTable<this["table"]>` itself for a table
+   it does not know. The map form is refused by name. Run time: nothing.
+2. **Why.** `Model.query` is typed while model classes are being resolved.
+   Looking a table up in a map asks for all its keys, and with a schema
+   derived from the models that resolves every class. `Orm.DefaultAdapter`
+   no longer compares `query` and `filter` for the same reason.
+3. **What an app sees.** `query` on a model whose table the schema lacks is
+   an object whose builders carry the explanatory error, so the error is
+   one member later (`X.query.select.selectAll`), with the same sentence.
+4. **Cost**: none measured. Instantiations and check time on the main
+   program and the registry programs are the same within noise.
+5. Tests: `tests/registry/derived-list` (the list) and `derived` (by name)
+   under both compilers, `tests/types/effect.test-d.ts` (an author's
+   interface; the map refused).

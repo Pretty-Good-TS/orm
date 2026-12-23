@@ -130,7 +130,7 @@ async function handleAnchors() {
   // the notes table is not in this Database — the anchor is the explanatory
   // error type, same gating as every other native surface
   // @ts-expect-error — no native query surface for this table
-  void user.notes.query.select;
+  void user.notes.query.select.selectAll();
 
   // polymorphic members have no single table to anchor: no query at all
   const note = (await Note.find(1))!;

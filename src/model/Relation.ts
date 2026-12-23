@@ -1458,12 +1458,7 @@ export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
  * same trust as executing the relation itself (`.all()`); the seam check
  * (`ColumnsMatch`) guards the filter surfaces (`adapter.filter`,
  * `relation.filter`/`.filterAs`). */
-export type RelationQuery<A, T extends string> =
-  Adapter.QueryEntry<A, T> extends {
-    readonly relation: infer Q;
-  }
-    ? Q
-    : Adapter.QueryEntry<A, T>;
+export type RelationQuery<A, T extends string> = Adapter.QueryMember<A, T, "relation">;
 
 /** `relation.filter` / `relation.filterAs`: the adapter's composed-predicate
  * types from its `queryTypes` map (`filter` / `filterAs` entries). Error
@@ -1473,28 +1468,22 @@ export type RelationQuery<A, T extends string> =
  * adapter publishes the table's read row type on the entry (`row`) and the
  * model's columns are compared against it in snake space, mirroring the
  * check `adapter.filter` applies at its argument. */
-export type RelationFilter<A, T extends string, Inst> =
-  Adapter.QueryEntry<A, T> extends {
-    readonly filter: infer F;
-  }
-    ? ColumnsChecked<A, T, Inst, F>
-    : Adapter.QueryEntry<A, T>;
+export type RelationFilter<A, T extends string, Inst> = ColumnsChecked<A, T, Inst, "filter">;
 
-export type RelationFilterAs<A, T extends string, Inst> =
-  Adapter.QueryEntry<A, T> extends {
-    readonly filterAs: infer F;
-  }
-    ? ColumnsChecked<A, T, Inst, F>
-    : Adapter.QueryEntry<A, T>;
+export type RelationFilterAs<A, T extends string, Inst> = ColumnsChecked<A, T, Inst, "filterAs">;
 
-type ColumnsChecked<A, T extends string, Inst, F> =
-  Adapter.QueryEntry<A, T> extends {
-    readonly row: infer Row;
-  }
-    ? unknown extends ColumnsMatch<DeclaredColumns<Inst>, Row>
-      ? F
-      : ColumnsMatch<DeclaredColumns<Inst>, Row>
-    : F;
+type ColumnsChecked<A, T extends string, Inst, K extends "filter" | "filterAs"> = "row" extends keyof Adapter.QueryEntry<
+  A,
+  T
+>
+  ? Adapter.QueryMember<A, T, "row"> extends infer Row
+    ? [Row] extends [Adapter.MissingTable<string>]
+      ? Row
+      : unknown extends ColumnsMatch<DeclaredColumns<Inst>, Row>
+        ? Adapter.QueryMember<A, T, K>
+        : ColumnsMatch<DeclaredColumns<Inst>, Row>
+    : never
+  : Adapter.QueryMember<A, T, K>;
 
 // =========================== the Relation ================================
 

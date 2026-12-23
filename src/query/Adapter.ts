@@ -894,16 +894,48 @@ namespace Adapter {
     return result;
   };
 
-  /** Phantom key an adapter declares its per-table native query map under:
-   * `declare readonly [Adapter.queryTypes]: { [T in tables]: { model: ...;
-   * relation: ... } }` — `model` is the whole-table anchor (`Model.query`),
-   * `relation` the condition-scoped one (`relation.query`). Purely
+  /** Phantom key an adapter declares its native query types under:
+   * `declare readonly [Adapter.queryTypes]: MyQueryTypes`, an interface
+   * extending [[QueryTypes]]. Purely
    * type-level on adapters (a required `declare` field, nothing at
    * runtime), but a real symbol so third-party adapters can reference it
    * without ambient tricks. Required like `failureType`, for the same
    * reason: the readers match a declaration structurally, and the bare
    * `Adapter` interface is a genuine key miss. */
   export const queryTypes = Symbol("orm.adapter.queryTypes");
+
+  /** What an adapter declares under `queryTypes`: its native types as a
+   * function of ONE table name, `this["table"]`, never a map over all of
+   * them.
+   *
+   *     interface MyQueryTypes extends Adapter.QueryTypes {
+   *       readonly tables: keyof Schema & string;
+   *       readonly model: MyTable<this["table"]>;
+   *       readonly relation: MyScopedTable<this["table"]>;
+   *     }
+   *
+   * `tables` are the names the adapter types. `model` is the whole-table
+   * anchor (`Model.query`), `relation` the condition-scoped one
+   * (`relation.query`); optional beside them are `row`, `filter`,
+   * `filterAs` (the composed predicates and the column seam check) and
+   * `native` (`Condition.native`). Core applies it to a table WITHOUT asking
+   * whether `tables` has the name: with a schema derived from the models
+   * that question resolves every model's class, and core asks for these
+   * types while a class is still being resolved. So each type here says
+   * [[MissingTable]] itself for a table it does not know, inside the
+   * object it returns rather than instead of it. */
+  export interface QueryTypes {
+    /** The table the types are read for; core sets it. */
+    readonly table: string;
+    readonly tables: string;
+  }
+
+  /** The explanatory type for a table the adapter does not type. Written
+   * as a lookup so that the compiler prints the sentence in an error, not
+   * this alias's name. */
+  export type MissingTable<T extends string> = {
+    printed: { "the registered adapter declares no native query surface for this table": T };
+  }["printed"];
 
   /** The registered adapter's `queryTypes` entry for one table (a conditional
    * over the adapter's GENERIC `query` method cannot work: conditional
@@ -933,25 +965,28 @@ namespace Adapter {
   export type QueryEntry<A, T extends string> = IsAny<A> extends true
     ? NoSurface<A>
     : DeclaredOptional<A, typeof queryTypes> extends true
-      ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
+      ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: MyQueryTypes`">
       : A extends { readonly [queryTypes]: infer M }
-        ? M extends object
+        ? // by its keys: comparing `tables` would resolve the names
+          "table" | "tables" extends keyof M
           ? IsUnknownTable<T> extends true
             ? unknown
-            : T extends keyof M
-              ? M[T]
-              : {
-                  "the registered adapter declares no native query surface for this table": T;
-                }
-          : NoSurface<A>
+            : string extends T
+              ? string extends M["tables" & keyof M]
+                ? M & { readonly table: T }
+                : MissingTable<T>
+              : M & { readonly table: T }
+          : Orm.TypeError<"declare `Adapter.queryTypes` as an interface extending Adapter.QueryTypes, whose members read the table as this[\"table\"]">
         : NoSurface<A>;
 
   /** The whole-table native anchor (`Model.query`); error types pass through. */
-  export type QueryOf<A, T extends string> = QueryEntry<A, T> extends {
-    readonly model: infer Q;
-  }
-    ? Q
-    : QueryEntry<A, T>;
+  export type QueryOf<A, T extends string> = QueryMember<A, T, "model">;
+
+  /** One member of the entry, or the error type the entry is. Read by its
+   * key, never by `extends { model: infer Q }`: that compares the member
+   * with itself in depth, which asks for the table names. */
+  export type QueryMember<A, T extends string, K extends string> = MemberOf<QueryEntry<A, T>, K>;
+  type MemberOf<E, K extends string> = K extends keyof E ? E[K] : E;
 
   /** The table names the registered adapter types a native surface for —
    * what constrains (and autocompletes) `Condition.native`'s table argument.
@@ -960,8 +995,8 @@ namespace Adapter {
   export type NativeTables<A> = IsAny<A> extends true
     ? string
     : A extends { readonly [queryTypes]: infer M }
-      ? M extends object
-        ? keyof M & string
+      ? M extends QueryTypes
+        ? M["tables"]
         : string
       : string;
 
@@ -970,11 +1005,9 @@ namespace Adapter {
    * `Condition.native`'s second argument. Error types (unregistered, unknown
    * table) pass through; a registered surface without a `native` entry gets
    * its own explanatory type. */
-  export type NativeOf<A, T extends string> = QueryEntry<A, T> extends {
-    readonly native: infer F;
-  }
-    ? F
-    : QueryEntry<A, T> extends { readonly model: unknown }
+  export type NativeOf<A, T extends string> = "native" extends keyof QueryEntry<A, T>
+    ? QueryMember<A, T, "native">
+    : "model" extends keyof QueryEntry<A, T>
       ? {
           "the registered adapter declares no forwarded native predicate type (queryTypes `native` entry) for this table": T;
         }

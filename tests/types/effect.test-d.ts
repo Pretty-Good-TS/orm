@@ -32,9 +32,34 @@ describe("adapter failure typing", () => {
     >();
     type OptionalQuery = Adapter & { readonly [Adapter.queryTypes]?: { users: { model: 1 } } };
     expectTypeOf<Adapter.QueryOf<OptionalQuery, "users">>().toEqualTypeOf<
-      Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
+      Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: MyQueryTypes`">
     >();
     expectTypeOf<Adapter.NativeTables<OptionalQuery>>().toEqualTypeOf<string>();
+  });
+
+  test("an adapter's native types are an interface applied to a table name", () => {
+    // a named type per member: TypeScript allows `this` in an interface's own
+    // members, not inside an object type nested in one
+    type Finder<T> = { readonly find: (id: number) => T };
+    type Runner<T> = { readonly run: () => T };
+    interface MyQueryTypes extends Adapter.QueryTypes {
+      readonly tables: "users" | "notes";
+      readonly model: Finder<this["table"]>;
+      readonly relation: Runner<this["table"]>;
+    }
+    type Mine = Adapter & { readonly [Adapter.queryTypes]: MyQueryTypes };
+    expectTypeOf<ReturnType<Adapter.QueryOf<Mine, "users">["find"]>>().toEqualTypeOf<"users">();
+    expectTypeOf<ReturnType<Adapter.QueryMember<Mine, "notes", "relation">["run"]>>().toEqualTypeOf<"notes">();
+    expectTypeOf<Adapter.NativeTables<Mine>>().toEqualTypeOf<"users" | "notes">();
+    // no `native` member: the refusal names what is missing
+    expectTypeOf<Adapter.NativeOf<Mine, "users">>().toHaveProperty(
+      "the registered adapter declares no forwarded native predicate type (queryTypes `native` entry) for this table",
+    );
+    // the map by table this replaced is refused by name
+    type ByTable = Adapter & { readonly [Adapter.queryTypes]: { users: { model: 1 } } };
+    expectTypeOf<Adapter.QueryOf<ByTable, "users">>().toEqualTypeOf<
+      Orm.TypeError<'declare `Adapter.queryTypes` as an interface extending Adapter.QueryTypes, whose members read the table as this["table"]'>
+    >();
   });
 
   test("an any registration reads as undeclared, never as the structural base", () => {

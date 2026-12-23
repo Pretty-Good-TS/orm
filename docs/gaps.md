@@ -190,30 +190,18 @@ builder's schema type, is built too: `KyselyAdapter.Database<Models, Wire>`
 and `KyselyAdapter.Table<M, Wire>` derive the Kysely schema an app registers,
 so a codegen step is optional.*
 
-- **`KyselyAdapter.Database` in the Registry** (found 2026-12-23 by the
-  first consumer). Registering `KyselyAdapter<KyselyAdapter.Database<typeof
-  list>>` is circular when a model has a scope written as an expression and
-  an association to a model that points back. Traced in the compiler: a
-  scope's callback is checked while its class's base is being resolved; it
-  reads `Registry["adapter"]`, whose type argument is resolved at once; the
-  table names come from `Models[number]["table"]`, so TypeScript asks for
-  `typeof Owner`, whose base is the one being resolved.
-  Works today, with no library change: an interface that names the tables
-  and derives each with `KyselyAdapter.Table` (README; pinned by
-  `tests/registry/derived` under both compilers). In the probes it compiled
-  wherever hand-written tables did.
-  Options:
-  (A) keep that form as the documented one, as now;
-  (B) support `interface Tables extends KyselyAdapter.Database<typeof list> {}`.
-  An interface's members resolve lazily, and a probe compiled under both
-  compilers once `Orm.DefaultAdapter` checked only the adapter's
-  `capabilities` and `Adapter.QueryEntry` did not ask `T extends keyof M`.
-  That changes the public `Adapter.queryTypes` contract from a map by table
-  to a type applied to a table name, and moves the "no surface for this
-  table" error from the anchor onto its members.
-  A `type Tables = ...` alias cannot work under either: TypeScript resolves an
-  alias's arguments when it reads the alias. *Fit: natural; (B) needs a
-  ruling.*
+- **A registered schema as a type alias** (found 2026-12-23 by the first
+  consumer). `type Tables = KyselyAdapter.Database<typeof list>` in the
+  Registry is circular when a model has a scope written as an expression
+  and an association to a model that points back: the scope reads the
+  registered adapter while its class is being resolved, and TypeScript
+  resolves an alias's arguments, so every model's class, when it reads the
+  alias. `interface Tables extends KyselyAdapter.Database<typeof list> {}`
+  works and is the documented form (ledger, 2026-12-23). The compiler's own
+  circularity errors cannot be replaced by one that names the cure, so the
+  README and the type's comment do. The same reason keeps `Condition.native`
+  out of a scope on a model whose table is derived. *Not fixable in the
+  library.*
 - ~~**Column naming overrides**~~ — *Update 2026-12-21: BUILT as
   `Column.name("legacy_col")` ([column-names.md](implemented/column-names.md)).
   The name reaches the type level as the `orm/column:<name>` brand, the
