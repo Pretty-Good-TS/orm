@@ -265,6 +265,44 @@ Done 2026-12-23, by the session that owns arrays:
    (`ß` and `s` are equal under `_general_ci`). This is the "known
    limit" again: state the comparison for such a column.
 
+7. **From the review at the end of the work** (2026-12-23):
+   - a Postgres database's own collation never equates: an ICU locale
+     with a strength (`und-u-ks-level2`) orders by it and keeps exact
+     equality, because a database default is always deterministic. The
+     same tag stated on a column (`Column.collation`) does equate;
+   - MySQL names: `cs` before the flags is Czech, not "case-sensitive";
+     any character set is read; a name the table cannot read keeps
+     MySQL's usual setup (`Collation.mysqlDatabase`);
+   - the collation state belongs to the adapter and is handed to the
+     transactions it opens, not shared by options object;
+   - over a transaction the **caller** opened, the adapter reads nothing
+     (a failed statement would abort their transaction) and keeps the
+     usual setup unless the collation is stated;
+   - a failed read is kept on the adapter as `collationReadError`. The
+     adapter has no diagnostics channel to send it to;
+   - a later matcher extension's `compareText` replaces an earlier
+     extension's `text`, so `Orm.configure({ matcher: { compareText } })`
+     still wins over the adapter;
+   - SQLite's `LIKE` ignores the case of ASCII letters: its usual setup
+     has a `fold` for `like` and exact equality.
+
+Known and not changed:
+
+- **Keys compared outside the matcher are exact.** The include plan
+  groups children by the foreign key's exact value, and a record's
+  identity is its id's exact value. On MySQL a text key that differs
+  from its parent's id only in case (`abc` and `ABC`) is matched by the
+  database's `IN` and not attached by the plan. Foreign keys are
+  written from the parent's id, so the two are the same bytes in
+  practice.
+- **`groupBy` and `distinct` over text in memory** bucket by exact text.
+  The database runs them; only an in-memory adapter folds them.
+- **`lower-scalar-aggregates`** compares a spliced aggregate with
+  `Matcher.defaults`, which has no adapter: code point and exact
+  equality. It compared the same way before.
+- **A column that states `BINARY` on SQLite** gets a case-sensitive
+  `like` in memory, where SQLite's `LIKE` still ignores ASCII case.
+
 Where it lives: `src/query/Collation.ts`; `Matcher` (`text`,
 `collationOf`, the default operators) in `src/query/Matcher.ts`;
 `Column.collation` in `src/model/Column.ts`; the read and the
@@ -280,7 +318,10 @@ and a column declared `COLLATE "und-x-icu"`),
 None. The IR does not change: a collation is a property of the database
 and of a column declaration, not of a statement.
 
-## Choices for Patrick
+## Choices, accepted 2026-12-23
+
+Accepted under Patrick's rule that the common case works by default and
+the rare case gets a setting.
 
 1. **What is used before the adapter has read the collation.** Built:
    the dialect's usual setup (`und` on Postgres, `utf8mb4_0900_ai_ci` on

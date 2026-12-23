@@ -145,6 +145,11 @@ Built 2026-12-23, after text ordering, on the same branch.
    declares `orderedIncludes`.
 6. **README**: "Preloads carry no ordering guarantee" is narrowed to
    members declared without an order.
+7. **An order the matcher cannot evaluate** (a derivation with no
+   in-memory `evaluate`): a nested write of two or more rows into such a
+   member is refused by name before any child row is written, because
+   the returned array could not be sorted. Found by the review; the first
+   build failed after the rows were committed.
 
 Tests: `tests/runtime/ordered-has-many.test.ts`,
 `tests/integration/ordered-has-many.test.ts` (PGlite and the in-memory
