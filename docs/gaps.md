@@ -300,21 +300,21 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (a pinned divergence for `eq` and `at`).
   - **Array slicing** (Django's `tags__0_2`, Postgres' `col[a:b]`), a
     derivation not yet designed.
-- **NULLs last by default in `order()`** — ruled by Patrick 2026-12-22 as
-  an ORM-wide rule, not started. An order entry that states no NULL
-  placement puts NULLs last, ascending and descending, on every dialect.
-  Today `order()` takes the dialect's default (Postgres puts NULLs first
-  when descending; MySQL and SQLite first when ascending), so this
-  changes the results of released queries and replaces the rule in
-  [derived-values.md](implemented/derived-values.md) "NULL placement".
-  The hasOne branch's picked row and the designed array `pluck` already
-  follow the rule. To settle when built: `last()` must reverse an
-  unstated placement to "first"; and `DESC NULLS LAST` does not use an
-  ordinary Postgres index, even on a `NOT NULL` column (measured, see
-  [array-columns.md](designing/array-columns.md) "NULL placement: the
-  ORM-wide rule"), so the record recommends leaving the clause out for a
-  column that cannot be NULL. That choice waits for Patrick. *Fit:
-  natural.*
+- **NULLs last by default in `order()`** — **Patrick's decision**, since
+  it changes the results of released queries; ticketed 2026-12-22, not
+  started. The ORM-wide rule: an order entry over a value that can be
+  NULL puts NULLs last, ascending and descending, on every dialect,
+  unless it says otherwise; an entry over a column the model declares
+  non-nullable carries no placement. Today `order()` takes the dialect's
+  default instead (Postgres puts NULLs first when descending; MySQL and
+  SQLite first when ascending;
+  [derived-values.md](implemented/derived-values.md) "NULL placement").
+  The hasOne branch's picked row and the designed array `pluck` follow
+  the rule. Cost, measured: on Postgres `DESC NULLS LAST` does not use an
+  ordinary index, so a descending `order()` with a limit on a *nullable*
+  column would sort the table unless its index is declared `DESC NULLS
+  LAST` ([array-columns.md](designing/array-columns.md) "NULL placement:
+  the ORM-wide rule"). *Fit: natural.*
 - **Operator breadth** — missing vs the field: `notIn`, `between` sugar,
   case-insensitive match (`ilike`), string sugar (`startsWith`/`contains`),
   array-column ops, JSON path ops (we have JSON *equality* with matcher

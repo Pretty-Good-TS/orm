@@ -58,7 +58,8 @@ Rulings after the review:
 - **No new top-level exports.** The helpers live on `Column.Array`.
 - **An unregistered program reads as capable**, as
   [typed-capabilities.md](typed-capabilities.md) proposes.
-- **Every order entry carries explicit NULL placement**, and the record
+- **Every order entry carries explicit NULL placement** (narrowed on
+  2026-12-22: not over a non-nullable column), and the record
   states a rule for text collation between SQL and the matcher.
 - **Each arm a plugin could cure alone gets its own capability flag.**
 - **Parent-column references inside element predicates, `having` over
@@ -97,8 +98,10 @@ Rulings on the revision (2026-12-22):
 - **The kind is `"array"` with an `element` field**, in place of the
   string `"text[]"`. (See "The kind pair".)
 - **ORM-wide: an order entry that states no NULL placement puts NULLs
-  last, in both directions.** `pluck` follows it here; `order()` itself
-  is a separate change (see "NULL placement: the ORM-wide rule").
+  last, in both directions; an entry over a column the model declares
+  non-nullable carries no placement at all.** `pluck` follows it here;
+  `order()` itself is a separate change (see "NULL placement: the
+  ORM-wide rule").
 - **Everything else in the revision is accepted as designed.**
 
 ## What already exists (build on, don't rebuild)
@@ -1182,11 +1185,14 @@ SomeModel.groupBy((m) => m.kind)
   order now sorts by the value too, so the lazy access and a served
   demand agree (today the handle's `pluck` has no defined order, so this
   defines it rather than changing a promise).
-- **NULL placement.** An entry that states none puts NULLs last, in both
-  directions, by the ORM-wide rule; `{ nulls: "first" }` overrides it.
-  The builder writes `nulls` into each IR entry of the aggregate, so the
-  result is the same on every dialect and the matcher needs no dialect
-  setting. The value tie-break is ascending, NULLs last.
+- **NULL placement** follows the ORM-wide rule. An entry over a value
+  that can be NULL (a nullable column, a derived value) always carries
+  `nulls` in the IR: `"last"` in both directions unless the person wrote
+  `{ nulls: "first" }`. An entry over a column the model declares
+  non-nullable carries none, whatever was written, because there is
+  nothing to place. The value tie-break, ascending, follows the same
+  rule. So the result is the same on every dialect and the matcher needs
+  no dialect setting.
 - **Zero rows give `[]`**, never NULL: an empty list is the empty-set
   value as `count`'s 0 is, and the type has no `| null`. Postgres'
   `array_agg` over zero rows is NULL (probe row 17), so the binding wraps
@@ -1226,7 +1232,7 @@ The pluck form of `GroupAggregate` and of `Scalar.select`:
     readonly operand: LocalOperand;
     readonly kind: "array";
     readonly element: Column.ScalarKind;                 // the plucked value's kind
-    readonly order: readonly OrderEntry<LocalOperand>[]; // required, `nulls` required in each
+    readonly order: readonly OrderEntry<LocalOperand>[]; // required; `nulls` absent only over a non-nullable column
     readonly distinct?: boolean;
   }
 ```
@@ -1245,7 +1251,9 @@ export type GroupHaving =
   | { readonly predicate: Operand<{ readonly aggregate: GroupAggregate }> };
 ```
 
-**Postgres SQL** (no cast: the result's type is the operand's array type):
+**Postgres SQL** (no cast: the result's type is the operand's array
+type), here with nullable columns; over a non-nullable one the entry has
+no `NULLS LAST`:
 
 ```sql
 coalesce(array_agg(v ORDER BY k DESC NULLS LAST, v ASC NULLS LAST), '{}')
@@ -1290,39 +1298,38 @@ section F, item 3).
 
 ### NULL placement: the ORM-wide rule, and what it costs `order()`
 
-Patrick's ruling (2026-12-22): an order entry that states no NULL
-placement puts NULLs last, ascending and descending, everywhere. The
-hasOne branch does this for the row it picks, and `pluck` does it above.
-`order()` on a relation does not yet: today it takes the dialect's
-default (derived-values.md "NULL placement"), which on Postgres puts
-NULLs first when descending and on MySQL and SQLite first when
-ascending. Changing it is its own piece of work, ticketed in gaps.md §4,
-because it alters results of released queries. Two things that change
-must settle, found while aligning `pluck`:
+The rule (decided 2026-12-22):
 
-- **`last()` must reverse the rule.** `invert` in `Relation.ts` flips a
-  stated placement and leaves an unstated one unstated. Under the new
-  rule an unstated entry means "last", so its reverse has to be written
-  as "first", or `last()` returns a wrong row when NULLs exist.
-- **`DESC NULLS LAST` does not use an ordinary index on Postgres.** Run
-  on Postgres 18.3 (PGlite, 50,000 rows, one ordinary index per column):
-  `ORDER BY x DESC LIMIT 5` reads the index backward, while `ORDER BY x
-  DESC NULLS LAST LIMIT 5` sorts the whole table, **also when `x` is
-  declared `NOT NULL`**. Ascending is unaffected, since last is
-  Postgres' own ascending default. "Newest first with a limit" is the
-  most common ordered query, so writing the clause everywhere would slow
-  it badly on large tables. On a column that cannot be NULL the
-  placement means nothing, so the clause can be left out with the same
-  rows returned. On a nullable column the cost is the price of the rule,
-  and the cure is an index declared `(x DESC NULLS LAST)`. This is the
-  second question under "IR questions for Patrick".
+- An entry over a value that can be NULL states its placement in the IR,
+  and the default is last, ascending and descending. That covers a
+  nullable column, a derived value, and a value reached through an
+  association.
+- An entry over an own column the model declares non-nullable carries no
+  placement. If the database holds NULLs there anyway, those rows take
+  the database's default place.
 
-`pluck` as an aggregate is not affected: Postgres sorts the values inside
-each aggregate, and the entries state `nulls` whether or not the column
-can be NULL. The hasOne branch's picked row is exposed to the same
-Postgres behaviour when its order descends, since it states `nulls` on
-every entry of a statement-level order; its own statements were not
-measured here.
+`pluck` follows it above, and the hasOne branch is applying it to the
+row it picks. `order()` on a relation does not follow it yet: today it
+takes the dialect's default (derived-values.md "NULL placement"), which
+on Postgres puts NULLs first when descending and on MySQL and SQLite
+first when ascending. Changing it alters the results of released
+queries, so it is ticketed in gaps.md §4 as Patrick's decision.
+
+**Why the non-nullable case is left out.** On Postgres 18.3 (PGlite,
+50,000 rows, one ordinary index per column), `ORDER BY x DESC LIMIT 5`
+reads the index backward, while `ORDER BY x DESC NULLS LAST LIMIT 5`
+sorts the whole table, **also when `x` is declared `NOT NULL`**.
+Ascending is unaffected, since last is Postgres' own ascending default.
+Leaving the clause out where no NULL can occur returns the same rows and
+keeps the index. On a nullable column the sort is the price of the rule,
+and the cure is an index declared `(x DESC NULLS LAST)`.
+
+**`last()` stays correct** if the builder writes the placement when the
+entry is made: `invert` in `Relation.ts` flips a stated `"last"` to
+`"first"`, and an entry with no placement has no NULLs to misplace.
+
+`pluck` as an aggregate has no index to lose, since Postgres sorts the
+values inside each aggregate; it follows the rule so there is one rule.
 
 ### What slice 2 needs from computed values in writes
 
@@ -1367,7 +1374,8 @@ guarded by `Column.lockVersion` where concurrency matters.
   `min`/`max` reported unsupported to the matcher.
 - `pluck` at each grain on both executors: zero rows `[]`, NULLs kept,
   order with ties, NULLs last by default in both directions and first
-  when stated, `distinct` keeping one NULL, `distinct` with another order refused, `having` with `has`,
+  when stated, no placement in the IR over a non-nullable column,
+  `distinct` keeping one NULL, `distinct` with another order refused, `having` with `has`,
   `length` and `eq`, a handle's lazy `pluck` and its served demand
   agreeing, preload serving keyed on order and distinct, the scalar
   plugin's empty group, a text order reported unsupported to the matcher
@@ -1581,54 +1589,21 @@ predicates first.
 
 ## IR questions for Patrick
 
-New since the rulings of 2026-12-22. Each states what this record
-assumes, then the alternative and what differs.
+None open. Settled on 2026-12-22:
 
-1. **The name of the new condition form: `predicate`.** It holds a
-   boolean-valued operand, in `where` conditions and in `having`.
-   Alternatives: `holds` or `test`. The kysely adapter's types already
-   use "predicate" for a boolean SQL expression, the same idea.
-   Confidence: medium; it is a name, and free to change before anything
-   is built.
-2. **What `order()` writes for a column that cannot be NULL**, once the
-   ORM-wide "NULLs last" rule reaches it. This matters for speed, not
-   for which rows come back: on Postgres `ORDER BY created_at DESC NULLS
-   LAST LIMIT 20` ignores an ordinary index on `created_at` and sorts
-   the whole table, even when the column is `NOT NULL`.
-   - Recommended: the builder leaves `nulls` out of the entry when the
-     operand is an own column the model declares non-nullable, and writes
-     `"last"` otherwise. The IR's documentation then says an entry
-     without `nulls` is one whose value cannot be NULL. If the model says
-     non-nullable and the database holds NULLs anyway, those rows take
-     the database's default place.
-   - Alternative: write `"last"` on every entry. One rule with no
-     exception, and every descending query with a limit needs an index
-     declared `DESC NULLS LAST` to stay fast.
-   - The same choice applies to the hasOne branch, which today writes
-     `nulls` on every entry of the first row's order.
-   - Confidence: high in the measurement (run on Postgres 18.3 through
-     PGlite); medium-high in the recommendation, whose weak point is a
-     model that misdeclares nullability.
-3. **Three IR positions now use the word `element`**: the field beside
-   `kind: "array"` (a kind, such as `"text"`), the element-existence
-   condition arm (`{ element: { of, kind, conditions } }`), and the
-   fan-out group key (`{ element: LocalOperand, kind }`). They sit in
-   different types, so nothing is ambiguous to a program, but a group key
-   `{ element: { column: "tags" }, kind: "text" }` reads close to a kind
-   pair. Recommended: keep all three, since each does mean "an element of
-   this array". Alternative: rename the key arm to `elementOf`.
-   Confidence: medium.
-
-### Settled by the rulings of 2026-12-22
-
-- Containment filters use the `predicate` form (was question 1), and
-  json's `has` and `contains` move to it (question 2).
-- The kind is `"array"` with an `element` field (question 7).
+- The new condition form is named `predicate`; the containment filters
+  use it, and json's `has` and `contains` move to it.
+- An order entry over a column the model declares non-nullable carries no
+  NULL placement; every other entry states it (see "NULL placement: the
+  ORM-wide rule").
+- `element` keeps all three positions: the field beside `kind:
+  "array"`, the element-existence condition arm, and the fan-out group
+  key.
+- The kind is `"array"` with an `element` field.
 - Accepted as designed: the element-existence arm with its closed inner
-  type, `none` and `every` being `not` around it (question 3); `having`
-  over an operand with an aggregate leaf (question 4); one order-entry
-  type (question 5); grouping by element as a group-key arm
-  (question 6); `agg: "pluck"` as an aggregate member (question 8).
+  type, `none` and `every` being `not` around it; `having` over an
+  operand with an aggregate leaf; one order-entry type; grouping by
+  element as a group-key arm; `agg: "pluck"` as an aggregate member.
 
 ## Decisions taken under Patrick's rules (2026-12-21, revised 2026-12-22)
 
@@ -1726,6 +1701,9 @@ Not IR, decided by the rules above; each with the alternative.
   nodes from signatures; both are designed from reading the source.
 
 ## Sequencing
+
+The build starts once the hasOne branch is merged into the main branch:
+slice 2 uses its generic `OrderEntry<O>` and its matcher sort.
 
 1. **Slice 1** (crux-warden's milestone 7 needs it), in this order: the
    kind pair with its six silent sites, `ArrayText`, the codec, the

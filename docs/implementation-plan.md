@@ -3323,4 +3323,10 @@ amends the two before it.
    by kind, which the previous revision missed; it becomes the
    evaluator's fourth argument.
 
-Three new IR questions are listed for Patrick in the record.
+Three IR questions were listed and decided the same day: the condition
+form keeps the name `predicate`; `element` keeps its three positions; and
+an order entry over a column the model declares non-nullable carries no
+NULL placement, while every value that can be NULL states it (ORM-wide;
+`order()` itself stays a gaps.md ticket for Patrick, because it changes
+released behaviour). No IR question is open. The build waits for the
+hasOne branch to be merged.
