@@ -1022,14 +1022,22 @@ namespace Payload {
    * child's row (re-parented through its update pipeline when its key
    * moved, unwritten when it already pointed at the receiver), with the
    * passed record's loaded tree, the injected columns re-typed as
-   * declared (their narrowing is gone), and the parent served as the
-   * inverse. */
-  export type Reparented<R, Owner, A> = Omit<R, InjectedOf<R, A> | RoutedThrough<R, A>> & {
+   * declared (their narrowing is gone), the columns a relation target's
+   * plain-value conditions fill typed as those values, and the parent
+   * served as the inverse. */
+  export type Reparented<R, Owner, A> = Omit<R, InjectedOf<R, A> | RoutedThrough<R, A> | FilledOf<R, A>> & {
     readonly [K in InjectedOf<R, A> & keyof RecordInst<R>]: RecordInst<R>[K];
+  } & {
+    // a relation target's plain-value conditions are written onto the
+    // record too, and typed as written (has-one-relation-target.md)
+    readonly [K in FilledOf<R, A>]: RecordInst<R>[K] & Association.NarrowsOf<A>[K & keyof Association.NarrowsOf<A>];
   } & {
     readonly [K in RoutedThrough<R, A> & keyof RecordInst<R>]: RecordType<Owner, {}, {}, "exact">;
   };
   type InjectedOf<R, A> = InjectedKeys<RecordInst<R>, A>;
+  /** The columns a relation target's narrowing pins, the injected ones
+   * aside. */
+  type FilledOf<R, A> = Exclude<keyof Association.NarrowsOf<A> & keyof RecordInst<R>, InjectedOf<R, A>>;
   type RoutedThrough<R, A> = RoutedMembers<RecordInst<R>, InjectedOf<R, A>>;
 
   /** The include tree a write's payload built: each association key of

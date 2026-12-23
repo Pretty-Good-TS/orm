@@ -10,6 +10,7 @@ import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { lowerIncludes } from "../../src/plugins/lower-includes.js";
+import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import {
   Branch,
   Company,
@@ -944,6 +945,63 @@ describe("where, order and annotations through the member", () => {
     const explicit = await (await Template.on(adapter).where({ id: 1 }).first())!.cover.create({ title: "P", kind: "page" as never });
     expect(explicit.kind).toBe("page");
     expect(viaHandle.title).toBe("Front");
+  });
+
+  test("a scoped include's filter is seen by the gates and rewritten by the plugins, like conditions", async () => {
+    // a scope with a correlated exists: without the capability the scoped
+    // include of a first-row member is refused before any round trip
+    const scoped = () =>
+      Model.scoped(Model.or(Version.scopes.drafts, Version.scopes.ranked), {});
+    const noExists = fake({ capabilities: { correlatedSubqueries: false } });
+    await Template.on(noExists).includes({ lowestRanked: scoped() }).all();
+    const withExists = Company.on(fake({ capabilities: { correlatedSubqueries: false } }));
+    await expect(
+      withExists.includes({ oldestBranch: Model.scoped(Branch.scopes.withRooms, {}) } as never).all(),
+    ).rejects.toThrow(/correlatedSubqueries/);
+    // lower-uncorrelated-subqueries lowers a subquery inside the filter
+    const lowered = fake({ plugins: [lowerIncludes(), lowerUncorrelatedSubqueries()] });
+    const companies = byId(
+      await Company.on(lowered).includes({ oldestBranch: Model.scoped(Branch.scopes.roomy, {}) } as never).all(),
+    );
+    // oldest branches: 11 (no rooms), 21 (3 rooms)
+    expect(companies.map((c: any) => c.oldestBranch.roomy()?.id)).toEqual([undefined, 21, undefined]);
+    const child = lowered.selects().find((s) => s.first !== undefined)!;
+    expect(JSON.stringify(child.first!.filter)).not.toContain("subquery");
+    // and the same rows with the subquery run inline
+    const inline = byId(
+      await Company.on(adapter).includes({ oldestBranch: Model.scoped(Branch.scopes.roomy, {}) } as never).all(),
+    );
+    expect(inline.map((c: any) => c.oldestBranch.roomy()?.id)).toEqual([undefined, 21, undefined]);
+  });
+
+  test("the code-split form refuses an order set inside a static of the target", async () => {
+    class Kennel extends Model.define("PickKennel", "pick_kennels", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            pup = (Association.hasOne as any)(
+              { target: () => Promise.resolve(Pup), relation: (model: typeof Pup) => model.youngest() },
+              { inverse: (p: any) => p.kennel },
+            ) as Association.HasOne<typeof Pup, "kennel", false, true>;
+          },
+      )
+      .base() {}
+    class Pup extends Model.define("PickPup", "pick_pups", { id: Column.Int32, kennelId: Column.Int32, age: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            kennel = Association.belongsTo(Kennel);
+          },
+      )
+      .base() {
+      static youngest() {
+        return this.order((p) => p.age);
+      }
+    }
+    const kennels = new FakeAdapter({ pick_kennels: [{ id: 1 }], pick_pups: [] }, { models: [Kennel, Pup] });
+    await expect(Kennel.on(kennels).includes({ pup: {} }).all()).rejects.toThrow(
+      /"pup" on PickKennel: the hasOne target sets its order where the declaration cannot see it/,
+    );
   });
 
   test("each form gates on its own capability, before any round trip", async () => {

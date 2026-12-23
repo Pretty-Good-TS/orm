@@ -184,6 +184,7 @@ const node = (n: Query.IncludeNode): Query.IncludeNode =>
           ...n,
           conditions: conditions(n.conditions),
           children: n.children.map(node),
+          ...Query.First.mapFilter(n.first, conditions),
           ...(n.annotations === undefined ? {} : { annotations: annotations(n.annotations) }),
         }
       : n;
@@ -205,6 +206,7 @@ const execute = (
         conditions: conditions(query.conditions),
         order: query.order.map(orderEntry),
         includes: query.includes.map(node),
+        ...Query.First.mapFilter(query.first, conditions),
         ...(query.projection === undefined
           ? {}
           : { projection: projection(query.projection) }),

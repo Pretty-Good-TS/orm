@@ -59,7 +59,7 @@ const nodeHasArm = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? hasArm(node.scalar.conditions)
     : "conditions" in node &&
-      (hasArm(node.conditions) || node.children.some(nodeHasArm));
+      (hasArm(node.conditions) || hasArm(Query.First.filterOf(node.first)) || node.children.some(nodeHasArm));
 
 const orderHasArm = (order: readonly Query.OrderEntry[]): boolean =>
   order.some((entry) => hasArm(Query.Operand.scalarConditions(entry.operand)));
@@ -83,6 +83,7 @@ const requestHasArm = (request: Adapter.Request): boolean => {
   if (request.kind === "insert") return false; // an insert carries no conditions
   if (hasArm(request.query.conditions)) return true;
   if (request.kind !== "select" && request.kind !== "count") return false;
+  if (hasArm(Query.First.filterOf(request.query.first))) return true;
   return (
     request.query.includes.some(nodeHasArm) ||
     orderHasArm(request.query.order) ||
@@ -193,6 +194,7 @@ const node = (models: Models, n: Query.IncludeNode): Query.IncludeNode =>
           ...n,
           conditions: conditions(models, n.conditions),
           children: n.children.map((child) => node(models, child)),
+          ...Query.First.mapFilter(n.first, (list) => conditions(models, list)),
           ...(n.annotations === undefined
             ? {}
             : { annotations: annotations(models, n.annotations) }),
@@ -213,6 +215,7 @@ const resolveRequest = (
         conditions: conditions(models, query.conditions),
         order: query.order.map((entry) => orderEntry(models, entry)),
         includes: query.includes.map((n) => node(models, n)),
+        ...Query.First.mapFilter(query.first, (list) => conditions(models, list)),
         ...(query.projection === undefined
           ? {}
           : { projection: projection(models, query.projection) }),

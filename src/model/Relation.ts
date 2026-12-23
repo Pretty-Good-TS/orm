@@ -2644,9 +2644,9 @@ const assertNoShadow = (
  * owner's table across every enclosing level (synthesized routing; the
  * one-level limit binds user-written refs only).
  *
- * A level with `pick` (a hasOne whose target is a query,
+ * A level with `first` (a hasOne whose target is an ordered relation,
  * has-one-relation-target.md) stands for one row. As the TERMINAL of a
- * singular read it is the scalar's own `pick` (`ORDER BY … LIMIT 1` over
+ * singular read it is the scalar's own `first` (`ORDER BY … LIMIT 1` over
  * exactly the conditions built here). Anywhere else its `exists` level is
  * tied to that one row by id, `<first row's id> = level.id`, that
  * id being this same function over the levels up to it; that scalar
