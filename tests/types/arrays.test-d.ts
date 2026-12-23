@@ -127,6 +127,32 @@ describe("the operators", () => {
     void Template.sum((t) => t.scores);
   });
 
+  test("an element filter has the element's operators, and compares with the row's columns", () => {
+    Template.where((t) => t.tags.some());
+    Template.where((t) => t.aliases.none());
+    Template.where((t) => t.tags.some((tag) => tag.like("a%")));
+    Template.where((t) => t.tags.some((tag) => tag.eq(t.name)));
+    Template.where((t) => t.methods.every((method) => method.in(["card", "cash"])));
+    Template.where((t) => t.scores.none((score) => score.isNull()));
+    Template.where((t) => t.scores.every((score) => Model.or(score.gte(50), score.isNull())));
+    Template.where((t) => t.prices.some((price) => price.eq(new Money(5))));
+    Booking.where((b) => b.template.tags.some((tag) => tag.like("a%")));
+    // @ts-expect-error every asks about a filter
+    Template.where((t) => t.tags.every());
+    // @ts-expect-error the element is not nullable
+    Template.where((t) => t.tags.some((tag) => tag.isNull()));
+    // @ts-expect-error like is for text
+    Template.where((t) => t.scores.some((score) => score.like("a")));
+    // @ts-expect-error not in the union
+    Template.where((t) => t.methods.some((method) => method.eq("cheque")));
+    // @ts-expect-error the column is not of the element's type
+    Template.where((t) => t.scores.some((score) => score.eq(t.name)));
+    // @ts-expect-error an element is not a comparison value
+    Template.where((t) => t.tags.some((tag) => t.name.eq(tag)));
+    // @ts-expect-error the filter returns a condition
+    Template.where((t) => t.tags.some((tag) => tag));
+  });
+
   test("length is NULL only for a NULL array; at always may be", async () => {
     const [row] = await Template.select((t) => ({
       length: t.tags.length(),

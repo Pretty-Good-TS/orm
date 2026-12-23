@@ -21,6 +21,17 @@ namespace ArrayOperators {
    * `has(...)` returns a filter. */
   export const tests: unique symbol = Symbol("orm.array.tests");
 
+  /** An array read as its wire form, for `what`; array text is read through
+   * its column, so it is still text only where the column is unknown. */
+  export const elementsOf = (value: unknown, what: string): readonly unknown[] => {
+    if (Array.isArray(value)) return value;
+    throw new Error(
+      `${what} read ${JSON.stringify(value)}, which is not an array. A row that holds Postgres ` +
+        `array text is read through its column: give the matcher a \`columns\` hook that ` +
+        `covers the table.`,
+    );
+  };
+
   const signature = (name: string): Derived.Signature => ({
     name: `orm.array.${name}`,
     input: ["array"],

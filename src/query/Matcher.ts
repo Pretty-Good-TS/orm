@@ -1,4 +1,5 @@
 import Adapter from "./Adapter.js";
+import ArrayOperators from "./ArrayOperators.js";
 import Column from "../model/Column.js";
 import CustomCondition from "./CustomCondition.js";
 import Derived from "./Derived.js";
@@ -347,26 +348,34 @@ namespace Matcher {
     }
 
 
+    /** What a frame's columns are read as: a table's, by the `columns` hook,
+     * or, over an array's elements, the one element column. */
+    type Scope = {
+      readonly table: string | undefined;
+      readonly element?: Column.Any;
+    };
+
     /** The column an operand's value decodes and compares through: a
      * column's schema from the hook, a derived node's output column (or
      * its kind's canonical column after a JSON round trip), a scalar's from
      * its select (an aggregate's declared kind, a singular column's own). */
     const operandColumn = (
       operand: Query.StatementOperand,
-      table: string | undefined,
+      { table, element }: Scope,
     ): Column.Any | undefined =>
       Query.Operand.fold<Column.Any | undefined>(operand, {
         column: (name) =>
-          table === undefined || columns === undefined ? undefined : columns(table)?.[name],
+          element ??
+          (table === undefined || columns === undefined ? undefined : columns(table)?.[name]),
         scalar: (scalar) => {
           const select = scalar.select;
           if ("agg" in select)
             return select.kind === undefined
               ? "operand" in select && (select.agg === "min" || select.agg === "max")
-                ? operandColumn(select.operand, scalar.table)
+                ? operandColumn(select.operand, { table: scalar.table })
                 : undefined
               : Column.ofKind(select.kind);
-          return operandColumn(select.operand, scalar.table);
+          return operandColumn(select.operand, { table: scalar.table });
         },
         derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node),
       });
@@ -374,9 +383,9 @@ namespace Matcher {
     /** The declared kind an operand yields, through `operandColumn`. */
     const operandKind = (
       operand: Query.StatementOperand,
-      table: string | undefined,
+      scope: Scope,
     ): Column.Kind | undefined => {
-      const column = operandColumn(operand, table);
+      const column = operandColumn(operand, scope);
       return column === undefined ? undefined : Column.info(column).kind;
     };
 
@@ -431,7 +440,7 @@ namespace Matcher {
             node,
             inner,
             evaluator,
-            operandColumn(node.of as Query.StatementOperand, stack[stack.length - 1]!.table),
+            operandColumn(node.of as Query.StatementOperand, stack[stack.length - 1]!),
           );
         },
       });
@@ -449,8 +458,7 @@ namespace Matcher {
     // Evaluation carries a SCOPE STACK (innermost last): subquery/exists
     // push a frame per candidate row, and outer references resolve against
     // enclosing frames by table name.
-    type Frame = {
-      readonly table: string | undefined;
+    type Frame = Scope & {
       readonly row: { readonly [column: string]: unknown };
     };
 
@@ -495,7 +503,7 @@ namespace Matcher {
         const keys = new Map<R, unknown>(
           out.map((row) => [row, operandValue(entry.operand, [...stack, { table, row }])]),
         );
-        const kind = operandKind(entry.operand, table);
+        const kind = operandKind(entry.operand, { table });
         const first =
           entry.nulls === undefined
             ? Adapter.nullsFirst("postgres", entry.direction)
@@ -571,7 +579,7 @@ namespace Matcher {
       // min/max order like the comparison evaluators: by the operand's
       // declared kind when known, else by `<` (the same stand-in
       // FakeAdapter's ORDER BY and group fold use).
-      const kind = operandKind(select.operand, scalar.table);
+      const kind = operandKind(select.operand, { table: scalar.table });
       const before = (x: unknown, y: unknown) => {
         const order = Column.compare(kind, x, y);
         return order !== undefined ? order < 0 : (x as any) < (y as any);
@@ -631,6 +639,18 @@ namespace Matcher {
           ),
         );
       }
+      if ("element" in condition) {
+        const { of, kind, conditions } = condition.element;
+        const array = operandValue(of, stack);
+        // Two-valued like EXISTS; unnesting NULL gives no element.
+        if (isNullish(array)) return false;
+        const element = Column.ofKind(kind);
+        return ArrayOperators.elementsOf(array, "An array's element filter").some((item) => {
+          const row = { value: Column.canonicalElement(kind, item) };
+          const scope: readonly Frame[] = [...stack, { table: undefined, element, row }];
+          return conditions.every((c) => evaluate3(c, scope) === true);
+        });
+      }
       if ("native" in condition)
         // Distinct from the register-an-evaluator errors below: no evaluator
         // CAN be registered — the value is a function for one specific
@@ -670,10 +690,9 @@ namespace Matcher {
             `(@pretty-good/orm/plugins/lower-scopes) on the executing adapter.`,
         );
       if ("composite" in condition) {
-        const table = stack[stack.length - 1]!.table;
         const lefts = condition.composite.map((component) => ({
           value: operandValue(component, stack),
-          context: { column: operandColumn(component, table) },
+          context: { column: operandColumn(component, stack[stack.length - 1]!) },
         }));
         const eq = ops["eq"];
         const gt = ops["gt"];
@@ -738,7 +757,7 @@ namespace Matcher {
         const { table, operand } = condition.outer;
         const scope = outerScope(stack, table, Query.Operand.columnName(operand) ?? "<derived>", stack.length - 2);
         return evaluatorFor(condition.op)(operandValue(operand, scope), condition.value, {
-          column: operandColumn(operand, table),
+          column: operandColumn(operand, { table }),
         });
       }
       if ("predicate" in condition) {
@@ -747,7 +766,8 @@ namespace Matcher {
       }
       if ("operand" in condition) {
         const left = operandValue(condition.operand, stack);
-        const context = { column: operandColumn(condition.operand, stack[stack.length - 1]!.table) };
+        const scope = stack[stack.length - 1]!;
+        const context = { column: operandColumn(condition.operand, scope) };
         const evaluator = evaluatorFor(condition.op);
         if ("subquery" in condition) {
           const sub = condition.subquery;
@@ -782,7 +802,15 @@ namespace Matcher {
             condition.outerColumn,
             from,
           );
-          return evaluator(left, outerValue, context);
+          // An element is in its canonical wire form, and a row's temporal
+          // text is as the driver wrote it.
+          return evaluator(
+            left,
+            scope.element === undefined
+              ? outerValue
+              : Column.canonicalElement(Column.info(scope.element).kind, outerValue),
+            context,
+          );
         }
         return evaluator(left, condition.value, context);
       }
@@ -801,7 +829,7 @@ namespace Matcher {
      * cannot evaluate faithfully). A column whose kind is not known is
      * treated as text. */
     const faithfulOrder = (operand: Query.Operand<any>, table: string): boolean => {
-      const kind = operandKind(operand, table);
+      const kind = operandKind(operand, { table });
       return kind !== undefined && kind !== "text";
     };
 
@@ -844,6 +872,8 @@ namespace Matcher {
       if ("outer" in condition)
         return ops[condition.op] !== undefined && operandOk(condition.outer.operand);
       if ("predicate" in condition) return operandOk(condition.predicate);
+      if ("element" in condition)
+        return operandOk(condition.element.of) && condition.element.conditions.every(supportsOne);
       if ("operand" in condition) {
         if (ops[condition.op] === undefined) return false;
         const leafOk = operandOk(condition.operand);
@@ -864,8 +894,8 @@ namespace Matcher {
         ),
       scalar: (scalar, row, table) => scalarValue(scalar, [{ table, row }]),
       operand: (operand, row, table) => operandValue(operand, [{ table, row }]),
-      operandKind: (operand, table) => operandKind(operand, table),
-      operandColumn: (operand, table) => operandColumn(operand, table),
+      operandKind: (operand, table) => operandKind(operand, { table }),
+      operandColumn: (operand, table) => operandColumn(operand, { table }),
       sorted: (rows, order, table) => sortRows(rows, order, table, []),
       evaluable: (node) => derivationEvaluator(node) !== undefined,
       supports: (conditions) => conditions.every(supportsOne),

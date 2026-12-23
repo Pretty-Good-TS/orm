@@ -147,7 +147,10 @@ class Doc extends Model.define("RuntimeDoc", "docs", {
         owner = Association.belongsTo(Owner);
       },
   )
-  .scope({ tagged: (q) => q.where((d) => d.tags.has("a")) })
+  .scope({
+    tagged: (q) => q.where((d) => d.tags.has("a")),
+    starting: (q) => (prefix: string) => q.where((d) => d.tags.some((t) => t.like(`${prefix}%`))),
+  })
   .base() {}
 
 const seeds = () => ({
@@ -215,6 +218,68 @@ describe("the ref methods", () => {
     expect(() => (Doc as any).max((d: any) => d.tags)).toThrow(/picks a whole array/);
     expect(() => Column.Array.has({} as any, { value: "a" })).toThrow(/takes a reference to an array column/);
     expect(() => Column.Array.length("abc" as any)).toThrow(/takes a reference to an array column/);
+  });
+});
+
+describe("the element filters", () => {
+  const db = new FakeAdapter({ docs: [], owners: [] }, { models: [Doc, Owner] });
+  const condition = async (build: (d: any) => any) => {
+    await Doc.on(db).where(build).all();
+    return json(db.lastSelect().conditions[0]);
+  };
+
+  test("are one arm, and none and every are its negations", async () => {
+    const some = (conditions: readonly unknown[]) => ({
+      element: { of: { column: "tags" }, kind: "text", conditions },
+    });
+    const isA = { operand: { column: "value" }, op: "eq", value: "a" };
+    expect(await condition((d) => d.tags.some())).toEqual(some([]));
+    expect(await condition((d) => d.tags.some((t: any) => t.eq("a")))).toEqual(some([isA]));
+    expect(await condition((d) => d.tags.none((t: any) => t.eq("a")))).toEqual({ not: some([isA]) });
+    expect(await condition((d) => d.tags.every((t: any) => t.eq("a")))).toEqual({ not: some([{ not: isA }]) });
+  });
+
+  test("refuse a filter that is not about the element, by name", () => {
+    const where = (build: (d: any) => any) => () => Doc.on(db).where(build);
+    // a condition on the row, which would otherwise read the element
+    expect(where((d) => d.tags.some(() => d.id.eq(1)))).toThrow(/some on "tags".*compares the element it is given/s);
+    expect(where((d) => d.tags.some(() => d.owner.some()))).toThrow(/compares the element it is given/);
+    expect(where((d) => d.tags.some((t: any) => Model.or(t.eq("a"), d.tags.has("b"))))).toThrow(
+      /compares the element it is given/,
+    );
+    expect(where((d) => d.tags.every())).toThrow(/every on "tags".*takes a filter/s);
+    expect(where((d) => d.tags.some("a"))).toThrow(/takes a filter over one element/);
+    // an element is no comparison value, in either direction
+    expect(where((d) => d.tags.some((t: any) => d.id.eq(t)))).toThrow(/element cannot be a comparison value/);
+    // one level: the row the array is on, and no further
+    expect(() =>
+      Owner.on(db).where((o: any) => o.docs.some((d: any) => d.tags.some((t: any) => t.eq(o.id)))),
+    ).toThrow(/a column of the row its array is on/);
+    expect(where((d) => d.tags.some((t: any) => t.eq(d.owner.id)))).toThrow(/a column of the row its array is on/);
+  });
+
+  test("need the arrayColumns capability", async () => {
+    const without = new FakeAdapter({ docs: [] }, { models: [Doc] });
+    (without.capabilities as { arrayColumns: boolean }).arrayColumns = false;
+    await expect(Doc.on(without).where((d) => d.tags.some()).all()).rejects.toThrow(/arrayColumns/);
+    await expect(Owner.on(without).where((o) => o.docs.some((d) => d.tags.none())).all()).rejects.toThrow(
+      /arrayColumns/,
+    );
+  });
+
+  test("a preload serves a scope that filters by elements from the loaded records", async () => {
+    const rows = {
+      owners: [{ id: 1, tags: [] }],
+      docs: [
+        { id: 1, owner_id: 1, tags: ["ab"], scores: null, amounts: [] },
+        { id: 2, owner_id: 1, tags: [], scores: null, amounts: [] },
+      ],
+    };
+    const served = new FakeAdapter(rows, { models: [Doc, Owner] });
+    const owner = (await Owner.on(served).includes({ docs: {} }).first())!;
+    const before = served.calls.length;
+    expect((await owner.docs.starting("a")).map((d) => d.id)).toEqual([1]);
+    expect(served.calls.length).toBe(before);
   });
 });
 

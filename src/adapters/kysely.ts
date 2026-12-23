@@ -149,6 +149,11 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
       )
     : condition;
 
+/** The name an array's elements are selected under, as the one column
+ * `value`. The element's own column is always written qualified with it, so
+ * a column of the row called `value` is not mistaken for it. */
+const ELEMENTS = "$e";
+
 // A custom condition's args are opaque to qualification except the ones
 // its definition declares as column names (`columns`): those are
 // qualified with the table or alias like a bare column leaf.
@@ -192,10 +197,20 @@ const aliasOuterRefs = (
       }
     : Query.Condition.operands(condition).length > 0
     ? // Outer refs INSIDE a scalar leaf's chain follow the alias, and the
-      // arm's own outerTable does too.
+      // arm's own outerTable does too, as do an array element's comparisons
+      // with the row's columns.
       Query.Condition.mapScalars(
         "outerColumn" in condition && condition.outerTable === from
           ? { ...condition, outerTable: to }
+          : "element" in condition
+          ? {
+              element: {
+                ...condition.element,
+                conditions: condition.element.conditions.map(
+                  (c) => aliasOuterRefs(from, to, c) as Query.ElementCondition
+                ),
+              },
+            }
           : condition,
         (scalar) => ({
           ...scalar,
@@ -689,6 +704,19 @@ export class KyselyAdapter<
           condition.exists.conditions
         )
       );
+    if ("element" in condition) {
+      if (this.dialect !== "postgres")
+        throw new Adapter.Refusal(
+          `KyselyAdapter (${this.dialect}): an array column's some, none and every are ` +
+            `compiled on Postgres only.`,
+        );
+      const { of, conditions } = condition.element;
+      const passes = conditions.map((c) => this.compile(eb, qualify(ELEMENTS, c)));
+      const where = passes.length === 0 ? sql`` : sql` where ${eb.and(passes)}`;
+      return sql<SqlBool>`exists (select 1 from unnest(${this.compileOperand(eb, of)}) as ${sql.id(
+        ELEMENTS,
+      )}(${sql.id("value")})${where})`;
+    }
     if ("native" in condition)
       // A forwarded predicate authored against THIS adapter's surface
       // (Condition.native, typed via the Registry): call it where a hand-written

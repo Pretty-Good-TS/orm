@@ -218,6 +218,20 @@ namespace Query {
       }
     | { readonly exists: Exists }
     | {
+        /** Element existence: at least one element of the array `of` passes
+         * every one of `conditions` (none listed: any element does). SQL's
+         * `EXISTS` over the array's elements, so two-valued: an empty and a
+         * NULL array have no element, and an element the conditions are
+         * UNKNOWN for does not pass. `kind` is the element's kind. The
+         * arm brings no table: its conditions read the element, or a column
+         * of the row the arm sits on. Gates on `arrayColumns`. */
+        readonly element: {
+          readonly of: StatementOperand;
+          readonly kind: Column.ScalarKind;
+          readonly conditions: readonly ElementCondition[];
+        };
+      }
+    | {
         /** A forwarded NATIVE predicate (`Condition.native`) — the one deliberate
          * break with the plain-JSON rule: `native` is a FUNCTION for a
          * specific adapter's own query builder (the kysely adapter calls it
@@ -279,6 +293,28 @@ namespace Query {
         };
       }
     | { readonly not: Condition };
+
+  /** An array element as an operand's leaf: the one column, `value`, of
+   * the scope an `element` arm opens. */
+  export type ElementOperand = Operand<{ readonly column: "value" }>;
+
+  /** The closed language of an `element` arm's conditions: the element
+   * compared to a literal or to a column of the row the arm sits on, and
+   * their combinations. A type of its own because its columns are not that
+   * row's: a walker over a statement's conditions never descends here
+   * (`Condition.operands` answers `of` alone). Each one is also a
+   * `Condition`, which an executor evaluates over the element's scope. */
+  export type ElementCondition =
+    | { readonly operand: ElementOperand; readonly op: Op; readonly value: unknown }
+    | {
+        readonly operand: ElementOperand;
+        readonly op: Op;
+        readonly outerColumn: string;
+        readonly outerTable: string;
+      }
+    | { readonly or: readonly ElementCondition[] }
+    | { readonly and: readonly ElementCondition[] }
+    | { readonly not: ElementCondition };
 
   /** One ORDER BY entry over operands of leaf `O`: a statement's order
    * takes any statement operand; the order of a `first`
@@ -768,7 +804,9 @@ namespace Query {
           ? [c.operand]
           : "predicate" in c
             ? [c.predicate]
-            : [];
+            : "element" in c
+              ? [c.element.of]
+              : [];
 
     /** The condition with its operands replaced positionally; the spread
      * keeps the arm's other fields and any symbol annex. */
@@ -782,7 +820,9 @@ namespace Query {
           ? { ...c, operand: operands[0]! }
           : "predicate" in c
             ? { ...c, predicate: operands[0]! }
-            : c;
+            : "element" in c
+              ? { ...c, element: { ...c.element, of: operands[0]! } }
+              : c;
 
     /** The conditions nested under the operands: every scalar leaf's own
      * filter. What every walker over nested conditions descends into. */

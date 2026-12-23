@@ -80,6 +80,16 @@ namespace Execute {
           (branch) => hasComposite(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasComposite),
         );
 
+  const hasElement = (conditions: readonly Query.Condition[]): boolean =>
+    conditions.some((c) => "element" in c || hasElement(nested(c)));
+
+  const nodeHasElement = (node: Query.IncludeNode): boolean =>
+    node.kind === "aggregate"
+      ? hasElement(node.scalar.conditions)
+      : Query.IncludeNode.branches(node).some(
+          (branch) => hasElement(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasElement),
+        );
+
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? true // the node IS a scalar, whatever its conditions carry
@@ -246,6 +256,16 @@ namespace Execute {
           `@pretty-good/orm/plugins/lower-composite-comparisons to rewrite it into ` +
           `the equivalent or-tree, or execute through a capable adapter ` +
           `(the kysely adapter is one).`,
+      );
+    if (
+      capabilities.arrayColumns !== true &&
+      (hasElement(conditions) || includes?.some(nodeHasElement))
+    )
+      throw new Error(
+        `This query filters by the elements of an array column (\`some\`, ` +
+          `\`none\` or \`every\`), and neither the adapter nor a mounted plugin ` +
+          `declares the \`arrayColumns\` capability. Execute through a capable ` +
+          `adapter (the kysely adapter on Postgres is one).`,
       );
     if (capabilities.polymorphicTargetIncludes !== true && includes?.some(nodeHasTargetBranch))
       throw new Error(

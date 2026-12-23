@@ -20,16 +20,9 @@ const define = <Args>(
   [Derived.ref]: {
     ...signature,
     evaluate: (value, args, output, input) => {
-      // Array text is read through the column; it is still text here only
-      // where the column is unknown.
-      if (!Array.isArray(value))
-        throw new Error(
-          `The derivation "${signature.name}" read ${JSON.stringify(value)}, which is not an ` +
-            `array. A row that holds Postgres array text is read through its column: give the ` +
-            `matcher a \`columns\` hook that covers the table.`,
-        );
+      const elements = ArrayOperators.elementsOf(value, `The derivation "${signature.name}"`);
       const kind = input === undefined ? undefined : Column.kindedOf(input)?.element;
-      return semantics(value, args, (a, b) => Column.sameElement(kind, a, b), output);
+      return semantics(elements, args, (a, b) => Column.sameElement(kind, a, b), output);
     },
   },
 });

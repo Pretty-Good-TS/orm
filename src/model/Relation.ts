@@ -810,6 +810,18 @@ type ArrayTest<Null, Opaque extends boolean, Root extends "column" | "scalar"> =
   Null
 >;
 
+/** One element of an array inside `some`, `none` and `every`: the operators
+ * of a column of the element's type. A derived ref by type, because it is
+ * no column of a table: it cannot be a comparison's value. */
+export type ElementRef<E> = DerivedRef<
+  NonNullable<E>,
+  "column",
+  false,
+  Column.KindOf<E>,
+  Extract<E, null>
+>;
+type ElementFilter<V, R extends WhereExpr> = (element: ElementRef<Column.ElementOf<V>>) => R;
+
 /** The operators of an array ref (array-columns.md "The operator surface").
  * `Root` is `"scalar"` where the array is reached through a singular
  * association path. */
@@ -850,6 +862,19 @@ type ArrayOperators<
       at(
         index: number,
       ): DerivedRef<NonNullable<Column.ElementOf<V>>, Root, Opaque>;
+      /** At least one element passes the filter, or, with none given, the
+       * array has an element. Never UNKNOWN: an empty and a NULL array have
+       * no element. The filter compares the element with a value or with a
+       * column of the row: `r.tags.some((tag) => tag.eq(r.primaryTag))`. */
+      some<R extends WhereExpr>(filter: ElementFilter<V, R>): Where<Opaque> & BuildWhere<R>;
+      some(): Where<Opaque>;
+      /** No element passes the filter, or there is no element: the negation
+       * of `some`, so an empty and a NULL array pass. */
+      none<R extends WhereExpr>(filter: ElementFilter<V, R>): Where<Opaque> & BuildWhere<R>;
+      none(): Where<Opaque>;
+      /** No element fails the filter: an empty and a NULL array pass, and
+       * an element the filter is UNKNOWN for does not fail it. */
+      every<R extends WhereExpr>(filter: ElementFilter<V, R>): Where<Opaque> & BuildWhere<R>;
     }
   : {
       readonly [ArrayOperators.tests]: {
@@ -867,6 +892,9 @@ type ArrayOperators<
       overlaps(elements: unknown): ArraysRefused;
       length(): ArraysRefused;
       at(index: number): ArraysRefused;
+      some(filter?: unknown): ArraysRefused;
+      none(filter?: unknown): ArraysRefused;
+      every(filter: unknown): ArraysRefused;
     });
 
 /** A typed column reference: operators are methods, so each column type
@@ -2906,7 +2934,7 @@ const scalarRef = (
   const operand: Query.StatementOperand = { scalar: node };
   if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
     return polymorphicRefRef(selectColumn ?? "", schema, operand);
-  const classifyOuter = (
+  const classify = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
@@ -2944,6 +2972,7 @@ const scalarRef = (
       );
     return { outerColumn: (value as any)[columnSym], outerTable };
   };
+  const classifyOuter: OuterRef = Object.assign(classify, { scope });
   return {
     [scalarSym]: node,
     [refKindSym]:
@@ -3297,7 +3326,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
   // the immediately ENCLOSING builder become correlated outer references,
   // anything further out (or from an unrelated builder) is refused —
   // correlation reaches exactly one level.
-  const outerRef = (
+  const classify = (
     value: unknown,
   ): { outerColumn: string; outerTable: string } | undefined => {
     if (value === null || typeof value !== "object") return undefined;
@@ -3331,6 +3360,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
         `some/none builder).`,
     );
   };
+  const outerRef: OuterRef = Object.assign(classify, { scope: { token, table } });
   return new Proxy(
     {},
     {
@@ -3396,9 +3426,12 @@ const whereRefs = (model: any, parent?: RefScope): any => {
   );
 };
 
-type OuterRef = (
-  value: unknown,
-) => { outerColumn: string; outerTable: string } | undefined;
+type OuterRef = {
+  (value: unknown): { outerColumn: string; outerTable: string } | undefined;
+  /** The builder the ref came from: what an array element's comparisons
+   * may name a column of. */
+  readonly scope: RefScope;
+};
 
 /** A declaration-ordered column's facts for its operators: the literal
  * list (the value side lowers to its index at the door) and a thunk for
@@ -3569,6 +3602,8 @@ export const composite = <
  * (comparisons live on the derived ref's own methods). */
 const derivedValueRefusal = (value: object): string => {
   const operand = (value as any)[operandSym] as Query.StatementOperand;
+  if ("column" in operand)
+    return `An array's element cannot be a comparison value; compare it on its own methods.`;
   const name =
     "derived" in operand ? operand.derived.name : "a scalar's derivation";
   return `A derived ref (${name}) cannot be a comparison value; compare it on its own methods.`;
@@ -3828,6 +3863,110 @@ const jsonOperators = (ref: object, schema: Column.Any, on: string) => ({
     predicateOf(applyDerivation(Derived.jsonHas, Column.Boolean, ref, { key }, `has on ${on}`)),
 });
 
+/** A ref over one element of an array. An element that declares its order
+ * compares and sorts by position, as a column of it does. */
+const byDeclaredOrder = (read: any, element: Column.Any, what: string, prop: string): any => {
+  const { order, literals } = Column.info(element);
+  if (order !== "declaration" || literals === undefined) return read;
+  const positional: Positional = {
+    literals,
+    operand: () =>
+      applyDerivation(Derived.among, Column.Int32, read, { list: literals }, what)[operandSym],
+    what,
+    prop,
+  };
+  return {
+    ...read,
+    [positionalSym]: positional,
+    ...operatorsFor(read[operandSym], element, read[outerRefSym], positional),
+  };
+};
+
+/** Any ref as the operand it stands for. */
+type OperandRef = { readonly [outerRefSym]: OuterRef } & (
+  | { readonly [operandSym]: Query.StatementOperand }
+  | { readonly [scalarSym]: Query.Scalar }
+  | { readonly [columnSym]: string }
+);
+const operandOf = (ref: OperandRef): Query.StatementOperand =>
+  operandSym in ref
+    ? ref[operandSym]
+    : scalarSym in ref
+      ? { scalar: ref[scalarSym] }
+      : { column: ref[columnSym] };
+
+/** `some`, `none` and `every` of an array ref: the IR's `element` arm and
+ * its negations, as an association's three words are around `exists`. */
+const elementTests = (ref: OperandRef, element: Column.Any, on: string) => {
+  const { scope } = ref[outerRefSym];
+  // Recognized by identity, so a condition on a column of the row written
+  // inside the filter is told apart from one on the element.
+  const leaf: Query.ElementOperand = { column: "value" };
+
+  const elementRef = (what: string): any => {
+    const classify = (value: unknown) => {
+      if (value === null || typeof value !== "object") return undefined;
+      if (operandSym in value) throw new Error(derivedValueRefusal(value));
+      if (polymorphicRefSym in value) throw new Error(polymorphicRefRefusal);
+      if (!isRefShaped(value)) return undefined;
+      if (!(columnSym in value) || (value as any)[scopeSym] !== scope.token)
+        throw new Error(
+          `${what}: an element is compared with a value or with a column of the row its ` +
+            `array is on; this ref is neither.`,
+        );
+      return { outerColumn: (value as any)[columnSym] as string, outerTable: scope.table };
+    };
+    const outerRef: OuterRef = Object.assign(classify, { scope });
+    const read = {
+      [operandSym]: leaf,
+      [refKindSym]: Column.info(element).kind,
+      [refSchemaSym]: element,
+      [outerRefSym]: outerRef,
+      ...operatorsFor(leaf, element, outerRef),
+    };
+    return byDeclaredOrder(read, element, what, on);
+  };
+
+  const checked = (condition: unknown, what: string): Query.ElementCondition => {
+    refuseMember(condition);
+    const c = condition as Query.Condition;
+    if ("or" in c) return { or: c.or.map((inner) => checked(inner, what)) };
+    if ("and" in c) return { and: c.and.map((inner) => checked(inner, what)) };
+    if ("not" in c) return { not: checked(c.not, what) };
+    if ("operand" in c && Query.Operand.leaf(c.operand) === leaf) return c as Query.ElementCondition;
+    throw new Error(
+      `${what}: the filter compares the element it is given. Put a condition on the row, or ` +
+        `on an association, beside it: Condition.and(r.name.eq(...), r.tags.some(...)).`,
+    );
+  };
+
+  const conditionsOf = (filter: unknown, what: string): readonly Query.ElementCondition[] => {
+    if (filter === undefined) return [];
+    if (typeof filter !== "function")
+      throw new Error(
+        `${what} takes a filter over one element ((element) => element.eq(...)), got ` +
+          `${JSON.stringify(filter)}.`,
+      );
+    return [checked((filter as (element: any) => unknown)(elementRef(what)), what)];
+  };
+  const kind = Column.info(element).kind as Column.ScalarKind;
+  const arm = (conditions: readonly Query.ElementCondition[]): Query.Condition => ({
+    element: { of: operandOf(ref), kind, conditions },
+  });
+  return {
+    some: (filter?: unknown) => arm(conditionsOf(filter, `some on ${on}`)),
+    none: (filter?: unknown): Query.Condition => ({
+      not: arm(conditionsOf(filter, `none on ${on}`)),
+    }),
+    every: (filter: unknown): Query.Condition => {
+      const what = `every on ${on}`;
+      if (filter === undefined)
+        throw new Error(`${what} takes a filter; without one it holds for every array.`);
+      return { not: arm(conditionsOf(filter, what).map((not) => ({ not }))) };
+    },
+  };
+};
+
 /** The array operators (array-columns.md "The operator surface"), built
  * from their signatures: element arguments are encoded through the element
  * column at the door. The four containment tests are boolean derivations
@@ -3876,24 +4015,14 @@ const arrayOperators = (ref: object, schema: Column.Any, on: string) => {
         throw new Error(
           `${what} takes a whole number: 0 is the first element, -1 the last.`,
         );
-      const read = applySignature(ArrayOperators.at, element, ref, { index }, what);
-      // An element that declares its order compares and sorts by position,
-      // as a column of it does.
-      const { order, literals } = Column.info(element);
-      if (order !== "declaration" || literals === undefined) return read;
-      const positional: Positional = {
-        literals,
-        operand: () =>
-          applyDerivation(Derived.among, Column.Int32, read, { list: literals }, what)[operandSym],
+      return byDeclaredOrder(
+        applySignature(ArrayOperators.at, element, ref, { index }, what),
+        element,
         what,
-        prop: on,
-      };
-      return {
-        ...read,
-        [positionalSym]: positional,
-        ...operatorsFor(read[operandSym], element, read[outerRefSym], positional),
-      };
+        on,
+      );
     },
+    ...elementTests(ref as OperandRef, element, on),
     gt: unordered("gt"),
     gte: unordered("gte"),
     lt: unordered("lt"),
