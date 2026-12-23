@@ -164,6 +164,32 @@ const qualifyCustom = (
   return { ...condition, args };
 };
 
+// SELECT DISTINCT orders by what it selects. An entry over a selected
+// expression names the expression's alias, because compiled a second time
+// its parameters take placeholders of their own, and Postgres then reads it
+// as another expression. A plain column has no parameters and stays.
+const orderBySelected = (
+  projection: NonNullable<Query.Select["projection"]>,
+  order: readonly Query.OrderEntry[],
+): readonly Query.OrderEntry[] =>
+  order.map((entry) => {
+    if ("column" in entry.operand) return entry;
+    const index = projection.entries.findIndex(({ value }) => Query.Operand.same(value, entry.operand));
+    return index === -1 ? entry : { ...entry, operand: { column: `$p:${index}` } };
+  });
+
+/** An order's direction or NULL placement as SQL text. It is checked here,
+ * where it leaves the types' reach: a statement can hold any word after a
+ * cast or a trip through JSON. */
+const orderWord = (word: string): RawBuilder<unknown> => {
+  if (word !== "asc" && word !== "desc" && word !== "first" && word !== "last")
+    throw new Adapter.Refusal(
+      `KyselyAdapter: ${JSON.stringify(word)} is no order direction ("asc", "desc") ` +
+        `or NULL placement ("first", "last").`,
+    );
+  return sql.raw(word);
+};
+
 // An aliased composition (`filterAs`) binds the model's table under another
 // name, so outer references INSIDE exists subqueries that point at the
 // model's table must follow it to the alias. Only those: references to
@@ -949,22 +975,21 @@ export class KyselyAdapter<
   private orderFragments(order: readonly Query.OrderEntry[]): RawBuilder<unknown>[] {
     return order.flatMap((entry) => {
       const compiled = this.compileOperand(expressionBuilder(), entry.operand);
-      const direction = sql.raw(entry.direction);
+      const direction = orderWord(entry.direction);
       if (entry.nulls === undefined) return [sql`${compiled} ${direction}`];
       return this.dialect === "mysql"
         ? [
             sql`(${compiled} is null) ${sql.raw(entry.nulls === "first" ? "desc" : "asc")}`,
             sql`${compiled} ${direction}`,
           ]
-        : [sql`${compiled} ${direction} nulls ${sql.raw(entry.nulls)}`];
+        : [sql`${compiled} ${direction} nulls ${orderWord(entry.nulls)}`];
     });
   }
 
   /** ORDER BY over operands. An entry without `nulls` takes the dialect's
    * own placement. One with it spells NULLS FIRST/LAST out on Postgres and
    * SQLite (the sql tag, since kysely's builder has no surface for it on
-   * the peer floor; the raw fragments are fixed words from the IR's closed
-   * unions). MySQL has no such syntax, so the flag becomes an `IS NULL`
+   * the peer floor; `orderWord` admits the fixed words only). MySQL has no such syntax, so the flag becomes an `IS NULL`
    * sort key ahead of the entry: descending puts the NULL rows first. */
   private applyOrder<QB extends SelectQueryBuilder<any, any, any>>(
     qb: QB,
@@ -984,7 +1009,7 @@ export class KyselyAdapter<
               .orderBy(sql`(${compiled} is null)`, entry.nulls === "first" ? "desc" : "asc")
               .orderBy(compiled, entry.direction)
           : qb.orderBy(
-              sql`${compiled} ${sql.raw(entry.direction)} nulls ${sql.raw(entry.nulls)}`
+              sql`${compiled} ${orderWord(entry.direction)} nulls ${orderWord(entry.nulls)}`
             )
       ) as QB;
     }
@@ -1064,7 +1089,7 @@ export class KyselyAdapter<
             ),
           );
     if (projection?.distinct) qb = qb.distinct();
-    qb = this.applyOrder(qb, query.order);
+    qb = this.applyOrder(qb, projection?.distinct ? orderBySelected(projection, query.order) : query.order);
     if (query.limit !== undefined) qb = qb.limit(query.limit);
     if (query.offset !== undefined) qb = qb.offset(query.offset);
     const rows = (await qb.execute()) as { [column: string]: unknown }[];

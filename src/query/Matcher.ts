@@ -98,8 +98,10 @@ namespace Matcher {
     readonly definitions?: ReadonlyMap<string, Derived.Definition<any>>;
     /** The order of two texts as the database's collation has it. Without
      * it text sorts by code point here, which a database rarely does, and
-     * `supports` reports every value that depends on a text order, so such
-     * a value is asked of the database. */
+     * `supports` and `evaluable` are false for a first row, a `pluck` and
+     * an array's `min` or `max` that depend on a text order, so such a value
+     * is asked of the database. The `min` and `max` of a text column over
+     * rows still compare by code point (gaps.md §4). */
     readonly compareText?: (a: string, b: string) => number;
   };
 
@@ -173,7 +175,9 @@ namespace Matcher {
       table?: string,
     ): boolean;
     /** Whether one derived node has an evaluator here (an override by wire
-     * name, the definition's own, a mounted one, or core's built-in table). */
+     * name, the definition's own, a mounted one, or core's built-in table)
+     * that gives the database's value: one that picks text by its order
+     * needs `compareText`. */
     evaluable(node: Query.Derived<unknown>): boolean;
     /** Whether every condition can be evaluated by this instance — the
      * degrade-gracefully probe: preload serving falls back to a lazy query
@@ -443,6 +447,17 @@ namespace Matcher {
       return evaluate === undefined
         ? definition
         : { evaluate, ...(definition?.calledOnNull ? { calledOnNull: true } : {}) };
+    };
+
+    /** Whether the derivation gives the database's value here: it can be
+     * evaluated, and does not pick by a text order this matcher lacks
+     * (`compareText`). */
+    const faithful = (node: Query.Derived<unknown>): boolean => {
+      const evaluable = evaluableOf(node);
+      return (
+        evaluable !== undefined &&
+        (evaluable.picksByOrder !== true || node.kind !== "text" || compareText !== undefined)
+      );
     };
 
     /** One column of a row in its wire form (`Column.wireOf`: a driver may
@@ -916,14 +931,7 @@ namespace Matcher {
             (entry) => operandOk(entry.operand) && faithfulOrder(entry.operand, scalar.table),
           ) &&
           scalar.conditions.every(supportsOne),
-        derived: (inner, node) => {
-          const evaluable = evaluableOf(node);
-          return (
-            inner &&
-            evaluable !== undefined &&
-            (evaluable.picksByOrder !== true || node.kind !== "text" || compareText !== undefined)
-          );
-        },
+        derived: (inner, node) => inner && faithful(node),
       });
 
     const supportsOne = (condition: Query.Condition): boolean => {
@@ -998,7 +1006,7 @@ namespace Matcher {
           ) === true
         );
       },
-      evaluable: (node) => evaluableOf(node) !== undefined,
+      evaluable: faithful,
       supports: (conditions) => conditions.every(supportsOne),
     };
   };

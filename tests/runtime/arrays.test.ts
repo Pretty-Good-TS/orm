@@ -12,8 +12,9 @@ import ArrayOperators from "../../src/query/ArrayOperators.js";
 import Derived from "../../src/query/Derived.js";
 import Preload from "../../src/model/Preload.js";
 import { stateOf } from "../../src/model/Relation.js";
+import Evaluate from "../../src/query/Evaluate.js";
 import Matcher from "../../src/query/Matcher.js";
-import type Query from "../../src/query/Query.js";
+import Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json, predicate } from "../helpers/ir.js";
 import Statements from "../helpers/statements.js";
@@ -270,6 +271,13 @@ describe("derived arrays and element aggregates", () => {
     expect(supports(plain, (d) => d.scores.max().gt(1))).toBe(true);
     expect(supports(plain, (d) => d.tags.max().eq("b"))).toBe(false);
     expect(supports(collated, (d) => d.tags.max().eq("b"))).toBe(true);
+    // the client-side plugins ask the same question before a round trip
+    const condition = stateOf(Doc.where((d: any) => d.tags.max().eq("b")))!.conditions[0]!;
+    const [largest] = Query.Condition.operands(condition) as [Query.StatementOperand];
+    const evaluable = (adapter: FakeAdapter) => () =>
+      Evaluate.assertEvaluable(adapter, largest, "a plugin");
+    expect(evaluable(plain)).toThrow(/a plugin: the derivation "orm.array.max".*compareText/);
+    expect(evaluable(collated)).not.toThrow();
     // an override answers for the order it picks by
     expect(supports(fakeOf({ matcher: { derivations: { "orm.array.max": () => "b" } } }), (d) => d.tags.max().eq("b"))).toBe(true);
   });
@@ -321,6 +329,9 @@ describe("pluck as an aggregate", () => {
     expect(pluck((d: any) => d.id, { order: [(d: any) => d.owner.id] })).toThrow(/ordered by an association value/);
     expect(pluck((d: any) => d.id, { order: ["id"] })).toThrow(/takes what order\(\) takes/);
     expect(pluck((d: any) => d.id, { order: "id" })).toThrow(/takes \{ order, distinct \}/);
+    expect(pluck((d: any) => d.id, { order: [(d: any) => d.id, "asc", { nulls: "last; drop" }] })).toThrow(
+      /`nulls` is "first" or "last"/,
+    );
     expect(() => (Doc as any).pluck((d: any) => d.id, { distinct: true, order: [(d: any) => d.ownerId] })).toThrow(
       /ordered by the value itself only/,
     );
@@ -372,7 +383,7 @@ describe("pluck as an aggregate", () => {
   test("a preload demand of a derived value, or of a derived order, is refused", async () => {
     const demand = (pick: any, options?: any) =>
       Owner.on(fakeOf()).includes({ docs: (Preload as any).aggregate(Doc, (p: any) => p.pluck(pick, options)) }).all();
-    await expect(demand((d: any) => d.tags.length())).rejects.toThrow(/a derived pick cannot be served/);
+    await expect(demand((d: any) => d.tags.length())).rejects.toThrow(/a derived pick or a derived order cannot be served/);
     await expect(demand((d: any) => d.id, { order: [(d: any) => d.tags.length()] })).rejects.toThrow(
       /cannot be served/,
     );

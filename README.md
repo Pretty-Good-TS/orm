@@ -898,7 +898,10 @@ PaymentMethod.annotate((pm) => ({
 `pluck` keeps nulls and gives an empty array for no rows, never null.
 Without an `order` the list is sorted by its values, nulls last. It needs
 Postgres. In a grouping, `g.pluck(pick, options)` lists each group's
-values and can be tested in `having`.
+values and can be tested in `having`. The driver returns these lists as
+arrays, so with node-postgres 8 a `numeric` or a date and time column
+needs the parsers named under [Array columns](#array-columns), even when
+no table has an array column.
 
 SQL's semantics hold in every executor: over an empty set `count()` is 0
 and `sum`/`avg`/`min`/`max` are NULL (a NULL scalar fails every

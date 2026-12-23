@@ -4457,7 +4457,12 @@ const pluckOptions = (
           `${what}: \`order\` takes what order() takes, as a tuple or a list of tuples: ` +
             `[(m) => m.createdAt, "desc"].`,
         );
-      return { pick, direction, nulls: placement?.nulls };
+      const nulls = placement?.nulls;
+      if (nulls !== undefined && nulls !== "first" && nulls !== "last")
+        throw new Error(
+          `${what}: \`nulls\` is "first" or "last", got ${JSON.stringify(nulls)}.`,
+        );
+      return { pick, direction, nulls };
     }),
   };
 };
@@ -4533,7 +4538,12 @@ const resolvePluck = (
   };
 };
 
-const arrayColumns = new WeakMap<object, Column.Any>();
+/** By element, apart for elements as they are and made nullable: one shared
+ * constructor (`Column.String`) can be a column's and a derivation's output. */
+const arrayColumns = {
+  plain: new WeakMap<object, Column.Any>(),
+  nullable: new WeakMap<object, Column.Any>(),
+};
 /** The array column a pluck's value is one of: its elements are the picked
  * column's, or a derivation's output, which can be NULL. */
 const pluckedColumn = (
@@ -4548,14 +4558,12 @@ const pluckedColumn = (
         ? Derived.outputOf(operand.derived)
         : undefined;
   const source = picked ?? Column.ofKind(element);
-  const known = arrayColumns.get(source);
+  const asIs = (name !== undefined && picked !== undefined) || Column.isNullable(source);
+  const cache = asIs ? arrayColumns.plain : arrayColumns.nullable;
+  const known = cache.get(source);
   if (known !== undefined) return known;
-  const array: Column.Any = Column.Array(
-    (name !== undefined && picked !== undefined) || Column.isNullable(source)
-      ? (source as any)
-      : Column.Nullable(source as any),
-  );
-  arrayColumns.set(source, array);
+  const array: Column.Any = Column.Array(asIs ? (source as any) : Column.Nullable(source as any));
+  cache.set(source, array);
   return array;
 };
 
@@ -4920,8 +4928,8 @@ const resolveAggregates = (
     );
     if (identity === undefined)
       throw new Error(
-        `${what}: a derived pick cannot be served; an aggregate preload's ` +
-          `served overload is keyed on a column name (derived-values.md). ` +
+        `${what}: a derived pick${entry.agg === "pluck" ? " or a derived order" : ""} cannot be ` +
+          `served; an aggregate preload's served overload is keyed on column names (derived-values.md). ` +
           `Compute it on a relation instead: Target.on(adapter).where(...).` +
           `${entry.agg}(...).`,
       );
@@ -5391,7 +5399,10 @@ export const decodeAggregate = (
   if (agg.agg === "count")
     return Column.decode(Column.ofKind("int64"), raw ?? 0);
   if (agg.agg === "pluck")
-    return Column.decode(pluckedColumn(Reflect_.of(model).columnsByName, agg), raw);
+    return Column.decode(
+      pluckedColumn(Reflect_.of(model).columnsByName, agg),
+      raw ?? Query.Aggregate.empty(agg.agg),
+    );
   if (raw === null || raw === undefined) return null;
   if (agg.agg === "sum" || agg.agg === "avg")
     // No declared kind (a numeric column, older IR): no cast was emitted,
@@ -6477,8 +6488,17 @@ export const create = (model: any, seed?: Partial<State>): any => {
           ),
         ],
       };
-      if (distinct && !ordered.order.every((by) => Query.Operand.same(by.operand, entry.value)))
-        refuseDistinctOrder(what);
+      if (distinct)
+        for (const { operand } of ordered.order) {
+          if (Query.Operand.same(operand, entry.value)) continue;
+          if (Query.Operand.over(operand as Query.LocalOperand, entry.value as Query.LocalOperand, { column: "" }))
+            throw new Error(
+              `${what}: distinct values cannot be sorted by a column's declared order ` +
+                `(Column.declarationOrder), which sorts by a position that is not selected. ` +
+                `Leave the order out and sort the result, or pluck without distinct.`,
+            );
+          refuseDistinctOrder(what);
+        }
       return EffectPromise.make(() =>
         projectedRows(ordered, [entry], distinct).pipe(
           Effect.flatMap((rows) =>

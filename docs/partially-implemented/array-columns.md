@@ -1054,7 +1054,7 @@ Not fixed. Each predates this work and has a ticket in
   array elements compare by value.
 - A distinct projection ordered by a selected derived value that binds a
   parameter is refused by Postgres (`Json.at`, and now also
-  `Column.Array.has` and the other tests).
+  `Column.Array.has` and the other tests). *Fixed in slice 2.*
 - `Column.declarationOrder` on a column of a Postgres enum type fails in
   SQL (`array_position(text[], some_enum)` does not exist).
 
@@ -1533,7 +1533,7 @@ the slice's test files included.
 - **A whole relation's `distinct` must be ordered by the plucked value
   itself**, so a column with a declared order cannot be plucked distinct
   in that order there: `SELECT DISTINCT` has no place for the position.
-  Per record and per group it works.
+  It is refused by name. Per record and per group it works.
 - **The text rule has two flags.** A definition whose result depends on
   how its input sorts says `picksByOrder` (the element `min` and `max`),
   and the matcher refuses it over text unless its extension supplies
@@ -1551,9 +1551,25 @@ the slice's test files included.
   not in a group row or a preload demand**, as with `min` and `max`; a
   `Date` left there fails to decode, it is not misread.
 
+- **The client-side plugins follow the text rule too**: `lower-projection`
+  and the others refuse the element `min` and `max` of text, instead of
+  computing them by code point.
+
 ### Found on the way
 
-Not fixed. Each has a ticket in [gaps.md](../gaps.md) §4:
+Fixed, because this work reached them:
+
+- **A distinct projection ordered by a selected expression that binds a
+  parameter** failed on Postgres (slice 1's ticket). The adapter now
+  orders by the selected expression's alias.
+- **An order's direction and NULL placement reached the SQL text
+  unchecked**, so a caller outside the types that passed a request's
+  parameter there could inject SQL. The adapter now refuses any word but
+  "asc", "desc", "first" and "last", for `order()` as for `pluck`.
+- **NaN had no place in the matcher's order.** It is now equal to itself
+  and greater than every number, as on Postgres.
+
+Not fixed. It has a ticket in [gaps.md](../gaps.md) §4:
 
 - The matcher's `min` and `max` of a text column over rows (per record,
   per group and from loaded records) compare by code point. The text rule

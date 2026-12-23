@@ -449,14 +449,6 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   The cure is one equality for both; for durations it reverses a stated
   default, so it needs a decision. (`numeric` had the same fault and was
   fixed the same day.) *Fit: natural.*
-- **A distinct projection ordered by a selected derived value that binds
-  a parameter** — found 2026-12-22, not started. `Json.at`, `among`,
-  `Column.Array.has` and the other array tests bind their arguments, so
-  `SELECT DISTINCT` and `ORDER BY` carry different placeholders and
-  Postgres refuses the query. An array's `at(i)` and `length()` work. The
-  cure is to order by the output position when the operand is also
-  selected, as `groupBy` does; it needs a comparison of two operands that
-  does not equate two native callbacks. *Fit: natural.*
 - **`Column.declarationOrder` on a Postgres enum column** — found
   2026-12-22, not started. The compiled `array_position(text[], column)`
   has no match for an enum type, so the query fails in the database. A

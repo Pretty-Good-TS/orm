@@ -815,9 +815,19 @@ namespace Query {
       f: (scalar: Scalar) => Scalar,
     ): O => mapLeaf(operand, (leaf) => ("scalar" in leaf ? { scalar: f(leaf.scalar) } : leaf));
 
-    /** Whether two operands are the same expression. */
-    export const same = (a: Operand<any>, b: Operand<any>): boolean =>
-      JSON.stringify(a) === JSON.stringify(b);
+    /** Whether two operands are the same expression. One that holds a
+     * function (a native condition in a scalar) equals only itself: what a
+     * function does cannot be compared. */
+    export const same = (a: Operand<any>, b: Operand<any>): boolean => {
+      if (a === b) return true;
+      let opaque = false;
+      const text = (operand: Operand<any>) =>
+        JSON.stringify(operand, (_key, value) => {
+          if (typeof value === "function") opaque = true;
+          return typeof value === "bigint" ? `${value}n` : value;
+        });
+      return text(a) === text(b) && !opaque;
+    };
 
     /** `operand` with every occurrence of the expression `of` in its chain
      * replaced by `by`; undefined when it reads anything else. */

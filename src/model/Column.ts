@@ -2768,6 +2768,11 @@ namespace Column {
   ): number | undefined => {
     // a json document has no order, and ordering whole arrays is not offered
     if (kind === "json" || kind === "array") return undefined;
+    if (kind === "numeric" || (kind !== undefined && numericKinds.has(kind))) {
+      // Postgres' order: NaN equals itself and is greater than any number
+      const [left, right] = [a, b].map((value) => value === "NaN" || globalThis.Number.isNaN(value));
+      if (left || right) return left && right ? 0 : left ? 1 : -1;
+    }
     if (kind !== undefined && numericKinds.has(kind)) {
       const left = numberOf(kind, a);
       const right = numberOf(kind, b);

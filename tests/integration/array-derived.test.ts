@@ -163,6 +163,24 @@ describe("min, max, sum and avg of the elements", () => {
     expect(await perBox((b) => b.tags.max())).toEqual(["b", null, "b"]);
   });
 
+  test("NaN is greater than every number, wherever it stands", async () => {
+    await sql`create table derived_array_lids_nan (id integer primary key, tags text[], reals float8[] not null)`.execute(db);
+    class Nan extends Model.define("DerivedArrayNan", "derived_array_lids_nan", {
+      id: Column.Int32.pipe(Column.primaryKey),
+      reals: Column.Array(Column.Float64),
+    }).base() {}
+    await sql`insert into derived_array_lids_nan values (1, NULL, '{NaN,1}'), (2, NULL, '{1,NaN}')`.execute(db);
+    const rows = (await db.selectFrom("derived_array_lids_nan").selectAll().execute()) as any[];
+    const memory = new FakeAdapter({ derived_array_lids_nan: rows }, { models: [Nan] });
+    for (const on of [adapter, memory])
+      expect(
+        await (Nan as any).on(on).order((n: any) => n.id).select((n: any) => ({ max: n.reals.max(), min: n.reals.min() })).all(),
+      ).toEqual([
+        { max: NaN, min: 1 },
+        { max: NaN, min: 1 },
+      ]);
+  });
+
   test("they filter, sort and chain, through an association too", async () => {
     expect(await boxes((b) => b.small.sum().gte(4))).toEqual([1]);
     expect(await boxes((b) => b.small.remove(3).append(9).max().eq(9))).toEqual([1, 2, 3]);

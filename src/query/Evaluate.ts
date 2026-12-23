@@ -52,7 +52,8 @@ namespace Evaluate {
         if (!matcher.evaluable(node))
           throw new Adapter.Refusal(
             `${what}: the derivation "${node.name}" has no in-memory semantics ` +
-              `here (no evaluate, no override), so it cannot be computed ` +
+              `here (no evaluate, no override, or it picks text by the database's ` +
+              `collation, which the matcher's \`compareText\` can supply), so it cannot be computed ` +
               `client-side. Execute through an adapter that binds it.`,
           );
       },

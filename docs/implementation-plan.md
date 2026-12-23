@@ -3857,6 +3857,9 @@ built, slice 2" lists what the build changed.
 4. **`append`, `concat` and `remove`** as derived arrays, and **`min`,
    `max`, `sum` and `avg`** of an array's elements. `append` and `concat`
    are the first derivations called on a NULL input.
-5. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
+5. **Fixed on the way**: a distinct projection ordered by a selected
+   expression that binds a parameter, unchecked order words in the kysely
+   adapter's SQL, and NaN's place in the matcher's order.
+6. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
    text `min` and `max` in the matcher, and a filter for the per-record
    `pluck`.

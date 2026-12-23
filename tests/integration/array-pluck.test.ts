@@ -7,6 +7,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import Preload from "../../src/model/Preload.js";
+import { decodeAggregate } from "../../src/model/Relation.js";
 import type Query from "../../src/query/Query.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
 import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
@@ -139,6 +140,11 @@ const perShelf = async (pick: (s: any) => any): Promise<unknown[]> => {
 };
 const shelves = (build: (s: any) => any) => agreeingIds({ sql: adapter, fake }, Shelf, build);
 
+/** One list per shelf, from the matcher alone. */
+const perItemNames = async (pick: (i: any) => any) =>
+  (await (Shelf as any).on(fake).order((s: any) => s.id).select((s: any) => ({ v: s.items.pluck(pick) })).all()).map(
+    (row: any) => row.v,
+  );
 /** Groups of items by shelf, the same on both executors, and again after
  * the statement crossed JSON. */
 const perGroup = async (build: (g: any) => any, having?: (g: any) => any): Promise<[number, any][]> => {
@@ -306,6 +312,74 @@ describe("pluck of a whole relation", () => {
     expect(
       await both((q) => q.pluck((i: any) => i.label, { distinct: true, order: [(i: any) => i.label] })),
     ).toEqual(["x", "y", null]);
+  });
+});
+
+describe("distinct over an expression that binds parameters", () => {
+  // `among` binds its list, so the expression in ORDER BY would take
+  // placeholders of its own, and Postgres would not know it as the selected one
+  const place = (i: any) => Derivation.among(i.name, { list: ["e", "c"] });
+
+  test("orders by the selected value, in a pluck and in a projection", async () => {
+    for (const on of [adapter, fake]) {
+      const items = (Item as any).on(on);
+      expect(await items.pluck(place, { distinct: true, order: [place, "desc"] })).toEqual([1, 0, null]);
+      expect(
+        await items
+          .select((i: any) => ({ id: i.shelfId, place: place(i) }))
+          .distinct()
+          .order(place, "asc", { nulls: "first" })
+          .order((i: any) => i.shelfId)
+          .all(),
+      ).toEqual([
+        { id: 1, place: null },
+        { id: 2, place: 0 },
+        { id: 1, place: 1 },
+      ]);
+    }
+  });
+
+  test("a declared order's position is refused by name", () => {
+    expect(() =>
+      (Item as any).on(adapter).pluck((i: any) => i.rank, { distinct: true, order: [(i: any) => i.rank] }),
+    ).toThrow(/cannot be sorted by a column's declared order/);
+  });
+});
+
+test("the adapter writes no order word it does not know", async () => {
+  const order = (entry: object) =>
+    adapter.select({
+      type: "select",
+      model: "PluckItem",
+      table: "pluck_items",
+      conditions: [],
+      includes: [],
+      order: [{ operand: { column: "id" }, direction: "asc", ...entry }],
+    } as any);
+  await expect(order({ nulls: "last, (select 1)" })).rejects.toThrow(/no order direction/);
+  await expect(order({ direction: "asc, 1", nulls: "last" })).rejects.toThrow(/no order direction/);
+  expect(await order({ nulls: "last" })).toHaveLength(5);
+});
+
+describe("decoding", () => {
+  test("a derivation's elements can be NULL where the same column's cannot", async () => {
+    // one shared element constructor, plucked as a column first
+    const initial = Derivation.define("test.initial", Column.String)<Record<string, never>>((value) =>
+      value === "a" ? undefined : value,
+    ).output(Column.String);
+    expect(await perItemNames((i) => i.name)).toEqual([["a", "b", "c", "d"], ["e"], []]);
+    expect(await perItemNames((i) => initial(i.name))).toEqual([["b", "c", "d", null], ["e"], []]);
+  });
+
+  test("a parent whose aggregate row is missing gets an empty array", () => {
+    const spec = {
+      agg: "pluck",
+      operand: { column: "name" },
+      kind: "array",
+      element: "text",
+      order: [],
+    } as const;
+    expect(decodeAggregate(Item, spec, "name", undefined)).toEqual([]);
   });
 });
 
