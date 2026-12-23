@@ -153,10 +153,17 @@ When the member is used (an include, a lazy load, a `where` through it),
 into a relation, checks the rules above, and returns the conditions and,
 for an ordered relation, the order as the member uses it:
 
-- every entry states its NULL placement: an entry written without one
-  gets `nulls: "last"`, in both directions. This is the ORM's rule for
-  every order that defines a value (ruled by Patrick, 2026-12-22): a row
-  with a value comes before a row without one;
+- an entry over a **nullable** column, or over a derived value, states
+  its NULL placement: one written without it gets `nulls: "last"`, in
+  both directions. This is the ORM's rule for every order that defines a
+  value (ruled by Patrick, 2026-12-22): a row with a value comes before a
+  row without one;
+- an entry over a column the model declares **non-nullable** carries no
+  placement, and neither does the `id` tie-break (ruled 2026-12-22); a
+  placement the developer wrote on such an entry is dropped. The
+  rows are the same, and an ordinary index serves the order: Postgres
+  does not use one for `ORDER BY x DESC NULLS LAST`, even when `x` is
+  `NOT NULL`, and sorts every candidate row instead;
 - `id` ascending is appended, unless some entry already is the bare `id`
   column (rows cannot tie beyond `id`, so nothing after it could matter).
 
@@ -218,8 +225,8 @@ readonly first?: { readonly per: string; readonly order: ...; readonly filter?: 
   `distinct`), and `count` counts them. Core emits it only from the
   include plan.
 
-In a `first`, every order entry carries `nulls` and the list ends in
-`id`. So the first row does not depend on a dialect's default NULL
+In a `first`, every order entry that can meet a NULL carries `nulls`,
+and the list ends in `id`. So the first row does not depend on a dialect's default NULL
 placement, and the matcher needs no dialect setting.
 
 Two capability flags gate them, each refused before any round trip when
@@ -247,7 +254,7 @@ select "branches".* from (
 ) as "$groups"
 cross join lateral (
   select * from "branches" where "organization_id" = "$groups"."$key"
-  order by "opened" asc nulls last, "id" asc nulls last limit $4
+  order by "opened" asc, "id" asc limit $4
 ) as "branches"
 ```
 
@@ -273,10 +280,25 @@ Nested Loop (actual rows=3.00 loops=1)
               Index Searches: 3
 ```
 
-The index must match the order as the member uses it: every entry is
-`NULLS LAST`, which is an ascending index's default and must be written
-out for a descending column (`(template_id, created_at desc nulls last,
-id)`).
+A descending order over a non-nullable column is served by the same
+ascending index, read backward. For `Branch.order((b) => b.opened,
+"desc")` the subquery orders by `"opened" desc, "id" asc` (pinned by a
+test):
+
+```text
+  ->  Limit (actual rows=1.00 loops=3)
+        ->  Incremental Sort (actual rows=1.00 loops=3)
+              Sort Key: plan_branches.opened DESC, plan_branches.id
+              Presorted Key: plan_branches.opened
+              ->  Index Scan Backward using plan_branches_first on plan_branches (actual rows=3.67 loops=3)
+                    Index Cond: (company_id = (1))
+```
+
+The incremental sort is over the rows that share the first `opened`
+value only (the `id` tie-break runs the other way); an index declared
+`(company_id, opened desc, id)` removes it. An order over a **nullable**
+column keeps `NULLS LAST`, which an ascending index gives by default and
+a descending one must spell (`(template_id, rank desc nulls last, id)`).
 
 The adapter chooses the lateral form when the `Select.first` statement
 names its groups as a top-level `per IN (values)` condition, which is
@@ -286,7 +308,7 @@ join), it is a window function, which reads every candidate row:
 ```sql
 select * from (
   select *, row_number() over (
-    partition by "organization_id" order by "opened" asc nulls last, "id" asc nulls last
+    partition by "organization_id" order by "opened" asc, "id" asc
   ) as "$first"
   from "branches" where "organization_id" in ($1, $2, $3)
 ) as "branches" where "$first" = $4
@@ -301,7 +323,7 @@ placement keys; it has not been run on a MySQL server.
 ```sql
 select * from "versions"
 where ("template_id" = $1 and "saved_at" is null)
-order by "created_at" desc nulls last, "id" asc nulls last limit $2
+order by "created_at" desc, "id" asc limit $2
 ```
 
 **A scope call on the unloaded member** names the row by the first row's
@@ -310,7 +332,7 @@ id, then applies the scope:
 ```sql
 select * from "versions" where (
   (select "id" as "value" from "versions" where "template_id" = $1
-   order by "versions"."rank" asc nulls last, "versions"."id" asc nulls last limit $2)
+   order by "versions"."rank" asc nulls last, "versions"."id" asc limit $2)
   = "versions"."id" and "saved_at" is null) limit $3
 ```
 
@@ -320,7 +342,7 @@ select * from "versions" where (
 ```sql
 (select "body" as "value" from "versions"
  where ("template_id" = "templates"."id" and "saved_at" is null)
- order by "versions"."created_at" desc nulls last, "versions"."id" asc nulls last limit $1)
+ order by "versions"."created_at" desc, "versions"."id" asc limit $1)
 ```
 
 The order columns are qualified with the table: the subquery selects
@@ -560,6 +582,13 @@ These need no decision.
   declared a constructor of its own would lose it on records. Reflection
   refuses a non-association field in a step; a constructor in a step is
   not refused today.
+- **A model that declares non-nullable a column that holds NULLs.** Its
+  order entry carries no placement, so the database's default applies to
+  those NULLs (first when descending on Postgres, the opposite on MySQL
+  and SQLite) and the first row can differ between dialects and from the
+  matcher. Such a model already fails to decode the row; this is the one
+  place where the wrong declaration changes which row is read before
+  that.
 - **The lateral form has not been run on MySQL.** It needs MySQL 8.0.14
   or later. Its SQL differs from the tested Postgres statement only in
   the NULL placement keys.

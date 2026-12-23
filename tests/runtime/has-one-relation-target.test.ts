@@ -46,11 +46,11 @@ describe("reflection", () => {
     // a declared bare `id` entry is already the tie-break
     expect(Reflect_.relationTarget(Company, "primaryBranch", primary)).toEqual({
       conditions: [],
-      first: { order: [{ operand: { column: "id" }, direction: "asc", nulls: "last" }] },
+      first: { order: [{ operand: { column: "id" }, direction: "asc" }] },
     });
     expect(Reflect_.relationTarget(Company, "oldestBranch", oldest)!.first!.order).toEqual([
-      { operand: { column: "opened" }, direction: "asc", nulls: "last" },
-      { operand: { column: "id" }, direction: "asc", nulls: "last" },
+      { operand: { column: "opened" }, direction: "asc" },
+      { operand: { column: "id" }, direction: "asc" },
     ]);
     // a model class is not a relation target
     const plain = Reflect_.of(Template).associations.get("plain")!;
@@ -70,8 +70,8 @@ describe("reflection", () => {
       conditions: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
       first: {
         order: [
-          { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+          { operand: { column: "created_at" }, direction: "desc" },
+          { operand: { column: "id" }, direction: "asc" },
         ],
       },
     });
@@ -81,8 +81,8 @@ describe("reflection", () => {
       first: {
         order: [
           { operand: { column: "rank" }, direction: "desc", nulls: "last" },
-          { operand: { column: "created_at" }, direction: "asc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+          { operand: { column: "created_at" }, direction: "asc" },
+          { operand: { column: "id" }, direction: "asc" },
         ],
       },
     });
@@ -93,6 +93,38 @@ describe("reflection", () => {
       direction: "asc",
       nulls: "first",
     });
+  });
+
+  test("a NULL placement written on a non-nullable column is dropped: there is nothing to place", () => {
+    class Depot extends Model.define("PickDepot", "pick_depots", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            latest = Association.hasOne(
+              Crane.order((c) => c.built, "desc", { nulls: "first" }).order((c) => c.retired, "asc", { nulls: "first" }),
+              { inverse: (c) => c.depot },
+            );
+          },
+      )
+      .base() {}
+    class Crane extends Model.define("PickCrane", "pick_cranes", {
+      id: Column.Int32,
+      depotId: Column.Int32,
+      built: Column.Int32,
+      retired: Column.Nullable(Column.Int32),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            depot = Association.belongsTo(Depot);
+          },
+      )
+      .base() {}
+    expect(Reflect_.relationTarget(Depot, "latest", Reflect_.of(Depot).associations.get("latest")!)!.first!.order).toEqual([
+      { operand: { column: "built" }, direction: "desc" },
+      { operand: { column: "retired" }, direction: "asc", nulls: "first" },
+      { operand: { column: "id" }, direction: "asc" },
+    ]);
   });
 
   test("two models that pick from each other each build one reflection instance", () => {
@@ -293,7 +325,7 @@ describe("a polymorphic inverse, declared by a trait", () => {
       kind: "hasOne",
       foreignKey: "subject_id",
       conditions: [{ operand: { column: "subject_type" }, op: "eq", value: "Folder" }],
-      first: { order: [{ operand: { column: "id" }, direction: "desc", nulls: "last" }] },
+      first: { order: [{ operand: { column: "id" }, direction: "desc" }] },
     });
     // shelf 1 shares its id with folder 1
     const shelf = (await Shelf.on(memos).includes({ latestMemo: {}, latestStarred: {} }).first())!;
@@ -423,8 +455,8 @@ describe("preload", () => {
         children: [],
         first: {
           order: [
-            { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
-            { operand: { column: "id" }, direction: "asc", nulls: "last" },
+            { operand: { column: "created_at" }, direction: "desc" },
+            { operand: { column: "id" }, direction: "asc" },
           ],
         },
       },
@@ -481,8 +513,8 @@ describe("preload", () => {
       first: {
         per: "company_id",
         order: [
-          { operand: { column: "opened" }, direction: "asc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+          { operand: { column: "opened" }, direction: "asc" },
+          { operand: { column: "id" }, direction: "asc" },
         ],
       },
     });
@@ -518,7 +550,7 @@ describe("preload", () => {
       first: {
         order: [
           { operand: { column: "rank" }, direction: "asc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+          { operand: { column: "id" }, direction: "asc" },
         ],
         filter: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
       },
@@ -554,7 +586,7 @@ describe("preload", () => {
             first: {
               order: [
                 { operand: { column: "rank" }, direction: "asc", nulls: "last" },
-                { operand: { column: "id" }, direction: "asc", nulls: "last" },
+                { operand: { column: "id" }, direction: "asc" },
               ],
             },
             select: { operand: { column: "id" } },
@@ -645,8 +677,8 @@ describe("lazy load", () => {
         { and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] },
       ],
       order: [
-        { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
-        { operand: { column: "id" }, direction: "asc", nulls: "last" },
+        { operand: { column: "created_at" }, direction: "desc" },
+        { operand: { column: "id" }, direction: "asc" },
       ],
       includes: [],
       limit: 1,
@@ -692,8 +724,8 @@ describe("where, order and annotations through the member", () => {
             table: "versions",
             first: {
               order: [
-                { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
-                { operand: { column: "id" }, direction: "asc", nulls: "last" },
+                { operand: { column: "created_at" }, direction: "desc" },
+                { operand: { column: "id" }, direction: "asc" },
               ],
             },
             select: { operand: { column: "body" } },
@@ -785,8 +817,8 @@ describe("where, order and annotations through the member", () => {
                   table: "versions",
                   first: {
                     order: [
-                      { operand: { column: "created_at" }, direction: "desc", nulls: "last" },
-                      { operand: { column: "id" }, direction: "asc", nulls: "last" },
+                      { operand: { column: "created_at" }, direction: "desc" },
+                      { operand: { column: "id" }, direction: "asc" },
                     ],
                   },
                   select: { operand: { column: "id" } },
@@ -861,8 +893,8 @@ describe("where, order and annotations through the member", () => {
                   table: "branches",
                   first: {
                     order: [
-                      { operand: { column: "opened" }, direction: "asc", nulls: "last" },
-                      { operand: { column: "id" }, direction: "asc", nulls: "last" },
+                      { operand: { column: "opened" }, direction: "asc" },
+                      { operand: { column: "id" }, direction: "asc" },
                     ],
                   },
                   select: { operand: { column: "id" } },
@@ -1257,8 +1289,8 @@ describe("the matcher", () => {
       ...scalar,
       first: {
         order: [
-          { operand: { column: "opened" }, direction: "desc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc", nulls: "last" },
+          { operand: { column: "opened" }, direction: "desc" },
+          { operand: { column: "id" }, direction: "asc" },
         ],
       },
     };

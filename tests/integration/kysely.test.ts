@@ -3825,7 +3825,7 @@ describe("a hasOne whose target is a relation", () => {
     expect(statements).toEqual([
       'select * from "companies"',
       'select "branches".* from (select "company_id" as "$key" from "branches" where 1 = 0 union all select $1 union all select $2 union all select $3) as "$groups" ' +
-        'cross join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc nulls last, "id" asc nulls last limit $4) as "branches"',
+        'cross join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc, "id" asc limit $4) as "branches"',
     ]);
   });
 
@@ -3866,7 +3866,7 @@ describe("a hasOne whose target is a relation", () => {
     expect(statements[1]).toBe(
       'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1 union all select $2 union all select $3 union all select $4) as "$groups" ' +
         'cross join lateral (select * from "versions" where "body" like $5 and "template_id" = "$groups"."$key" ' +
-        'order by "rank" desc nulls last, "created_at" asc nulls last, "id" asc nulls last limit $6) as "versions"',
+        'order by "rank" desc nulls last, "created_at" asc, "id" asc limit $6) as "versions"',
     );
     // the numbering column never reaches the records
     const [template] = await Template.on(adapter).where({ id: 1 }).includes({ longest: {} }).all();
@@ -3888,7 +3888,7 @@ describe("a hasOne whose target is a relation", () => {
       return template.draftVersion;
     });
     expect(statements[1]).toBe(
-      'select * from "versions" where ("template_id" = $1 and "saved_at" is null) order by "created_at" desc nulls last, "id" asc nulls last limit $2',
+      'select * from "versions" where ("template_id" = $1 and "saved_at" is null) order by "created_at" desc, "id" asc limit $2',
     );
   });
 
@@ -3907,7 +3907,7 @@ describe("a hasOne whose target is a relation", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where (select "body" as "value" from "versions" where ("template_id" = "templates"."id" and "saved_at" is null) ' +
-        'order by "versions"."created_at" desc nulls last, "versions"."id" asc nulls last limit $1) = $2',
+        'order by "versions"."created_at" desc, "versions"."id" asc limit $1) = $2',
     ]);
   });
 
@@ -3954,7 +3954,7 @@ describe("a hasOne whose target is a relation", () => {
     );
     expect(statements).toEqual([
       'select * from "templates" where exists (select * from "versions" where ((select "id" as "value" from "versions" ' +
-        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc nulls last, "versions"."id" asc nulls last limit $1) = "versions"."id" and "rank" >= $2))',
+        'where ("template_id" = "templates"."id" and "saved_at" is null) order by "versions"."created_at" desc, "versions"."id" asc limit $1) = "versions"."id" and "rank" >= $2))',
     ]);
   });
 
@@ -4007,7 +4007,7 @@ describe("a hasOne whose target is a relation", () => {
     expect(statements).toEqual([
       'select * from "companies" where (select count(*)::bigint as "value" from "rooms" where exists (select * from "branches" ' +
         'where ("id" = "rooms"."branch_id" and (select "id" as "value" from "branches" where "company_id" = "companies"."id" ' +
-        'order by "branches"."opened" asc nulls last, "branches"."id" asc nulls last limit $1) = "branches"."id"))) >= $2',
+        'order by "branches"."opened" asc, "branches"."id" asc limit $1) = "branches"."id"))) >= $2',
     ]);
   });
 
@@ -4052,7 +4052,7 @@ describe("a hasOne whose target is a relation", () => {
     }
     capturedSql.length = 0;
     await Device.on(capturing).where((d) => d.highest.label.eq("a")).all();
-    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc nulls last, "pick_readings"."id" asc nulls last limit');
+    expect(capturedSql[0]).toContain('order by "pick_readings"."value" desc, "pick_readings"."id" asc limit');
   });
 
   test("a polymorphic inverse, declared by a trait: each host picks among its own rows", async () => {
@@ -4085,7 +4085,7 @@ describe("a hasOne whose target is a relation", () => {
     await Folder.on(capturing).includes({ latestMemo: {} }).all();
     expect(capturedSql[1]).toBe(
       'select "memos".* from (select "subject_id" as "$key" from "memos" where 1 = 0 union all select $1 union all select $2) as "$groups" ' +
-        'cross join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc nulls last limit $4) as "memos"',
+        'cross join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc limit $4) as "memos"',
     );
   });
 
@@ -4110,12 +4110,12 @@ describe("a hasOne whose target is a relation", () => {
     });
     expect(statements[1]).toBe(
       'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1) as "$groups" ' +
-        'cross join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc nulls last limit $2) as "versions" ' +
+        'cross join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc limit $2) as "versions" ' +
         'where "saved_at" is null',
     );
     expect(statements[3]).toBe(
       'select * from "versions" where ((select "id" as "value" from "versions" where "template_id" = $1 ' +
-        'order by "versions"."rank" asc nulls last, "versions"."id" asc nulls last limit $2) = "versions"."id" and "saved_at" is null) limit $3',
+        'order by "versions"."rank" asc nulls last, "versions"."id" asc limit $2) = "versions"."id" and "saved_at" is null) limit $3',
     );
   });
 
@@ -4230,7 +4230,7 @@ describe("a hasOne whose target is a relation", () => {
       select "plan_branches".* from (select "company_id" as "$key" from "plan_branches" where 1 = 0
         union all select 1 union all select 2 union all select 3) as "$groups"
       cross join lateral (select * from "plan_branches" where "company_id" = "$groups"."$key"
-        order by "opened" asc nulls last, "id" asc nulls last limit 1) as "plan_branches"`.execute(db);
+        order by "opened" asc, "id" asc limit 1) as "plan_branches"`.execute(db);
     const lines = plan.rows.map((row) => row["QUERY PLAN"]);
     process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], lines.join("\n") + "\n");
     const text = lines.join("\n");
@@ -4238,6 +4238,48 @@ describe("a hasOne whose target is a relation", () => {
     // one row read per parent: the index scan runs three times, one row each
     expect(text).toMatch(/Index Scan using plan_branches_first[^\n]*rows=1(\.00)? loops=3/);
     expect(text).not.toMatch(/Sort|WindowAgg/);
+  });
+
+  test("a descending order over a non-nullable column carries no NULL placement, so an ordinary ascending index serves it", async () => {
+    class PlanCompany extends Model.define("PlanCompany", "plan_companies", { id: Column.Int32 })
+      .associations(
+        (Base) =>
+          class extends Base {
+            newest = Association.hasOne(PlanBranch.order((b) => b.opened, "desc"), { inverse: (b) => b.company });
+          },
+      )
+      .base() {}
+    class PlanBranch extends Model.define("PlanBranch", "plan_branches", {
+      id: Column.Int32,
+      companyId: Column.Int32.pipe(Column.foreignKey(() => PlanCompany)),
+      city: Column.String,
+      opened: Column.Int32,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            company = Association.belongsTo(PlanCompany);
+          },
+      )
+      .base() {}
+    await sql`create table plan_companies (id integer primary key)`.execute(db);
+    await sql`insert into plan_companies (id) values (1), (2), (3)`.execute(db);
+    capturedSql.length = 0;
+    const loaded = await PlanCompany.on(capturing).order((c) => c.id).includes({ newest: {} }).all();
+    // opened = n % 37: the newest branch of each company has opened 36, lowest id first
+    expect(loaded.map((c) => [c.newest?.opened, c.newest?.companyId])).toEqual([[36, 1], [36, 2], [36, 3]]);
+    const statement = capturedSql[1]!;
+    expect(statement).toContain('order by "opened" desc, "id" asc limit');
+    // the adapter's own statement, with its parameters written in
+    const literal = statement.replace("$1", "1").replace("$2", "2").replace("$3", "3").replace("$4", "1");
+    const plan = await sql<{ "QUERY PLAN": string }>`explain (analyze, costs off, timing off, summary off, buffers off) ${sql.raw(literal)}`.execute(db);
+    const text = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+    process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], statement + "\n" + text + "\n");
+    // the index is (company_id, opened, id), all ascending: the mixed
+    // order desc/asc is served by reading the prefix, with at most an
+    // incremental sort over one company's equal-opened rows, never the table
+    expect(text).toMatch(/plan_branches_first/);
+    expect(text).not.toMatch(/Seq Scan on plan_branches|WindowAgg/);
   });
 
   test("composed into a hand-written kysely query through relation.filter", async () => {

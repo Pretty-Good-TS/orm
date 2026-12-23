@@ -951,9 +951,11 @@ namespace Reflect_ {
    * an include tree, a bound adapter and an order entry over an
    * association value are each refused by name.
    *
-   * The order as the member uses it: an entry with no `nulls` gets
-   * `"last"` (a row with a value is first before a row without one, in
-   * both directions, on every dialect), and `id` ascending is appended
+   * The order as the member uses it: an entry over a nullable column or
+   * a derived value states its NULL placement, `"last"` when none was
+   * written (a row with a value is first before a row without one, in
+   * both directions, on every dialect); an entry over a column declared
+   * non-nullable carries none; and `id` ascending is appended
    * as the tie-break unless some entry already is the bare `id` column
    * (rows cannot tie beyond `id`, so nothing after it could matter). */
   export const relationTarget = (ownerCls: any, key: string, association: Association.Any): RelationTarget | undefined => {
@@ -977,16 +979,28 @@ namespace Reflect_ {
       refuse("carries includes or annotations (load beneath the member through the include tree)");
     if (relation.adapter !== undefined) refuse("is bound to an adapter with .on(...) (the member runs on the parent's adapter)");
     if (relation.order.length === 0) return { conditions: relation.conditions };
+    const targetColumns = of(relation.model).columnsByName;
+    const neverNull = (operand: Query.StatementOperand): boolean => {
+      const name = Query.Operand.columnName(operand);
+      const column = name === undefined ? undefined : targetColumns[name];
+      return column !== undefined && !Column.isNullable(column);
+    };
     const order: Query.OrderEntry<Query.LocalOperand>[] = relation.order.map((entry) => {
       if (Query.Operand.hasScalar(entry.operand))
         return refuse(
           "is ordered by an association value (an aggregate or a path through another member); " +
             "its order reads the target's own columns",
         );
-      return { ...(entry as Query.OrderEntry<Query.LocalOperand>), nulls: entry.nulls ?? "last" };
+      const { nulls, ...rest } = entry as Query.OrderEntry<Query.LocalOperand>;
+      // A column the model declares non-nullable has no NULL to place: the
+      // entry carries no placement, so an ordinary index serves the order
+      // (`ORDER BY x DESC NULLS LAST` does not use one, even over a NOT
+      // NULL column). A nullable column, and a derived value, keep an
+      // explicit placement, NULLs last by default.
+      return neverNull(entry.operand) ? rest : { ...rest, nulls: nulls ?? "last" };
     });
     if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
-      order.push({ operand: { column: "id" }, direction: "asc", nulls: "last" });
+      order.push({ operand: { column: "id" }, direction: "asc" });
     return { conditions: relation.conditions, first: { order } };
   };
 
