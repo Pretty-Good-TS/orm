@@ -190,10 +190,14 @@ Items 1 to 15 come from slices 1 to 3, items 16 to 25 from slices 4 and 5.
 17. **The operand-to-operand `outer` arm is a third shape of the arm**,
     `{ operand, op, outer: { table, operand } }`, beside
     `{ outer, op, value }`.
-18. **The reason for the JSON gate went away when `is` changed from
-    building to parsing.** The parse compares no JSON text, so it gives the
-    matcher's answer on a SQLite adapter without `canonicalJson` too. The
-    gate is built as designed; lifting it later breaks nobody.
+18. **`is` on the JSON layout is not refused without `jsonEquality`.** The
+    design refused it on a SQLite adapter that does not declare
+    `canonicalJson`, because `is` was going to compare whole JSON values.
+    The parse compares no JSON text, so the reason went away. The refusal
+    was built, then lifted the same day under Patrick's rule that a
+    refusal may stay only if it restricts nobody in practice. Every query
+    case and every odd reference value runs on SQLite with and without the
+    declaration, with the same answers.
 19. **A number id is held to ±(2^53 − 1) on the delimited layout too**, as
     the matcher's `Polymorphic.refValue` round trip does, and a bigint id to
     the int8 bounds.
@@ -383,12 +387,9 @@ Rules (from the 2026-10-27 ruling unless marked new):
 - (New) `is` appears wherever a polymorphic member appears in a ref
   surface: the top level of `WhereRefs`, and a singular path
   (`b.foo.template.is(X)`, through `PathRefs`).
-- (New) Every layout gets `is`. Under the JSON layout it follows the JSON
-  column's equality gate: on a dialect without `jsonEquality` (undeclared
-  SQLite, and an unregistered program, as for every JSON comparison) the
-  method returns `Orm.TypeError<...>`, and the run time refuses by name.
-  The layout is visible to the type (the JSON preset's value type carries
-  the JSON column brand; probed below).
+- (New) Every layout gets `is`, on every dialect. The JSON layout needs no
+  `jsonEquality`: `is` reads the id out of the reference and compares no
+  JSON ("What building changed", item 18).
 - (New) The expression builder never narrows the chain's narrowing `N`,
   so `b.template.is(BookableTemplate).some()` filters but does not change
   the result's record type. The criteria form on the type column does
@@ -952,9 +953,9 @@ target's `children` and `conditions` too.
 
 | Position | Pair layout | Delimited and JSON layouts | Gate |
 |---|---|---|---|
-| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `<parsed id> IN (SELECT id …)`, and for `some` the condition of item 16 in "What building changed"; lowerable client-side | None; JSON: `jsonEquality`. |
-| Same, filter references the owner | `type = 'T' AND EXISTS (…)` | `EXISTS (…)` | `correlatedSubqueries` (as today); JSON also `jsonEquality`. |
-| Path column, aggregate, order, annotation, pluck | Scalar with the `outer` arm (literal) | Scalar with the `outer` arm (parsed id) | `scalarSubqueries` (as today); JSON also `jsonEquality`. |
+| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `<parsed id> IN (SELECT id …)`, and for `some` the condition of item 16 in "What building changed"; lowerable client-side | None. |
+| Same, filter references the owner | `type = 'T' AND EXISTS (…)` | `EXISTS (…)` | `correlatedSubqueries` (as today). |
+| Path column, aggregate, order, annotation, pluck | Scalar with the `outer` arm (literal) | Scalar with the `outer` arm (parsed id) | `scalarSubqueries` (as today). |
 | Include entry | One select per target: `id IN (ids) AND <entry conditions>`, then that target's children | Same | `polymorphicTargetIncludes` when a per-target field is present; JSON-layout loads keep their existing `jsonEquality` gate. |
 
 The kysely adapter compiles the literal `outer` arm as
@@ -1092,7 +1093,6 @@ runtime refusal by name for untyped code.
 | A hand-written model-name-keyed object | Type error (no brand); runtime | Ruling 5; `Preload.is` says the same thing. |
 | A misspelt child inside `Preload.is(T, …)` | Type error at the helper | As for `Preload.spec`. |
 | A scope, aggregate marker, child key or annotation slot on the member itself | Type error; runtime (as today) | The entry is the place for it. |
-| `is` on the JSON layout without `jsonEquality` | Type error (`Orm.TypeError`); runtime | The JSON column's existing gate; the cure is `canonicalJson` or the delimited layout. |
 | A column, association or scope named `is` | Definition error | `is` is the member's method; an SQL keyword, unusual as a member name. |
 | A per-target include field on an adapter without `polymorphicTargetIncludes` | `Execute.assertCapabilities`, before any round trip | Ruling 6. |
 | `is(T)` where T is the owner's own model, in a correlated position | Runtime: the existing shadow refusal (no aliases in the IR) | Existing gap ("Correlation limits"). |
@@ -1158,9 +1158,8 @@ which children, whether the bare member is loaded, and what
 - **Type tests**, `tests/types/polymorphic-narrowing.test-d.ts`: `is`
   accepts each target and refuses another class; the returned surface
   equals a belongsTo's; the bare narrowed ref is not a `WhereExpr`; `is`
-  on the JSON layout returns `Orm.TypeError` under an isolated SQLite
-  registration without `canonicalJson` (the tests/registry pattern) and
-  works with it; `Preload.is` keeps the literal key, checks the value,
+  on the JSON layout under an isolated SQLite registration with and
+  without `canonicalJson` (the tests/registry pattern); `Preload.is` keeps the literal key, checks the value,
   and is refused at the member for a non-target; a hand-written keyed
   object is refused; the member's state per the "Reading the member"
   table, including `is(T).scope()` on scoped entries; the type-column
@@ -1226,8 +1225,7 @@ All five are built: 1 to 3 on 2026-12-22, 4 and 5 on 2026-12-23.
    template-with-tags load.
 4. **Refs, single-column layouts.** `orm.polymorphic.id` (three kysely
    bindings, the matcher, `args.dbType`); the semi-join and its `none`;
-   the operand-to-operand `outer` arm and the scalar routing; the
-   `jsonEquality` gate at the type and at run time.
+   the operand-to-operand `outer` arm and the scalar routing.
 5. **The type column narrows the member.**
 
 Slices 1–3 are what crux-warden needs. Slice 4 is independent of 3.

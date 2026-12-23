@@ -3891,5 +3891,8 @@ now complete ("What building changed", items 16 to 25).
    `row.template`** to X's record, for a type column that is not nullable.
 5. **A write that names a polymorphic member no longer keeps the old
    narrowing of its type column.**
-6. **Tickets** in gaps.md: the JSON gate on `is`, which parsing no longer
-   needs, and the MySQL form that has not run on a server.
+6. **`is` on the JSON layout needs no `jsonEquality`**, so it runs on
+   SQLite without `canonicalJson`. The record had planned a refusal there;
+   parsing removed its reason.
+7. **Tickets** in gaps.md: the MySQL form that has not run on a server, and
+   forward-scopes with lower-scopes on one adapter, which never ends.

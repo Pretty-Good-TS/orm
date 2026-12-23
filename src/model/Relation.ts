@@ -1396,7 +1396,7 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
       [K in keyof TI as IsAssociationKey<TI, K> extends true ? K : never]: [
         Association.Target<TI[K]>,
       ] extends [never]
-        ? PolymorphicPathRef<TI[K], TI, K, D>
+        ? PolymorphicPathRef<TI[K], D>
         : TI[K] extends PluralAssociation
           ? PluralAggregates<Association.Target<TI[K]>>
           : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
@@ -1406,44 +1406,29 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
  * (`some`/`none`/`every`) and aggregate; singular members filter and open
  * a path. */
 type AssociationWhereRef<V, Inst, K> = [Association.Target<V>] extends [never]
-  ? PolymorphicWhereRef<V, Inst, K>
+  ? PolymorphicWhereRef<V>
   : V extends PluralAssociation
     ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
     : ExistsRef<Association.Target<V>> & PathRefs<Association.Target<V>, readonly []>;
 /** A polymorphic member's ref surface (polymorphic-narrowing.md): the
  * member spans several tables, so its one method picks a target, and what
  * comes back is the ref surface a plain belongsTo to that target has. */
-type PolymorphicWhereRef<V, Inst, K> = {
+type PolymorphicWhereRef<V> = {
   /** The member as a belongsTo to one of its targets, for the rows whose
    * reference names that target: `b.template.is(Service).some(...)`. Not a
    * condition by itself; `.some()` asks whether the row's template is a
    * Service that exists. */
   is<C extends Association.PolyTargetClass<V>>(
     target: C,
-  ): IfComparable<V, Inst, K, ExistsRef<InstanceType<C>> & PathRefs<InstanceType<C>, readonly []>>;
+  ): ExistsRef<InstanceType<C>> & PathRefs<InstanceType<C>, readonly []>;
 };
 /** The same member met along a singular path (`e.bookable.template`): the
  * path goes on through the picked target. */
-type PolymorphicPathRef<V, Inst, K, D extends readonly unknown[]> = {
+type PolymorphicPathRef<V, D extends readonly unknown[]> = {
   is<C extends Association.PolyTargetClass<V>>(
     target: C,
-  ): IfComparable<V, Inst, K, PathRefs<InstanceType<C>, readonly [...D, unknown]>>;
+  ): PathRefs<InstanceType<C>, readonly [...D, unknown]>;
 };
-/** `R`, or the refusal when member `K`'s reference is one json column and
- * the registered adapter cannot compare json (`CanCompareJson`). The
- * column is the one the member picked, else `<member>Ref`. */
-type IfComparable<V, Inst, K, R> = IsJson<ReferenceValue<V, Inst, K>> extends true
-  ? CanCompareJson extends true
-    ? R
-    : JsonEqualityRefused
-  : R;
-type ReferenceValue<V, Inst, K> = V extends { readonly key?: infer Key }
-  ? [Exclude<Key, undefined>] extends [never]
-    ? `${K & string}Ref` extends keyof Inst
-      ? Inst[`${K & string}Ref`]
-      : never
-    : Key
-  : never;
 
 /** The expression-builder callback parameter: a homomorphic column-ref
  * projection (property accesses, never strings — they rename), plus

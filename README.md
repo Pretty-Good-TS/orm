@@ -465,9 +465,6 @@ for (const note of notes) {
 - On a one-column layout, a target whose id column is a Postgres `uuid`
   must say so: `id: Column.String.pipe(Column.dbType("uuid"))`. Without it,
   Postgres answers `operator does not exist: text = uuid`.
-- On the JSON layout, `is` in a query needs an adapter that compares JSON
-  by meaning, as loading does. SQLite does once you declare
-  `canonicalJson`.
 - Filtering on the type column narrows the member's type, when that column
   is not nullable: after `where({ subjectType: User.modelName })`,
   `note.subject` is a `User` record.

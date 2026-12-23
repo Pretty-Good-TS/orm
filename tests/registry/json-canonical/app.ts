@@ -36,7 +36,7 @@ void Doc.groupBy((d) => d.data);
 void Doc.select((d) => ({ data: d.data })).distinct().all();
 
 // One target of a polymorphic member, by layout (polymorphic-narrowing.md):
-// a json reference is one json column, read under the same capability.
+// every layout is read, as without the declaration (../json-undeclared).
 class Owner extends Model.define("Owner", "owners", { id: Column.Int32, name: Column.String }).base() {}
 class Tag extends Model.define("Tag", "tags", {
   id: Column.Int32,

@@ -88,7 +88,8 @@ void Tagged.where((t) => t.tags.append("a").has("a"));
 void User.where((u) => u.paymentMethods.pluck((pm) => pm.kind).has("card"));
 
 // One target of a polymorphic member, by layout (polymorphic-narrowing.md):
-// a json reference is one json column, read under the same capability.
+// every layout is read, the json one too. Nothing compares json whole there:
+// the target's id is read out of the reference.
 class Owner extends Model.define("Owner", "owners", { id: Column.Int32, name: Column.String }).base() {}
 class Tag extends Model.define("Tag", "tags", {
   id: Column.Int32,
@@ -118,9 +119,6 @@ class Pin extends Model.define("Pin", "pins", { id: Column.Int32, tagId: Column.
 void Tag.where((t) => t.text.is(Owner).some());
 void Tag.where((t) => t.pair.is(Owner).some());
 void Pin.order((p) => p.tag.text.is(Owner).name);
-// @ts-expect-error the json reference cannot be compared here
 void Tag.where((t) => t.json.is(Owner).some());
-// @ts-expect-error nor through a column the member picked
 void Tag.where((t) => t.other.is(Owner).some());
-// @ts-expect-error nor further along a path
 void Pin.order((p) => p.tag.json.is(Owner).name);

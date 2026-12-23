@@ -262,10 +262,6 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
       hand-written expression index over the parsed id helps the first
       parse; the ORM has no way to declare one (polymorphic-narrowing.md,
       "Measurement").
-    - **`is` in a query on the JSON layout needs `jsonEquality`**, so it is
-      refused on SQLite without the `canonicalJson` declaration. The parse
-      no longer needs that (polymorphic-narrowing.md, "What building
-      changed", item 18); the refusal can be lifted.
     - **The MySQL form of a single-column `is` has never run on a MySQL
       server**: only its SQL text is tested.
     - **Non-canonical single-column references read and compare
@@ -668,6 +664,21 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   and the backend gets the whitelist wire contract; the HTTP adapter
   itself remains unbuilt, and the two-edge round trip is simulated in
   tests over a JSON hop.*
+- **forward-scopes and lower-scopes on the same adapter never finish** —
+  mounted as `plugins: [forwardScopes(), lowerScopes({ models })]`, any
+  query that calls a scope runs until the process is out of memory, with
+  no error that names the cause. Found 2026-12-23; older than polymorphic
+  narrowing and independent of it. The cause: forward-scopes replaces the
+  scope's conditions with the scope's name; lower-scopes replaces the name
+  with the conditions again and, by design, runs the new statement from the
+  first plugin (`context.run`), so that the capability checks see it;
+  forward-scopes then replaces the conditions with the name again. The
+  comment in lower-scopes that says this ends assumes no plugin before it
+  puts names back. In the other order the query fails with a clear error
+  (the scope name reaches the adapter unresolved). The two plugins belong
+  on different adapters, the client's and the backend's, so this is a
+  setup mistake; the gap is that nothing refuses it by name. A check for
+  both plugins when the adapter's plugins are mounted would do that.
 
 ## 8. Tooling & ecosystem
 

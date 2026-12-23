@@ -31,7 +31,11 @@ const open = async (seed: { readonly [table: string]: readonly object[] }) => {
     await statement.execute(db);
   for (const table of singleColumnTables)
     for (const row of seed[table] ?? []) await db.insertInto(table).values(row).execute();
-  return { db, adapter: new KyselyAdapter(db, { dialect: "sqlite", canonicalJson: true }) };
+  return {
+    db,
+    adapter: new KyselyAdapter(db, { dialect: "sqlite", canonicalJson: true }),
+    undeclared: new KyselyAdapter(db, { dialect: "sqlite" }),
+  };
 };
 
 let seeded: Awaited<ReturnType<typeof open>>;
@@ -52,13 +56,37 @@ describe("is(Target) on the delimited and json layouts, on SQLite", () => {
     expect(await read(seeded.adapter)).toEqual(expected);
   });
 
+  // `is` compares no json text, so it needs no `canonicalJson` declaration.
+  test.each(singleColumnCases)("without canonicalJson: $name", async ({ read, expected }) => {
+    expect(await read(seeded.undeclared)).toEqual(expected);
+  });
+
+  test("a scalar in every other position, without canonicalJson", async () => {
+    const { undeclared } = seeded;
+    const slips = Slip.on(undeclared).order((s) => s.id);
+    const names = ["Massage", "Boxing", "Yoga", null, null, null, null, null, null, "Massage", null];
+    const annotated = await slips.annotate((s) => ({ name: s.json.is(Service).name })).all();
+    expect(annotated.map((slip) => slip.name)).toEqual(names);
+    const stamps = await Stamp.on(undeclared)
+      .where((s) => s.slip.some((l) => l.json.is(Service).some()))
+      .includes({ slip: Preload.annotate(Slip, (s) => ({ name: s.json.is(Service).name })) })
+      .all();
+    expect(stamps.map((stamp) => [stamp.id, stamp.slip?.name])).toEqual([
+      [1, "Massage"],
+      [5, "Yoga"],
+    ]);
+    const matched = await slips.where((s) => s.json.is(Service).some((v) => v.id.eq(s.id))).pluck((s) => s.id);
+    expect(matched).toEqual([1, 2, 3]);
+  });
+
   test("references the ORM never writes", async () => {
     await expectOddReferences(odd.adapter, "text");
+    await expectOddReferences(odd.undeclared, "text");
   });
 
   test("text that is not JSON names no target, and does not fail the statement", async () => {
     const broken = await open({ slips: [{ id: 1, text_ref: null, json_ref: "{not json" }] });
-    const slips = Slip.on(broken.adapter);
+    const slips = Slip.on(broken.undeclared);
     expect(await slips.where((s) => s.json.is(Service).none()).pluck((s) => s.id)).toEqual([1]);
     expect(await slips.where((s) => s.json.is(Service).some()).pluck((s) => s.id)).toEqual([]);
     await broken.db.destroy();
@@ -66,29 +94,11 @@ describe("is(Target) on the delimited and json layouts, on SQLite", () => {
 
   test("a uuid id in uppercase, and a number past a double, as in memory", async () => {
     const seed = unusualIds();
-    const { db, adapter } = await open(seed);
+    const { db, adapter, undeclared } = await open(seed);
     await expectUnusualIds(adapter);
+    await expectUnusualIds(undeclared);
     await expectUnusualIds(new FakeAdapter(seed, { models: singleColumnModels }));
     await db.destroy();
-  });
-
-  test("without canonicalJson the json layout is refused by name wherever it is read, the text layout is not", async () => {
-    const undeclared = new KyselyAdapter(seeded.db, { dialect: "sqlite" });
-    const slips = Slip.on(undeclared);
-    for (const query of [
-      slips.where((s) => s.json.is(Service).some()),
-      slips.where((s) => s.json.is(Service).none()),
-      slips.where((s) => s.json.is(Service).some((v) => v.id.eq(s.id))),
-      slips.order((s) => s.json.is(Service).name),
-      slips.annotate((s) => ({ name: s.json.is(Service).name })),
-      Stamp.on(undeclared).where((s) => s.slip.some((l) => l.json.is(Service).some())),
-      Stamp.on(undeclared).order((s) => s.slip.json.is(Service).name),
-      Stamp.on(undeclared).includes({ slip: Preload.annotate(Slip, (s) => ({ name: s.json.is(Service).name })) }),
-    ])
-      await expect((query as { all(): PromiseLike<unknown> }).all()).rejects.toThrow(
-        /polymorphic member whose reference is stored as json.*`jsonEquality`.*canonicalJson: true.*delimited layout/s,
-      );
-    expect(await slips.where((s) => s.text.is(Service).some()).order((s) => s.id).pluck((s) => s.id)).toEqual([1, 2, 3, 10]);
   });
 
   test("the text parse gives an id exactly where the built reference is equal", async () => {
