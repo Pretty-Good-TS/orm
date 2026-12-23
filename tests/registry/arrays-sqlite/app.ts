@@ -1,4 +1,5 @@
 import { Association, Column, Model, Preload } from "../../../src/index.js";
+import { Time } from "../../../src/plugins/time.js";
 import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
 
 // The arrayColumns capability, NEGATIVE half: SQLite has no array columns, so
@@ -10,6 +11,7 @@ import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
 interface SqliteDatabase {
   posts: { id: number; blog_id: number; title: string; tags: string };
   blogs: { id: number; tags: string };
+  visits: { id: number; at: string };
 }
 
 declare module "../../../src/index.js" {
@@ -82,3 +84,11 @@ void Post.groupBy((p) => p.blogId).aggregate((g) => ({ titles: g.pluck((p) => p.
 void Blog.includes({ posts: Preload.aggregate(Post, (p) => p.pluck((x) => x.title)) });
 // The whole relation's pluck reads one value per row, on every adapter.
 void Post.pluck((p) => p.title, { order: [(p) => p.id, "desc"], distinct: false });
+
+// The other plugin the kysely adapter mounts on Postgres alone, gated the
+// same way (`timeDerivations`).
+class Visit extends Model.define("Visit", "visits", { id: Column.Int32, at: Column.Instant }).base() {}
+// @ts-expect-error a refused derivation has no operators to call
+void Visit.where((v) => Time.startOf(v.at, { unit: "day", timeZone: "UTC" }).isNotNull());
+// @ts-expect-error and is no group key
+void Visit.groupBy((v) => Time.startOf(v.at, { unit: "day", timeZone: "UTC" }));

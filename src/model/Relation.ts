@@ -508,17 +508,17 @@ type IsJson<V> = "json" extends Column.KindOf<V> ? true : false;
 // asked like IsJson.
 export type IsArray<V> = "array" extends Column.KindOf<V> ? true : false;
 
-// The type-level half of the `arrayColumns` capability: whether the
-// REGISTERED adapter executes the array operators, by its own declaration
-// or by what its default plugins contribute (`Adapter.contributes`). An
-// adapter whose types say neither way reads as capable: an unregistered
-// program, or a capability typed `boolean`. The run time refuses each
-// operator by name there.
-export type CanUseArrays = Orm.DefaultAdapter extends {
-  readonly [Adapter.contributes]: { readonly arrayColumns: true };
+// The type-level half of a capability a plugin brings (`arrayColumns`,
+// `timeDerivations`): whether the REGISTERED adapter has it, by its own
+// declaration or by what its default plugins contribute
+// (`Adapter.contributes`). An adapter whose types say neither way reads as
+// capable: an unregistered program, or a capability typed `boolean`. The
+// run time refuses each operator by name there.
+export type CanUse<Name extends keyof Adapter["capabilities"]> = Orm.DefaultAdapter extends {
+  readonly [Adapter.contributes]: { readonly [N in Name]: true };
 }
   ? true
-  : Orm.DefaultAdapter["capabilities"] extends { readonly arrayColumns?: infer Flag }
+  : Orm.DefaultAdapter["capabilities"] extends { readonly [N in Name]?: infer Flag }
     ? // absent from a literal type infers `unknown`; false is false
       unknown extends Flag
       ? false
@@ -526,6 +526,7 @@ export type CanUseArrays = Orm.DefaultAdapter extends {
         ? false
         : true
     : false;
+export type CanUseArrays = CanUse<"arrayColumns">;
 
 // The type-level half of `arrayAggregates` (`pluck` per record and per
 // group), which only an adapter's own declaration can turn on. Read as

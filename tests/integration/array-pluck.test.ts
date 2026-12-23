@@ -16,6 +16,7 @@ import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
 import { agreeingIds } from "../helpers/parity.js";
 import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
+import { Time } from "../../src/plugins/time.js";
 
 // `pluck` per record and per group (array-columns.md, slice 2) on Postgres
 // and in the matcher over the same driver rows.
@@ -213,7 +214,7 @@ describe("pluck per record", () => {
   });
 
   test("a derivation over a column, distinct too", async () => {
-    const month = (i: any) => Derivation.startOf(i.at, { unit: "month", timeZone: "UTC" });
+    const month = (i: any) => Time.startOf(i.at, { unit: "month", timeZone: "UTC" });
     const plain = await perShelf((s) => s.items.pluck(month));
     expect((plain[0] as any[]).map(String)).toEqual([
       "2026-01-01T00:00:00Z",

@@ -362,6 +362,19 @@ registered, and are refused by name at run time. An adapter that sends queries e
 mounts `arrays()` from `@pretty-good/orm/plugins/arrays`, so that loaded
 records can serve preloads filtered by an array operator.
 
+`Time.startOf` truncates an instant to the start of its hour, day, week,
+month or year in a time zone, for example to group rows by day:
+
+```ts
+import { Time } from "@pretty-good/orm/plugins/time";
+
+Order.groupBy((o) => Time.startOf(o.placedAt, { unit: "day", timeZone: "America/Chicago" }));
+```
+
+It is a plugin with the same rules: mounted by default on Postgres, and a
+type error on MySQL and SQLite. An adapter that sends queries elsewhere
+mounts `time()` from the same module.
+
 node-postgres 8 parses some array types into JavaScript values that lose
 information: `numeric[]` into numbers, the timestamp and date arrays into
 `Date`, `interval[]` into objects. Have it return their text, which the

@@ -23,7 +23,6 @@ import {
   type TableOf,
 } from "../model/Relation.js";
 import Derivation from "../model/Derivation.js";
-import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import ArrayText from "../query/ArrayText.js";
 import CustomCondition from "../query/CustomCondition.js";
@@ -34,11 +33,12 @@ import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
 import { classifySqlError } from "./kysely-errors.js";
 import { ELEMENTS, postgresArrays } from "./kysely-arrays.js";
+import { postgresTime } from "./kysely-time.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
 
-export { postgresArrays };
+export { postgresArrays, postgresTime };
 
 /** One value crossing into the driver, in WIRE form already: the builders
  * encode through the column at the door (Column.encode), so a temporal
@@ -435,25 +435,6 @@ const coreDerivations = (
                 sqlTag` `
               )} end)`
     ),
-    // `startOf` is Postgres' three-argument `date_trunc`, which truncates
-    // in the named zone. MySQL and SQLite have no portable equivalent, so
-    // they carry no binding and refuse the statement by name
-    // (derived-values.md "Refusal"), as they do for `orm.json.at`.
-    ...(dialect !== "postgres"
-      ? []
-      : [
-          Adapter.Derivations.binder<NativeExpression<any, any>>().define(
-            Derivation.startOf,
-            (args) => {
-              // a node that crossed a JSON boundary was never checked
-              const refusal = Derived.startOfRefusal(args);
-              if (refusal !== undefined)
-                throw new Adapter.Refusal(`KyselyAdapter: orm.time.startOf: ${refusal}`);
-              return (of) => (eb, sqlTag) =>
-                sqlTag`date_trunc(${args.unit}, ${of(eb, sqlTag)}, ${args.timeZone})`;
-            },
-          ),
-        ]),
   ],
 });
 
@@ -573,7 +554,7 @@ export class KyselyAdapter<
     super(options, [
       coreDerivations(options.dialect),
       coreJson(options.dialect),
-      ...(options.dialect === "postgres" ? [postgresArrays()] : []),
+      ...(options.dialect === "postgres" ? [postgresArrays(), postgresTime()] : []),
       lowerIncludes(),
     ]);
     this.dialect = options.dialect;
@@ -613,9 +594,10 @@ export class KyselyAdapter<
   };
 
   /** What the default plugin set contributes, for the types: the array
-   * operators on Postgres (`postgresArrays`). */
+   * operators and the time derivations on Postgres (`postgresArrays`,
+   * `postgresTime`). */
   declare readonly [Adapter.contributes]: [D] extends ["postgres"]
-    ? { readonly arrayColumns: true }
+    ? { readonly arrayColumns: true; readonly timeDerivations: true }
     : {};
 
   /** The IR speaks dynamic table/column strings; the typed `db` is for the

@@ -3198,6 +3198,9 @@ list of records".
 
 ## 2026-11-14: `Derivation.startOf`, built and waiting on a ruling
 
+*Ruled 2026-12-23: it ships as a plugin, `Time.startOf`. See the entry of
+that date.*
+
 The second dire-driven addition is built in code and tests
 (`Derived.startOf` and `Derivation.startOf`, name `orm.time.startOf`,
 bound in kysely's `coreDerivations` on Postgres only as the
@@ -3869,3 +3872,17 @@ built, slice 2" lists what the build changed.
    `m.things.pluck(pick, options?)`.
 7. **Tickets** in gaps.md §4: derivations over an aggregate in `having`,
    and text `min` and `max` in the matcher.
+
+## 2026-12-23: Patrick's rulings on four open items
+
+The rule behind all of them, in his words: "don't do weird things for tiny
+edge cases that worsen the experience for most. only justified when there's
+real correctness issues for something that would matter in practice".
+
+1. **`startOf` is a plugin.** `Derivation.startOf` is now `Time.startOf`,
+   from the new export `@pretty-good/orm/plugins/time`; the wire name
+   (`orm.time.startOf`) is unchanged. `postgresTime()` holds the SQL and
+   the new `timeDerivations` capability, and is in the kysely adapter's
+   default set on Postgres. Record:
+   [derived-values.md](implemented/derived-values.md), "A calendar
+   truncation, as a plugin".

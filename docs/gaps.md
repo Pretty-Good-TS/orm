@@ -410,7 +410,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   not started. The statement, the kysely adapter and the matcher take any
   derivation over an aggregate; the refs offer an array's own operators
   over `pluck` and nothing else, so `having((g) =>
-  Derivation.startOf(g.max(...), ...))` cannot be written. *Fit:
+  Time.startOf(g.max(...), ...))` cannot be written. *Fit:
   natural.*
 - **The matcher's `min` and `max` of a text column** — found 2026-12-23,
   not started. Over rows (a scalar, a group, a fold of loaded records)

@@ -201,6 +201,13 @@ interface Adapter {
    * `jsonEquality`: without it every array operator and an array column's
    * slot in a write payload are refused at compile time.
    *
+   * `timeDerivations`: the stack executes the derivations of
+   * `@pretty-good/orm/plugins/time` (`Time.startOf`). Contributed by the
+   * plugin that binds them (`postgresTime()` on the kysely adapter) and
+   * read at the type level like `arrayColumns`: without it they are refused
+   * at compile time. At run time a derivation with no binding is refused by
+   * name, whatever the flag says.
+   *
    * `arrayAggregates`: the adapter computes the values of a set of rows as
    * one array (`Query.PluckAggregate`: `pluck` per record and per group).
    * Declared by the adapter, whose aggregate expression it is, and read at
@@ -225,6 +232,7 @@ interface Adapter {
     readonly firstRowPerGroup?: boolean;
     readonly polymorphicTargetIncludes?: boolean;
     readonly arrayColumns?: boolean;
+    readonly timeDerivations?: boolean;
     readonly arrayAggregates?: boolean;
     readonly jsonEquality: boolean;
   };

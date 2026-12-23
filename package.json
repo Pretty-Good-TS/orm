@@ -64,6 +64,10 @@
       "types": "./dist/types/plugins/arrays.d.ts",
       "import": "./dist/plugins/arrays.mjs"
     },
+    "./plugins/time": {
+      "types": "./dist/types/plugins/time.d.ts",
+      "import": "./dist/plugins/time.mjs"
+    },
     "./babel": {
       "types": "./dist/types/babel.d.ts",
       "import": "./dist/babel.mjs"

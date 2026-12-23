@@ -8,6 +8,7 @@ import Query from "../../src/query/Query.js";
 import Column from "../../src/model/Column.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import { arrays } from "../../src/plugins/arrays.js";
+import { time } from "../../src/plugins/time.js";
 // Side-effect: installs the Temporal global the seed normalization reads.
 import "../../src/query/Temporal.js";
 
@@ -119,7 +120,7 @@ export class FakeAdapter implements Adapter {
       models?: readonly { readonly modelName: string }[];
       /** Statement middleware — a MOUNTING list like the real surfaces:
        * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`),
-       * the defaults (`arrays()`) come after, and the function form edits
+       * the defaults (`arrays()`, `time()`) come after, and the function form edits
        * them. */
       plugins?: Adapter.Base.Options<unknown, unknown>["plugins"];
       /** Declared, never sniffed; defaults to Postgres like the test rig. */
@@ -175,7 +176,7 @@ export class FakeAdapter implements Adapter {
     };
     const given = options?.plugins;
     this.plugins = Adapter.flattenPlugins(
-      typeof given === "function" ? given([arrays()]) : [...(given ?? []), arrays()],
+      typeof given === "function" ? given([arrays(), time()]) : [...(given ?? []), arrays(), time()],
     );
     this.unique = options?.unique ?? {};
     this.capabilities = {

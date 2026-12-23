@@ -186,22 +186,6 @@ namespace Derivation {
   ]).output(
     Column.Int32,
   );
-
-  /** Core's calendar truncation, applicable: the instant at which the
-   * `unit` containing an instant begins in `timeZone`.
-   *
-   *     Derivation.startOf(r.someInstant, { unit: "day", timeZone: "America/Chicago" })
-   *
-   * A week starts on Monday. `timeZone` is required and is a named zone
-   * (an IANA name, or "UTC"), and both arguments are checked when the node
-   * is built. Use it to bucket rows by day, week or month in a zone, in
-   * any position a derived value goes. The kysely adapter binds it on
-   * Postgres only (`date_trunc` with a zone). The other dialects have no
-   * portable equivalent and refuse a statement that carries it. */
-  export const startOf = pending<
-    { readonly unit: Derived.StartOfUnit; readonly timeZone: string },
-    InputValue<typeof Column.Instant>
-  >(Derived.startOf, [Column.Instant]).output(Column.Instant);
 }
 
 export { Derivation };

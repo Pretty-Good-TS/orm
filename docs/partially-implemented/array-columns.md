@@ -92,8 +92,8 @@ Rulings on the revision (2026-12-22):
   bindings ship as a plugin; `Column.Array`, the codec and the types stay
   in core, gated by the capability the plugin contributes. (See "What is
   a plugin and what is core". This replaces the ruling that was pending
-  on derived-values.md principle 3, for arrays only; `startOf` still
-  waits for its own.)
+  on derived-values.md principle 3, for arrays only. `startOf` was ruled
+  the same way on 2026-12-23.)
 - **One new condition form takes a boolean-valued operand directly**,
   in place of "a boolean derivation compared to `true`". Json's `has`
   and `contains` move to it. (See "The `predicate` condition form".)
