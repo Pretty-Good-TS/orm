@@ -50,7 +50,11 @@ which of the two was written:
   `Template.create({ name: "n", cover: { title: "t" } })` insert a sheet
   with `kind` "cover", and the payload types make `kind` optional. A
   condition that is not a plain value (`like`, `isNotNull`, an `or`)
-  fills nothing. An explicit value wins.
+  fills nothing. An explicit value wins. An existing record passed to the
+  slot (`template.update({ cover: pageSheet })`) has the foreign key and
+  the same plain-value conditions written onto it, so the member is what
+  was written (decided 2026-12-22); the returned record's type shows
+  `kind` as "cover".
 
 ## Rules
 
@@ -610,12 +614,6 @@ These need no decision.
   matcher. Such a model already fails to decode the row; this is the one
   place where the wrong declaration changes which row is read before
   that.
-- **A record passed to a nested slot of an unordered relation target
-  with conditions** (`template.update({ cover: pageSheet })`) gets its
-  foreign key written and nothing else: the returned parent shows it as
-  the member even if it fails the relation's conditions, and a reload
-  does not. The ruling on filled writes covers new rows only. Open:
-  refuse such a record, or write the plain-value conditions onto it.
 - **The lateral form has not been run on MySQL.** It needs MySQL 8.0.14
   or later. Its SQL differs from the tested Postgres statement only in
   the NULL placement keys.

@@ -211,6 +211,17 @@ describe("no writes on a first-row member", () => {
     void template.plain.create({ title: "t" });
   });
 
+  test("a record passed to the slot comes back with the relation's plain-value conditions as written", async () => {
+    const template = (await Template.first())!;
+    const sheet = (await Sheet.first())!;
+    expectTypeOf(sheet.kind).toEqualTypeOf<Column.Branded<"page" | "cover", "text">>();
+    const updated = await template.update({ cover: sheet });
+    expectTypeOf(updated.cover.kind).toEqualTypeOf<Column.Branded<"cover", "text">>();
+    // a model-class target writes the key only
+    const plain = await template.update({ plain: sheet });
+    expectTypeOf(plain.plain.kind).toEqualTypeOf<Column.Branded<"page" | "cover", "text">>();
+  });
+
   test("a required first-row member is not a required slot", () => {
     class Shelf extends Model.define("TypeShelf", "type_shelves", { id: Column.Int32.pipe(Column.generated) })
       .associations(

@@ -23,6 +23,7 @@ import {
   Company,
   Folder,
   Remark,
+  Sheet,
   Shelf,
   Template,
   Version,
@@ -4318,6 +4319,38 @@ describe("a hasOne whose target is a relation", () => {
     // incremental sort over one company's equal-opened rows, never the table
     expect(text).toMatch(/plan_branches_first/);
     expect(text).not.toMatch(/Seq Scan on plan_branches|WindowAgg/);
+  });
+
+  test("an existing record in a nested slot of a relation target gets the key and the plain-value conditions", async () => {
+    // cover = Sheet.where({ kind: "cover" }).where(title like "%"); sheet 1
+    // is template 1's, kind "page"
+    const memory = new FakeAdapter({ templates: await rows("templates"), sheets: await rows("sheets") }, { models: pickModels });
+    try {
+      for (const executor of [adapter, memory]) {
+        const sheet = (await Sheet.on(executor).where({ id: 1 }).first())!;
+        expect([sheet.kind, sheet.templateId]).toEqual(["page", 1]);
+        const template = (await Template.on(executor).where({ id: 2 }).first())!;
+        const updated = await template.update({ cover: sheet });
+        // the member is what was written
+        expect([updated.cover.id, updated.cover.kind, updated.cover.templateId]).toEqual([1, "cover", 2]);
+        const stored = (await Sheet.on(executor).where({ id: 1 }).first())!;
+        expect([stored.kind, stored.templateId]).toEqual(["cover", 2]);
+        // and a reload finds it through the member
+        expect((await (await Template.on(executor).where({ id: 2 }).first())!.cover)?.id).toBe(1);
+        // already pointing and already a cover: nothing is written
+        const again = await (await Template.on(executor).where({ id: 2 }).first())!.update({ cover: stored });
+        expect(again.cover.id).toBe(1);
+      }
+      capturedSql.length = 0;
+      await db.updateTable("sheets").set({ kind: "page", template_id: 1 }).where("id", "=", 1).execute();
+      const template = (await Template.on(capturing).where({ id: 2 }).first())!;
+      await template.update({ cover: (await Sheet.on(capturing).where({ id: 1 }).first())! });
+      expect(capturedSql.find((statement) => statement.startsWith("update"))).toMatch(
+        /update "sheets" set .*"kind" = \$\d.*"template_id" = \$\d|update "sheets" set .*"template_id" = \$\d.*"kind" = \$\d/,
+      );
+    } finally {
+      await db.updateTable("sheets").set({ kind: "page", template_id: 1 }).where("id", "=", 1).execute();
+    }
   });
 
   test("composed into a hand-written kysely query through relation.filter", async () => {
