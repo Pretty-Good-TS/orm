@@ -10,6 +10,8 @@ import { translateDriverDates } from "../../src/plugins/translate-driver-dates.j
 import Adapter from "../../src/query/Adapter.js";
 import ArrayOperators from "../../src/query/ArrayOperators.js";
 import Derived from "../../src/query/Derived.js";
+import Preload from "../../src/model/Preload.js";
+import { stateOf } from "../../src/model/Relation.js";
 import Matcher from "../../src/query/Matcher.js";
 import type Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
@@ -218,6 +220,162 @@ describe("the ref methods", () => {
     expect(() => (Doc as any).max((d: any) => d.tags)).toThrow(/picks a whole array/);
     expect(() => Column.Array.has({} as any, { value: "a" })).toThrow(/takes a reference to an array column/);
     expect(() => Column.Array.length("abc" as any)).toThrow(/takes a reference to an array column/);
+  });
+});
+
+describe("derived arrays and element aggregates", () => {
+  const where = (build: (d: any) => any) => () => Doc.where(build);
+  const operandOf = async (pick: (d: any) => any) => {
+    const adapter = fakeOf();
+    await (Doc as any).on(adapter).select((d: any) => ({ v: pick(d) })).all();
+    return json(adapter.lastSelect().projection!.entries[0]!.value);
+  };
+
+  test("append is concat of one element; each keeps the column's kinds", async () => {
+    const of = { column: "scores" };
+    const kinds = { kind: "array", element: "int32" };
+    expect(await operandOf((d) => d.scores.append(3))).toEqual({
+      derived: { of, name: "orm.array.concat", args: { list: [3] }, ...kinds },
+    });
+    expect(await operandOf((d) => d.scores.concat([3, null]))).toEqual({
+      derived: { of, name: "orm.array.concat", args: { list: [3, null] }, ...kinds },
+    });
+    expect(await operandOf((d) => d.scores.remove(null))).toEqual({
+      derived: { of, name: "orm.array.remove", args: { value: null }, ...kinds },
+    });
+    expect(await operandOf((d) => d.scores.sum())).toEqual({
+      derived: { of, name: "orm.array.sum", args: {}, kind: "int64" },
+    });
+    expect(await operandOf((d) => d.scores.max())).toEqual({
+      derived: { of, name: "orm.array.max", args: {}, kind: "int32" },
+    });
+  });
+
+  test("refuse by name what the types refuse", () => {
+    expect(where((d) => d.tags.append(null).has("a"))).toThrow(/append on "tags" of RuntimeDoc/);
+    expect(where((d) => d.tags.remove(null).has("a"))).toThrow(/remove on "tags"/);
+    expect(where((d) => d.tags.concat("a").has("a"))).toThrow(/concat on "tags".*takes an array/);
+    expect(where((d) => d.scores.append(undefined).has(1))).toThrow(/append on "scores"/);
+    expect(where((d) => d.tags.sum().gt(1))).toThrow(/text elements have no sum/);
+    expect(where((d) => d.amounts.avg().gt(1))).toThrow(/numeric elements have no avg/);
+  });
+
+  test("the first or last text is the database's to pick, unless the adapter has its order", () => {
+    const supports = (adapter: FakeAdapter, build: (d: any) => any) => {
+      const relation = Doc.on(adapter).where(build);
+      return Matcher.forAdapter(adapter).supports(stateOf(relation)!.conditions);
+    };
+    const plain = fakeOf();
+    const collated = fakeOf({ matcher: { compareText: (a, b) => a.localeCompare(b) } });
+    expect(supports(plain, (d) => d.scores.max().gt(1))).toBe(true);
+    expect(supports(plain, (d) => d.tags.max().eq("b"))).toBe(false);
+    expect(supports(collated, (d) => d.tags.max().eq("b"))).toBe(true);
+    // an override answers for the order it picks by
+    expect(supports(fakeOf({ matcher: { derivations: { "orm.array.max": () => "b" } } }), (d) => d.tags.max().eq("b"))).toBe(true);
+  });
+});
+
+describe("pluck as an aggregate", () => {
+  const plucked = async (pick: (o: any) => any) => {
+    const adapter = fakeOf();
+    await (Owner as any).on(adapter).select((o: any) => ({ v: pick(o) })).all();
+    const { value } = adapter.lastSelect().projection!.entries[0]!;
+    return json((value as any).scalar.select);
+  };
+
+  test("states its order in full, the value last; no placement where nothing is NULL", async () => {
+    expect(await plucked((o) => o.docs.pluck((d: any) => d.id))).toEqual({
+      agg: "pluck",
+      operand: { column: "id" },
+      kind: "array",
+      element: "int32",
+      order: [{ operand: { column: "id" }, direction: "asc" }],
+    });
+    const byCount = {
+      derived: { of: { column: "scores" }, name: "orm.array.length", args: {}, kind: "int32" },
+    };
+    expect(
+      await plucked((o) => o.docs.pluck((d: any) => d.id, { order: [[(d: any) => d.scores.length(), "desc"], [(d: any) => d.ownerId]] })),
+    ).toMatchObject({
+      order: [
+        { operand: byCount, direction: "desc", nulls: "last" },
+        { operand: { column: "owner_id" }, direction: "asc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+    });
+    const distinct = await plucked((o) =>
+      o.docs.pluck((d: any) => d.id, { distinct: true, order: [(d: any) => d.id, "desc"] }),
+    );
+    expect(distinct).toMatchObject({ distinct: true, order: [{ operand: { column: "id" }, direction: "desc" }] });
+    expect((distinct as any).order).toHaveLength(1);
+  });
+
+  test("refuses by name what the types refuse", () => {
+    const pluck = (pick: any, options?: any) => () => (Owner as any).where((o: any) => o.docs.pluck(pick, options).has(1));
+    expect(pluck((d: any) => d.tags)).toThrow(/pluck\(\.\.\.\).*picks a whole array/);
+    expect(pluck((d: any) => d.owner.id)).toThrow(/association scalars cannot aggregate/);
+    expect(pluck("id")).toThrow(/takes a column pick/);
+    expect(pluck((d: any) => d.id, { distinct: true, order: [(d: any) => d.ownerId] })).toThrow(
+      /distinct values can be ordered by the value itself only/,
+    );
+    expect(pluck((d: any) => d.id, { order: [(d: any) => d.owner.id] })).toThrow(/ordered by an association value/);
+    expect(pluck((d: any) => d.id, { order: ["id"] })).toThrow(/takes what order\(\) takes/);
+    expect(pluck((d: any) => d.id, { order: "id" })).toThrow(/takes \{ order, distinct \}/);
+    expect(() => (Doc as any).pluck((d: any) => d.id, { distinct: true, order: [(d: any) => d.ownerId] })).toThrow(
+      /ordered by the value itself only/,
+    );
+    const groups = (Doc as any).groupBy((d: any) => d.ownerId).aggregate((g: any) => ({ n: g.count() }));
+    const having = (build: any) => () => groups.having(build);
+    expect(having((g: any) => g.pluck((d: any) => d.id).some())).toThrow(/having takes a comparison/);
+    expect(having((g: any) => g.pluck((d: any) => d.id).length())).toThrow(/having takes a comparison/);
+    expect(having((g: any) => g.count().eq(g.count()))).toThrow(/compares with a value, not with a ref/);
+    expect(() =>
+      (Doc as any).groupBy((d: any) => d.ownerId).aggregate((g: any) => ({ n: g.pluck((d: any) => d.id).length() })),
+    ).toThrow(/is not an aggregate ref/);
+  });
+
+  test("needs the arrayAggregates capability, in every position", async () => {
+    const without = fakeOf({ capabilities: { arrayAggregates: false } });
+    const refused = async (run: any) => await expect(run).rejects.toThrow(/arrayAggregates/);
+    await refused(Owner.on(without).where((o) => o.docs.pluck((d) => d.id).has(1)).all());
+    await refused(Owner.on(without).select((o) => ({ v: o.docs.pluck((d) => d.id).length() })).all());
+    await refused(
+      Owner.on(without).includes({ docs: Preload.aggregate(Doc, (p) => p.pluck((d) => d.id)) }).all(),
+    );
+    const groups = Doc.on(without).groupBy((d) => d.ownerId);
+    await refused(groups.aggregate((g) => ({ v: g.pluck((d) => d.id) })).all());
+    await refused(
+      groups.aggregate((g) => ({ n: g.count() })).having((g) => g.pluck((d) => d.id).length().gt(1)).all(),
+    );
+    expect((await groups.aggregate((g) => ({ n: g.count() })).all()).get(1)).toEqual({ n: 2 });
+  });
+
+  test("lower-scalar-aggregates computes it, an owner with no row having an empty array", async () => {
+    const lowered = fakeOf({ plugins: [lowerScalarAggregates()], capabilities: { scalarSubqueries: false } });
+    const owners = async (build: (o: any) => any) =>
+      (await (Owner as any).on(lowered).where(build).all()).map((o: any) => o.id);
+    const ids = (o: any) => o.docs.pluck((d: any) => d.id);
+    expect(await owners((o) => ids(o).eq([1, 2]))).toEqual([1]);
+    expect(await owners((o) => ids(o).eq([]))).toEqual([3]);
+    expect(await owners((o) => ids(o).has(3))).toEqual([2]);
+    expect(await owners((o) => ids(o).length().lt(2))).toEqual([2, 3]);
+    expect(await owners((o) => ids(o).some((id: any) => id.gt(2)))).toEqual([2]);
+    await expect(
+      (Owner as any).on(lowered).where((o: any) => ids(o).some((id: any) => id.eq(o.id))).all(),
+    ).rejects.toThrow(/compared against an outer COLUMN/);
+    const values = await (Owner as any).on(lowered).select((o: any) => ({ v: ids(o) })).all();
+    expect(values.map((row: any) => row.v)).toEqual([[1, 2], [3], []]);
+    const annotated = await (Owner as any).on(lowered).annotate((o: any) => ({ v: ids(o) })).all();
+    expect(annotated.map((row: any) => row.v)).toEqual([[1, 2], [3], []]);
+  });
+
+  test("a preload demand of a derived value, or of a derived order, is refused", async () => {
+    const demand = (pick: any, options?: any) =>
+      Owner.on(fakeOf()).includes({ docs: (Preload as any).aggregate(Doc, (p: any) => p.pluck(pick, options)) }).all();
+    await expect(demand((d: any) => d.tags.length())).rejects.toThrow(/a derived pick cannot be served/);
+    await expect(demand((d: any) => d.id, { order: [(d: any) => d.tags.length()] })).rejects.toThrow(
+      /cannot be served/,
+    );
   });
 });
 

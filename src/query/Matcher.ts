@@ -428,17 +428,22 @@ namespace Matcher {
       return column === undefined ? undefined : Column.info(column).kind;
     };
 
-    /** A derivation's evaluator: the override by wire name wins, then the
+    /** A derivation's evaluation: the override by wire name wins, then the
      * definition the node carries in process, then the one the adapter's
      * plugins mount under that name, then core's built-in table (a
      * rehydrated core node). */
-    const derivationEvaluator = (
-      node: Query.Derived<unknown>,
-    ): Derived.Evaluator<any> | undefined =>
-      derivations[node.name] ??
-      Derived.of(node)?.evaluate ??
-      mounted.get(node.name)?.evaluate ??
-      Derived.builtins.get(node.name)?.evaluate;
+    const evaluableOf = (node: Query.Derived<unknown>): Derived.Evaluable | undefined => {
+      const definition = [
+        Derived.of(node),
+        mounted.get(node.name),
+        Derived.builtins.get(node.name),
+      ].find((known): known is Derived.Evaluable & Derived.Definition<any> => known?.evaluate !== undefined);
+      const evaluate = derivations[node.name];
+      // An override answers for the order it picks by.
+      return evaluate === undefined
+        ? definition
+        : { evaluate, ...(definition?.calledOnNull ? { calledOnNull: true } : {}) };
+    };
 
     /** One column of a row in its wire form (`Column.wireOf`: a driver may
      * hand an array back as text). */
@@ -465,8 +470,8 @@ namespace Matcher {
         },
         scalar: (scalar) => scalarValue(scalar, stack),
         derived: (inner, node) => {
-          const evaluator = derivationEvaluator(node);
-          if (!evaluator)
+          const evaluable = evaluableOf(node);
+          if (!evaluable)
             throw new Adapter.Refusal(
               `The derivation "${node.name}" has no in-memory semantics ` +
                 `here: its definition carries no \`evaluate\` (or never ` +
@@ -478,8 +483,9 @@ namespace Matcher {
           return Derived.evaluate(
             node,
             inner,
-            evaluator,
+            evaluable,
             operandColumn(node.of as Query.StatementOperand, stack[stack.length - 1]!),
+            ordered,
           );
         },
       });
@@ -910,7 +916,14 @@ namespace Matcher {
             (entry) => operandOk(entry.operand) && faithfulOrder(entry.operand, scalar.table),
           ) &&
           scalar.conditions.every(supportsOne),
-        derived: (inner, node) => inner && derivationEvaluator(node) !== undefined,
+        derived: (inner, node) => {
+          const evaluable = evaluableOf(node);
+          return (
+            inner &&
+            evaluable !== undefined &&
+            (evaluable.picksByOrder !== true || node.kind !== "text" || compareText !== undefined)
+          );
+        },
       });
 
     const supportsOne = (condition: Query.Condition): boolean => {
@@ -985,7 +998,7 @@ namespace Matcher {
           ) === true
         );
       },
-      evaluable: (node) => derivationEvaluator(node) !== undefined,
+      evaluable: (node) => evaluableOf(node) !== undefined,
       supports: (conditions) => conditions.every(supportsOne),
     };
   };

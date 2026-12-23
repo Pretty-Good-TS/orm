@@ -840,6 +840,41 @@ export type ElementRef<E> = DerivedRef<
 >;
 type ElementFilter<V, R extends WhereExpr> = (element: ElementRef<Column.ElementOf<V>>) => R;
 
+/** An array computed from one: every array operator again, over the
+ * element's own type (as `ArrayTests`, never over the column's). */
+type DerivedArrayRef<E, Root extends "column" | "scalar", Opaque extends boolean, Null> = DerivedRef<
+  Column.Branded<Column.ArrayValue<E>, "array">,
+  Root,
+  Opaque,
+  "array",
+  Null
+>;
+type AppendedRef<V, Root extends "column" | "scalar", Opaque extends boolean> = DerivedArrayRef<
+  Column.ElementOf<V>,
+  Root,
+  Opaque,
+  Root extends "scalar" ? Extract<V, null> : never
+>;
+type ElementExtreme<E, Root extends "column" | "scalar", Opaque extends boolean> =
+  IsComparable<NonNullable<E>> extends true
+    ? DerivedRef<NonNullable<E>, Root, Opaque>
+    : Orm.TypeError<"The elements of this array have no order, so there is no least or greatest one">;
+type IntegerKind = "int16" | "int32" | "int64";
+/** `Integers` is the kind integer elements give; floats always give
+ * `float64`. */
+type ElementTotal<
+  E,
+  Integers extends "int64" | "float64",
+  Root extends "column" | "scalar",
+  Opaque extends boolean,
+> = [Column.KindOf<E>] extends [IntegerKind | "float32" | "float64"]
+  ? DerivedRef<
+      Column.Branded<number, Column.KindOf<E> extends IntegerKind ? Integers : "float64">,
+      Root,
+      Opaque
+    >
+  : Orm.TypeError<"Only an array of integers or floats has a sum and a mean">;
+
 /** The operators of an array ref (array-columns.md "The operator surface").
  * `Root` is `"scalar"` where the array is reached through a singular
  * association path. */
@@ -880,6 +915,24 @@ type ArrayOperators<
       at(
         index: number,
       ): DerivedRef<NonNullable<Column.ElementOf<V>>, Root, Opaque>;
+      /** The array with the element added at its end. A NULL array counts as
+       * an empty one; through an association, a missing row is NULL. */
+      append(element: Column.Untagged<Column.ElementOf<V>>): AppendedRef<V, Root, Opaque>;
+      /** The array with the elements added at its end, as `append`. */
+      concat(elements: readonly Column.Untagged<Column.ElementOf<V>>[]): AppendedRef<V, Root, Opaque>;
+      /** The array without the elements equal to this one (for `null`,
+       * without its null elements); NULL for a NULL array. */
+      remove(
+        element: Column.Untagged<Column.ElementOf<V>>,
+      ): DerivedArrayRef<Column.ElementOf<V>, Root, Opaque, Extract<V, null>>;
+      /** The least element, null ones skipped; NULL when there is none. */
+      min(): ElementExtreme<Column.ElementOf<V>, Root, Opaque>;
+      /** The greatest element, null ones skipped; NULL when there is none. */
+      max(): ElementExtreme<Column.ElementOf<V>, Root, Opaque>;
+      /** The sum of the elements, null ones skipped; NULL when there is none. */
+      sum(): ElementTotal<Column.ElementOf<V>, "int64", Root, Opaque>;
+      /** The mean of the elements, null ones skipped; NULL when there is none. */
+      avg(): ElementTotal<Column.ElementOf<V>, "float64", Root, Opaque>;
       /** At least one element passes the filter, or, with none given, the
        * array has an element. Never UNKNOWN: an empty and a NULL array have
        * no element. The filter compares the element with a value or with a
@@ -910,6 +963,13 @@ type ArrayOperators<
       overlaps(elements: unknown): ArraysRefused;
       length(): ArraysRefused;
       at(index: number): ArraysRefused;
+      append(element: unknown): ArraysRefused;
+      concat(elements: unknown): ArraysRefused;
+      remove(element: unknown): ArraysRefused;
+      min(): ArraysRefused;
+      max(): ArraysRefused;
+      sum(): ArraysRefused;
+      avg(): ArraysRefused;
       some(filter?: unknown): ArraysRefused;
       none(filter?: unknown): ArraysRefused;
       every(filter: unknown): ArraysRefused;
@@ -4107,6 +4167,36 @@ const arrayOperators = (ref: object, schema: Column.Any, on: string) => {
     containedBy: list(ArrayOperators.containedBy, "containedBy"),
     overlaps: list(ArrayOperators.overlaps, "overlaps"),
   };
+  // An element an array of this column can hold, null for a nullable one.
+  const held = (value: unknown, what: string): unknown =>
+    value === null && Column.isNullable(element) ? null : encode(value, what);
+  const joined = (verb: string, values: unknown) => {
+    const what = `${verb} on ${on}`;
+    if (!Array.isArray(values)) throw new Error(`${what} takes an array of elements.`);
+    return applySignature(
+      ArrayOperators.concat,
+      schema,
+      ref,
+      { list: values.map((value) => held(value, what)) },
+      what,
+    );
+  };
+  const fold = (verb: "min" | "max" | "sum" | "avg") => () => {
+    const what = `${verb} on ${on}`;
+    const { kind, order } = Column.info(element);
+    const picks = verb === "min" || verb === "max";
+    if (order === "declaration") refusePositional(verb, `the elements of ${on}`);
+    const folded = Query.Aggregate.kindOf(verb, kind);
+    if (folded === undefined || kind === "boolean")
+      throw new Error(`${what}: ${kind} elements have no ${verb}.`);
+    return applySignature(
+      ArrayOperators[verb],
+      picks ? element : Column.ofKind(folded),
+      ref,
+      {},
+      what,
+    );
+  };
   const unordered = (verb: string) => (): never => {
     throw new Error(
       `${verb} on ${on}: a whole array has no order here; compare its length() or one element, at(i).`,
@@ -4132,6 +4222,16 @@ const arrayOperators = (ref: object, schema: Column.Any, on: string) => {
         on,
       );
     },
+    append: (value: unknown) => joined("append", [value]),
+    concat: (values: unknown) => joined("concat", values),
+    remove: (value: unknown) => {
+      const what = `remove on ${on}`;
+      return applySignature(ArrayOperators.remove, schema, ref, { value: held(value, what) }, what);
+    },
+    min: fold("min"),
+    max: fold("max"),
+    sum: fold("sum"),
+    avg: fold("avg"),
     ...elementTests(ref as OperandRef, element, on),
     gt: unordered("gt"),
     gte: unordered("gte"),

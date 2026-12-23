@@ -33,7 +33,7 @@ import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
 import { classifySqlError } from "./kysely-errors.js";
-import { postgresArrays } from "./kysely-arrays.js";
+import { ELEMENTS, postgresArrays } from "./kysely-arrays.js";
 import { lowerIncludes } from "../plugins/lower-includes.js";
 import Query from "../query/Query.js";
 import Wire from "../query/Wire.js";
@@ -148,11 +148,6 @@ const qualify = (table: string, condition: Query.Condition): Query.Condition =>
         ),
       )
     : condition;
-
-/** The name an array's elements are selected under, as the one column
- * `value`. The element's own column is always written qualified with it, so
- * a column of the row called `value` is not mistaken for it. */
-const ELEMENTS = "$e";
 
 // A custom condition's args are opaque to qualification except the ones
 // its definition declares as column names (`columns`): those are

@@ -11,23 +11,62 @@ type Semantics<Args> = (
   args: Args,
   same: (a: unknown, b: unknown) => boolean,
   output: Column.Any,
+  kinds: { readonly element: Column.ScalarKind | undefined; readonly order: Derived.Order },
 ) => unknown;
+
+const plainOrder: Derived.Order = (kind, a, b) => Column.compare(kind, a, b) ?? 0;
 
 const define = <Args>(
   signature: Derived.Signature,
   semantics: Semantics<Args>,
+  traits: Pick<Derived.Definition<Args>, "calledOnNull" | "picksByOrder"> = {},
 ): Derived.Carrier<Args> => ({
   [Derived.ref]: {
     ...signature,
-    evaluate: (value, args, output, input) => {
-      const elements = ArrayOperators.elementsOf(value, `The derivation "${signature.name}"`);
-      const kind = input === undefined ? undefined : Column.kindedOf(input)?.element;
-      return semantics(elements, args, (a, b) => Column.sameElement(kind, a, b), output);
+    ...traits,
+    evaluate: (value, args, output, input, order = plainOrder) => {
+      // Null reaches only a definition that is called on it, to which a
+      // NULL array is an empty one.
+      const elements =
+        value === null
+          ? []
+          : ArrayOperators.elementsOf(value, `The derivation "${signature.name}"`);
+      const element = input === undefined ? undefined : Column.kindedOf(input)?.element;
+      return semantics(elements, args, (a, b) => Column.sameElement(element, a, b), output, {
+        element,
+        order,
+      });
     },
   },
 });
 
 const isNull = (value: unknown): boolean => value === null || value === undefined;
+
+/** The first of the non-null elements under their order, the last for a
+ * `sign` of -1; null when there is none. */
+const extreme =
+  (sign: 1 | -1): Semantics<ArrayOperators.NoArgs> =>
+  (elements, _args, _same, output, { element, order }) => {
+    const { kind } = Column.info(output);
+    const values = elements
+      .filter((value) => !isNull(value))
+      .map((value) => Column.canonicalElement(kind, value));
+    return values.length === 0
+      ? null
+      : values.reduce((a, b) => (sign * order(element ?? kind, b, a) < 0 ? b : a));
+  };
+
+/** The sum of the non-null elements and their count: exact for integers of
+ * any size, as Postgres adds them. */
+const total = (elements: readonly unknown[], element: Column.ScalarKind | undefined) => {
+  const values = elements
+    .filter((value) => !isNull(value))
+    .map((value) => Column.numberOf(element, value) ?? Number(value));
+  const sum = values.every((value) => typeof value === "bigint" || Number.isSafeInteger(value))
+    ? values.reduce((a: bigint, b) => a + BigInt(b), 0n)
+    : values.reduce((a: number, b) => a + Number(b), 0);
+  return { sum, count: values.length };
+};
 
 /**
  * The array operators' definitions: name, accepted kind and in-memory
@@ -90,6 +129,57 @@ export namespace Arrays {
     ArrayOperators.at,
     (elements, { index }, _same, output) =>
       Column.canonicalElement(Column.info(output).kind, elements.at(index)),
+  );
+
+  /** The array with the list's elements at its end. A NULL array counts as
+   * an empty one, as Postgres' `array_cat` and `array_append` have it. */
+  export const concat = define<ArrayOperators.Elements>(
+    ArrayOperators.concat,
+    (elements, { list }) => [...elements, ...list],
+    { calledOnNull: true },
+  );
+
+  /** The array without the elements equal to the value; for null, without
+   * its null elements. */
+  export const remove = define<ArrayOperators.Removed>(
+    ArrayOperators.remove,
+    (elements, { value }, same) =>
+      elements.filter((element) =>
+        isNull(value) || isNull(element) ? isNull(value) !== isNull(element) : !same(element, value),
+      ),
+  );
+
+  /** The least element, null ones skipped; NULL when there is none. */
+  export const min = define<ArrayOperators.NoArgs>(ArrayOperators.min, extreme(1), {
+    picksByOrder: true,
+  });
+
+  /** The greatest element, null ones skipped; NULL when there is none. */
+  export const max = define<ArrayOperators.NoArgs>(ArrayOperators.max, extreme(-1), {
+    picksByOrder: true,
+  });
+
+  /** The sum of the elements, null ones skipped; NULL when there is none. */
+  export const sum = define<ArrayOperators.NoArgs>(
+    ArrayOperators.sum,
+    (elements, _args, _same, _output, { element }) => {
+      const { sum: value, count } = total(elements, element);
+      if (count === 0) return null;
+      return typeof value === "bigint" && Number.isSafeInteger(Number(value))
+        ? Number(value)
+        : typeof value === "bigint"
+          ? value.toString()
+          : value;
+    },
+  );
+
+  /** The mean of the elements, null ones skipped; NULL when there is none. */
+  export const avg = define<ArrayOperators.NoArgs>(
+    ArrayOperators.avg,
+    (elements, _args, _same, _output, { element }) => {
+      const { sum: value, count } = total(elements, element);
+      return count === 0 ? null : Number(value) / count;
+    },
   );
 }
 

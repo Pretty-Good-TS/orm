@@ -21,7 +21,14 @@ declare module "../../../src/index.js" {
 class Blog extends Model.define("Blog", "blogs", {
   id: Column.Int32,
   tags: Column.Array(Column.String),
-}).base() {}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        posts = Association.hasMany(Post, { inverse: (p) => p.blog });
+      },
+  )
+  .base() {}
 
 // The declaration itself is never gated: model modules are shared between
 // programs that have different adapters.
@@ -48,3 +55,11 @@ void Post.where((p) => p.blog.tags.has("a"));
 void Post.where({ tags: ["a"] });
 void Post.create({ id: 1, blogId: 1, title: "t", tags: ["a"] });
 void Post.where({ id: 1 }).updateAll({ tags: ["a"] });
+
+void Post.where((p) => p.tags.some((tag) => tag.eq("a")));
+void Post.where((p) => p.tags.append("a").has("a"));
+void Post.order((p) => p.tags.max());
+// `pluck` per record is the adapter's own capability, which a plugin's array
+// columns do not bring.
+// @ts-expect-error arrayAggregates is not declared
+void Blog.where((b) => b.posts.pluck((p) => p.title).has("a"));

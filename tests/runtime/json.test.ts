@@ -383,7 +383,9 @@ describe("orm.json.at evaluation", () => {
     Derived.evaluate(
       { of: { column: "data" }, name: "orm.json.at", args: { path }, kind },
       text,
-      Derived.at.evaluate!,
+      { evaluate: Derived.at.evaluate! },
+      undefined,
+      () => 0,
     );
 
   test("walks object keys and array indexes, from the end for a negative index", () => {

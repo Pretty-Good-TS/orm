@@ -1,4 +1,4 @@
-import { Association, Column, Model } from "../../../src/index.js";
+import { Association, Column, Model, Preload } from "../../../src/index.js";
 import type { KyselyAdapter } from "../../../src/adapters/kysely.js";
 
 // The arrayColumns capability, NEGATIVE half: SQLite has no array columns, so
@@ -21,7 +21,14 @@ declare module "../../../src/index.js" {
 class Blog extends Model.define("Blog", "blogs", {
   id: Column.Int32,
   tags: Column.Array(Column.String),
-}).base() {}
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        posts = Association.hasMany(Post, { inverse: (p) => p.blog });
+      },
+  )
+  .base() {}
 
 // The declaration itself is never gated: model modules are shared between
 // programs that have different adapters.
@@ -60,3 +67,18 @@ void Post.where({ tags: ["a"] });
 void Post.create({ id: 1, blogId: 1, title: "t", tags: ["a"] });
 // @ts-expect-error the slot of an update
 void Post.where({ id: 1 }).updateAll({ tags: ["a"] });
+
+// @ts-expect-error an element filter
+void Post.where((p) => p.tags.some((tag) => tag.eq("a")));
+// @ts-expect-error a derived array has no operators to call
+void Post.where((p) => p.tags.append("a").has("a"));
+// @ts-expect-error nor has an element aggregate
+void Post.order((p) => p.tags.max());
+// @ts-expect-error an array of values per record: arrayAggregates, the adapter's own flag
+void Blog.where((b) => b.posts.pluck((p) => p.title).has("a"));
+// @ts-expect-error and per group
+void Post.groupBy((p) => p.blogId).aggregate((g) => ({ titles: g.pluck((p) => p.title) }));
+// @ts-expect-error and as a preload demand
+void Blog.includes({ posts: Preload.aggregate(Post, (p) => p.pluck((x) => x.title)) });
+// The whole relation's pluck reads one value per row, on every adapter.
+void Post.pluck((p) => p.title, { order: [(p) => p.id, "desc"], distinct: false });

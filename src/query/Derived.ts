@@ -16,17 +16,22 @@ namespace Derived {
    * text, ISO text, a number), `output` the column the node yields (what
    * the result must be the wire form of; `at`'s cast reads its kind), the
    * result is that wire form. Never called with null (the framework
-   * returns null first); returning `undefined` means SQL UNKNOWN, carried
+   * returns null first) unless the definition is `calledOnNull`; returning
+   * `undefined` means SQL UNKNOWN, carried
    * as null. `input` is the column the value was read from, for a
    * derivation whose result depends on more than its input's kind (an
    * array's element); undefined when it is not known: the node crossed a
-   * JSON boundary and the matcher has no `columns` hook. */
+   * JSON boundary and the matcher has no `columns` hook. `order` is the
+   * matcher's comparison of two non-null values of a kind, which it always
+   * passes; a direct caller may leave it out. */
   export type Evaluator<Args, In = unknown> = (
     value: In,
     args: Args,
     output: Column.Any,
     input: Column.Any | undefined,
+    order?: Order,
   ) => unknown;
+  export type Order = (kind: Column.Kind | undefined, a: unknown, b: unknown) => number;
 
   /** What a builder must know to build a node: the wire name and the
    * accepted kinds. Core holds only this for an operator whose definition
@@ -50,6 +55,15 @@ namespace Derived {
      * (`node` below), by throwing an error that starts with `what`. Core's
      * own definitions only: `Derivation.define` does not offer it. */
     readonly check?: (args: Args, what: string) => void;
+    /** Evaluated on a NULL input too, with `null` as the value (Postgres'
+     * "called on null input"), where every other derivation of NULL is
+     * NULL. Not offered by `Derivation.define`. */
+    readonly calledOnNull?: true;
+    /** The result is the first or last of several values under their order,
+     * so of texts only the database's collation has it: a matcher without
+     * `compareText` reports such a node unsupported. Not offered by
+     * `Derivation.define`. */
+    readonly picksByOrder?: true;
     readonly [argsType]?: (args: Args) => Args;
   }
 
@@ -57,6 +71,11 @@ namespace Derived {
    * value carry their definition under. Symbol-keyed so JSON.stringify
    * never sees it: the enumerable IR stays plain JSON. */
   export const ref = Symbol("orm.derived");
+
+  /** What an evaluation takes from a definition. */
+  export type Evaluable = Pick<Definition<any>, "calledOnNull" | "picksByOrder"> & {
+    readonly evaluate: Evaluator<any>;
+  };
 
   export type Carrier<Args> = { readonly [ref]: Definition<Args> };
 
@@ -400,13 +419,16 @@ namespace Derived {
   export const evaluate = (
     node: Query.Derived<unknown>,
     inner: unknown,
-    evaluator: Evaluator<any>,
-    known?: Column.Any,
+    { evaluate: evaluator, calledOnNull }: Evaluable,
+    known: Column.Any | undefined,
+    order: Order,
   ): unknown => {
-    if (inner === null || inner === undefined) return null;
+    if ((inner === null || inner === undefined) && calledOnNull !== true) return null;
     const input = ((node as any)[inputColumn] as Column.Any | undefined) ?? known;
-    const value = Column.wireOf(() => input, inner);
-    return evaluator(value, node.args, outputOf(node) ?? Column.ofKind(node), input) ?? null;
+    const value = Column.wireOf(() => input, inner ?? null);
+    return (
+      evaluator(value, node.args, outputOf(node) ?? Column.ofKind(node), input, order) ?? null
+    );
   };
 
   /** Builds a derived operand over `of` from its signature, refusing an

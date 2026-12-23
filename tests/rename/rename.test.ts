@@ -669,6 +669,9 @@ describe("rename propagation", () => {
       "s.labels.length()",
       "Column.Array.has(s.labels",
       "s.shelf.labels.at(0)",
+      "s.labels.some(",
+      's.labels.append("used")',
+      "s.labels.max()",
       "{ id: 1, labels: [] }",
       'updateAll({ labels: ["used"] })',
       'Shelf.where({ labels: ["used"] })',
@@ -680,6 +683,25 @@ describe("rename propagation", () => {
     // and back, from a site whose key the narrowing also reads
     const back = renameTargets(file, positionOf(file, sites[0]!, "labels"));
     expectSite(back, file, declaration, "labels");
+  });
+
+  test("a plucked column ↔ its picks, orders and preload demands", () => {
+    const file = fixture("arrays.ts");
+    const declaration = "code: Column.String";
+    const sites = [
+      "slot.code",
+      "o.code",
+      "s.code, { distinct",
+      "h.code",
+      "w.code",
+      "d.code",
+      "e.code",
+      "a.code",
+      "b.code",
+    ];
+    const codes = renameTargets(file, positionOf(file, declaration, "code"));
+    for (const site of sites) expectSite(codes, file, site, "code");
+    expectSite(renameTargets(file, positionOf(file, "a.code", "code")), file, declaration, "code");
   });
 
   test("custom column ↔ class values; polymorphic ref column ↔ `ref` picker", () => {

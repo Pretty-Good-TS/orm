@@ -83,3 +83,6 @@ class Tagged extends Model.define("Tagged", "taggeds", {
 void Tagged.where((t) => t.tags.has("a"));
 void Tagged.where({ tags: ["a"] });
 void Tagged.where((t) => t.tags.length().gt(1));
+void Tagged.where((t) => t.tags.some((tag) => tag.eq("a")));
+void Tagged.where((t) => t.tags.append("a").has("a"));
+void User.where((u) => u.paymentMethods.pluck((pm) => pm.kind).has("card"));

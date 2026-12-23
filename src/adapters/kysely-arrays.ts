@@ -3,6 +3,11 @@ import Adapter from "../query/Adapter.js";
 import ArrayText from "../query/ArrayText.js";
 import type { NativeExpression, NativePredicate } from "./kysely.js";
 
+/** The name an array's elements are selected under, as the one column
+ * `value`. The element's own column is always written qualified with it, so
+ * a column of the row called `value` is not mistaken for it. */
+export const ELEMENTS = "$e";
+
 /** The largest `int4`, the type of a Postgres subscript. */
 const MAX_SUBSCRIPT = 2 ** 31 - 1;
 
@@ -33,6 +38,14 @@ export const postgresArrays = (): Adapter.Plugin<
   NativeExpression<any, any>
 > => {
   const { define } = Adapter.Derivations.binder<NativeExpression<any, any>>();
+  const fold =
+    (verb: "min" | "max" | "sum" | "avg", cast = "") =>
+    (of: NativeExpression<any, any>): NativeExpression<any, any> =>
+    (eb, sql) =>
+      sql`(select ${sql.raw(verb)}(${sql.id(ELEMENTS, "value")})${sql.raw(cast)} from unnest(${of(
+        eb,
+        sql,
+      )}) as ${sql.id(ELEMENTS)}(${sql.id("value")}))`;
   return {
     name: "orm.arrays",
     capabilities: { arrayColumns: true },
@@ -55,6 +68,15 @@ export const postgresArrays = (): Adapter.Plugin<
             ? sql`(${of(eb, sql)})[${sql.lit(from)}]`
             : sql`(${of(eb, sql)})[cardinality(${of(eb, sql)}) + ${sql.lit(from)}]`;
       }),
+      define(Arrays.concat, ({ list }) => (of) => (eb, sql) =>
+        sql`array_cat(${of(eb, sql)}, ${ArrayText.format(list)})`),
+      define(Arrays.remove, ({ value }) => (of) => (eb, sql) =>
+        sql`array_remove(${of(eb, sql)}, ${value})`),
+      define(Arrays.min, () => fold("min")),
+      define(Arrays.max, () => fold("max")),
+      define(Arrays.sum, (_args, kind) =>
+        fold("sum", kind === "int64" ? "::bigint" : "::double precision")),
+      define(Arrays.avg, () => fold("avg", "::double precision")),
     ],
   };
 };

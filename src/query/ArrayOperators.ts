@@ -14,6 +14,7 @@ namespace ArrayOperators {
   export type Element = { readonly value: unknown };
   export type Elements = { readonly list: readonly unknown[] };
   export type Index = { readonly index: number };
+  export type Removed = { readonly value: unknown };
   export type NoArgs = Record<string, never>;
 
   /** The key an array ref holds its containment tests under as derived
@@ -49,6 +50,15 @@ namespace ArrayOperators {
   export const length = signature("length");
   /** The element at a zero-based index, from the end for a negative one. */
   export const at = signature("at");
+  /** The array with the list's elements added at its end. */
+  export const concat = signature("concat");
+  /** The array without the elements that are not distinct from the value. */
+  export const remove = signature("remove");
+  /** The folds of the elements that are not null. */
+  export const min = signature("min");
+  export const max = signature("max");
+  export const sum = signature("sum");
+  export const avg = signature("avg");
 }
 
 export { ArrayOperators };
