@@ -1630,7 +1630,9 @@ await Orm.transaction(async (tx) => {
 - Options: `skipLocked: true` leaves out rows another transaction holds,
   `noWait: true` fails instead of waiting, and `mode` is `"update"` (the
   default), `"share"`, `"noKeyUpdate"` or `"keyShare"`.
-- Only the rows the read returns are held, not those of an include. Outside a
+- Only the rows the read returns are held, not those of an include. (MySQL also
+  locks every index entry it scans to find them, so index the columns a locked
+  read filters by.) Outside a
   transaction, and on verbs that return no rows (`count`, `sum`, `distinct`),
   `lock()` is refused.
 - On SQLite the read runs without a lock: SQLite has no row locks and lets one

@@ -160,6 +160,25 @@ describe("where a lock has no meaning", () => {
     expect(() => Account.on(adapter).lock({ noWait: true }).deleteAll()).toThrow(/deleteAll on model Account: .*noWait/);
   });
 
+  test("findOrCreateBy reads the row with the lock, and needs the transaction like any locked read", async () => {
+    const adapter = fake({ unique: { accounts: [["owner"]] } });
+    await inside(adapter, () => Account.lock({ mode: "noKeyUpdate" }).findOrCreateBy({ owner: "a" }, { balance: 1 }));
+    expect(selects(adapter).map((query) => query.lock)).toEqual([{ mode: "noKeyUpdate" }]);
+    await expect(Account.on(adapter).lock().findOrCreateBy({ owner: "a" }, { balance: 1 })).rejects.toThrow(/not inside one/);
+    expect(selects(adapter)).toHaveLength(1);
+  });
+
+  test("the writes that wait for their rows refuse the ways not to wait", () => {
+    const skipping = Account.on(fake()).lock({ skipLocked: true });
+    expect(() => skipping.findOrCreateBy({ owner: "a" }, { balance: 1 })).toThrow(/findOrCreateBy on model Account: .*skipLocked/);
+    expect(() => skipping.upsert({ id: 1, owner: "a", balance: 1 })).toThrow(/upsert on model Account: .*skipLocked/);
+    expect(() => skipping.upsertAll([{ id: 1, owner: "a", balance: 1 }])).toThrow(/upsertAll on model Account: .*skipLocked/);
+  });
+
+  test("the native query of a locked relation is refused: it would read without the lock", () => {
+    expect(() => Account.on(fake()).lock().query).toThrow(/relation\.query on model Account: .*lock.*forUpdate/);
+  });
+
   test("a scope body and an association's target cannot carry one", () => {
     class Locking extends Model.define("Locking", "lockings", { id: Column.Int32 })
       .scope({ held: (q) => (q as any).lock() })
@@ -224,6 +243,20 @@ describe("record.lock", () => {
       }),
     );
     expect(failure).toBeInstanceOf(Orm.StaleRecord);
+  });
+
+  test("a model's own lock() method is kept: the ORM's is reached through the relation", async () => {
+    class Door extends Model.define("Door", "doors", { id: Column.Int32, shut: Column.Boolean }).base() {
+      lock() {
+        return `door ${this.id}`;
+      }
+    }
+    const adapter = new FakeAdapter({ doors: [{ id: 1, shut: true }] }, { models: [Door] });
+    const door = (await Door.on(adapter).find(1))!;
+    const own: string = door.lock();
+    expect(own).toBe("door 1");
+    await inside(adapter, () => Door.lock().find(1));
+    expect(selects(adapter).at(-1)!.lock).toEqual({ mode: "update" });
   });
 
   test("a record loaded outside the transaction is refused, naming the cure", async () => {

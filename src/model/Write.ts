@@ -1348,6 +1348,7 @@ namespace Write {
   ) {
     const adapter = yield* Relation_.executor(state);
     const meta = Reflect_.of(model);
+    if (state.lock !== undefined) Execute.assertHolds(adapter, meta.name);
     const encoded = yield* encodeValues(model, criteria);
     const arms: Query.Condition[] = Object.entries(encoded).map(([column, value]) => ({
       operand: { column },
@@ -1368,6 +1369,9 @@ namespace Write {
             order: [],
             limit: 1,
             includes: [],
+            // the row found is held, as any locked read's; one created here
+            // is this transaction's own
+            ...(state.lock === undefined ? {} : { lock: state.lock }),
           });
         const found = (yield* select())[0];
         if (found !== undefined) return found;

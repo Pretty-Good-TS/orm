@@ -2002,7 +2002,9 @@ export const materialize = (
     configurable: true,
     value: () => EffectPromise.make(() => Write.delete_(record)),
   });
-  Object.defineProperty(record, "lock", {
+  // A class's own `lock()` method stays: the row lock is reached through
+  // the relation there, `Model.lock().find(id)`.
+  if (!("lock" in record)) Object.defineProperty(record, "lock", {
     configurable: true,
     value: (options?: LockOptions) => {
       const lock = rowLock(options, `lock on a ${meta.name} record`);

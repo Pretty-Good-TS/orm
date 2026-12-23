@@ -4064,4 +4064,5 @@ Record: [row-locking.md](implemented/row-locking.md), with the four decisions.
    refused before any round trip.
 4. **Kysely**: the clause on Postgres and MySQL, none on SQLite. MySQL error
    3572 is `LockTimeoutError`.
-5. `lock` is now a reserved record member, column property and scope name.
+5. `lock` is now a reserved column, association and scope name. A class's own
+   `lock()` method is kept.

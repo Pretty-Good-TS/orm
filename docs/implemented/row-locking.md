@@ -43,8 +43,9 @@ key modes, so the Kysely adapter sends the stronger mode that covers each:
 `FOR UPDATE` for `noKeyUpdate`, `FOR SHARE` for `keyShare`.
 
 `record.lock()` takes `mode` and `noWait`, not `skipLocked`: a skipped row
-would read as a missing one. `lock` is a reserved record member and scope
-name, like `include`.
+would read as a missing one. `lock` is a reserved column, association and
+scope name, like `include`. A model or trait that has a `lock()` method of its
+own keeps it; the row lock is then `Model.lock().find(id)`.
 
 There is no `withLock(fn)` (Rails' `with_lock`). It is `Orm.transaction` with
 `record.lock()` as its first line, and one spelling keeps the transaction
@@ -56,6 +57,9 @@ visible. It can be added later without changing anything here.
   else: tables read in `exists` conditions, scalars and annotations are not
   locked, and included associations are read by statements of their own,
   without a lock.
+- **On MySQL more can be held.** InnoDB locks every index entry it scans to find
+  the rows, and at its default isolation level the gaps between them. A locked
+  read whose filter has no index can block other rows of the table.
 - **A lock always runs a query.** A loaded association or a preload never
   answers a locked read, whatever it holds.
 - **It goes with reads that return rows**: `all`, `first`, `last`, `find`,
@@ -65,9 +69,13 @@ visible. It can be added later without changing anything here.
   (Postgres: "FOR UPDATE is not allowed with DISTINCT clause", "... GROUP BY
   clause", "... aggregate functions"). At run time only: a type that dropped
   those verbs after `lock()` would need a second relation type.
-- **`updateAll` and `deleteAll`** lock the rows they write themselves, so a
-  plain `lock()` before them changes nothing. With `skipLocked` or `noWait`
-  they are refused, because they would wait.
+- **`updateAll`, `deleteAll`, `upsert` and `upsertAll`** lock the rows they
+  write themselves, so a plain `lock()` before them changes nothing.
+  **`findOrCreateBy`** reads the row with the lock, and is refused outside a
+  transaction: it would open one of its own and release the lock with it.
+  With `skipLocked` or `noWait` all five are refused, because they would wait.
+- **`relation.query`** is refused on a locked relation: the native builder takes
+  over the conditions only. Kysely's own `forUpdate()` goes there.
 - **Scope bodies and an association's target relation cannot lock**: they say
   which rows, not how a read holds them.
 

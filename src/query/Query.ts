@@ -662,7 +662,8 @@ namespace Query {
     readonly annotations?: Annotations;
     /** Hold the rows this statement returns until its transaction ends
      * (row-locking.md, SQL's `FOR UPDATE`): the rows of `table`, never
-     * those of a table a condition, a scalar or an annotation reads. Never
+     * those of a table a condition, a scalar or an annotation reads (InnoDB
+     * also locks the index entries it scans to find them). Never
      * beside `first` or a distinct projection, whose rows are not rows of
      * the table, and never on a count. Core sends it only to an adapter
      * inside a transaction. Gates on `rowLocks`; an adapter without it must

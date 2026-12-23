@@ -280,8 +280,9 @@ interface Adapter {
    * comes back pre-filtered and statement kinds a row filter cannot apply to
    * (insert) are omitted. The shape is entirely the adapter's (the kysely
    * adapter returns select/insert/update/delete builders); declare its
-   * per-table type map on the phantom `Adapter.queryTypes` key so
-   * `Adapter.QueryOf` / `RelationQuery` can project it.
+   * types under the phantom `Adapter.queryTypes` key, an interface
+   * extending `Adapter.QueryTypes` that reads the table as `this["table"]`,
+   * so `Adapter.QueryOf` / `RelationQuery` can project them.
    *
    * Contract: exposing `query` means accepting the FULL condition IR
    * inline, subqueries included — the builders it returns execute later,
@@ -298,7 +299,7 @@ interface Adapter {
    * `relation.filterAs(alias)` surface. Pure: nothing executes. With
    * `alias`, conditions are qualified by the name the query binds the table
    * under (self-joins, aliased joins, CTEs) instead of the table itself.
-   * Declare the produced types on the `queryTypes` entry (`filter`,
+   * Declare the produced types on the same interface (`filter`,
    * `filterAs`, plus `row` for the column seam check) so `RelationFilter` /
    * `RelationFilterAs` can project them.
    */
@@ -1011,7 +1012,7 @@ namespace Adapter {
       : string;
 
   /** The forwarded-predicate callback type the registered adapter declares
-   * for one table (the `native` entry of its `queryTypes` map) — what types
+   * for one table (the `native` member of its `queryTypes`) — what types
    * `Condition.native`'s second argument. Error types (unregistered, unknown
    * table) pass through; a registered surface without a `native` entry gets
    * its own explanatory type. */

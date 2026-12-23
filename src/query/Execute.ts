@@ -380,6 +380,13 @@ namespace Execute {
         `${model}: this read locks its rows (\`lock()\`), and neither the adapter nor a mounted plugin ` +
           `declares the \`rowLocks\` capability. Execute through a capable adapter (the kysely adapter is one).`,
       );
+    assertHolds(adapter, model);
+  };
+
+  /** Refuses a row lock over an adapter outside a transaction: the
+   * statement's own gate, and a write's that would open a transaction of
+   * its own and release the lock with it (`findOrCreateBy`). */
+  export const assertHolds = (adapter: Adapter, model: string): void => {
     if (adapter.inTransaction !== true)
       throw new Error(
         `${model}: a row lock lasts until its transaction ends, and this read is not inside one. ` +

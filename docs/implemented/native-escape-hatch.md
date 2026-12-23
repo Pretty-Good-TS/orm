@@ -30,8 +30,8 @@ deliberate:
 - **The table is a named argument, not inferred**: `Condition.native("posts",
   fn)`, typed `T extends Adapter.NativeTables<Orm.DefaultAdapter>`
   (autocompletes; unknown names refused), with the callback typed
-  `Adapter.NativeOf<Orm.DefaultAdapter, T>` (a new `native` entry in the
-  adapter's `queryTypes` map — kysely: `(eb: ExpressionBuilder<DB, T>, sql:
+  `Adapter.NativeOf<Orm.DefaultAdapter, T>` (the `native` member of the
+  adapter's `queryTypes`, since 2026-12-23 an interface applied to the table — kysely: `(eb: ExpressionBuilder<DB, T>, sql:
   Sql) => Expression<SqlBool>`). The sketch's `q.where(Condition.native(fn))`
   cannot type the callback: the natural home for a native predicate is a
   scope body, and a scope body cannot reference its own model class (the

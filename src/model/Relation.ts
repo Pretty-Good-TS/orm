@@ -1452,7 +1452,7 @@ export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
 // ADDITIVE — see MergeIncludes in Record.ts and mergeIncludes below.
 
 /** The scoped native anchor a relation's `.query` hands out: the adapter's
- * `relation` entry from its `queryTypes` map. Error types (unregistered,
+ * `relation` member of its `queryTypes`. Error types (unregistered,
  * unknown table) pass through from `QueryEntry`. The relation's pre-applied
  * conditions cross the model ↔ schema seam UNCHECKED here — they carry the
  * same trust as executing the relation itself (`.all()`); the seam check
@@ -1461,7 +1461,7 @@ export type WhereBuild<Inst> = (refs: WhereRefs<Inst>) => WhereExpr;
 export type RelationQuery<A, T extends string> = Adapter.QueryMember<A, T, "relation">;
 
 /** `relation.filter` / `relation.filterAs`: the adapter's composed-predicate
- * types from its `queryTypes` map (`filter` / `filterAs` entries). Error
+ * types from its `queryTypes` (`filter` / `filterAs`). Error
  * types (unregistered, unknown table) pass through from `QueryEntry`. Unlike
  * `.query`, the model ↔ schema column seam IS checked here — a filter
  * carries model-space conditions into hand-written native queries, so the
@@ -5832,7 +5832,7 @@ const resolveProjectionEntry = (
 
 // ------------------------------ annotations ------------------------------
 
-const RESERVED_RECORD_MEMBERS = new Set(["include", "lock", "toJSON", "is"]);
+const RESERVED_RECORD_MEMBERS = new Set(["update", "delete", "include", "lock", "toJSON", "is"]);
 
 /** An object pick is a plain object of refs: never a bare ref of any root
  * (column, scalar, derived), never an array. */
@@ -6167,8 +6167,8 @@ export const create = (model: any, seed?: Partial<State>): any => {
           `returns, and ${verb} returns none. Lock the rows with a read of their own first.`,
       );
   };
-  /** updateAll and deleteAll lock the rows they write themselves, and
-   * wait for them: only the wish not to wait would be lost. */
+  /** The writes that meet existing rows lock them themselves, and wait for
+   * them: only the wish not to wait would be lost. */
   const refuseNoWaiting = (verb: string): void => {
     if (state.lock?.onLocked !== undefined)
       throw new Error(
@@ -6421,6 +6421,12 @@ export const create = (model: any, seed?: Partial<State>): any => {
   const relation: any = {
     [relState]: state,
     get query() {
+      if (state.lock !== undefined)
+        throw new Error(
+          `relation.query on model ${Reflect_.of(model).name}: the relation carries lock(), which a native ` +
+            `query does not take over (only the conditions are). Leave lock() out and add the builder's ` +
+            `own, .query.select.forUpdate() in kysely.`,
+        );
       const adapter = resolveAdapter(state);
       if (!adapter.query)
         throw new Error(
@@ -6673,18 +6679,26 @@ export const create = (model: any, seed?: Partial<State>): any => {
     upsert: (
       values: { readonly [prop: string]: unknown },
       options?: Write.UpsertOptions,
-    ) => EffectPromise.make(() => Write.upsert(model, values, options, state)),
+    ) => {
+      refuseNoWaiting("upsert");
+      return EffectPromise.make(() => Write.upsert(model, values, options, state));
+    },
     upsertAll: (
       rows: readonly { readonly [prop: string]: unknown }[],
       options?: Write.UpsertOptions,
-    ) => EffectPromise.make(() => Write.upsertAll(model, rows, options, state)),
+    ) => {
+      refuseNoWaiting("upsertAll");
+      return EffectPromise.make(() => Write.upsertAll(model, rows, options, state));
+    },
     findOrCreateBy: (
       criteria: { readonly [prop: string]: unknown },
       extra?: { readonly [prop: string]: unknown },
-    ) =>
-      EffectPromise.make(() =>
+    ) => {
+      refuseNoWaiting("findOrCreateBy");
+      return EffectPromise.make(() =>
         Write.findOrCreateBy(model, criteria, extra, state),
-      ),
+      );
+    },
     updateAll: (changes: { [prop: string]: unknown }) => {
       refuseNoWaiting("updateAll");
       return EffectPromise.make(() => Write.updateAll(model, changes, state));
