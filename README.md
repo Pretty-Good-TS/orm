@@ -458,7 +458,19 @@ for (const note of notes) {
   every state.
 - `none` also holds for a note about another target and for one with no
   subject. A bare `n.subject.is(User)` is not a condition: `.some()` is.
-- `is` in a query works on the two-column layout only, for now.
+- `is` works on every storage layout below. On a one-column layout, a query
+  reads the target's id out of the stored reference. A filter over a whole
+  table therefore reads every row; a page, an order or an annotation finds
+  each target by its primary key.
+- On a one-column layout, a target whose id column is a Postgres `uuid`
+  must say so: `id: Column.String.pipe(Column.dbType("uuid"))`. Without it,
+  Postgres answers `operator does not exist: text = uuid`.
+- On the JSON layout, `is` in a query needs an adapter that compares JSON
+  by meaning, as loading does. SQLite does once you declare
+  `canonicalJson`.
+- Filtering on the type column narrows the member's type, when that column
+  is not nullable: after `where({ subjectType: User.modelName })`,
+  `note.subject` is a `User` record.
 - No column, association, scope or annotation may be named `is`.
 
 You can also narrow a loaded value with `Model.is(note.subject, User)`;

@@ -5,7 +5,7 @@ import type Adapter from "../../src/query/Adapter.js";
 import type { Case } from "./narrowing-cases.js";
 
 // `is(Target)` over the two layouts that store a polymorphic reference in
-// one column (docs/partially-implemented/polymorphic-narrowing.md, "Delimited and
+// one column (docs/implemented/polymorphic-narrowing.md, "Delimited and
 // JSON layouts"). A Slip holds the same reference twice, as text and as
 // json, so every case below runs once per layout with one expected answer.
 

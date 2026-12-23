@@ -29,7 +29,7 @@ import {
 } from "../helpers/single-column.js";
 
 // `is(Target)` over a reference stored in one column
-// (docs/partially-implemented/polymorphic-narrowing.md, "Delimited and JSON layouts").
+// (docs/implemented/polymorphic-narrowing.md, "Delimited and JSON layouts").
 
 const fake = (options: ConstructorParameters<typeof FakeAdapter>[1] = {}) =>
   new FakeAdapter(singleColumnSeed(), { models: singleColumnModels, ...options });

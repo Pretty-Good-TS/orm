@@ -233,7 +233,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (existence filters need a single target), and associations riding a
     single-column `Column.PolymorphicRef` preset are refused (ref values
     are computed — no semi-join over a raw column). *Update 2026-12-21:
-    designed — [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md):
+    designed — [polymorphic-narrowing.md](implemented/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
     refs, on every layout (the single-column layouts parse the stored
     reference strictly into the target id, `orm.polymorphic.id`), and
@@ -242,15 +242,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     answers `is(Target)` loaded or not. Has sides and through doors over
     polymorphic members, every layout, are designed in
     [polymorphic-doors.md](designing/polymorphic-doors.md), which lifts
-    the single-column refusal above.* *Update 2026-12-22: BUILT for the
-    type/id column pair (`is` in filters, orders, annotations and
-    projections), and for every layout in include trees (`Preload.is`) and
-    on the record (`row.member.is(Target)`). What is left:*
-    - **`is` in query refs on the delimited and JSON layouts**: refused by
-      name; slice 4 of the narrowing record. Loading works.
-    - **The type column does not narrow the member's type**:
-      `where({ templateType: X.modelName })` leaves `row.template` a union;
-      slice 5. `row.template.is(X)` meanwhile.
+    the single-column refusal above.* *Update 2026-12-23: BUILT for every
+    layout: `is` in filters, orders, annotations and projections, in
+    include trees (`Preload.is`) and on the record
+    (`row.member.is(Target)`); and `where({ templateType: X.modelName })`
+    narrows the type of `row.template`. What is left:*
     - **Reading one column from whichever target the member names**
       (`order((b) => b.template.name)` across targets): needs a value
       read from every target, `COALESCE` of one scalar per target, which
@@ -261,9 +257,17 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     - **A single-column `is` filter over a whole table scans it**: the
       filter parses the stored reference, which a plain index on that
       column cannot serve (181 ms per 1,000,000 rows on Postgres, against
-      0.4 ms for a comparison that could use it). A hand-written
-      expression index over the parsed id cures it; the ORM has no way to
-      declare one (polymorphic-narrowing.md, "Measurement").
+      0.4 ms for a comparison that could use it, and `some` parses each
+      reference twice, about 1.5 to 1.9 times the time of one parse). A
+      hand-written expression index over the parsed id helps the first
+      parse; the ORM has no way to declare one (polymorphic-narrowing.md,
+      "Measurement").
+    - **`is` in a query on the JSON layout needs `jsonEquality`**, so it is
+      refused on SQLite without the `canonicalJson` declaration. The parse
+      no longer needs that (polymorphic-narrowing.md, "What building
+      changed", item 18); the refusal can be lifted.
+    - **The MySQL form of a single-column `is` has never run on a MySQL
+      server**: only its SQL text is tested.
     - **Non-canonical single-column references read and compare
       differently**: the read path parses `Owner:01` (or a JSON id
       stored as text) leniently and loads the record, while queries

@@ -15,7 +15,7 @@ import {
 } from "../helpers/narrowing.js";
 import { Room, Service as Slot, Slip } from "../helpers/single-column.js";
 
-// One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
+// One target of a polymorphic member (docs/implemented/polymorphic-narrowing.md).
 
 describe("is(Target) in scalars", () => {
   test("the narrowed member has the whole surface of a belongsTo to the target", () => {

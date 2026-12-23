@@ -137,12 +137,13 @@ Everything else is reuse:
   explicit not and no null handling. The narrowed ref is never a
   predicate on its own (`.some()` is the bare "is a membership"). The
   pair layout gets it (built 2026-12-22); the single-column presets stay refused at `is`,
-  the one place a dialect capability could later lift them. A class not
+  the one place a dialect capability could later lift them (reversed
+  below, and built 2026-12-23). A class not
   among the member's targets is refused at the argument. No new IR kind:
   the discriminator predicate joins the inner conditions of the existing
   exists and scalar shapes. Builds after traits. Update 2026-12-21:
   designed, with the include-tree half, in
-  [polymorphic-narrowing.md](polymorphic-narrowing.md). The
+  [polymorphic-narrowing.md](../implemented/polymorphic-narrowing.md). The
   type predicate reads the owner's row, so semi-joins carry it beside the
   subquery (no IR change), and scalars need one new condition arm (an
   enclosing scope's column compared with a literal); Patrick accepted the

@@ -390,6 +390,11 @@ produced; imported rows are the developer's to vouch for, which is the
 trade the declaration exists to make explicit. The polymorphic docs say
 so where `layout` is introduced.
 
+`is(Target)` in a query over a json-layout member follows the same gate
+(built 2026-12-23, [polymorphic-narrowing.md](polymorphic-narrowing.md)):
+without `jsonEquality` it is a type error, and `Execute.assertCapabilities`
+refuses it before any round trip.
+
 ## Grain 2: predicates inside the value
 
 *Narrowed 2026-08-01 by [derived-values.md](derived-values.md) and

@@ -1,11 +1,13 @@
-# Polymorphic narrowing: one target of a polymorphic member, in refs and in include trees (plan)
+# Polymorphic narrowing: one target of a polymorphic member, in refs and in include trees
 
-Status: PARTLY BUILT. Slices 1 to 3 of "Build order" were built on
-2026-12-22: `is` in filters and scalars on the type/id column pair, and
-`Preload.is` with `is` on the member. Not built: slice 4 (`is` in query
-refs on the delimited and JSON layouts) and slice 5 (the type column
-narrows the member). "What building changed" lists where the built code
-differs from the design; the sections below are corrected to match it.
+Status: BUILT. Slices 1 to 3 of "Build order" were built on 2026-12-22:
+`is` in filters and scalars on the type/id column pair, and `Preload.is`
+with `is` on the member. Slices 4 and 5 were built on 2026-12-23: `is` in
+queries on the delimited and JSON layouts, and the type column narrowing
+the member's type. The MySQL form of slice 4 has never run on a MySQL
+server; only its text is tested. "What building changed" lists where the
+built code differs from the design; the sections below are corrected to
+match it.
 
 Date: 2026-12-21. Revised the same day after Patrick's rulings and a
 design review, and on 2026-12-22 after the Postgres measurement he asked
@@ -21,9 +23,9 @@ This record designs both halves together, as Patrick decided in 2026-12:
   `where`, `order`, `some`/`none`/`every` builder, annotation pick or
   projection pick returns the ref surface of a plain belongsTo to
   `BookableTemplate`. Patrick ruled this on 2026-10-27, recorded in
-  [joins.md](joins.md) ("Refused inputs"), and
+  [joins.md](../partially-implemented/joins.md) ("Refused inputs"), and
   deferred it until traits were built. Traits are built
-  ([traits.md](../implemented/traits.md)). It works for every polymorphic
+  ([traits.md](traits.md)). It works for every polymorphic
   column layout: the type/id column pair, the delimited column and the
   JSON column.
 - **The include-tree half.** `Preload.is(BookableTemplate, value)` gives
@@ -107,13 +109,15 @@ was built:
 14. **A created record's polymorphic member is a view that adds `is`**, so
     it is not the same object as the record passed in ("What building
     changed", item 9). This amends the 2026-10-21 ruling in
-    [writes.md](../implemented/writes.md) §3; plain belongsTo members are
+    [writes.md](writes.md) §3; plain belongsTo members are
     unchanged.
 15. **An entry for one target does not load the other targets whole when
     another entry is scoped** ("What building changed", item 14). Merge
     test 4 stands, and merge test 6 is corrected to match it.
 
-## What building changed (2026-12-22)
+## What building changed (2026-12-22 and 2026-12-23)
+
+Items 1 to 15 come from slices 1 to 3, items 16 to 25 from slices 4 and 5.
 
 1. **Only the first step of a path carries the `outer` arm.** Its
    enclosing row is the query's own. At a polymorphic member further along
@@ -145,13 +149,13 @@ was built:
    function that asks for a loaded `template` accepts the created record.
    What `is(T)` returns there has the accepting type (each branch may be
    loaded or not), since the passed record may have branches loaded
-   ([writes.md](../implemented/writes.md) §3).
+   ([writes.md](writes.md) §3).
 10. **`is` is reserved for annotations as well**, and association names are
     now checked against every reserved record member (`update`, `delete`,
     `include`, `toJSON`, `patch`, `is`).
 11. **`Preload.is` and `row.template.is(T)` already work on the delimited
     and JSON layouts**, since loading reads the reference in JavaScript.
-    Only `is` in query refs is refused there, by name, until slice 4.
+    `is` in query refs was refused there, by name, until slice 4.
 12. **Nested writes were listed as left out, and are not.** Creating the
     target inline (`template: Service.values({…})`) and changing it
     (`Service.changes({…})`) were already built by writes.md. The
@@ -172,6 +176,49 @@ was built:
     against a pattern (`UnscopedEntries`). Reading the entries by index
     instead made equal record types stop being identical and added 37%
     instantiations.
+16. **`some` on a single-column layout carries a second condition.** The
+    parsed id is NULL for a row that names another target, so the semi-join
+    alone is UNKNOWN there, and `Model.not(r.subject.is(T).some())` dropped
+    the row. The type/id pair keeps it, because its type condition is
+    plainly false. The added condition makes `some` false for such a row,
+    so `not` gives the same rows on every layout. A row whose reference is
+    NULL stays UNKNOWN, as on the pair. The correlated `exists` form is
+    never UNKNOWN and needs nothing. Cost on PGlite with 200,000 rows,
+    without and with the condition, in milliseconds: JSON 171 and 323 when
+    few targets match, 313 and 465 when half match; delimited 201 and 384,
+    353 and 536; the first 50 rows 0.8 and 0.9.
+17. **The operand-to-operand `outer` arm is a third shape of the arm**,
+    `{ operand, op, outer: { table, operand } }`, beside
+    `{ outer, op, value }`.
+18. **The reason for the JSON gate went away when `is` changed from
+    building to parsing.** The parse compares no JSON text, so it gives the
+    matcher's answer on a SQLite adapter without `canonicalJson` too. The
+    gate is built as designed; lifting it later breaks nobody.
+19. **A number id is held to ±(2^53 − 1) on the delimited layout too**, as
+    the matcher's `Polymorphic.refValue` round trip does, and a bigint id to
+    the int8 bounds.
+20. **The matcher applies the uuid test as well**: with
+    `Column.dbType("uuid")` it gives an id only for a canonical lowercase
+    uuid.
+21. **The MySQL form is not the round trip first written down.** A
+    `CAST(… AS SIGNED)` of text that is not a number raises a warning, and
+    an error in a write, so the form tests with `REGEXP_LIKE` before it
+    casts, and uses `JSON_LENGTH(ref) = 2` for "no other key".
+22. **SQLite tests `json_valid` first**, because its JSON functions fail on
+    text that is not JSON.
+23. **A `uuid` column without the declaration fails with
+    `operator does not exist: text = uuid`** in a filter (the record had
+    the two types the other way round).
+24. **On an unloaded member, `is(ExcludedTarget)` keeps its ordinary
+    type** when the type column excludes that target; it is `undefined` on a
+    loaded member only. The unloaded `is` returns a handle at run time, so
+    the type `undefined` would be false, and a narrowed record would no
+    longer fit where the unnarrowed one is asked for. `Model.Serialized` is
+    not narrowed by the type column.
+25. **A write that names the member drops the old narrowing of its
+    reference columns.** `row.update({ template: otherTarget })` kept the
+    type column's old literal type, which was already wrong before slice 5
+    and would now have made the member's type wrong as well.
 
 ## The cast
 
@@ -268,7 +315,7 @@ class Review extends Model.define("Review", "reviews", {
 - The JSON layout's whole-value equality is semantic on Postgres (jsonb)
   and MySQL and byte-wise on SQLite, gated by the `jsonEquality`
   capability, which SQLite lights only with the `canonicalJson`
-  declaration ([json.md](../implemented/json.md) "Equality by dialect",
+  declaration ([json.md](json.md) "Equality by dialect",
   "The json-layout polymorphic reference joins the rule"). The ORM writes
   references in a canonical wire form (`Polymorphic.refValue`): delimited
   text `Type:id`, or canonical JSON text with a bigint id as its decimal
@@ -480,7 +527,9 @@ rows[0]!.template.classTagLinks; // the member is the BookableTemplate record on
 
 - An entry for a target the chain excludes is accepted and costs nothing:
   no row names that target, so lower-includes runs no select for it.
-- `is(Service)` on such a chain is still offered and types as `undefined`.
+- `is(Service)` on such a chain is still offered. It types as `undefined`
+  on a loaded member and keeps its ordinary type on an unloaded one ("What
+  building changed", item 24).
 - Criteria narrowing skips nullable literal columns today
   (`IsLiteralUnion` fails once `null` is in the type; probed with the
   nullable Note pair), so a nullable pair does not narrow. That is an
@@ -684,7 +733,12 @@ Positions:
   ```sql
   WHERE <parsed id of reviews.subject_ref> IN
         (SELECT id FROM services WHERE status = 'active' AND id IS NOT NULL)
+    AND (<parsed id of reviews.subject_ref> IS NOT NULL OR subject_ref IS NULL)
   ```
+  The IR above is the first half. The second half is false for a row that
+  names another target, which `Model.not` needs ("What building changed",
+  item 16):
+  `{ and: [ <the semi-join>, { or: [ { not: <parsed id> isNull }, subject_ref isNull ] } ] }`.
 - **`none`** (and `every`, which is `none` of the negated filter) spells
   out the null arm, as the pair layout does, because the parse is NULL for
   a row that names another target:
@@ -696,7 +750,7 @@ Positions:
   side belongs to the enclosing scope, which the existing `outerColumn`
   arm cannot say (its outer side is a bare column). It uses the arm
   accepted in [polymorphic-doors.md](../designing/polymorphic-doors.md)
-  (`{ operand, op, outer: { table, operand } }`):
+  (`{ operand, op, outer: { table, operand } }`), built here:
 
   ```json
   { "operand": { "column": "id" }, "op": "eq",
@@ -717,9 +771,9 @@ come before the cast, so a stored value never makes the cast fail.
 
 | Dialect | Delimited layout, integer id | JSON layout, number id |
 |---|---|---|
-| Postgres | `CASE WHEN starts_with(ref, T \|\| delimiter) AND rest ~ '^(0\|-?[1-9][0-9]{0,17})$' THEN rest::bigint END` | `ref->>'type' = T`, `jsonb_typeof(ref->'id') = 'number'`, then no other key (`ref - '{id,type}' = '{}'`), a whole number within ±(2^53 − 1), then `::bigint` |
-| SQLite | prefix equal, and `CAST(CAST(rest AS INTEGER) AS TEXT) = rest` | `json_extract(ref, '$.type') = T`, `json_type(ref, '$.id') = 'integer'`, `json_remove(ref, '$.id', '$.type') = '{}'` |
-| MySQL | the same round-trip test as SQLite with `CAST(… AS SIGNED)`, every text comparison under `utf8mb4_0900_bin` | the JSON tests with `JSON_TYPE`, `JSON_REMOVE` |
+| Postgres | `starts_with(ref, T \|\| delimiter)`, `rest ~ '^(0\|-?[1-9][0-9]{0,15})$'`, then within ±(2^53 − 1), then `::bigint` | `ref->>'type' = T`, `jsonb_typeof(ref->'id') = 'number'`, then no other key (`ref - '{id,type}' = '{}'`), a whole number within ±(2^53 − 1), then `::bigint` |
+| SQLite | prefix equal, `CAST(CAST(rest AS INTEGER) AS TEXT) = rest`, within ±(2^53 − 1) | `json_valid(ref)`, `json_extract(ref, '$.type') = T`, `json_type(ref, '$.id')` is `integer` or a whole `real`, `json_remove(ref, '$.id', '$.type') = '{}'`, within ±(2^53 − 1) |
+| MySQL (never run on a server) | prefix equal under `utf8mb4_0900_bin`, `REGEXP_LIKE(rest, …, 'c')`, within ±(2^53 − 1), then `CAST(… AS SIGNED)` | the same tests with `JSON_TYPE` and `JSON_LENGTH(ref) = 2` |
 
 - **bigint ids** may have 19 digits: on Postgres the text is compared with
   the int8 bounds as `numeric` before the cast. In JSON a bigint id is a
@@ -732,7 +786,7 @@ come before the cast, so a stored value never makes the cast fail.
   `Column.dbType("uuid")`, which core passes as `args.dbType`; the binding
   checks for a canonical lowercase uuid and casts. A `uuid` column without
   the declaration fails with Postgres's own error
-  (`operator does not exist: uuid = text`). The README must say so.
+  (`operator does not exist: text = uuid`). The README says so.
 - The binding casts to `bigint` for every integer width. Postgres's
   integer index operators work across widths, so an `int4` primary key is
   still used. A cast to `numeric` would lose the index.
@@ -749,7 +803,7 @@ equality, or byte equality for text).
 | Written by the ORM | The id |
 | Another target's reference, NULL, malformed text or JSON | NULL |
 | JSON with keys in another order, or spaces | The id. (On SQLite the built form compares bytes and would not match.) |
-| JSON id `7.0` for a number id | The id on Postgres (numeric). SQLite's `json_type` says `real`; the binding must accept a whole `real` to match. |
+| JSON id `7.0` for a number id | The id on Postgres (numeric). SQLite's `json_type` says `real`, so the binding accepts a whole `real`. |
 | JSON id `"7"` for a number id, `7.5`, or an extra key | NULL |
 | Delimited `Owner:01`, `Owner:+7`, `Owner:-0`, `Owner: 7` | NULL |
 
@@ -757,8 +811,18 @@ The strict parse and the built reference were compared on Postgres 18.4
 for 33 stored values (16 JSON, 17 delimited; number ids) and agreed on
 all. On SQLite, 26 values agreed except one JSON value with its keys in
 another order, where the parse gives the matcher's answer and the built
-form does not. The MySQL binding and the bigint JSON form have not been
-run.
+form does not.
+
+As built, the same 33 values and more (bigint, text and uuid ids, and the
+bounds) run on PGlite and on SQLite (`node:sqlite`) and are compared with
+the matcher value by value. Every query form (`some`, `none`, `every`, a
+negated `some`, an order, an annotation, a `pluck` and an aggregate) is
+compared the same way, on both databases. The MySQL binding has not been
+run on a server; its SQL text is pinned.
+
+Two JSON references nobody writes may read differently on SQLite: one with
+the same key twice, and one whose number has more digits than a double
+holds (`7.0000000000000000001`).
 
 The one place a developer can see two answers is unchanged: the ORM's
 READ path parses leniently, so `await sticker.subject` on `Owner:01`
@@ -886,7 +950,7 @@ target's `children` and `conditions` too.
 
 | Position | Pair layout | Delimited and JSON layouts | Gate |
 |---|---|---|---|
-| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `<parsed id> IN (SELECT id …)`; lowerable client-side | None; JSON: `jsonEquality`. |
+| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `<parsed id> IN (SELECT id …)`, and for `some` the condition of item 16 in "What building changed"; lowerable client-side | None; JSON: `jsonEquality`. |
 | Same, filter references the owner | `type = 'T' AND EXISTS (…)` | `EXISTS (…)` | `correlatedSubqueries` (as today); JSON also `jsonEquality`. |
 | Path column, aggregate, order, annotation, pluck | Scalar with the `outer` arm (literal) | Scalar with the `outer` arm (parsed id) | `scalarSubqueries` (as today); JSON also `jsonEquality`. |
 | Include entry | One select per target: `id IN (ids) AND <entry conditions>`, then that target's children | Same | `polymorphicTargetIncludes` when a per-target field is present; JSON-layout loads keep their existing `jsonEquality` gate. |
@@ -913,7 +977,8 @@ reaches its single-level plan.
   arm: supported when the enclosing scalar or `exists` is.
 - `orm.polymorphic.id` is evaluated from its definition, with
   `Polymorphic.refValue` as the test ("Matcher parity for the
-  single-column layouts").
+  single-column layouts"). `Matcher.supports` checks the arguments of the
+  parse.
 - Include entries run in FakeAdapter's own include walk and through
   lower-includes; the tests compare the two.
 - Parity is checked case by case on PGlite (Postgres), and the JSON and
@@ -1120,12 +1185,13 @@ which children, whether the bare member is loaded, and what
   `outer` arm through; lower-uncorrelated-subqueries splits the pair
   semi-join; lower-scalar-aggregates refuses narrowed scalars with its
   existing messages.
-- **Parity on real SQL** (tests/integration/kysely.test.ts, PGlite): every
-  runtime case above, comparing PGlite's rows with the matcher's, in
+- **Parity on real SQL** (tests/integration/polymorphic-narrowing.test.ts
+  for the pair, polymorphic-single-column.test.ts on PGlite and
+  polymorphic-single-column-sqlite.test.ts on SQLite for the others): every
+  runtime case above, comparing the database's rows with the matcher's, in
   particular NULL ordering, `none` over null halves, and each row of the
-  single-column parity table. The derivation's SQLite and MySQL bindings
-  get compile-shape tests (tests/runtime, the kysely compiler without a
-  database), as the other per-dialect bindings do. The strict parse is
+  single-column parity table. The derivation's MySQL binding gets
+  compile-shape tests (the kysely compiler without a database). The strict parse is
   also compared with the built reference, value by value, and a `uuid` id
   is covered with and without its `Column.dbType`. An `EXPLAIN` test pins
   that a scalar through a single-column `is` searches the target's
@@ -1139,7 +1205,7 @@ which children, whether the bare member is loaded, and what
 
 ## Build order
 
-Slices 1 to 3 are built (2026-12-22); 4 and 5 are not.
+All five are built: 1 to 3 on 2026-12-22, 4 and 5 on 2026-12-23.
 
 1. **Refs, pair layout, filters.** `is` on `WhereRefs` for
    `some`/`none`/`every`, its refusals. No IR change. crux-warden's tag

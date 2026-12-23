@@ -2,7 +2,7 @@ import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 
-// The cast of docs/partially-implemented/polymorphic-narrowing.md: a class on a
+// The cast of docs/implemented/polymorphic-narrowing.md: a class on a
 // schedule (Bookable) belongs polymorphically to its template, over the
 // type/id column pair. Shared by the in-memory tests, the PGlite parity
 // tests and the type tests. Model names are Rails class names, which the
