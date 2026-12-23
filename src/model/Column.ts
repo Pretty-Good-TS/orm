@@ -1175,7 +1175,19 @@ namespace Column {
   const elementsOf = (kind: ScalarKind, value: string | readonly unknown[]): readonly unknown[] =>
     typeof value === "string"
       ? ArrayText.parse(value).map((text) => (text === null ? null : elementWire(kind, text)))
-      : value;
+      : parsedElements(kind, value);
+
+  /** An array the driver parsed. node-postgres 8 reads `numeric[]` into
+   * numbers by default, though it returns a scalar `numeric` as text; the
+   * digits are lost by then, so it is refused with the cure. */
+  const parsedElements = (kind: ScalarKind, elements: readonly unknown[]): readonly unknown[] => {
+    if (kind === "numeric" && elements.some((element) => typeof element === "number"))
+      throw new Error(
+        `the driver parsed numeric[] into JavaScript numbers, which loses digits. Have it ` +
+          `return the text: node-postgres, types.setTypeParser(1231, (text) => text).`,
+      );
+    return elements;
+  };
 
   const arrayFunctions = {
     /** Whether the array holds the element. */
@@ -2735,6 +2747,18 @@ namespace Column {
       return left === right || Object.is(left, right);
     // An unknown kind compares as text would: never by a parse.
     return a === b || (kind !== undefined && kind !== "text" && compare(kind, a, b) === 0);
+  };
+
+  /** An element of an array read from a row, in its kind's canonical wire
+   * form: a driver's temporal text (`2026-01-01 00:00:00+00`) as the ISO text
+   * a comparison value is encoded to. Anything else, and text the kind
+   * cannot read, as it is. */
+  export const canonicalElement = (kind: Kind | undefined, value: unknown): unknown => {
+    if (kind === undefined || !(kind in temporalKinds) || typeof value !== "string") return value;
+    const type = temporalKinds[kind as keyof typeof temporalKinds] as {
+      from: (value: unknown) => { toString(): string };
+    };
+    return parsed(() => type.from(value))?.toString() ?? value;
   };
 
   export const compare = (

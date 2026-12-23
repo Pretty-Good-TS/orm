@@ -3,14 +3,18 @@ import Adapter from "../query/Adapter.js";
 import ArrayText from "../query/ArrayText.js";
 import type { NativeExpression, NativePredicate } from "./kysely.js";
 
+/** The largest `int4`, the type of a Postgres subscript. */
+const MAX_SUBSCRIPT = 2 ** 31 - 1;
+
 /** Zero-based to Postgres' one-based; a node that crossed a JSON boundary
- * was never checked. */
+ * was never checked. Held within `int4`: no array has an element that far
+ * out, so the nearest subscript is NULL as well. */
 const subscript = (index: unknown): number => {
   if (typeof index !== "number" || !Number.isSafeInteger(index))
     throw new Adapter.Refusal(
       `KyselyAdapter: orm.array.at takes a whole number, got ${JSON.stringify(index)}.`,
     );
-  return index + 1;
+  return Math.max(-MAX_SUBSCRIPT, Math.min(MAX_SUBSCRIPT, index + 1));
 };
 
 /**
@@ -43,11 +47,13 @@ export const postgresArrays = (): Adapter.Plugin<
         sql`(${of(eb, sql)} && ${ArrayText.format(list)})`),
       define(Arrays.length, () => (of) => (eb, sql) => sql`cardinality(${of(eb, sql)})`),
       define(Arrays.at, ({ index }) => {
+        // Written into the text rather than bound: SELECT DISTINCT and GROUP
+        // BY match an expression repeated in ORDER BY only by its text.
         const from = subscript(index);
         return (of) => (eb, sql) =>
           index >= 0
-            ? sql`(${of(eb, sql)})[${from}::int]`
-            : sql`(${of(eb, sql)})[cardinality(${of(eb, sql)}) + ${from}::int]`;
+            ? sql`(${of(eb, sql)})[${sql.lit(from)}]`
+            : sql`(${of(eb, sql)})[cardinality(${of(eb, sql)}) + ${sql.lit(from)}]`;
       }),
     ],
   };

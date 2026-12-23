@@ -831,8 +831,8 @@ Bound by `postgresArrays()` (plugin name `orm.arrays`).
 | `containedBy(list)` | `(of) <@ $1` |
 | `overlaps(list)` | `(of) && $1` |
 | `length()` | `cardinality(of)` |
-| `at(i)`, `i >= 0` | `(of)[$1]`, `$1 = i + 1` |
-| `at(i)`, `i < 0` | `(of)[cardinality(of) + $1]`, `$1 = i + 1` |
+| `at(i)`, `i >= 0` | `(of)[n]`, `n = i + 1` written into the text |
+| `at(i)`, `i < 0` | `(of)[cardinality(of) + n]`, `n = i + 1` |
 
 - **A `predicate` compiles as the bare expression**, so `has` is
   `tags @> $1`, which a GIN index on the column serves.
@@ -851,7 +851,7 @@ context (the `columns` hook), normalizing array text to the wire form,
 so evaluators always receive a JS array of element wire forms. Element
 equality is `Column.sameElement`: numbers by value, `numeric` through
 `Decimal.compare`, temporal values by value. (The draft said the matcher
-already compared scalars this way. It does not: see "As built, slice 1",
+already compared scalars this way. It did not: see "As built, slice 1",
 "Found on the way".)
 
 | Operation | NULL column | Empty array | NULL elements | Duplicates |
@@ -986,10 +986,11 @@ found on the way.
    through its existing by-name path unchanged, and they evaluate the
    same after a JSON round trip.
 3. **The operators in the real ref types: hold.** Every compile error
-   listed under "Type-level behaviour" is pinned. No measurable cost:
-   check time 4.3 to 4.8 s before (two runs) and 4.4 to 4.9 s after
-   (three runs), 19.70 million type instantiations before and 19.65
-   million after, 3.0 GB both.
+   listed under "Type-level behaviour" is pinned. Four alternating runs
+   on 8cf1202 and on the finished slice: check time 5.1 s before and 5.2 s
+   after on average, within the spread of the runs (4.6 to 5.7 s); 19.70
+   million type instantiations before and 20.01 million after (1.6 %
+   more), the slice's eight new files included.
 4. **Criteria narrowing: holds.** `where({ methods: ["card"] })` infers
    the tuple, so `methods[0]` is `"card"` on the results. The narrowed
    column is an intersection, so `Column.Untagged` of it still shows the
@@ -1028,13 +1029,31 @@ found on the way.
 - **The gate reads a literal type.** An adapter whose `capabilities` type
   is literal and lacks the flag is refused; one whose flag is `boolean`
   or optional reads as capable.
+- **`at(i)` writes its index into the SQL text** instead of binding it,
+  so a distinct projection ordered by the same element runs, and holds
+  the subscript within `int4`. In memory it returns the element in its
+  kind's canonical form, so comparing the result reads a driver's
+  timestamp text as the instant it is.
+- **A `numeric[]` the driver parsed into numbers is refused**, naming the
+  parser to set (node-postgres 8 does this by default).
+- **An array that holds arrays or objects stays the driver's to bind.**
+  Only a column declared with a plain schema can hold one;
+  `Column.Array.format` refuses it.
 
-### Found on the way, not fixed
+### Found on the way
 
-Both predate this work and have a ticket in [gaps.md](../gaps.md) §4:
+Fixed, because `at(i)` reached it: the matcher compared scalar `numeric`
+values as text, so `"1.0"` did not equal `"1"` in memory. It now compares
+them by value, as custom-columns.md says, for every `numeric` column.
 
-- The matcher compares scalar `numeric` and temporal columns by their
-  text or by JavaScript number, where array elements compare by value.
+Not fixed. Each predates this work and has a ticket in
+[gaps.md](../gaps.md) §4:
+
+- The matcher compares scalar temporal columns by their text, where
+  array elements compare by value.
+- A distinct projection ordered by a selected derived value that binds a
+  parameter is refused by Postgres (`Json.at`, and now also
+  `Column.Array.has` and the other tests).
 - `Column.declarationOrder` on a column of a Postgres enum type fails in
   SQL (`array_position(text[], some_enum)` does not exist).
 

@@ -3695,5 +3695,8 @@ changed.
    `contains` use it and now work through a singular association;
    `CustomCondition.builtins` is gone.
 5. **Criteria narrow** an array of a literal union.
-6. **Tickets** in gaps.md §4: scalar `numeric` and temporal equality in
-   the matcher, and `Column.declarationOrder` on a Postgres enum column.
+6. **`numeric` equality in the matcher is by value** for every column
+   (`"1.0"` equals `"1"`), as on Postgres; it was by text.
+7. **Tickets** in gaps.md §4: scalar temporal equality in the matcher, a
+   distinct projection ordered by a derived value that binds a parameter,
+   and `Column.declarationOrder` on a Postgres enum column.

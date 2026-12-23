@@ -86,14 +86,19 @@ namespace ArrayText {
 
   /** Array literal text over element wire forms: every element
    * double-quoted with `"` and `\` escaped, so no text can read as NULL, a
-   * brace or a separator; a null element is an unquoted `NULL`. */
+   * brace or a separator; a null element is an unquoted `NULL`. An element
+   * that is itself an array or an object has no such form and is refused. */
   export const format = (elements: readonly unknown[]): string =>
     `{${elements
-      .map((element) =>
-        element === null || element === undefined
-          ? "NULL"
-          : `"${String(element).replace(/["\\]/g, "\\$&")}"`,
-      )
+      .map((element, index) => {
+        if (element === null || element === undefined) return "NULL";
+        if (typeof element === "object")
+          throw new Error(
+            `Column.Array.format: element ${index} is an ${Array.isArray(element) ? "array" : "object"}; ` +
+              `every element is a scalar's wire form or null.`,
+          );
+        return `"${String(element).replace(/["\\]/g, "\\$&")}"`;
+      })
       .join(",")}}`;
 }
 

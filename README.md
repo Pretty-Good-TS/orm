@@ -343,9 +343,21 @@ A null needle and ordering by a whole array are compile errors, and arrays
 of arrays or of json are refused at the declaration (use `Column.Json`).
 The operators are a plugin that the kysely adapter mounts by default on
 Postgres. On MySQL and SQLite they are a type error once the adapter is
-registered, and are refused by name at run time. An adapter that sends queries elsewhere mounts `arrays()` from
-`@pretty-good/orm/plugins/arrays`, so that loaded records can serve
-preloads filtered by an array operator.
+registered, and are refused by name at run time. An adapter that sends queries elsewhere
+mounts `arrays()` from `@pretty-good/orm/plugins/arrays`, so that loaded
+records can serve preloads filtered by an array operator.
+
+node-postgres 8 parses some array types into JavaScript values that lose
+information: `numeric[]` into numbers, the timestamp and date arrays into
+`Date`, `interval[]` into objects. Have it return their text, which the
+column reads:
+
+```ts
+import { types } from "pg";
+
+// numeric[], timestamp[], date[], timestamptz[], interval[]
+for (const oid of [1231, 1115, 1182, 1185, 1187]) types.setTypeParser(oid, (text) => text);
+```
 
 Note the import shape: everything is a named export —
 `import { Model, Association, Column, Preload, Condition } from "@pretty-good/orm"`.

@@ -51,7 +51,9 @@ export { postgresArrays };
  * useful error. An array is an array column's value (a json one is text
  * already) and binds as Postgres array text, whose type the database infers
  * from the other side: a driver knows how to bind a JS array only for the
- * array types it knows, which leaves out every enum. */
+ * array types it knows, which leaves out every enum. An array holding
+ * arrays or objects is no `Column.Array` value (a column declared with a
+ * plain schema can hold one) and stays the driver's to bind. */
 const bindValue = (dialect: Dialect, value: unknown): unknown => {
   Wire.assert(value, "KyselyAdapter");
   if (!Array.isArray(value)) return value;
@@ -60,7 +62,9 @@ const bindValue = (dialect: Dialect, value: unknown): unknown => {
       `KyselyAdapter (${dialect}): an array value cannot be bound: ${dialect} has no array ` +
         `columns. Declare the column as Column.Json with an array schema.`,
     );
-  return ArrayText.format(value);
+  return value.some((element) => typeof element === "object" && element !== null)
+    ? value
+    : ArrayText.format(value);
 };
 
 /** IR ops with a direct kysely binary operator — the shared spine of the

@@ -261,6 +261,20 @@ describe("the operators agree with the matcher", () => {
     expect(await things((t) => t.days.at(0).lt(day("2026-01-01")))).toEqual([3]);
   });
 
+  test("an element read by index compares by its kind's value too", async () => {
+    expect(await things((t) => t.amounts.at(0).eq("1.000"))).toEqual([1, 3]);
+    expect(await things((t) => t.amounts.at(0).in(["1", "2.50"]))).toEqual([1, 3, 4]);
+    expect(await things((t) => t.amounts.at(0).neq("1.000"))).toEqual([4]);
+    expect(await things((t) => t.instants.at(0).eq(instant("2025-01-01T00:00:00Z")))).toEqual([4]);
+    expect(await things((t) => t.instants.at(0).in([instant("2025-01-01T00:00:00Z")]))).toEqual([4]);
+    expect(await things((t) => t.days.at(0).eq(day("2025-01-01")))).toEqual([3]);
+  });
+
+  test("an index no array reaches is NULL, not an overflow", async () => {
+    for (const index of [2 ** 31 - 1, 2 ** 40, -(2 ** 31), -(2 ** 40)])
+      expect(await things((t) => t.tags.at(index).isNull())).toEqual([1, 2, 3, 4, 5]);
+  });
+
   test("text that array syntax gives a meaning is matched as itself", async () => {
     for (const element of odd)
       expect(await things((t) => t.tags.has(element))).toEqual([5]);
@@ -332,6 +346,17 @@ describe("the other positions agree", () => {
       (await Thing.on(on).select((t) => ({ flags: t.flags })).distinct().all()).map((row) => row.flags.join()).sort(),
     );
     expect(flags).toEqual(["", "false", "true", "true,false"]);
+    // the order names the selected expression, which SELECT DISTINCT requires
+    expect(
+      await both((on) =>
+        Thing.on(on)
+          .where((t) => t.id.lt(5))
+          .order((t) => t.tags.at(0), "asc", { nulls: "last" })
+          .select((t) => ({ first: t.tags.at(0) }))
+          .distinct()
+          .all(),
+      ),
+    ).toEqual([{ first: "a" }, { first: "b" }, { first: null }]);
     const byLength = await both(async (on) => [
       ...(await Thing.on(on).groupBy((t) => t.tags.length()).aggregate((g) => ({ n: g.count() })).all()),
     ].sort((a, b) => Number(a[0]) - Number(b[0])));

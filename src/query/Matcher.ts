@@ -247,6 +247,8 @@ namespace Matcher {
     if (kind === "json") return jsonEqual(parsedJson(a), parsedJson(b));
     const left = Column.numberOf(kind, a);
     if (left !== undefined) return left === Column.numberOf(kind, b);
+    // decimal text: `1.0` and `1` are one value
+    if (kind === "numeric") return Column.sameElement(kind, a, b);
     return equal(a, b);
   };
 

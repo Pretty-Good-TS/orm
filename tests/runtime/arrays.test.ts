@@ -49,6 +49,11 @@ describe("Postgres array text", () => {
     const elements = ['"', "\\", ",", "{}", "", "NULL", " ", "\n", "é", null];
     expect(parse(format(elements))).toEqual(elements);
   });
+
+  test("refuses an element that is an array or an object", () => {
+    expect(() => format([["a", "b"], ["c"]])).toThrow(/element 0 is an array/);
+    expect(() => format(["a", { b: 1 }])).toThrow(/element 1 is an object/);
+  });
 });
 
 describe("the declaration", () => {
@@ -109,6 +114,12 @@ describe("the codec", () => {
     expect(() => Column.encode(methods, ["card", null])).toThrow(/1/);
     expect(() => Column.decode(methods, "[0:1]={card,cash}")).toThrow(/bounds/);
     expect(() => Column.decode(methods, "card")).toThrow(/does not start with/);
+  });
+
+  test("a numeric array the driver parsed into numbers is refused, naming the parser", () => {
+    const amounts = Column.Array(Column.Numeric(12, 2));
+    expect(() => Column.decode(amounts, [1.5])).toThrow(/1231/);
+    expect(Column.decode(amounts, ["1.50", "2"])).toEqual(["1.50", "2"]);
   });
 });
 

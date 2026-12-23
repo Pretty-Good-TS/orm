@@ -10,6 +10,7 @@ type Semantics<Args> = (
   elements: readonly unknown[],
   args: Args,
   same: (a: unknown, b: unknown) => boolean,
+  output: Column.Any,
 ) => unknown;
 
 const define = <Args>(
@@ -18,7 +19,7 @@ const define = <Args>(
 ): Derived.Carrier<Args> => ({
   [Derived.ref]: {
     ...signature,
-    evaluate: (value, args, _output, input) => {
+    evaluate: (value, args, output, input) => {
       // Array text is read through the column; it is still text here only
       // where the column is unknown.
       if (!Array.isArray(value))
@@ -28,7 +29,7 @@ const define = <Args>(
             `matcher a \`columns\` hook that covers the table.`,
         );
       const kind = input === undefined ? undefined : Column.kindedOf(input)?.element;
-      return semantics(value, args, (a, b) => Column.sameElement(kind, a, b));
+      return semantics(value, args, (a, b) => Column.sameElement(kind, a, b), output);
     },
   },
 });
@@ -90,9 +91,12 @@ export namespace Arrays {
   );
 
   /** The element at a zero-based index, from the end for a negative one;
-   * NULL out of range. */
-  export const at = define<ArrayOperators.Index>(ArrayOperators.at, (elements, { index }) =>
-    elements.at(index),
+   * NULL out of range. Canonical, so a comparison of the result reads a
+   * driver's temporal text as the value it is. */
+  export const at = define<ArrayOperators.Index>(
+    ArrayOperators.at,
+    (elements, { index }, _same, output) =>
+      Column.canonicalElement(Column.info(output).kind, elements.at(index)),
   );
 }
 

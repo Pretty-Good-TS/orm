@@ -370,15 +370,23 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   column would sort the table unless its index is declared `DESC NULLS
   LAST` ([array-columns.md](partially-implemented/array-columns.md) "NULL placement:
   the ORM-wide rule"). *Fit: natural.*
-- **The matcher compares scalar `numeric` and temporal values by their
-  written form** — found 2026-12-22 while building array columns, not
-  started. `eq`, `neq` and `in` over a scalar column compare text, or a
-  JavaScript number, so `"1.0"` and `"1"` in a `Column.Numeric` column
-  can differ in memory from Postgres, where they are equal. Elements of
-  an array column compare by value (`Column.sameElement`), so the two
-  disagree. The cure is one equality for both; it changes which loaded
-  records serve a preload, so it needs its own parity tests. *Fit:
-  natural.*
+- **The matcher compares scalar temporal values by their written form**
+  — found 2026-12-22 while building array columns, not started. `eq`,
+  `neq` and `in` over a scalar temporal column compare text, so a row
+  that still holds the driver's spelling, or two durations of equal
+  length written differently, can differ in memory from Postgres.
+  Elements of an array column compare by value (`Column.sameElement`).
+  The cure is one equality for both; for durations it reverses a stated
+  default, so it needs a decision. (`numeric` had the same fault and was
+  fixed the same day.) *Fit: natural.*
+- **A distinct projection ordered by a selected derived value that binds
+  a parameter** — found 2026-12-22, not started. `Json.at`, `among`,
+  `Column.Array.has` and the other array tests bind their arguments, so
+  `SELECT DISTINCT` and `ORDER BY` carry different placeholders and
+  Postgres refuses the query. An array's `at(i)` and `length()` work. The
+  cure is to order by the output position when the operand is also
+  selected, as `groupBy` does; it needs a comparison of two operands that
+  does not equate two native callbacks. *Fit: natural.*
 - **`Column.declarationOrder` on a Postgres enum column** — found
   2026-12-22, not started. The compiled `array_position(text[], column)`
   has no match for an enum type, so the query fails in the database. A

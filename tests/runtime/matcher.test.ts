@@ -334,6 +334,15 @@ describe("numeric kinds read a driver's text rendering", () => {
     expect(Matcher.defaults.eq!("150", 150)).toBe(false);
   });
 
+  test("numeric text is equal by value, as its order is, whatever the scale", () => {
+    const numeric = { column: Column.ofKind("numeric") };
+    expect(Matcher.defaults.eq!("1.00", "1", numeric)).toBe(true);
+    expect(Matcher.defaults.neq!("1.00", "1", numeric)).toBe(false);
+    expect(Matcher.defaults.in!("2.50", ["1", "2.5"], numeric)).toBe(true);
+    expect(Matcher.defaults.eq!("0.1000000000000000001", "0.1", numeric)).toBe(false);
+    expect(Matcher.defaults.eq!("abc", "1", numeric)).toBe(false);
+  });
+
   test("int64 compares exactly beyond 2^53, through BigInt", () => {
     const int64 = { column: Column.ofKind("int64") };
     expect(Matcher.defaults.eq!("9007199254740993", 9007199254740992n, int64)).toBe(false);
