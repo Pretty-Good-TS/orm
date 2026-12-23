@@ -83,6 +83,22 @@ describe.each(stacks)("includes, on $name", ({ make }) => {
   });
 });
 
+test("an entry holding a list, merged with a whole load, keeps the list's children", async () => {
+  // only untyped code can write the list: the type of Preload.is takes one value
+  const list = () => (Preload as any).is(Service, [Service.scopes.active, { teacher: {} }]);
+  for (const trees of [[list(), {}], [{}, list()]]) {
+    const adapter = fake();
+    const rows: any[] = await trees
+      .reduce((relation: any, template) => relation.includes({ template }), Bookable.on(adapter))
+      .all();
+    const statements = adapter.calls.length;
+    const services = rows.map((row) => row.template?.is(Service)).filter((service) => service !== undefined);
+    expect(services.length).toBeGreaterThan(0);
+    for (const service of services) expect(seen(service)).toContain(service.teacherId === null ? "" : "teacher: ");
+    expect(adapter.calls).toHaveLength(statements);
+  }
+});
+
 describe("the include node", () => {
   const targetsOf = async (template: unknown) => {
     const adapter = fake();

@@ -2,14 +2,22 @@ import { beforeEach, describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
+import Condition from "../../src/model/Condition.js";
 import Preload from "../../src/model/Preload.js";
 import Reflect_ from "../../src/model/Reflect.js";
 import { stateOf } from "../../src/model/Relation.js";
 import Matcher from "../../src/query/Matcher.js";
-import type Query from "../../src/query/Query.js";
+import Query from "../../src/query/Query.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { json } from "../helpers/ir.js";
+import { codeSplit } from "../helpers/codeSplit.js";
+import Statements from "../helpers/statements.js";
+import { flattenScopes } from "../../src/plugins/flatten-scopes.js";
+import { forwardScopes } from "../../src/plugins/forward-scopes.js";
+import { lowerCompositeComparisons } from "../../src/plugins/lower-composite-comparisons.js";
 import { lowerIncludes } from "../../src/plugins/lower-includes.js";
+import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
+import { lowerScopes } from "../../src/plugins/lower-scopes.js";
 import { lowerUncorrelatedSubqueries } from "../../src/plugins/lower-uncorrelated-subqueries.js";
 import {
   Branch,
@@ -1031,6 +1039,190 @@ describe("where, order and annotations through the member", () => {
   });
 });
 
+/** The filter of a first row (what a scope on the include of such a member
+ * becomes) is a second list of conditions. It sits in two places: on the
+ * include node, and on the child statement the include plan sends. */
+describe.each([
+  {
+    name: "on the include node",
+    statement: (filter: readonly Query.Condition[]): Query.Select => ({
+      type: "select",
+      model: "Company",
+      table: "companies",
+      conditions: [],
+      order: [],
+      includes: [
+        {
+          key: "oldestBranch",
+          kind: "hasOne",
+          model: "Branch",
+          table: "branches",
+          foreignKey: "company_id",
+          scope: null,
+          conditions: [],
+          children: [],
+          first: { order: [{ operand: { column: "opened" }, direction: "asc" }], filter },
+        },
+      ],
+    }),
+    filterOf: (query: Query.Select) => (query.includes[0] as Query.IncludeBranch).first!.filter!,
+    ids: (rows: readonly any[]) => rows.flatMap((row) => (row.oldestBranch === null ? [] : [row.oldestBranch.id])),
+  },
+  {
+    name: "on the child statement",
+    statement: (filter: readonly Query.Condition[]): Query.Select => ({
+      type: "select",
+      model: "Branch",
+      table: "branches",
+      conditions: [],
+      order: [],
+      includes: [],
+      first: { per: "company_id", order: [{ operand: { column: "opened" }, direction: "asc" }], filter },
+    }),
+    filterOf: (query: Query.Select) => query.first!.filter!,
+    ids: (rows: readonly any[]) => rows.map((row) => row.id),
+  },
+])("the filter of a first row, $name", ({ statement, filterOf, ids }) => {
+  // each filter below keeps branch 21 (Cusco, opened 1999, three rooms)
+  // and rejects company 1's oldest branch
+  const inCusco: Query.Condition = { operand: { column: "city" }, op: "eq", value: "Cusco" };
+  const arm = { scope: { name: "inCity", args: ["Cusco"] }, model: "Branch" } as Query.Condition;
+  const composite: Query.Condition = {
+    composite: [{ column: "opened" }, { column: "id" }],
+    op: "lt",
+    value: [2000, 0],
+  };
+  const manyRooms: Query.Condition = {
+    operand: {
+      scalar: {
+        model: "Room",
+        table: "rooms",
+        select: { agg: "count", kind: "int64" },
+        conditions: [
+          { operand: { column: "branch_id" }, op: "eq", outerColumn: "id", outerTable: "branches" },
+        ],
+      },
+    },
+    op: "gt",
+    value: 2,
+  };
+  const withRooms: Query.Condition = {
+    operand: { column: "id" },
+    op: "in",
+    subquery: {
+      model: "Room",
+      table: "rooms",
+      select: "branch_id",
+      conditions: [{ operand: { column: "seats" }, op: "eq", value: 1 }],
+    },
+  };
+
+  test.each([
+    ["flatten-scopes", { and: [inCusco] }, () => flattenScopes(), [inCusco]],
+    [
+      "lower-scopes",
+      arm,
+      () => lowerScopes({ models: pickModels }),
+      [{ and: [inCusco] }],
+    ],
+    [
+      "lower-uncorrelated-subqueries",
+      withRooms,
+      () => lowerUncorrelatedSubqueries(),
+      [{ operand: { column: "id" }, op: "in", value: [21] }],
+    ],
+  ] as const)("%s rewrites it", async (_name, condition, plugin, rewritten) => {
+    const adapter = fake({ plugins: [plugin()] });
+    expect(ids(await Statements.select(adapter, statement([condition])))).toEqual([21]);
+    expect(json(filterOf(adapter.lastSelect()))).toEqual(rewritten);
+  });
+
+  test("lower-composite-comparisons rewrites it, and without the plugin the gate refuses it", async () => {
+    const capabilities = { compositeComparisons: false };
+    const adapter = fake({ capabilities, plugins: [lowerCompositeComparisons()] });
+    expect(ids(await Statements.select(adapter, statement([composite])))).toEqual([21]);
+    expect(JSON.stringify(filterOf(adapter.lastSelect()))).not.toContain("composite");
+    const bare = fake({ capabilities });
+    await expect(Statements.select(bare, statement([composite]))).rejects.toThrow(/compositeComparisons/);
+    expect(bare.calls).toEqual([]);
+  });
+
+  test("forward-scopes sends the scope's name", async () => {
+    // the statement as it leaves this edge; a backend resolves the name
+    const sent: Query.Select[] = [];
+    const backend = fake({ plugins: [lowerScopes({ models: pickModels })] });
+    class Client extends FakeAdapter {
+      override async select(query: Query.Select) {
+        sent.push(query);
+        return (await Statements.select(backend, json(query))) as { [column: string]: unknown }[];
+      }
+    }
+    const client = new Client({}, { models: pickModels, plugins: [forwardScopes()] });
+    const annexed = {
+      and: [inCusco],
+      [Query.scope]: { name: "inCity", args: ["Cusco"], model: "Branch" },
+    } as unknown as Query.Condition;
+    expect(ids(await Statements.select(client, statement([annexed])))).toEqual([21]);
+    expect(filterOf(sent[0]!)).toEqual([arm]);
+  });
+
+  test("lower-scalar-aggregates refuses a scalar in it, and without the plugin the gate does", async () => {
+    expect(ids(await Statements.select(fake(), statement([manyRooms])))).toEqual([21]);
+    const capabilities = { scalarSubqueries: false };
+    const cured = fake({ capabilities, plugins: [lowerScalarAggregates()] });
+    await expect(Statements.select(cured, statement([manyRooms]))).rejects.toThrow(
+      /lower-scalar-aggregates: an include node carries an association scalar/,
+    );
+    const bare = fake({ capabilities });
+    await expect(Statements.select(bare, statement([manyRooms]))).rejects.toThrow(/scalarSubqueries/);
+    expect([...cured.calls, ...bare.calls]).toEqual([]);
+  });
+
+  test("a native predicate in it is gated", async () => {
+    const native = (Condition.native as any)("branches", (eb: any) => eb("opened", "<", 2000)) as Query.Condition;
+    const adapter = fake();
+    await expect(Statements.select(adapter, statement([native]))).rejects.toThrow(/nativeConditions/);
+    expect(adapter.calls).toEqual([]);
+  });
+});
+
+test("a count over first rows: its filter is lowered, or refused, like a select's", async () => {
+  const counted = (filter: Query.Condition): Query.Select => ({
+    type: "select",
+    model: "Branch",
+    table: "branches",
+    conditions: [],
+    order: [],
+    includes: [],
+    first: { per: "company_id", order: [{ operand: { column: "opened" }, direction: "asc" }], filter: [filter] },
+  });
+  const lowered = fake({ plugins: [lowerUncorrelatedSubqueries()] });
+  const subquery: Query.Condition = {
+    operand: { column: "id" },
+    op: "in",
+    subquery: { model: "Room", table: "rooms", select: "branch_id", conditions: [{ operand: { column: "seats" }, op: "eq", value: 1 }] },
+  };
+  // of the two oldest branches only 21 has a room with one seat
+  expect(await Statements.count(lowered, counted(subquery))).toBe(1);
+  const sent = lowered.calls.find((call) => call.method === "count")!.query as Query.Select;
+  expect(JSON.stringify(sent.first)).not.toContain("subquery");
+  const cured = fake({ capabilities: { scalarSubqueries: false }, plugins: [lowerScalarAggregates()] });
+  const scalar: Query.Condition = {
+    operand: {
+      scalar: {
+        model: "Room",
+        table: "rooms",
+        select: { agg: "count", kind: "int64" },
+        conditions: [{ operand: { column: "branch_id" }, op: "eq", outerColumn: "id", outerTable: "branches" }],
+      },
+    },
+    op: "gt",
+    value: 2,
+  };
+  await expect(Statements.count(cured, counted(scalar))).rejects.toThrow(/lower-scalar-aggregates: an include node/);
+  expect(cured.calls).toEqual([]);
+});
+
 describe("what the member does not offer", () => {
   let adapter: FakeAdapter;
   beforeEach(() => {
@@ -1160,6 +1352,65 @@ describe("when the target is built", () => {
     // reply 3 is newer but its author is inactive
     expect(root.latestActiveReply?.id).toBe(2);
     expect((await (await Post.on(posts).where({ id: 1 }).first())!.latestActiveReply)?.id).toBe(2);
+  });
+
+  test("a target that reads through a code-split member is built at the member's first use", async () => {
+    class Room extends Model.define("PickSplitRoom", "pick_split_rooms", { id: Column.Int32, name: Column.String }).base() {}
+    class Desk extends Model.define("PickSplitDesk", "pick_split_desks", { id: Column.Int32 }).base() {}
+    const build = (target: (thing: any) => unknown) => {
+      class Thing extends Model.define("PickSplitThing", "pick_split_things", {
+        id: Column.Int32,
+        holderId: Column.Int32,
+        roomId: Column.Int32,
+        ...Column.PolymorphicRef.columns({ placeType: "type", placeId: "id" }, () => [Room, Desk]),
+      })
+        .associations(
+          (Base) =>
+            class extends Base {
+              holder = Association.belongsTo(Holder);
+              place = Association.belongsTo.polymorphic([codeSplit(Room), codeSplit(Desk)]);
+              room = Association.belongsTo(codeSplit(Room));
+            },
+        )
+        .base() {}
+      class Holder extends Model.define("PickSplitHolder", "pick_split_holders", { id: Column.Int32 })
+        .associations(
+          (Base) =>
+            class extends Base {
+              stored = (Association.hasOne as any)(Thing.where((t) => target(t) as never), {
+                inverse: (t: any) => t.holder,
+              }) as Association.HasOne<typeof Thing, "holder">;
+            },
+        )
+        .base() {}
+      const adapter = new FakeAdapter(
+        {
+          pick_split_holders: [{ id: 1 }],
+          pick_split_things: [{ id: 5, holder_id: 1, room_id: 2, place_type: "PickSplitRoom", place_id: 2 }],
+          pick_split_rooms: [{ id: 2, name: "Attic" }],
+        },
+        { models: [Holder, Thing, Room, Desk] },
+      );
+      return { Holder, Thing, adapter };
+    };
+    // each reads a split member of the target in another way
+    for (const target of [
+      (t: any) => t.place.is(Room).name.eq("Attic"),
+      (t: any) => t.place.is(Room).some(),
+      (t: any) => t.room.name.eq("Attic"),
+      (t: any) => t.room.some(),
+    ]) {
+      const { Holder, Thing, adapter } = build(target);
+      // the model reflects; using the member says what is missing
+      expect(() => Reflect_.of(Holder)).not.toThrow();
+      expect(() => Holder.where((h: any) => h.stored.some())).toThrow(/resolved yet/);
+      // a query that does not touch the member runs
+      expect((await Holder.on(adapter).all()).map((holder) => holder.id)).toEqual([1]);
+      // and once the split members settle, so does the member
+      await Thing.on(adapter).includes({ place: {}, room: {} }).all();
+      const holder = (await Holder.on(adapter).includes({ stored: {} }).first())!;
+      expect((holder as any).stored?.id).toBe(5);
+    }
   });
 
   test("a chain of three models, reflected from either end", () => {

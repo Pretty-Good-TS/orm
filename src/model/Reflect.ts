@@ -20,6 +20,11 @@ import type Write from "./Write.js";
 namespace Reflect_ {
   export const defMeta = Symbol("orm.model.definition");
 
+  /** What building a query throws when it reads a member whose code-split
+   * target (or join model) has not been imported yet. The one failure that
+   * first reflection leaves to the member's first use. */
+  export class UnresolvedTarget extends Error {}
+
   export type Definition = {
     readonly name: string;
     readonly table: string;
@@ -567,7 +572,7 @@ namespace Reflect_ {
         try {
           relationTarget(cls, key, association);
         } catch (error) {
-          if (!(error instanceof Error) || !error.message.includes("has not resolved yet")) throw error;
+          if (!(error instanceof UnresolvedTarget)) throw error;
         }
       }
     }
@@ -1080,7 +1085,7 @@ namespace Reflect_ {
     const relation = Association.relationOf(association);
     const owner = of(ownerCls).name;
     if (relation === undefined)
-      throw new Error(
+      throw new UnresolvedTarget(
         `"${key}" on ${owner}: the association's code-split target has not resolved yet; ` +
           `await any query touching it once, then use the member.`,
       );
@@ -1316,7 +1321,7 @@ namespace Reflect_ {
     const type = of(cls).name;
     const what = `"${key}".is(${type}) on ${of(ownerCls).name}`;
     if (peekPolymorphicTargets(ownerCls, key, association) === undefined)
-      throw new Error(
+      throw new UnresolvedTarget(
         `${what}: the member's code-split targets have not resolved yet; await any query touching the ` +
           `member once, then narrow it.`,
       );

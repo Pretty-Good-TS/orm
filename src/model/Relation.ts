@@ -2266,7 +2266,7 @@ const existsRef = (step: PathStep, scope: RefScope) => {
     const ownerName = Reflect_.of(model).name;
     const target = stepTarget(step);
     if (!target)
-      throw new Error(
+      throw new Reflect_.UnresolvedTarget(
         `"${key}".${verb} on ${ownerName}: the association's code-split target ` +
           `has not resolved yet — await any query touching it once, then ` +
           `filter.`,
@@ -2340,7 +2340,7 @@ const existsRef = (step: PathStep, scope: RefScope) => {
     ) {
       const hopClasses = Association.syncHops(association);
       if (!hopClasses)
-        throw new Error(
+        throw new Reflect_.UnresolvedTarget(
           `"${key}".${verb} on ${ownerName}: a code-split join model on the ` +
             `association's path has not resolved yet — await any query ` +
             `touching the association once, then filter.`,
@@ -2645,7 +2645,7 @@ const stepLevels = (step: PathStep, what: string): ScalarLevel[] => {
   const ownerName = Reflect_.of(source).name;
   const target = stepTarget(step);
   if (!target)
-    throw new Error(
+    throw new Reflect_.UnresolvedTarget(
       `${what}: the code-split target of "${key}" on ${ownerName} has not ` +
         `resolved yet — await any query touching the association once, ` +
         `then build the scalar.`,
@@ -2669,7 +2669,7 @@ const stepLevels = (step: PathStep, what: string): ScalarLevel[] => {
   ) {
     const hopClasses = Association.syncHops(association);
     if (!hopClasses)
-      throw new Error(
+      throw new Reflect_.UnresolvedTarget(
         `${what}: a code-split join model on the path of "${key}" on ` +
           `${ownerName} has not resolved yet — await any query touching ` +
           `the association once, then build the scalar.`,
@@ -3002,7 +3002,7 @@ const pluralAggregates = (
       );
     const target = stepTarget(last);
     if (!target)
-      throw new Error(
+      throw new Reflect_.UnresolvedTarget(
         `"${path}".${verb}(...) on ${owner}: the code-split target has not ` +
           `resolved yet — await any query touching the association once, ` +
           `then build the scalar.`,
@@ -3061,7 +3061,7 @@ const pathRef = (
         const last = steps[steps.length - 1]!;
         const target = stepTarget(last);
         if (!target)
-          throw new Error(
+          throw new Reflect_.UnresolvedTarget(
             `path "${path}" on ${owner}: the code-split target has not ` +
               `resolved yet — await any query touching the association ` +
               `once, then build the scalar.`,
@@ -4266,7 +4266,7 @@ export const mergeIncludes = (base: any, extra: any): any => {
     const names = new Set([base, extra].flatMap((side) => side?.[entriesKey] ?? [everyTarget]));
     merged[entriesKey] = [...names];
     if (names.has(everyTarget))
-      for (const name of names) if (name in merged) merged[name] = mergeTop({}, merged[name]);
+      for (const name of names) if (name in merged) merged[name] = mergeTop({}, normalizeIncludeValue(merged[name]));
   }
   return merged;
 };

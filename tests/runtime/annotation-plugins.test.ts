@@ -133,6 +133,37 @@ describe("lower-uncorrelated-subqueries", () => {
   });
 });
 
+describe("lower-uncorrelated-subqueries (order)", () => {
+  test("lowers an `in` subquery inside an order entry's scalar", async () => {
+    const large = scopedCount([
+      {
+        operand: { column: "id" },
+        op: "in",
+        subquery: {
+          model: "Charge",
+          table: "charges",
+          select: "id",
+          conditions: [{ operand: { column: "amount" }, op: "lt", value: 50 }],
+        },
+      },
+    ]);
+    const adapter = new FakeAdapter(seed(), { plugins: [lowerUncorrelatedSubqueries()] });
+    const { annotations: _none, ...plain } = base({ entries: [] });
+    const rows = await Statements.select(adapter, {
+      ...plain,
+      order: [
+        { operand: large, direction: "desc" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+    });
+    // the one charge under 50 belongs to payment method 3
+    expect(rows.map((row) => row["id"])).toEqual([3, 1, 2, 4]);
+    const [first, second] = adapter.lastSelect().order;
+    expect(leafScalar(first!.operand).conditions[1]).toMatchObject({ op: "in", value: [3] });
+    expect(second).toEqual({ operand: { column: "id" }, direction: "asc" });
+  });
+});
+
 describe("lower-composite-comparisons", () => {
   test("lowers a composite inside a root and a nested annotation scalar", async () => {
     const composite: Query.Condition = {

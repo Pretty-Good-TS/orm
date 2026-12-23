@@ -352,11 +352,12 @@ FakeAdapter follow the same rule.*
   extension. This is a safe partial cure: a temporal value the plugin does
   not convert reaches core as a Date and fails decode LOUDLY (the bare-adapter
   integration test pins exactly that), never silently.
-- **Response shapes covered: select rows (root + nested plain includes) and
+- **Response shapes covered: select rows (root + nested includes) and
   group key columns.** The walker converts each row's own temporal columns
   by the model's kind map, then descends `hasMany`/`hasOne`/`belongsTo`
-  children (the nested shape the adapter attaches). Aggregate and
-  polymorphic include nodes, projection `$p:<index>` entries, and scalar
+  children (the nested shape the adapter attaches), and since 2026-12-22 a
+  polymorphic `belongsTo`'s children, each by the model its parent's
+  reference names. Aggregate include nodes, projection `$p:<index>` entries, and scalar
   subquery values are not walked — a temporal value there falls through to
   the same loud decode failure rather than being silently missed.
 

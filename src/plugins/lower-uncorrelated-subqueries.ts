@@ -173,9 +173,7 @@ const node = async (
             branch,
             {
               conditions: await conditions(run, branch.conditions),
-              ...(branch.first?.filter === undefined
-                ? {}
-                : { first: { ...branch.first, filter: await conditions(run, branch.first.filter) } }),
+              ...(await loweredFirst(run, branch.first)),
               children: await Promise.all(branch.children.map((child) => node(run, child))),
               ...(branch.annotations !== undefined && annotationsHaveSubquery(branch.annotations)
                 ? { annotations: await annotations(run, branch.annotations) }
@@ -211,6 +209,7 @@ const execute = (request: Adapter.Request, next: Adapter.Next, run: Adapter.Exec
     if (
       !hasSubquery(query.conditions) &&
       !hasSubquery(Query.First.filterOf(query.first)) &&
+      !query.order.some((entry) => operandHasSubquery(entry.operand)) &&
       !query.includes.some(nodeHasSubquery) &&
       !projectionHasSubquery(query.projection) &&
       !annotationsHaveSubquery(query.annotations) &&
@@ -220,9 +219,22 @@ const execute = (request: Adapter.Request, next: Adapter.Next, run: Adapter.Exec
     return lowerSelect(request, next, run);
   }
   // An insert carries no conditions: nothing to lower.
-  if (request.kind === "insert" || !hasSubquery(request.query.conditions)) return next(request);
+  if (request.kind === "insert") return next(request);
+  if (
+    !hasSubquery(request.query.conditions) &&
+    !(request.kind === "count" && hasSubquery(Query.First.filterOf(request.query.first)))
+  )
+    return next(request);
   return lowerOther(request, next, run);
 };
+
+/** The `first` property of a statement or a branch with its filter lowered,
+ * to spread into the rewrite: nothing when there is no filter to lower. */
+const loweredFirst = async <F extends { readonly filter?: readonly Query.Condition[] }>(
+  run: Adapter.Execute,
+  first: F | undefined,
+): Promise<{ readonly first?: F }> =>
+  first?.filter === undefined ? {} : { first: { ...first, filter: await conditions(run, first.filter) } };
 
 const lowerSelect = async (
   request: Extract<Adapter.Request, { kind: "select" }>,
@@ -239,9 +251,14 @@ const lowerSelect = async (
         ...query,
         conditions: lowered,
         includes: await Promise.all(query.includes.map((n) => node(run, n))),
-        ...(query.first?.filter === undefined
-          ? {}
-          : { first: { ...query.first, filter: await conditions(run, query.first.filter) } }),
+        order: await Promise.all(
+          query.order.map(async (entry) =>
+            operandHasSubquery(entry.operand)
+              ? { ...entry, operand: await loweredOperand(run, entry.operand) }
+              : entry,
+          ),
+        ),
+        ...(await loweredFirst(run, query.first)),
         ...(query.projection !== undefined &&
         projectionHasSubquery(query.projection)
           ? { projection: await projection(run, query.projection) }
@@ -269,7 +286,11 @@ const lowerOther = async (
   if (request.kind !== "group" && knownEmpty(lowered)) return 0;
   return next({
     ...request,
-    query: { ...query, conditions: lowered },
+    query: {
+      ...query,
+      conditions: lowered,
+      ...(request.kind === "count" ? await loweredFirst(run, request.query.first) : {}),
+    },
   } as Adapter.Request);
 };
 

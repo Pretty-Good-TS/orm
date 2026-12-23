@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
+import Derivation from "../../src/model/Derivation.js";
 import Preload from "../../src/model/Preload.js";
 import Statements from "../helpers/statements.js";
 import { lowerProjection } from "../../src/plugins/lower-projection.js";
@@ -250,6 +252,24 @@ describe("lower-scalar-aggregates: projection position", () => {
       { key: "", value: { column: "kind" } },
       { key: "", value: { column: "id" } },
     ]);
+  });
+
+  test("a derived column entry beside a scalar stays in the residue", async () => {
+    const doubled = Derivation.define("test.doubled", Column.Int32)<Record<string, never>>(
+      (value) => (value as number) * 2,
+    ).output(Column.Int32);
+    const expected = [
+      { twice: 20, n: 2, kind: "card" },
+      { twice: 0, n: 0, kind: "card" },
+      { twice: 4, n: 1, kind: "bank" },
+      { twice: 14, n: 0, kind: "bank" },
+    ];
+    for (const plugins of [[lowerScalarAggregates()], [lowerScalarAggregates(), lowerProjection()]])
+      expect(
+        await PaymentMethod.on(stripped({ plugins }))
+          .select((pm) => ({ twice: doubled(pm.chargesCount), n: pm.charges.count(), kind: pm.kind }))
+          .all(),
+      ).toEqual(expected);
   });
 
   test("cure-outermost composition: the residue delegates to lower-projection", async () => {

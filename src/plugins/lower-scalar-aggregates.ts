@@ -382,8 +382,8 @@ const rewriteCondition = async (
 
 /** The shapes of a value-position list (projection or annotation entries):
  * each scalar entry classified and refused by name if it has no plan, with
- * its derivation chain (if any) required to be evaluable here; column
- * entries are `undefined`. Runs once, in dispatch, BEFORE any round trip,
+ * its derivation chain (if any) required to be evaluable here; entries
+ * with no scalar are `undefined`. Runs once, in dispatch, BEFORE any round trip,
  * and the plans consume the result. */
 const classifyEntries = (
   adapter: Adapter,
@@ -406,19 +406,19 @@ const projectedPlan = async (
   shapes: readonly (Routed | undefined)[],
 ): Promise<readonly Adapter.Row[]> => {
   const projection = query.projection!;
-  // The inner residue: column entries (original order) plus one entry per
-  // outer column the scalars route on. Keys are decode-side only and this
+  // The inner residue: every entry with no scalar, as it is (a column, or a
+  // derivation over one, in the original order), plus one entry per outer
+  // column the scalars route on. Keys are decode-side only and this
   // row shape never reaches the decode side — empty by construction.
   const innerEntries: {
     readonly key: string;
-    readonly value: { readonly column: string };
+    readonly value: Query.StatementOperand;
   }[] = [];
   const innerIndex = new Map<number, number>();
   projection.entries.forEach((entry, index) => {
-    const column = Query.Operand.columnName(entry.value);
-    if (column !== undefined) {
+    if (shapes[index] === undefined) {
       innerIndex.set(index, innerEntries.length);
-      innerEntries.push({ key: "", value: { column } });
+      innerEntries.push({ key: "", value: entry.value });
     }
   });
   const outerIndex = new Map<string, number>();
@@ -543,12 +543,12 @@ const carriage = (request: Exclude<Adapter.Request, { readonly kind: "insert" }>
   const orderCarries =
     "order" in query &&
     query.order.some((entry) => Query.Operand.hasScalar(entry.operand));
-  // a scalar in a `first` filter (a scoped include's child statement)
-  // has no plan here either: it is refused with the include refusal
+  // a scalar in a `first` filter (a scoped include's child statement, or
+  // a count over one) has no plan here either: it is refused with the
+  // include refusal
   const includesCarry =
-    select !== undefined &&
-    (select.includes.some((node) => nodeHasScalar(node) || nodeHasAnnotationScalar(node)) ||
-      hasScalar(Query.First.filterOf(select.first)));
+    select?.includes.some((node) => nodeHasScalar(node) || nodeHasAnnotationScalar(node)) === true ||
+    ("first" in query && hasScalar(Query.First.filterOf(query.first)));
   const scalarEntries =
     select?.projection?.entries.some((entry) =>
       Query.Operand.hasScalar(entry.value),

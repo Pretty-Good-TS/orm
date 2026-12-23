@@ -3694,6 +3694,13 @@ Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.m
    annotation and filters. That is slice 4, not built; nor are slice 5
    (the type column narrows the member) and
    [polymorphic-doors.md](designing/polymorphic-doors.md).
+7. **Plugin gaps the review of the merge found, all closed.**
+   translate-driver-dates converts the children of a polymorphic
+   `belongsTo`; lower-uncorrelated-subqueries lowers a subquery inside an
+   order entry's scalar and inside the `first.filter` of a count;
+   lower-scalar-aggregates keeps a derived column entry that sits beside a
+   scalar in a projection (it came back null), and refuses a scalar in the
+   `first.filter` of a count.
 
 ## 2026-12-21: Array columns, designed
 

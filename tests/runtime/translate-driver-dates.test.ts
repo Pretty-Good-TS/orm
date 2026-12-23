@@ -4,6 +4,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import Preload from "../../src/model/Preload.js";
 import {
   pglite,
   translateDriverDates,
@@ -176,5 +177,79 @@ describe("translate-driver-dates", () => {
       "2026-03-01T10:15:00Z",
       "2026-03-01T11:45:00Z",
     ]);
+  });
+
+  test("descends into polymorphic include children, each by its own target's columns", async () => {
+    class Slide extends Model.define("Slide", "slides", {
+      id: Column.Int32,
+      talkId: Column.Int32,
+      shownAt: Column.Instant,
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            talk = Association.belongsTo(Talk);
+          },
+      )
+      .base() {}
+    // the two targets share an id and a column name, not the column's kind
+    class Talk extends Model.define("Talk", "talks", { id: Column.Int32, startsAt: Column.Instant })
+      .associations(
+        (Base) =>
+          class extends Base {
+            slides = Association.hasMany(Slide, { inverse: (s) => s.talk });
+          },
+      )
+      .base() {}
+    class Exhibit extends Model.define("Exhibit", "exhibits", {
+      id: Column.Int32,
+      startsAt: Column.PlainDate,
+    }).base() {}
+    class Comment extends Model.define("Comment", "comments", {
+      id: Column.Int32,
+      ...Column.PolymorphicRef.columns.nullable({ subjectType: "type", subjectId: "id" }, () => [Talk, Exhibit]),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            subject = Association.belongsTo.polymorphic([Talk, Exhibit]);
+          },
+      )
+      .base() {}
+    const date = () => new Date("2026-03-01T00:00:00.000Z");
+    const models = [Comment, Talk, Exhibit, Slide];
+    const adapter = new FakeAdapter(
+      {
+        comments: [
+          { id: 1, subject_type: "Talk", subject_id: 1 },
+          { id: 2, subject_type: "Exhibit", subject_id: 1 },
+          { id: 3, subject_type: "Talk", subject_id: 1 }, // shares comment 1's talk
+          { id: 4, subject_type: null, subject_id: null },
+        ],
+        talks: [{ id: 1, starts_at: date() }],
+        exhibits: [{ id: 1, starts_at: date() }],
+        slides: [{ id: 7, talk_id: 1, shown_at: date() }],
+      },
+      { models, plugins: [translateDriverDates({ models, ...pglite })] },
+    );
+    const whole = await Comment.on(adapter).includes({ subject: {} }).all();
+    expect(whole.map((comment) => (comment.toJSON() as any).subject?.startsAt?.toString())).toEqual([
+      "2026-03-01T00:00:00Z",
+      "2026-03-01",
+      "2026-03-01T00:00:00Z",
+      undefined,
+    ]);
+    const narrowed = await Comment.on(adapter)
+      .includes({
+        subject: [
+          Preload.is(Talk, { slides: {} }),
+          Preload.is(Talk, Preload.annotate(Talk, (t) => ({ begins: t.startsAt }))),
+        ],
+      })
+      .where({ id: 1 })
+      .all();
+    const talk: any = (narrowed[0] as any).subject.is(Talk);
+    expect(talk.begins.toString()).toBe("2026-03-01T00:00:00Z");
+    expect(talk.slides.map((slide: any) => slide.shownAt.toString())).toEqual(["2026-03-01T00:00:00Z"]);
   });
 });

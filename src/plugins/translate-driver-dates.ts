@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import Adapter from "../query/Adapter.js";
+import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
 import Column from "../model/Column.js";
 import Reflect_ from "../model/Reflect.js";
@@ -188,12 +189,14 @@ export const translateDriverDates = (
 
   // Converts each row's own temporal columns in place (the rows are freshly
   // produced per query, never shared), then the level's annotation aliases,
-  // then descends plain include children — the nested shape the adapter
+  // then descends the include children — the nested shape the adapter
   // attaches (`row[key]` is the child rows). One call per LEVEL: the
   // children of every row at this level are gathered first, so a node's
   // column and alias kinds resolve once per statement, not once per parent
-  // row. Aggregate and polymorphic include nodes are left untouched (their
-  // temporal values, if any, reach decode as Dates and fail loudly).
+  // row. A polymorphic node is one level per target: a child is converted
+  // by the model its parent's reference names. Aggregate nodes are left
+  // untouched (their temporal values, if any, reach decode as Dates and
+  // fail loudly).
   const walk = (
     rows: readonly Adapter.Row[],
     modelName: string,
@@ -219,8 +222,20 @@ export const translateDriverDates = (
       });
     }
     for (const node of includes) {
-      if (node.kind !== "hasMany" && node.kind !== "hasOne" && node.kind !== "belongsTo")
+      if (node.kind === "aggregate") continue;
+      if (node.kind === "polymorphicBelongsTo") {
+        const typeOf = new Map(
+          rows
+            .filter((row) => row[node.key] !== null && typeof row[node.key] === "object")
+            .map((row) => [row[node.key] as Adapter.Row, Polymorphic.read(node.ref, row)?.type]),
+        );
+        for (const target of node.targets) {
+          const children = [...typeOf].filter(([, type]) => type === target.type).map(([child]) => child);
+          if (children.length > 0)
+            walk(children, target.model, target.children ?? [], target.annotations);
+        }
         continue;
+      }
       // A belongsTo child may be one object shared by several parents (the
       // kysely adapter attaches by id); converting it twice would re-parse
       // already-converted text, so each object is gathered once.
