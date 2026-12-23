@@ -513,6 +513,7 @@ export type ReservedScopeName =
   | "params"
   | "values"
   | "changes"
+  | "is"
   | "then"
   | "catch"
   | "finally"
@@ -915,6 +916,8 @@ export const reservedScopeNames = new Set<string>([
   // the branded payload statics (writes.md §3)
   "values",
   "changes",
+  // a polymorphic member's `is(Target)`
+  "is",
   // the thenable protocol on lazy handles
   "then",
   "catch",
@@ -922,17 +925,6 @@ export const reservedScopeNames = new Set<string>([
   // the Effect protocol on lazy handles
   "pipe",
   "asEffect",
-]);
-
-/** Names a column may not take: it would shadow a record member (the
- * write verbs, `include`, `toJSON`) or the draft's `patch` (writes.md §2).
- * Hooks are chain blocks, discovered by nothing, so their names are free. */
-export const reservedColumnNames: ReadonlySet<string> = new Set<string>([
-  "update",
-  "delete",
-  "include",
-  "toJSON",
-  "patch",
 ]);
 
 const hookNames: ReadonlySet<string> = new Set<string>(Payload_.hookNames);
@@ -1584,7 +1576,7 @@ export const define = <
   // Honoring arbitrary (or composite) primary keys is future work; until
   // then, `Column.primaryKey` anywhere else fails at the definition.
   for (const prop of Object.keys(columns))
-    if (reservedColumnNames.has(prop))
+    if (Reflect_.reservedMemberNames.has(prop))
       throw new Error(
         `Column "${prop}" on model ${name} collides with a built-in record ` +
           `member or hook name and would silently shadow it; rename the column.`,

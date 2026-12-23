@@ -58,8 +58,9 @@ const hasArm = (cs: readonly Query.Condition[]): boolean =>
 const nodeHasArm = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? hasArm(node.scalar.conditions)
-    : "conditions" in node &&
-      (hasArm(node.conditions) || node.children.some(nodeHasArm));
+    : Query.IncludeNode.branches(node).some(
+        (branch) => hasArm(branch.conditions) || branch.children.some(nodeHasArm),
+      );
 
 const orderHasArm = (order: readonly Query.OrderEntry[]): boolean =>
   order.some((entry) => hasArm(Query.Operand.scalarConditions(entry.operand)));
@@ -74,10 +75,11 @@ const annotationsHaveArm = (annotations: Query.Annotations | undefined): boolean
     hasArm(Query.Operand.scalarConditions(entry)),
   );
 
-/** Annotation lists ride plain nodes at every level (annotations.md). */
+/** Annotation lists ride the branches at every level (annotations.md). */
 const nodeHasAnnotationArm = (node: Query.IncludeNode): boolean =>
-  "children" in node &&
-  (annotationsHaveArm(node.annotations) || node.children.some(nodeHasAnnotationArm));
+  Query.IncludeNode.branches(node).some(
+    (branch) => annotationsHaveArm(branch.annotations) || branch.children.some(nodeHasAnnotationArm),
+  );
 
 const requestHasArm = (request: Adapter.Request): boolean => {
   if (request.kind === "insert") return false; // an insert carries no conditions
@@ -188,16 +190,14 @@ const node = (models: Models, n: Query.IncludeNode): Query.IncludeNode =>
           conditions: conditions(models, n.scalar.conditions),
         },
       }
-    : "conditions" in n
-      ? {
-          ...n,
-          conditions: conditions(models, n.conditions),
-          children: n.children.map((child) => node(models, child)),
-          ...(n.annotations === undefined
-            ? {}
-            : { annotations: annotations(models, n.annotations) }),
-        }
-      : n;
+    : Query.IncludeNode.mapBranches(n, (branch) => ({
+        ...branch,
+        conditions: conditions(models, branch.conditions),
+        children: branch.children.map((child) => node(models, child)),
+        ...(branch.annotations === undefined
+          ? {}
+          : { annotations: annotations(models, branch.annotations) }),
+      }));
 
 const resolveRequest = (
   models: Models,

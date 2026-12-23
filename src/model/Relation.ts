@@ -22,6 +22,7 @@ import {
   $state,
   aggKey,
   annotationsKey,
+  entriesKey,
   includeNodesOf,
   materialize,
   recordsKey,
@@ -36,6 +37,8 @@ import {
   type RecordState,
   type RecordType,
   type ResolvedAggregate,
+  type ResolvedBranch,
+  type ResolvedInclude,
   type ResolvedTree,
   includeMany,
 } from "./Record.js";
@@ -259,7 +262,7 @@ type RootCollisions<Inst, Tree, Path extends string> = Tree extends {
       // the runtime twin still checks it.
       [K in keyof A]: unknown extends AnnotationValueOf<A[K]>
         ? never
-        : K extends keyof RecordType<Inst>
+        : K extends keyof RecordType<Inst> | "is"
           ? `annotation "${Path}${K & string}" collides with an existing member of the record`
           : never;
     }[keyof A]
@@ -350,7 +353,7 @@ export type AnnotationTree<R> = {
 export type RefusePick<Inst, R> = {
   readonly [K in keyof R]: IsAny<R[K]> extends true
     ? unknown
-    : K extends keyof RecordType<Inst>
+    : K extends keyof RecordType<Inst> | "is"
       ? Orm.TypeError<`annotation "${K & string}" collides with an existing member of the record`>
       : unknown;
 };
@@ -3878,6 +3881,14 @@ const mergeValues = (previous: any, next: any): any => {
       : expr;
   }
   if (previousScoped || nextScoped) {
+    // A scope on the member itself beside a target's entry: the rule below
+    // would drop the scope, so it is refused here, before it is gone.
+    if (entriesKey in Object(previousScoped ? next : previous))
+      throw new Error(
+        `A scope on a polymorphic member cannot merge with Preload.is(...) entries: ` +
+          `a scope belongs to one model, so put it in that target's entry, ` +
+          `Preload.is(Target, scope).`,
+      );
     // Full-set + scoped: the full set serves every subset, so keep the
     // plain (broader) entry and fold the scoped entry's children in.
     const scoped = previousScoped ? previous : next;
@@ -3968,6 +3979,12 @@ export const mergeIncludes = (base: any, extra: any): any => {
   const slot = extra?.[annotationsKey];
   if (slot !== undefined)
     merged[annotationsKey] = [...(base?.[annotationsKey] ?? []), ...slot];
+  // The mark of a polymorphic member's entries (polymorphic-narrowing.md):
+  // the targets named on either side. The entries themselves are string
+  // keys and merged above, target by target.
+  const entries = extra?.[entriesKey];
+  if (entries !== undefined)
+    merged[entriesKey] = [...new Set([...(base?.[entriesKey] ?? []), ...entries])];
   return merged;
 };
 
@@ -4203,6 +4220,11 @@ export const resolveIncludes: (
 ) => Effect.Effect<ResolvedTree> = Effect.fn("orm.Relation.resolveIncludes")(
   function* (model: any, includes: unknown) {
     const meta = Reflect_.of(model);
+    if (entriesKey in Object(includes ?? {}))
+      throw new Error(
+        `includes on model ${meta.name}: ${entryNames(includes)} is the value of a ` +
+          `polymorphic member, not an include tree. Write it under the member's name.`,
+      );
     const entries = Object.entries(
       (includes ?? {}) as { [key: string]: unknown },
     );
@@ -4235,6 +4257,129 @@ export const resolveIncludes: (
   },
 );
 
+/** `Preload.is(A, …), Preload.is(B, …)`: an entries value as a refusal
+ * names it. */
+const entryNames = (value: unknown): string =>
+  (value as { readonly [entriesKey]: readonly string[] })[entriesKey]
+    .map((name) => `Preload.is(${name}, …)`)
+    .join(", ");
+
+/** One single-target include value resolved against its target: the scope
+ * it filters by, the children it loads, and the same two as the IR carries
+ * them. What a singular or plural member's record node and one target of
+ * a polymorphic node share. */
+const resolveBranch = (
+  target: any,
+  value: unknown,
+): Effect.Effect<ResolvedBranch & { readonly ir: Query.IncludeBranch }> =>
+  Effect.gen(function* () {
+    const scoped = isScopedValue(value);
+    const expr = scoped ? exprOf(value) : null;
+    const children = yield* resolveIncludes(target, scoped ? scopedChildren(value) : value);
+    const dnf = expr === null ? null : Scope.dnfOf(expr);
+    const condition = dnf === null ? undefined : dnfCondition(target, dnf);
+    return {
+      target,
+      dnf,
+      children,
+      ir: {
+        scope: expr === null ? null : Scope.toScopeExpr(expr),
+        conditions: condition === undefined ? [] : [condition],
+        children: includeNodesOf(children),
+        ...nodeAnnotations(children),
+      },
+    };
+  });
+
+/** A polymorphic member's include value resolved per declared target
+ * (polymorphic-narrowing.md): `{}` loads every target whole, and each
+ * `Preload.is(Target, value)` entry says what its own target loads, as
+ * an include of a plain belongsTo to that target would. */
+const resolvePolymorphicEntry = (
+  model: any,
+  meta: Reflect_.Meta,
+  key: string,
+  association: Association.PolymorphicBelongsTo<any>,
+  raw: unknown,
+): Effect.Effect<ResolvedInclude> =>
+  Effect.gen(function* () {
+    const member = `Polymorphic association "${key}" on model ${meta.name}`;
+    if (aggEntriesOfValue(raw).length > 0)
+      throw new Error(
+        `${member} cannot carry an aggregate preload: the member is singular, so there is ` +
+          `nothing to aggregate. Aggregate a target's plural member inside its entry, ` +
+          `Preload.is(Target, { member: Preload.aggregate(...) }).`,
+      );
+    const value = (raw ?? {}) as { readonly [key: string]: unknown; readonly [entriesKey]?: readonly string[] };
+    const targets = yield* Effect.promise(() =>
+      Reflect_.polymorphicTargets(model, key, association),
+    );
+    const names = targets.map((cls) => Reflect_.of(cls).name);
+    const marked = value[entriesKey] ?? [];
+    const byHand = Object.keys(value).filter((name) => !marked.includes(name));
+    if (isScopedValue(value) || annotationsKey in value || byHand.length > 0) {
+      const named = byHand.find((name) => names.includes(name));
+      throw new Error(
+        named !== undefined
+          ? `${member}: write Preload.is(${named}, value) for the target ${named}; an object ` +
+              `keyed by a model name is not an include value.`
+          : `${member} spans several models (${names.join(", ")}), and scopes, children and ` +
+              `annotations belong to one. Write { ${key}: {} } to load every target whole, or ` +
+              `{ ${key}: Preload.is(Target, value) } to say what one of them loads.`,
+      );
+    }
+    const unknown = marked.find((name) => !names.includes(name));
+    if (unknown !== undefined)
+      throw new Error(
+        `${member}: Preload.is(${unknown}, …) names a model that is not one of the member's ` +
+          `targets (${names.join(", ")}).`,
+      );
+    const branches = yield* Effect.forEach(
+      targets,
+      (cls) =>
+        Effect.gen(function* () {
+          const name = Reflect_.of(cls).name;
+          const entry = normalizeIncludeValue(value[name] ?? {});
+          if (aggEntriesOfValue(entry).length > 0)
+            throw new Error(
+              `${member}: Preload.is(${name}, …) cannot be an aggregate preload; a row names at ` +
+                `most one ${name}. Aggregate one of its plural members instead, ` +
+                `Preload.is(${name}, { member: Preload.aggregate(...) }).`,
+            );
+          return { name, entry, branch: yield* resolveBranch(cls, entry) };
+        }),
+      { concurrency: "unbounded" },
+    );
+    const ref = Reflect_.polymorphicRef(model, key, association);
+    return {
+      association,
+      target: undefined,
+      targetsByType: new Map(branches.map(({ name, branch }) => [name, branch])),
+      // A row of a scoped target that fails the scope is not loaded, so the
+      // member as a whole cannot be read once any target is scoped: the
+      // empty set of loaded sets, which serves no read of it.
+      dnf: branches.some(({ branch }) => branch.dnf !== null) ? [] : null,
+      children: {},
+      node: {
+        key,
+        kind: "polymorphicBelongsTo",
+        ref,
+        targets: branches.map(({ name, entry, branch }): Query.PolymorphicTarget => {
+          const idKind = Reflect_.referenceIdKind(branch.target, ref);
+          const target = {
+            type: name,
+            model: name,
+            table: Reflect_.of(branch.target).table,
+            ...(idKind === undefined ? {} : { idKind }),
+          };
+          // `Preload.is(Target, {})` says no more than a whole load does.
+          return isScopedValue(entry) || hasDemands(entry as object) ? { ...target, ...branch.ir } : target;
+        }),
+      },
+      raw,
+    };
+  });
+
 /** One include entry resolved to its tree node. A throw here is a defect:
  * every refusal below is deterministic per (program, models). */
 const resolveEntry = (
@@ -4256,57 +4401,13 @@ const resolveEntry = (
     // of a combined value rides under recordsKey (absent for a bare marker).
     const aggEntries = aggEntriesOfValue(raw);
     const recordRaw = aggEntries.length > 0 ? recordPartOfValue(raw) : raw;
-    if (association.kind === "polymorphicBelongsTo") {
-      if (aggEntries.length > 0)
-        throw new Error(
-          `Polymorphic association "${key}" on model ${meta.name} cannot ` +
-            `carry an aggregate preload: a scalar needs a single target — ` +
-            `aggregate per target model.`,
-        );
-      // Whole-branch loads only: a scope belongs to exactly one model, and a
-      // child key would have to exist on every target — both rejected at the
-      // type level; this is the same rule for dynamic (untyped) specs.
-      if (isScopedValue(raw) || hasDemands((raw ?? {}) as object))
-        throw new Error(
-          `Polymorphic association "${key}" on model ${meta.name} can only ` +
-            `be included whole ({ ${key}: {} }): scopes, children, and ` +
-            `annotations are per-model, and this branch spans ` +
-            `${meta.name}'s declared targets.`,
-        );
-      const targets = yield* Effect.promise(() =>
-        Reflect_.polymorphicTargets(model, key, association),
+    if (association.kind === "polymorphicBelongsTo")
+      return [key, yield* resolvePolymorphicEntry(model, meta, key, association, raw)] as const;
+    if (entriesKey in Object(recordRaw ?? {}))
+      throw new Error(
+        `Association "${key}" on model ${meta.name} has one target, so it takes no ` +
+          `${entryNames(recordRaw)}: write what the entry loads as the member's own value.`,
       );
-      const targetsByType = new Map(
-        targets.map((cls) => [Reflect_.of(cls).name, cls]),
-      );
-      const ref = Reflect_.polymorphicRef(model, key, association);
-      const node: Query.IncludeNode = {
-        key,
-        kind: "polymorphicBelongsTo",
-        ref,
-        targets: targets.map((cls) => {
-          const idKind = Reflect_.referenceIdKind(cls, ref);
-          return {
-            type: Reflect_.of(cls).name,
-            model: Reflect_.of(cls).name,
-            table: Reflect_.of(cls).table,
-            ...(idKind === undefined ? {} : { idKind }),
-          };
-        }),
-      };
-      return [
-        key,
-        {
-          association,
-          target: undefined,
-          targetsByType,
-          dnf: null,
-          children: {},
-          node,
-          raw,
-        },
-      ] as const;
-    }
     const target = yield* Effect.promise(() =>
       Association.resolveTarget(association),
     );
@@ -4338,17 +4439,7 @@ const resolveEntry = (
         },
       ] as const;
     }
-    const expr = Scope.isExpr(recordRaw)
-      ? recordRaw
-      : typeof recordRaw === "object" &&
-          recordRaw !== null &&
-          Scope.scopedKey in recordRaw
-        ? (recordRaw as any)[Scope.scopedKey]
-        : null;
-    const childrenRaw = expr === null ? recordRaw : scopedChildren(recordRaw);
-    const children = yield* resolveIncludes(target, childrenRaw);
-    const dnf = expr === null ? null : Scope.dnfOf(expr);
-    const scopeCondition = dnf === null ? undefined : dnfCondition(target, dnf);
+    const { dnf, children, ir } = yield* resolveBranch(target, recordRaw);
     const targetMeta = Reflect_.of(target);
     if (
       association.kind === "hasManyThrough" ||
@@ -4385,10 +4476,7 @@ const resolveEntry = (
         model: targetMeta.name,
         table: targetMeta.table,
         foreignKey: last.outFk,
-        scope: expr === null ? null : Scope.toScopeExpr(expr),
-        conditions: scopeCondition === undefined ? [] : [scopeCondition],
-        children: includeNodesOf(children),
-        ...nodeAnnotations(children),
+        ...ir,
       };
       const path: string[] = [last.outKey];
       for (let index = hops.length - 2; index >= 0; index -= 1) {
@@ -4475,23 +4563,18 @@ const resolveEntry = (
           ? Reflect_.belongsToForeignKey(model, key, association)
           : (routing?.foreignKey ??
             Reflect_.hasForeignKey(model, key, association, target)),
-      scope: expr === null ? null : Scope.toScopeExpr(expr),
+      ...ir,
       conditions: [
-        ...(scopeCondition === undefined || first !== undefined ? [] : [scopeCondition]),
+        ...(first === undefined ? ir.conditions : []),
         ...(routing?.typeCondition === undefined
           ? []
           : [routing.typeCondition]),
         ...(related?.conditions ?? []),
       ],
-      children: includeNodesOf(children),
       ...(routing?.via === undefined ? {} : { via: routing.via }),
-      ...nodeAnnotations(children),
       ...(first === undefined
         ? {}
-        : {
-            first:
-              scopeCondition === undefined ? first : { ...first, filter: [scopeCondition] },
-          }),
+        : { first: ir.conditions.length === 0 ? first : { ...first, filter: ir.conditions } }),
     };
     return [
       key,
@@ -4900,7 +4983,7 @@ const resolveProjectionEntry = (
 
 // ------------------------------ annotations ------------------------------
 
-const RESERVED_RECORD_MEMBERS = new Set(["include", "toJSON"]);
+const RESERVED_RECORD_MEMBERS = new Set(["include", "toJSON", "is"]);
 
 /** An object pick is a plain object of refs: never a bare ref of any root
  * (column, scalar, derived), never an array. */

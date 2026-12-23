@@ -1,6 +1,7 @@
 import Adapter from "../query/Adapter.js";
 import Distinct from "../query/Distinct.js";
 import Evaluate from "../query/Evaluate.js";
+import Polymorphic from "../query/Polymorphic.js";
 import Query from "../query/Query.js";
 
 // The client-side plan for COLUMN projection entries, as statement
@@ -28,9 +29,10 @@ import Query from "../query/Query.js";
 // column-only residue inward.
 //
 // The annotation arm (annotations.md) lowers the same way at EVERY level:
-// `annotations` is stripped from the select and from each plain include
-// node, the plain select runs, and column-rooted entries map onto the rows
-// under `$a:<index>` (root rows and nested child rows alike). Scalar
+// `annotations` is stripped from the select and from each branch of the
+// include tree (a record node, or one target of a polymorphic node), the
+// plain select runs, and column-rooted entries map onto the rows under
+// `$a:<index>` (root rows and nested child rows alike). Scalar
 // entries intercept-and-throw exactly as projection's do.
 
 const NAME = "lower-projection";
@@ -39,15 +41,18 @@ const hasAnnotations = (query: Query.Select): boolean =>
   query.annotations !== undefined || query.includes.some(nodeHasAnnotations);
 
 const nodeHasAnnotations = (node: Query.IncludeNode): boolean =>
-  "children" in node &&
-  (node.annotations !== undefined || node.children.some(nodeHasAnnotations));
+  Query.IncludeNode.branches(node).some(
+    (branch) => branch.annotations !== undefined || branch.children.some(nodeHasAnnotations),
+  );
 
 /** Strips the arm at every level (the node keeps everything else). */
-const stripNode = (node: Query.IncludeNode): Query.IncludeNode => {
-  if (!("children" in node)) return node;
-  const { annotations: _dropped, ...rest } = node;
-  return { ...rest, children: node.children.map(stripNode) };
-};
+const stripNode = (node: Query.IncludeNode): Query.IncludeNode =>
+  node.kind === "aggregate"
+    ? node
+    : Query.IncludeNode.mapBranches(node, (branch) => {
+        const { annotations: _dropped, ...rest } = branch;
+        return { ...rest, children: branch.children.map(stripNode) } as unknown as typeof branch;
+      });
 
 const refuseScalars = (
   adapter: Adapter,
@@ -65,13 +70,14 @@ const refuseScalars = (
 };
 
 const refuseNode = (adapter: Adapter, node: Query.IncludeNode): void => {
-  if (!("children" in node)) return;
-  if (node.annotations !== undefined) refuseScalars(adapter, node.annotations.entries);
-  for (const child of node.children) refuseNode(adapter, child);
+  for (const branch of Query.IncludeNode.branches(node)) {
+    if (branch.annotations !== undefined) refuseScalars(adapter, branch.annotations.entries);
+    for (const child of branch.children) refuseNode(adapter, child);
+  }
 };
 
 /** Maps entries onto rows in place (rows are fresh per query), then
- * descends plain children with their own lists. A belongsTo child may be
+ * descends each branch's children with their own lists. A belongsTo child may be
  * ONE object shared by several parents (the kysely adapter attaches by
  * id), so each object is annotated once per plan. */
 const annotateRows = (
@@ -90,14 +96,24 @@ const annotateRows = (
       mutable[`$a:${index}`] = Evaluate.operandOver(adapter, entry, row, table) ?? null;
     });
     for (const node of nodes) {
-      if (!("children" in node)) continue;
+      if (node.kind === "aggregate") continue;
       const child = mutable[node.key];
       const children = Array.isArray(child)
         ? (child as Adapter.Row[])
         : child !== null && typeof child === "object"
           ? [child as Adapter.Row]
           : [];
-      annotateRows(adapter, children, node.table, node.annotations, node.children, visited);
+      if (children.length === 0) continue;
+      // A polymorphic child is a row of the target its parent's reference
+      // names, with that target's own list.
+      const named =
+        node.kind === "polymorphicBelongsTo" ? Polymorphic.read(node.ref, row)?.type : undefined;
+      const branch =
+        node.kind === "polymorphicBelongsTo"
+          ? node.targets.find((target) => target.type === named)
+          : node;
+      if (branch === undefined) continue;
+      annotateRows(adapter, children, branch.table, branch.annotations, branch.children ?? [], visited);
     }
   }
 };

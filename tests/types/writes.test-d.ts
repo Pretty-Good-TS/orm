@@ -1225,8 +1225,13 @@ describe("the returned record is loaded as far as the payload built", () => {
     expectTypeOf(deep.profile.user).toEqualTypeOf<Model.RecordType.Strict<User>>();
     expectTypeOf(deep.paymentMethods[0]!.user).toEqualTypeOf<Model.RecordType.Strict<User>>();
     const withNotes = await User.create({ email: "a@x.com", role: "admin", notes: [{ body: "n" }] });
-    // the as side: the one owner class, not the polymorphic union
-    expectTypeOf(withNotes.notes[0]!.subject).toEqualTypeOf<Model.RecordType.Strict<User>>();
+    // the as side: the one owner class, not the polymorphic union, with the
+    // `is` every polymorphic member has
+    const { subject } = withNotes.notes[0]!;
+    expectTypeOf(subject).toExtend<Model.RecordType.Strict<User>>();
+    expectTypeOf(subject.role).toEqualTypeOf<Model.RecordType.Strict<User>["role"]>();
+    void subject.is(User)?.email;
+    void subject.is(PaymentMethod)?.kind;
     const viaHandle = await (await User.first())!.paymentMethods.create({ kind: "card", status: "ok", chargesCount: 0 });
     expectTypeOf(viaHandle.user).toEqualTypeOf<Model.RecordType.Strict<User>>();
     // the inverse named with a record is still served from the parent as

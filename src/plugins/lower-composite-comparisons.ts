@@ -115,14 +115,14 @@ const annotations = (a: Query.Annotations): Query.Annotations =>
 const node = (n: Query.IncludeNode): Query.IncludeNode =>
   n.kind === "aggregate"
     ? { ...n, scalar: { ...n.scalar, conditions: conditions(n.scalar.conditions) } }
-    : "conditions" in n
-      ? {
-          ...n,
-          conditions: conditions(n.conditions),
-          children: n.children.map(node),
-          ...(n.annotations === undefined ? {} : { annotations: annotations(n.annotations) }),
-        }
-      : n;
+    : Query.IncludeNode.mapBranches(n, (branch) => ({
+        ...branch,
+        conditions: conditions(branch.conditions),
+        children: branch.children.map(node),
+        ...(branch.annotations === undefined
+          ? {}
+          : { annotations: annotations(branch.annotations) }),
+      }));
 
 // Synchronous: the transformed request goes straight to `next`, so the
 // hop stays on the calling fiber (no promise adoption, no nested fiber).

@@ -14,7 +14,6 @@ import {
   type ScopeRefs,
   refusePipedGenerator,
   relationMethods,
-  reservedColumnNames,
   reservedScopeNames,
 } from "./Define.js";
 import type Orm from "../Orm.js";
@@ -962,7 +961,7 @@ namespace Trait {
     columns?: Columns,
   ): Chain<Columns, Params, {}, {}, {}, []> => {
     for (const prop of Object.keys(columns ?? {}))
-      if (reservedColumnNames.has(prop) || prop === "params")
+      if (Reflect_.reservedMemberNames.has(prop) || prop === "params")
         throw new Error(`Column "${prop}" on a trait collides with a built-in record member; rename the column.`);
     return chain({
       columns: columns ?? {},

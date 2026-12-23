@@ -104,6 +104,46 @@ const expectNoSite = (targets: ReturnType<typeof renameTargets>, file: string, s
   ).toBeUndefined();
 };
 
+describe("rename propagation through one target of a polymorphic member", () => {
+  // polymorphic-narrowing.md
+  const at = (file: string, search: string, needle: string) =>
+    renameTargets(fixture(file), positionOf(fixture(file), search, needle));
+
+  test("the member ↔ filters, orders, include entries and the record", () => {
+    const member = at("Book.ts", "holder = Association.belongsTo", "holder");
+    expectSite(member, fixture("usage.ts"), "b.holder.is(Author).some(", "holder");
+    expectSite(member, fixture("usage.ts"), "b.holder.is(Author).slug", "holder");
+    expectSite(member, fixture("usage.ts"), "{ holder: Preload.is(Author", "holder");
+    expectSite(member, fixture("usage.ts"), "{ holder: [Preload.is(Author", "holder");
+    expectSite(member, fixture("usage.ts"), "[0]!.holder?.is(Author)", "holder");
+    const back = at("usage.ts", "{ holder: Preload.is(Author", "holder");
+    expectSite(back, fixture("Book.ts"), "holder = Association.belongsTo", "holder");
+  });
+
+  test("the target's columns ↔ picks through is", () => {
+    const fullName = at("Author.ts", "fullName: Column.String", "fullName");
+    expectSite(fullName, fixture("usage.ts"), '.is(Author).some((a) => a.fullName.eq("x"))', "fullName");
+    const slug = at("Author.ts", "slug: Column.String", "slug");
+    expectSite(slug, fixture("usage.ts"), "b.holder.is(Author).slug", "slug");
+  });
+
+  test("the target's members ↔ the children of its entry, alone and in a list", () => {
+    const latest = at("Author.ts", "latestBook = Association.hasOne", "latestBook");
+    expectSite(latest, fixture("usage.ts"), "Preload.is(Author, { latestBook: {} })", "latestBook");
+    const top = at("Author.ts", "topBook = Association.hasOne", "topBook");
+    expectSite(top, fixture("usage.ts"), "Preload.is(Author, { topBook: {} })", "topBook");
+    const back = at("usage.ts", "Preload.is(Author, { topBook: {} })", "topBook");
+    expectSite(back, fixture("Author.ts"), "topBook = Association.hasOne", "topBook");
+  });
+
+  test("the target class ↔ the argument of is and of Preload.is", () => {
+    const author = at("Author.ts", "class Author ", "Author");
+    expectSite(author, fixture("usage.ts"), "b.holder.is(Author).slug", "Author");
+    expectSite(author, fixture("usage.ts"), "Preload.is(Author, { latestBook", "Author");
+    expectSite(author, fixture("usage.ts"), "holder?.is(Author)", "Author");
+  });
+});
+
 describe("rename propagation through a hasOne whose target is a relation", () => {
   // has-one-relation-target.md: the target is `Book.fiction().order((b) =>
   // b.rating, "desc")`, written inside Author's association step, in a

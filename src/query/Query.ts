@@ -389,23 +389,77 @@ namespace Query {
     | {
         readonly key: string;
         /** A polymorphic belongsTo: the parent row names its target, so the
-         * branch fans out per declared target. No scope/conditions/children
-         * — a scope belongs to exactly one model. */
+         * branch fans out per declared target. The node itself has no
+         * scope, conditions or children (a scope belongs to exactly one
+         * model); each target carries its own. */
         readonly kind: "polymorphicBelongsTo";
         /** Where the (type, id) reference lives on the PARENT table. */
         readonly ref: PolymorphicRef;
-        readonly targets: readonly {
-          /** The type value selecting this branch. */
-          readonly type: string;
-          readonly model: string;
-          readonly table: string;
-          /** The target's id kind under a single-column layout, where the
-           * reference's id must be restored to what the id column holds
-           * (`Polymorphic.targetId`); absent under the columns layout,
-           * whose id column is native. */
-          readonly idKind?: "number" | "bigint" | "string";
-        }[];
+        readonly targets: readonly PolymorphicTarget[];
       };
+
+  /** What an include node loads beside its own rows: which of them
+   * (`conditions`, with `scope` as their serving identity), what is
+   * attached to each (`children`) and what is computed on their fetch
+   * (`annotations`). A record node is one; so is each target of a
+   * polymorphic node that the query asks more of than its whole record. */
+  export type IncludeBranch = {
+    readonly scope: ScopeExpr | null;
+    readonly conditions: readonly Condition[];
+    readonly children: readonly IncludeNode[];
+    readonly annotations?: Annotations;
+  };
+
+  /** One declared target of a polymorphic node. With the `IncludeBranch`
+   * fields (all of them, or none) the rows of THIS target are filtered
+   * and carry children and annotations, as a belongsTo node to the target
+   * would have them; without, they load whole. Core writes the fields only
+   * for a target the query says something about, and an adapter must
+   * declare `polymorphicTargetIncludes` to be handed them: ignoring them
+   * would return rows the query filtered out. */
+  export type PolymorphicTarget = {
+    /** The type value selecting this branch. */
+    readonly type: string;
+    readonly model: string;
+    readonly table: string;
+    /** The target's id kind under a single-column layout, where the
+     * reference's id must be restored to what the id column holds
+     * (`Polymorphic.targetId`); absent under the columns layout,
+     * whose id column is native. */
+    readonly idKind?: "number" | "bigint" | "string";
+  } & (IncludeBranch | { readonly [K in keyof IncludeBranch]?: never });
+
+  export namespace IncludeNode {
+    const loads = (
+      target: PolymorphicTarget,
+    ): target is Extract<PolymorphicTarget, IncludeBranch> => target.conditions !== undefined;
+
+    /** Every branch at this node: the node itself for a record node, each
+     * target that has the fields for a polymorphic one, none for an
+     * aggregate (its conditions ride inside its scalar). What a walk over
+     * a tree visits, so no walk names the node kinds itself. */
+    export const branches = (node: IncludeNode): readonly IncludeBranch[] => {
+      switch (node.kind) {
+        case "aggregate":
+          return [];
+        case "polymorphicBelongsTo":
+          return node.targets.filter(loads);
+        default:
+          return [node];
+      }
+    };
+
+    /** The node with `f` run over each of its `branches`: what a plugin
+     * that rewrites a tree in place maps with. An aggregate node comes back
+     * as it is; the caller rewrites its scalar. */
+    export const mapBranches = (
+      node: Exclude<IncludeNode, { kind: "aggregate" }>,
+      f: <B extends IncludeBranch>(branch: B) => B,
+    ): IncludeNode =>
+      node.kind === "polymorphicBelongsTo"
+        ? { ...node, targets: node.targets.map((target) => (loads(target) ? f(target) : target)) }
+        : f(node);
+  }
 
   /** An ordered entries list; the index is the row alias (`$a:<index>`). */
   export type Annotations = {

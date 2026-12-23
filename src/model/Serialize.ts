@@ -6,6 +6,9 @@ import {
   $state,
   type AnnotationEntry,
   type AnnotationsOf,
+  type entriesKey,
+  type EntryOf,
+  type UnscopedEntries,
   type IsAssociationKey,
   type IsColumnKey,
   type Refuse,
@@ -142,7 +145,12 @@ namespace Serialize {
         ? false
         : RecordPart<IV> extends { readonly [Scope.scopedKey]: any }
           ? false
-          : true;
+          : // a polymorphic member with a scoped entry is unloaded whole
+            RecordPart<IV> extends { readonly [entriesKey]: any }
+            ? RecordPart<IV> extends UnscopedEntries
+              ? true
+              : false
+            : true;
 
   /** A key survives when it is a loaded association or a column, by NAME
    * against the chain-carried key sets (Record_.IsColumnKey); a method, an
@@ -155,7 +163,9 @@ namespace Serialize {
       ? K
       : never;
 
-  type OfTargets<T extends Class> = T extends Class ? Record<InstanceType<T>> : never;
+  /** A polymorphic member's record: each target with what its own entry
+   * loads. */
+  type OfTargets<T extends Class, IV> = T extends Class ? Record<InstanceType<T>, EntryOf<IV, T>> : never;
 
   /** A singular member serializes as the record, `| null` only when the
    * member is optional (writes.md §7: presence flows to toJSON). */
@@ -179,7 +189,7 @@ namespace Serialize {
             readonly kind: "polymorphicBelongsTo";
             readonly targets: readonly (() => infer T extends Class)[];
           }
-        ? OfTargets<T> | MaybeNull<Inst, K, V>
+        ? OfTargets<T, RecordPart<IV>> | MaybeNull<Inst, K, V>
         : Value<V>;
 
   /** What `record.toJSON()` returns for a record of `Inst` loaded with the

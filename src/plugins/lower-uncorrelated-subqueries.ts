@@ -48,8 +48,9 @@ const loweredOperand = async (
 const nodeHasSubquery = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? hasSubquery(node.scalar.conditions)
-    : "conditions" in node &&
-      (hasSubquery(node.conditions) || node.children.some(nodeHasSubquery));
+    : Query.IncludeNode.branches(node).some(
+        (branch) => hasSubquery(branch.conditions) || branch.children.some(nodeHasSubquery),
+      );
 
 /** The inner select of one subquery, as its own round trip. Its conditions
  * go through `run` UN-lowered — re-entering the stack lowers any nested
@@ -136,9 +137,10 @@ const annotationsHaveSubquery = (annotations: Query.Annotations | undefined): bo
   (annotations?.entries ?? []).some(operandHasSubquery);
 
 const nodeHasAnnotationSubquery = (node: Query.IncludeNode): boolean =>
-  "children" in node &&
-  (annotationsHaveSubquery(node.annotations) ||
-    node.children.some(nodeHasAnnotationSubquery));
+  Query.IncludeNode.branches(node).some(
+    (branch) =>
+      annotationsHaveSubquery(branch.annotations) || branch.children.some(nodeHasAnnotationSubquery),
+  );
 
 const annotations = async (
   run: Adapter.Execute,
@@ -154,29 +156,34 @@ const annotations = async (
 const node = async (
   run: Adapter.Execute,
   n: Query.IncludeNode,
-): Promise<Query.IncludeNode> =>
-  n.kind === "aggregate"
-    ? nodeHasSubquery(n)
-      ? {
-          ...n,
-          scalar: {
-            ...n.scalar,
-            conditions: await conditions(run, n.scalar.conditions),
-          },
-        }
-      : n
-    : "conditions" in n && (nodeHasSubquery(n) || nodeHasAnnotationSubquery(n))
-      ? {
-          ...n,
-          conditions: await conditions(run, n.conditions),
-          children: await Promise.all(
-            n.children.map((child) => node(run, child)),
-          ),
-          ...(n.annotations !== undefined && annotationsHaveSubquery(n.annotations)
-            ? { annotations: await annotations(run, n.annotations) }
-            : {}),
-        }
-      : n;
+): Promise<Query.IncludeNode> => {
+  if (!nodeHasSubquery(n) && !nodeHasAnnotationSubquery(n)) return n;
+  if (n.kind === "aggregate")
+    return {
+      ...n,
+      scalar: { ...n.scalar, conditions: await conditions(run, n.scalar.conditions) },
+    };
+  // The round trips first, then the rewrite: each branch's lowered fields
+  // are looked up by the branch they came from.
+  const lowered = new Map<Query.IncludeBranch, Partial<Query.IncludeBranch>>(
+    await Promise.all(
+      Query.IncludeNode.branches(n).map(
+        async (branch) =>
+          [
+            branch,
+            {
+              conditions: await conditions(run, branch.conditions),
+              children: await Promise.all(branch.children.map((child) => node(run, child))),
+              ...(branch.annotations !== undefined && annotationsHaveSubquery(branch.annotations)
+                ? { annotations: await annotations(run, branch.annotations) }
+                : {}),
+            },
+          ] as const,
+      ),
+    ),
+  );
+  return Query.IncludeNode.mapBranches(n, (branch) => ({ ...branch, ...lowered.get(branch) }));
+};
 
 /** A lowered top-level `in []` can match nothing — skip the round trip
  * (the through fast path: no join rows means no targets). Sound only for

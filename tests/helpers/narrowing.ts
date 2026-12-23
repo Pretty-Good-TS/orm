@@ -69,6 +69,7 @@ export class Service extends Model.define("Booking::Service", "services", {
     active: (q) => q.where({ status: "active" }),
     streamed: (q) => q.where({ online: true }),
     named: (q) => (name: string) => q.where({ name }),
+    taught: (q) => (by: string) => q.where((s) => s.teacher.some((t) => t.name.eq(by))),
   })
   .base() {}
 

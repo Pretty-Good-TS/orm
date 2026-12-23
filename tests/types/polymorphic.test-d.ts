@@ -62,7 +62,7 @@ describe("polymorphic associations", () => {
     void loaded.subject.admins();
   });
 
-  test("polymorphic include branches load whole or not at all", () => {
+  test("the member itself loads whole: a scope or a child belongs to one target (Preload.is)", () => {
     void Note.includes({ subject: {} });
     // @ts-expect-error — scope expressions are per-model
     void Note.includes({ subject: User.scopes.admins });

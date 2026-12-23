@@ -3,7 +3,7 @@ import Adapter from "../query/Adapter.js";
 import Distinct from "../query/Distinct.js";
 import Failure from "../query/Failure.js";
 import Polymorphic from "../query/Polymorphic.js";
-import type Query from "../query/Query.js";
+import Query from "../query/Query.js";
 
 // The reference include plan as statement middleware (`Adapter.Plugin`):
 // the per-node batched walk every SQL adapter would otherwise write for
@@ -123,7 +123,9 @@ const attachPolymorphic = (
   node: PolymorphicNode,
 ) =>
   Effect.gen(function* () {
-    // One id lookup per declared target, over the rows whose ref names it.
+    // One id lookup per declared target, over the rows whose ref names it,
+    // with that target's own conditions, children and annotations when the
+    // query gave it any (a row its conditions reject stays null).
     // A row with no ref, or a type no target claims, stays null (the record
     // layer fails the unclaimed type as a decode failure); a ref that
     // cannot be read, or whose id cannot be read as the target's id kind,
@@ -146,9 +148,13 @@ const attachPolymorphic = (
         type: "select",
         model: target.model,
         table: target.table,
-        conditions: [{ operand: { column: "id" }, op: "in", value: keys }],
+        conditions: [
+          ...(target.conditions ?? []),
+          { operand: { column: "id" }, op: "in", value: keys },
+        ],
         order: [],
-        includes: [],
+        includes: target.children ?? [],
+        ...(target.annotations !== undefined ? { annotations: target.annotations } : {}),
       });
       // Keyed by string on purpose: the restored id and the fetched id may
       // differ in representation.
@@ -269,9 +275,8 @@ const assertTree = (nodes: readonly Query.IncludeNode[]): void => {
       case "hasMany":
       case "hasOne":
       case "belongsTo":
-        assertTree(node.children);
-        break;
       case "polymorphicBelongsTo":
+        for (const branch of Query.IncludeNode.branches(node)) assertTree(branch.children);
         break;
       default:
         unknownNode(node);
@@ -308,5 +313,6 @@ const execute = (
  * include-node refusal fires first. */
 export const lowerIncludes = (): Adapter.Plugin => ({
   name: NAME,
+  capabilities: { polymorphicTargetIncludes: true },
   execute: Adapter.middleware((request, next, context) => execute(request, next, context)),
 });

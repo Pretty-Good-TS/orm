@@ -66,15 +66,18 @@ const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
 const nodeHasScalar = (node: Query.IncludeNode): boolean =>
   node.kind === "aggregate"
     ? true
-    : "conditions" in node &&
-      (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+    : Query.IncludeNode.branches(node).some(
+        (branch) => hasScalar(branch.conditions) || branch.children.some(nodeHasScalar),
+      );
 
 /** Annotation scalars on include nodes (annotations.md): v1 refuses them
  * with the include refusal, like aggregate preload nodes. */
 const nodeHasAnnotationScalar = (node: Query.IncludeNode): boolean =>
-  "children" in node &&
-  ((node.annotations?.entries.some(Query.Operand.hasScalar) ?? false) ||
-    node.children.some(nodeHasAnnotationScalar));
+  Query.IncludeNode.branches(node).some(
+    (branch) =>
+      (branch.annotations?.entries.some(Query.Operand.hasScalar) ?? false) ||
+      branch.children.some(nodeHasAnnotationScalar),
+  );
 
 /** Anything inside a scalar's target-side filter that breaks the one-group
  * plan: correlation of its own (outer refs), nested exists (multi-hop

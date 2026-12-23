@@ -51,8 +51,9 @@ namespace Execute {
   const nodeHasExists = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? hasExists(node.scalar.conditions)
-      : "conditions" in node &&
-        (hasExists(node.conditions) || node.children.some(nodeHasExists));
+      : Query.IncludeNode.branches(node).some(
+          (branch) => hasExists(branch.conditions) || branch.children.some(nodeHasExists),
+        );
 
   const hasNative = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some((c) => "native" in c || hasNative(nested(c)));
@@ -60,8 +61,9 @@ namespace Execute {
   const nodeHasNative = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? hasNative(node.scalar.conditions)
-      : "conditions" in node &&
-        (hasNative(node.conditions) || node.children.some(nodeHasNative));
+      : Query.IncludeNode.branches(node).some(
+          (branch) => hasNative(branch.conditions) || branch.children.some(nodeHasNative),
+        );
 
   const hasScalar = (conditions: readonly Query.Condition[]): boolean =>
     conditions.some(
@@ -74,14 +76,16 @@ namespace Execute {
   const nodeHasComposite = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? hasComposite(node.scalar.conditions)
-      : "conditions" in node &&
-        (hasComposite(node.conditions) || node.children.some(nodeHasComposite));
+      : Query.IncludeNode.branches(node).some(
+          (branch) => hasComposite(branch.conditions) || branch.children.some(nodeHasComposite),
+        );
 
   const nodeHasScalar = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? true // the node IS a scalar, whatever its conditions carry
-      : "conditions" in node &&
-        (hasScalar(node.conditions) || node.children.some(nodeHasScalar));
+      : Query.IncludeNode.branches(node).some(
+          (branch) => hasScalar(branch.conditions) || branch.children.some(nodeHasScalar),
+        );
 
   /** A scalar leaf carrying `first` (has-one-relation-target.md), at any
    * depth. */
@@ -97,12 +101,25 @@ namespace Execute {
   const nodeHasFirst = (node: Query.IncludeNode): boolean =>
     node.kind === "aggregate"
       ? node.scalar.first !== undefined || hasFirst(node.scalar.conditions)
-      : "conditions" in node &&
-        (hasFirst([...node.conditions, ...(node.first?.filter ?? [])]) || node.children.some(nodeHasFirst));
+      : ("first" in node && hasFirst(node.first?.filter ?? [])) ||
+        Query.IncludeNode.branches(node).some(
+          (branch) => hasFirst(branch.conditions) || branch.children.some(nodeHasFirst),
+        );
 
   /** A record node that attaches the first row per parent, at any depth. */
   const nodeHasFirstPerGroup = (node: Query.IncludeNode): boolean =>
-    "children" in node && (node.first !== undefined || node.children.some(nodeHasFirstPerGroup));
+    ("first" in node && node.first !== undefined) ||
+    Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasFirstPerGroup));
+
+  /** A polymorphic node with a target that carries its own conditions,
+   * children or annotations, at any depth. */
+  const nodeHasTargetBranch = (node: Query.IncludeNode): boolean => {
+    const branches = Query.IncludeNode.branches(node);
+    return (
+      (node.kind === "polymorphicBelongsTo" && branches.length > 0) ||
+      branches.some((branch) => branch.children.some(nodeHasTargetBranch))
+    );
+  };
 
   /** Scalars appear in value positions too (order entries, projection
    * entries, annotation entries); each scalar-carrying operand there walks
@@ -133,12 +150,10 @@ namespace Execute {
   ): readonly Query.Condition[] => pseudoConditions(annotations?.entries ?? []);
 
   const nodeAnnotationConditions = (node: Query.IncludeNode): readonly Query.Condition[] =>
-    "children" in node
-      ? [
-          ...annotationConditions(node.annotations),
-          ...node.children.flatMap(nodeAnnotationConditions),
-        ]
-      : [];
+    Query.IncludeNode.branches(node).flatMap((branch) => [
+      ...annotationConditions(branch.annotations),
+      ...branch.children.flatMap(nodeAnnotationConditions),
+    ]);
 
   const assertCapabilities = (
     adapter: Adapter,
@@ -231,6 +246,15 @@ namespace Execute {
           `@pretty-good/orm/plugins/lower-composite-comparisons to rewrite it into ` +
           `the equivalent or-tree, or execute through a capable adapter ` +
           `(the kysely adapter is one).`,
+      );
+    if (capabilities.polymorphicTargetIncludes !== true && includes?.some(nodeHasTargetBranch))
+      throw new Error(
+        `This query includes a polymorphic member with a filter, children or ` +
+          `annotations for one of its targets (\`Preload.is(Target, …)\`), and ` +
+          `neither the adapter nor a mounted plugin declares the ` +
+          `\`polymorphicTargetIncludes\` capability. Mount ` +
+          `@pretty-good/orm/plugins/lower-includes, execute through a capable ` +
+          `adapter (the kysely adapter is one), or include the member whole.`,
       );
   };
 

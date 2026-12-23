@@ -75,7 +75,10 @@ describe("the order of a nested create", () => {
     expect(charge.paymentMethod.user.id).toBe(1);
     const note = await Note.on(adapter).create({ body: "b", subject: pm });
     expect(inserts(adapter).at(-1)!.rows[0]).toMatchObject({ subject_type: "PaymentMethod", subject_id: 1 });
-    expect(note.subject).toBe(pm);
+    // a view over the passed record, since the member adds `is(Target)`
+    expect(note.subject.id).toBe(pm.id);
+    expect(note.subject.user.id).toBe(1);
+    expect(note.subject.is(PaymentMethod)!.id).toBe(pm.id);
     const nulled = await Note.on(adapter).create({ body: "n", subject: null });
     expect(inserts(adapter).at(-1)!.rows[0]).toMatchObject({ subject_type: null, subject_id: null });
     expect(nulled.subject).toBeUndefined();

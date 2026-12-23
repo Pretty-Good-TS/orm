@@ -85,6 +85,9 @@ export class FakeAdapter implements Adapter {
      * otherwise (`{ conflictTargets: false }` reads like MySQL: any
      * declared unique set conflicts). */
     readonly conflictTargets: boolean;
+    /** The walk filters, nests and annotates each target of a
+     * polymorphic node; `false` exercises core's gate. */
+    readonly polymorphicTargetIncludes: boolean;
     /** Rows hold canonical text and the matcher compares json by value. */
     readonly jsonEquality: true;
   };
@@ -123,6 +126,7 @@ export class FakeAdapter implements Adapter {
         firstRowSubqueries?: boolean;
         firstRowPerGroup?: boolean;
         conflictTargets?: boolean;
+        polymorphicTargetIncludes?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -172,6 +176,7 @@ export class FakeAdapter implements Adapter {
       firstRowSubqueries: options?.capabilities?.firstRowSubqueries ?? true,
       firstRowPerGroup: options?.capabilities?.firstRowPerGroup ?? true,
       conflictTargets: options?.capabilities?.conflictTargets ?? true,
+      polymorphicTargetIncludes: options?.capabilities?.polymorphicTargetIncludes ?? true,
       jsonEquality: true,
     };
     if (options?.capabilities?.group === false)
@@ -315,10 +320,18 @@ export class FakeAdapter implements Adapter {
             : undefined;
           const match = branch
             ? (this.tables[branch.table] ?? []).find(
-                (child) => String(child["id"]) === String(id),
+                (child) =>
+                  String(child["id"]) === String(id) &&
+                  matcher.evaluateAll(branch.conditions ?? [], child, branch.table),
               )
             : undefined;
-          out[node.key] = match ? sharedChild(shared, node, match, () => ({ ...match })) : null;
+          out[node.key] =
+            branch && match
+              ? sharedChild(shared, node, match, () => {
+                  const annotated = this.annotate([{ ...match }], branch.annotations, branch.table, matcher);
+                  return this.attach(annotated, branch.children ?? [], shared, branch.model)[0]!;
+                })
+              : null;
           continue;
         }
         const candidates = (this.tables[node.table] ?? []).filter((child) =>

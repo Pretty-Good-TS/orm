@@ -106,6 +106,7 @@ describe("refs by name", () => {
       | "features"
       | typeof Record_.annotationsKey
       | typeof Record_.specKey
+      | typeof Record_.entriesKey
       | typeof Symbol.iterator
     >();
     // the polymorphic member and its reference columns: the member is a
@@ -113,7 +114,11 @@ describe("refs by name", () => {
     expectTypeOf<keyof WhereRefs<Note>>().toEqualTypeOf<"id" | "subjectType" | "subjectId" | "body" | "subject">();
     expectTypeOf<keyof WhereRefs<Note>["subject"]>().toEqualTypeOf<"is">();
     expectTypeOf<keyof Model.Includes<Note>>().toEqualTypeOf<
-      "subject" | typeof Record_.annotationsKey | typeof Record_.specKey | typeof Symbol.iterator
+      | "subject"
+      | typeof Record_.annotationsKey
+      | typeof Record_.specKey
+      | typeof Record_.entriesKey
+      | typeof Symbol.iterator
     >();
     expectTypeOf<keyof Model.Values<PaymentMethod>>().toEqualTypeOf<
       "id" | "userId" | "kind" | "status" | "chargesCount" | "user" | "charges" | "notes"

@@ -366,7 +366,7 @@ describe("aggregate preloads", () => {
           subject: Preload.aggregate(User, (u) => u.count()) as any,
         })
         .all(),
-    ).rejects.toThrow(/single target/);
+    ).rejects.toThrow(/Aggregate a target.s plural member inside its entry/);
   });
 
   test("aggregate include nodes gate on scalarSubqueries", async () => {

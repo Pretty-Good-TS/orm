@@ -2,6 +2,7 @@ import Model from "../../../src/Model.js";
 import Preload from "../../../src/model/Preload.js";
 import Author from "./Author.js";
 import Book from "./Book.js";
+import Tag from "./Tag.js";
 
 // A shared preload spec: scope refs + combinators + nesting. The `satisfies`
 // is what links the literal's keys to the association declarations for
@@ -104,3 +105,15 @@ export const byTopBook = () =>
     .all();
 export const withTopBook = () => Author.where((a) => a.topBook.some((b) => b.rating.gte(4))).all();
 export const lazyTopBook = async () => (await (await Author.first())!.topBook)?.title;
+
+// One target of a polymorphic member (polymorphic-narrowing.md): the class
+// passed to `is` and `Preload.is`, the member, the target's columns, and a
+// child inside an entry.
+export const heldByAuthor = () =>
+  Book.where((b) => b.holder.is(Author).some((a) => a.fullName.eq("x")))
+    .order((b) => b.holder.is(Author).slug)
+    .all();
+export const narrowedInclude = () => Book.includes({ holder: Preload.is(Author, { latestBook: {} }) }).all();
+export const narrowedIncludes = () =>
+  Book.includes({ holder: [Preload.is(Author, { topBook: {} }), Preload.is(Tag, {})] }).all();
+export const narrowedRead = async () => (await narrowedInclude())[0]!.holder?.is(Author)?.fullName;

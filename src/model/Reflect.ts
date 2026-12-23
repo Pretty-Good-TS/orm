@@ -218,6 +218,19 @@ namespace Reflect_ {
     return meta;
   };
 
+  /** Names a column or an association may not take: each would shadow a
+   * record member (the write verbs, `include`, `toJSON`), a polymorphic
+   * member's `is(Target)`, or the draft's `patch` (writes.md §2). Hooks are
+   * chain blocks, discovered by nothing, so their names are free. */
+  export const reservedMemberNames: ReadonlySet<string> = new Set<string>([
+    "update",
+    "delete",
+    "include",
+    "toJSON",
+    "patch",
+    "is",
+  ]);
+
   /** Builds the one throwaway instance and reads its association members
    * into `associations`. */
   const collect = (cls: any, definition: Definition, associations: Map<string, Association.Any>): void => {
@@ -247,7 +260,14 @@ namespace Reflect_ {
       leaveStep(outer);
     }
     for (const [key, value] of Object.entries(instance))
-      if (Association.is(value)) associations.set(key, value);
+      if (Association.is(value)) {
+        if (reservedMemberNames.has(key))
+          throw new Error(
+            `Association "${key}" on model ${definition.name} collides with a built-in record ` +
+              `member and would silently shadow it; rename the association.`,
+          );
+        associations.set(key, value);
+      }
     verifyLayers(cls, definition, instance);
   };
 
@@ -1238,6 +1258,27 @@ namespace Reflect_ {
     readonly type: string;
   };
 
+  /** The class given to a polymorphic member's `is(Target)`, checked to be
+   * one of the member's declared targets. While a code-split target is
+   * still loading the list is not known yet, so then only the shape is
+   * checked, and the caller checks again once it is. */
+  export const narrowedTarget = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+    target: unknown,
+  ): any => {
+    const named = typeof target === "function" ? (target as { readonly modelName?: unknown }).modelName : undefined;
+    const what = `"${key}".is(${typeof named === "string" ? named : "..."}) on ${of(ownerCls).name}`;
+    const targets = peekPolymorphicTargets(ownerCls, key, association);
+    const names = targets?.map((cls) => of(cls).name).join(", ");
+    if (typeof named !== "string")
+      throw new Error(`${what} takes one of the member's target classes${names === undefined ? "" : `: ${names}`}.`);
+    if (targets !== undefined && !targets.includes(target as Class))
+      throw new Error(`${what}: ${named} is not a target of the member. Its targets are ${names}.`);
+    return target;
+  };
+
   /** The routing of a polymorphic belongsTo narrowed to `target`, which
    * must be one of the member's declared targets. Synchronous, so the
    * targets must have settled (the rule of every ref builder). */
@@ -1247,19 +1288,14 @@ namespace Reflect_ {
     association: Association.PolymorphicBelongsTo<any>,
     target: unknown,
   ): NarrowedRouting => {
-    const named = typeof target === "function" ? (target as { readonly modelName?: unknown }).modelName : undefined;
-    const what = `"${key}".is(${typeof named === "string" ? named : "..."}) on ${of(ownerCls).name}`;
-    const targets = peekPolymorphicTargets(ownerCls, key, association);
-    if (targets === undefined)
+    const cls = narrowedTarget(ownerCls, key, association, target);
+    const type = of(cls).name;
+    const what = `"${key}".is(${type}) on ${of(ownerCls).name}`;
+    if (peekPolymorphicTargets(ownerCls, key, association) === undefined)
       throw new Error(
         `${what}: the member's code-split targets have not resolved yet; await any query touching the ` +
           `member once, then narrow it.`,
       );
-    const names = targets.map((cls) => of(cls).name).join(", ");
-    if (typeof named !== "string")
-      throw new Error(`${what} takes one of the member's target classes: ${names}.`);
-    if (!targets.includes(target as Class))
-      throw new Error(`${what}: ${named} is not a target of the member. Its targets are ${names}.`);
     const ref = polymorphicRef(ownerCls, key, association);
     if (ref.layout !== "columns")
       throw new Error(
@@ -1267,7 +1303,7 @@ namespace Reflect_ {
           `only the type and id column pair so far. Load the member and test it with Model.is, or use the ` +
           `adapter's native query.`,
       );
-    return { target, foreignKey: ref.idColumn, typeColumn: ref.typeColumn, type: named };
+    return { target: cls, foreignKey: ref.idColumn, typeColumn: ref.typeColumn, type };
   };
 
   /** Foreign-key column on the target table for a hasMany/hasOne whose

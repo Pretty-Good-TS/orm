@@ -5,8 +5,10 @@ import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
 import { Bookable, BookableTemplate, narrowingModels, narrowingSeed, narrowingTables } from "../helpers/narrowing.js";
 import { filterCases, scalarCases } from "../helpers/narrowing-cases.js";
+import { includeCases, mergeDoors, merges, observe } from "../helpers/narrowing-include-cases.js";
 
-// The reads of tests/runtime/polymorphic-narrowing.test.ts on real SQL. The
+// The reads of tests/runtime/polymorphic-narrowing.test.ts and
+// polymorphic-includes.test.ts on real SQL. The
 // expected answers are the same objects, so PGlite and the in-memory
 // adapter cannot drift apart; the direct comparison below also covers the
 // rows as the database hands them back.
@@ -60,5 +62,18 @@ describe("is(Target) in filters and scalars on real SQL", () => {
     const query = db.selectFrom("bookables as k").select("k.id").where(adapter.filter(yoga, "k") as never);
     expect(await query.execute()).toEqual([{ id: 1 }]);
     expect(query.compile().sql).toContain('"k"."template_type" = ');
+  });
+});
+
+describe("Preload.is(Target, …) on real SQL", () => {
+  test.each(includeCases)("$name", async ({ read, expected }) => {
+    expect(await read(adapter)).toEqual(expected);
+  });
+
+  describe.each(merges)("merging: $name", ({ parts, expected }) => {
+    test.each(mergeDoors)("through $name", async ({ load }) => {
+      const rows = await load(adapter, parts());
+      expect(observe(rows)).toEqual(expected);
+    });
   });
 });

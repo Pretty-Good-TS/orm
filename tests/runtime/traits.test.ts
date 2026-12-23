@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import Model from "../../src/Model.js";
 import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
 import Trait from "../../src/model/Trait.js";
 import { SoftDelete, Sluggable, Taggable } from "../helpers/traits.js";
 
@@ -83,6 +84,68 @@ describe(".with at runtime", () => {
     adapter.calls = [];
     expect((await album.photos.active()).map((p) => p.id)).toEqual([1]);
     expect(adapter.calls).toHaveLength(0);
+  });
+
+  test("one target of a polymorphic member whose targets apply the trait", async () => {
+    const adapter = adapterFor();
+    const ids = (rows: readonly { readonly id: number }[]) => rows.map((t) => t.id);
+    expect(ids(await Tagging.on(adapter).where((t) => t.taggable.is(Photo).some(Photo.scopes.active)).all())).toEqual([1]);
+    expect(await Tagging.on(adapter).order((t) => t.id).pluck((t) => t.taggable.is(Post).headline)).toEqual([null, "Hello World"]);
+    const rows = await Tagging.on(adapter)
+      .includes({ taggable: Preload.is(Photo, Photo.scopes.active) })
+      .order((t) => t.id)
+      .all();
+    adapter.calls = [];
+    expect(rows[0]!.taggable.is(Photo).active()?.title).toBe("Sunset");
+    expect(rows[1]!.taggable.is(Photo).active()).toBeUndefined();
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  test("a trait that declares a polymorphic member: is in its scope and its static, and on its hosts", async () => {
+    class Person extends Model.define("Person", "people", { id: Column.Int32, name: Column.String }).base() {}
+    class Company extends Model.define("Company", "companies", { id: Column.Int32, name: Column.String }).base() {}
+    class Owned extends Model.trait({
+      ...Column.PolymorphicRef.columns({ ownerType: "type", ownerId: "id" }, () => [Person, Company]),
+    })
+      .associations(
+        (Base) =>
+          class extends Base {
+            owner = Association.belongsTo.polymorphic([Person, Company]);
+          },
+      )
+      // the targets do not name the hosts, so the chain may read the member
+      .scope({ byPerson: (q) => (name: string) => q.where((r) => r.owner.is(Person).some((p) => p.name.eq(name))) })
+      .base() {
+      static byCompany(name: string): Model.Relation<Owned, {}> {
+        return this.where((r) => r.owner.is(Company).some((c) => c.name.eq(name)));
+      }
+    }
+    class Car extends Model.define("Car", "cars", { id: Column.Int32, ...Owned.columns }).with(Owned).base() {}
+    const adapter = new FakeAdapter(
+      {
+        people: [{ id: 1, name: "Ada" }],
+        companies: [{ id: 1, name: "Acme" }],
+        cars: [
+          { id: 1, owner_type: "Person", owner_id: 1 },
+          { id: 2, owner_type: "Company", owner_id: 1 },
+        ],
+      },
+      { models: [Person, Company, Car] },
+    );
+    expect((await Car.on(adapter).byPerson("Ada").all()).map((c) => c.id)).toEqual([1]);
+    configureAdapter(adapter);
+    try {
+      expect((await Car.byCompany("Acme").all()).map((c) => (c as unknown as Car).id)).toEqual([2]);
+    } finally {
+      configureAdapter(undefined);
+    }
+    const [first, second] = await Car.on(adapter)
+      .includes({ owner: [Preload.is(Person, {}), Preload.is(Company, {})] })
+      .order((c) => c.id)
+      .all();
+    expect(first!.owner.is(Person)?.name).toBe("Ada");
+    expect(first!.owner.is(Company)).toBeUndefined();
+    expect(second!.owner.is(Company)?.name).toBe("Acme");
   });
 
   test("a trait method runs on the host record, and its writes go through", async () => {

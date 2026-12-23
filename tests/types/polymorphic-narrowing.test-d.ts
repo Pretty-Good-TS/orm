@@ -1,5 +1,7 @@
 import { describe, expectTypeOf, test } from "vitest";
 import Model from "../../src/Model.js";
+import Column from "../../src/model/Column.js";
+import Preload from "../../src/model/Preload.js";
 import type { ExistsRef, PathRefs, WhereRefs } from "../../src/model/Relation.js";
 import {
   Bookable,
@@ -109,5 +111,273 @@ describe("is(Target) in filters", () => {
 
   test("an untyped builder stays untyped", () => {
     void Bookable.where((b: any) => b.template.is(BookableTemplate).some());
+  });
+});
+
+type Loaded<Inst, I = {}> = Model.RecordType.Strict<Inst, I>;
+
+describe("Preload.is: one target's entry", () => {
+  test("takes what a belongsTo to the target takes, and checks it there", () => {
+    void Bookable.includes({ template: Preload.is(BookableTemplate, {}) });
+    void Bookable.includes({ template: Preload.is(BookableTemplate, { classTagLinks: { classTag: {} }, studio: {} }) });
+    void Bookable.includes({ template: Preload.is(Service, Service.scopes.active) });
+    void Bookable.includes({ template: Preload.is(Service, Model.or(Service.scopes.active, Service.scopes.streamed)) });
+    void Bookable.includes({ template: Preload.is(Service, Model.scoped(Service.scopes.named("x"), { teacher: {} })) });
+    void Bookable.includes({ template: Preload.is(Service, Preload.annotate(Service, (s) => ({ label: s.name }))) });
+    void Bookable.includes({ template: Preload.is(Service, Preload.spec(Service, { teacher: {} })) });
+    void Bookable.includes({
+      template: Preload.is(BookableTemplate, { classTagLinks: Preload.aggregate(ClassTagLink, (l) => l.count()) }),
+    });
+    // @ts-expect-error — studio is BookableTemplate's
+    void Preload.is(Service, { studio: {} });
+    // @ts-expect-error — a grandchild is checked too
+    void Preload.is(BookableTemplate, { classTagLinks: { nothing: {} } });
+    // @ts-expect-error — another model's scope
+    void Preload.is(Service, BookableTemplate.scopes.priced);
+    // @ts-expect-error — the annotation would hide the record's own column
+    void Preload.is(Service, Preload.annotate(Service, (s) => ({ name: s.status })));
+    // @ts-expect-error — not a model
+    void Preload.is("Booking::Service", {});
+  });
+
+  test("the member takes entries of its own targets, `{}`, and nothing else", () => {
+    void Bookable.includes({ template: [{}, Preload.is(Service, {}), Preload.is(BookableTemplate, { studio: {} })] });
+    // @ts-expect-error — Studio is not a target
+    void Bookable.includes({ template: Preload.is(Studio, {}) });
+    // @ts-expect-error — nor inside an array
+    void Bookable.includes({ template: [Preload.is(Service, {}), Preload.is(Studio, {})] });
+    // @ts-expect-error — an object keyed by hand is not an entry
+    void Bookable.includes({ template: { "Booking::Service": {} } });
+    // @ts-expect-error — a child belongs to one target
+    void Bookable.includes({ template: { studio: {} } });
+    // @ts-expect-error — so does a scope
+    void Bookable.includes({ template: Service.scopes.active });
+    // @ts-expect-error — and a scoped tree
+    void Bookable.includes({ template: Model.scoped(Service.scopes.active, {}) });
+    // @ts-expect-error — the member is singular: nothing to aggregate
+    void Bookable.includes({ template: Preload.aggregate(Service, (s) => s.count()) });
+    // @ts-expect-error — an entry is singular too
+    void Bookable.includes({ template: Preload.is(Service, Preload.aggregate(Service, (s) => s.count())) });
+    // @ts-expect-error — a member with one target takes its value directly
+    void Enrollment.includes({ bookable: Preload.is(Bookable, {}) });
+    // @ts-expect-error — an entry is a member's value, not a tree
+    void Bookable.includes(Preload.is(Service, {}));
+  });
+});
+
+describe("reading the member", () => {
+  test("not included: is(Target) is an unloaded belongsTo handle", async () => {
+    const row = (await Bookable.first())!;
+    expectTypeOf(await row.template.is(Service)).toEqualTypeOf<Loaded<Service> | undefined>();
+    expectTypeOf(await row.template.is(Service).active()).toEqualTypeOf<Loaded<Service> | undefined>();
+    // @ts-expect-error — not loaded
+    void row.template.is(Service).name;
+    // @ts-expect-error — not a target
+    void row.template.is(Studio);
+    // @ts-expect-error — a scope of the other target
+    void row.template.is(Service).priced();
+  });
+
+  test("no scoped entry: the member is loaded, each target with its own children", async () => {
+    const row = (await Bookable.includes({
+      template: [Preload.is(BookableTemplate, { classTagLinks: { classTag: {} } }), Preload.is(Service, { teacher: {} })],
+    }).first())!;
+    const template = row.template!.is(BookableTemplate);
+    expectTypeOf(template!.classTagLinks[0]!.classTag.name).toExtend<string>();
+    expectTypeOf(row.template!.is(Service)!.teacher?.name).toExtend<string | undefined>();
+    // the row may name the other target
+    // @ts-expect-error — possibly undefined
+    void row.template!.is(Service).name;
+    // studio was not asked for
+    // @ts-expect-error — not loaded
+    void template!.studio.name;
+    // a loaded target answers its scopes from memory
+    expectTypeOf(row.template!.is(Service)!.active()!.name).toExtend<string>();
+    if (Model.is(row.template, Service)) expectTypeOf(row.template.teacher?.name).toExtend<string | undefined>();
+    // the pair is nullable, so the member may be absent
+    // @ts-expect-error — possibly undefined
+    void row.template.is(Service);
+  });
+
+  test("a required member is loaded without undefined, and is(Target) still may be", async () => {
+    const link = (await ClassTagLink.includes({ template: Preload.is(Service, {}) }).first())!;
+    expectTypeOf(link.template.id).toExtend<number>();
+    // @ts-expect-error — the link may be of a BookableTemplate
+    void link.template.is(Service).name;
+  });
+
+  test("a scoped entry unloads the member and serves its scope through is", async () => {
+    const row = (await Bookable.includes({
+      template: [
+        Preload.is(BookableTemplate, { studio: {} }),
+        Preload.is(Service, Model.scoped(Service.scopes.active, { teacher: {} })),
+      ],
+    }).first())!;
+    // @ts-expect-error — a Service that is not active was not loaded
+    void row.template.id;
+    expectTypeOf(row.template.ref?.type).toEqualTypeOf<"Booking::BookableTemplate" | "Booking::Service" | undefined>();
+    expectTypeOf(row.template.is(BookableTemplate)!.studio.name).toExtend<string>();
+    expectTypeOf(row.template.is(Service).active()!.teacher?.name).toExtend<string | undefined>();
+    // @ts-expect-error — the bare target is a larger set than was loaded
+    void row.template.is(Service).name;
+    // @ts-expect-error — another scope was not loaded
+    void row.template.is(Service).streamed().name;
+  });
+
+  test("a typed-any builder and an any record degrade without errors", () => {
+    void ((row: any) => row.template.is(Service).name);
+  });
+});
+
+describe("a member a write built", () => {
+  test("is the passed or inserted record, has is(Target), and serves a demand for the member", async () => {
+    const service = (await Service.includes({ teacher: {} }).first())!;
+    const whole = (_: Preload.Resolved<typeof Bookable, { template: {} }>) => {};
+    const nothing = (_: Preload.Resolved<typeof Bookable, {}>) => {};
+    const passed = await Bookable.create({ id: 1, title: "t", template: service });
+    // the passed record keeps its loaded branches on the member
+    void passed.template.teacher?.name;
+    expectTypeOf(passed.template.is(Service)!.name).toExtend<string>();
+    expectTypeOf(passed.template.is(BookableTemplate)!.priceCents).toExtend<number | null>();
+    expectTypeOf<undefined>().toExtend<ReturnType<typeof passed.template.is>>();
+    // @ts-expect-error not a target
+    void (() => passed.template.is(Studio));
+    whole(passed);
+    nothing(passed);
+    const inserted = await Bookable.create({
+      id: 1,
+      title: "t",
+      template: Service.values({ id: 1, teacherId: null, name: "n", status: "active", online: true }),
+    });
+    void inserted.template.is(Service);
+    whole(inserted);
+    const updated = await passed.update({ template: (await BookableTemplate.first())! });
+    void updated.template.is(BookableTemplate);
+    whole(updated);
+    const parent = await Service.create({
+      id: 1,
+      teacherId: null,
+      name: "n",
+      status: "active",
+      online: true,
+      bookables: [{ id: 1, title: "child" }],
+    });
+    void parent.bookables[0]!.template.is(Service);
+    whole(parent.bookables[0]!);
+  });
+});
+
+describe("merging entries", () => {
+  const links = Preload.is(BookableTemplate, { classTagLinks: {} });
+  const studio = Preload.is(BookableTemplate, { studio: {} });
+  const active = Preload.is(Service, Model.scoped(Service.scopes.active, { teacher: {} }));
+  const streamed = Preload.is(Service, Service.scopes.streamed);
+
+  test("an entry with a whole load, in both orders", async () => {
+    const one = (await Bookable.includes({ template: [{}, links] }).first())!;
+    const two = (await Bookable.includes({ template: links }).includes({ template: {} }).first())!;
+    void one.template!.is(BookableTemplate)!.classTagLinks[0];
+    void two.template!.is(BookableTemplate)!.classTagLinks[0];
+    expectTypeOf(one.template!.id).toExtend<number>();
+  });
+
+  test("two entries of one target: every child, through every door", async () => {
+    const check = (row: Preload.Resolved<typeof Bookable, { template: [typeof links, typeof studio] }>) => {
+      const template = row.template!.is(BookableTemplate)!;
+      void template.classTagLinks[0];
+      void template.studio.name;
+    };
+    check((await Bookable.includes({ template: [links, studio] }).first())!);
+    check((await Bookable.includes([{ template: links }, { template: studio }]).first())!);
+    check((await Bookable.includes({ template: links }).includes({ template: studio }).first())!);
+    check((await Bookable.includes(Preload.spec(Bookable, { template: links }, { template: studio })).first())!);
+    const first = (await Bookable.includes({ template: links }).first())!;
+    check(await first.include({ template: studio }));
+    check((await Bookable.include([first], { template: studio }))[0]!);
+    // @ts-expect-error — one of the two is not loaded
+    check(first);
+    // the same child, deeper
+    const deeper = (await Bookable.includes({
+      template: [links, Preload.is(BookableTemplate, { classTagLinks: { classTag: {} } })],
+    }).first())!;
+    void deeper.template!.is(BookableTemplate)!.classTagLinks[0]!.classTag.name;
+  });
+
+  test("two scopes of one target OR; the same scope twice is itself; a whole target absorbs a scope", async () => {
+    const either = (await Bookable.includes({ template: [active, streamed] }).first())!;
+    expectTypeOf(either.template.is(Service).active()!.teacher?.name).toExtend<string | undefined>();
+    expectTypeOf(either.template.is(Service).streamed()!.name).toExtend<string>();
+    // @ts-expect-error — still scoped
+    void either.template.is(Service).name;
+    const twice = (await Bookable.includes({ template: streamed }).includes({ template: streamed }).first())!;
+    const once = (await Bookable.includes({ template: streamed }).first())!;
+    expectTypeOf(twice.template.is(Service)).toEqualTypeOf<ReturnType<typeof serviceOf<typeof once>>>();
+    const absorbed = (await Bookable.includes({ template: [active, Preload.is(Service, {})] }).first())!;
+    expectTypeOf(absorbed.template!.is(Service)!.teacher?.name).toExtend<string | undefined>();
+    expectTypeOf(absorbed.template!.id).toExtend<number>();
+  });
+
+  test("a merge serves each part's demand, and a part alone does not serve the merge", async () => {
+    const wantsLinks = Preload.fn(Preload.spec(Bookable, { template: links }), (row) => {
+      void row.template?.is(BookableTemplate)?.classTagLinks[0];
+    });
+    const wantsActive = Preload.fn(Preload.spec(Bookable, { template: active }), (row) => {
+      void row.template?.is(Service);
+      return row;
+    });
+    const both = Preload.fn(Preload.spec(Bookable, wantsLinks.preloadSpec, wantsActive.preloadSpec), (row) => {
+      wantsLinks;
+      wantsActive(row);
+      expectTypeOf(row.template).not.toBeAny();
+    });
+    const merged = (await Bookable.includes(both.preloadSpec).first())!;
+    both(merged);
+    wantsActive(merged);
+    const linksOnly = (await Bookable.includes(wantsLinks.preloadSpec).first())!;
+    wantsLinks(linksOnly);
+    // a whole load of Service serves its scope, but its teacher was not loaded
+    // @ts-expect-error — teacher is missing
+    wantsActive(linksOnly);
+    // @ts-expect-error — nothing loaded
+    wantsLinks((await Bookable.first())!);
+  });
+
+  test("a demand written by hand with Preload.Is", async () => {
+    type Row = Preload.Resolved<typeof Bookable, { template: Preload.Is<typeof BookableTemplate, { classTagLinks: {} }> }>;
+    const read = (row: Row) => void row.template?.is(BookableTemplate)?.classTagLinks[0];
+    read((await Bookable.includes({ template: links }).first())!);
+    read((await Bookable.includes({ template: [links, studio, Preload.is(Service, { teacher: {} })] }).first())!);
+    // @ts-expect-error — another target's child does not serve it
+    read((await Bookable.includes({ template: Preload.is(Service, { teacher: {} }) }).first())!);
+  });
+});
+/** The type of `is(Service)` on a record, for comparing two records'. */
+declare const serviceOf: <R extends { template: { is(target: typeof Service): unknown } }>(
+  row: R,
+) => R["template"] extends { is: infer Is } ? (Is extends { (target: typeof Service): infer H } ? H : never) : never;
+
+describe("serialization", () => {
+  test("each target with its own entry's children; no key when an entry is scoped", async () => {
+    const row = (await Bookable.includes({ template: Preload.is(BookableTemplate, { studio: {} }) }).first())!;
+    const out = row.toJSON().template;
+    expectTypeOf<null>().toExtend<typeof out>();
+    if (out !== null && "studio" in out) expectTypeOf(out.studio.name).toEqualTypeOf<string>();
+    if (out !== null && "status" in out) {
+      expectTypeOf(out.status).toEqualTypeOf<"active" | "retired">();
+      // @ts-expect-error — teacher was not loaded
+      void out.teacher;
+    }
+    const scoped = (await Bookable.includes({ template: Preload.is(Service, Service.scopes.active) }).first())!;
+    // @ts-expect-error — the member is unloaded
+    void scoped.toJSON().template;
+  });
+});
+
+describe("the reserved name", () => {
+  test("a scope, and an annotation, may not be named is", () => {
+    // @ts-expect-error — a polymorphic member's is(Target) would hide it
+    void Model.define("X", "xs", { id: Column.Int32 }).scope({ is: (q) => q });
+    // @ts-expect-error — same
+    void Service.annotate((s) => ({ is: s.name }));
   });
 });

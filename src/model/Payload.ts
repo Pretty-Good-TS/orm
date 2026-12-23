@@ -4,7 +4,7 @@ import type Orm from "../Orm.js";
 import Association from "./Association.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
-import type { HooksOf, IsAssociationKey, RecordType, Refuse, RefuseValue } from "./Record.js";
+import type { HooksOf, IsAssociationKey, PolyIs, RecordType, Refuse, RefuseValue } from "./Record.js";
 import type { ColumnValues, ValidTags } from "./Relation.js";
 
 // The type level of writes (writes.md §3): the payload a write takes,
@@ -958,6 +958,13 @@ namespace Payload {
   declare const elementsSlot: unique symbol;
   export type RecordSlot<R> = { readonly [recordSlot]: R };
   export type ElementsSlot<E> = { readonly [elementsSlot]: E };
+  /** The record a write serves as member `M`: the record itself, and on a
+   * polymorphic member `is(Target)` as well, as a loaded one has. What
+   * `is` returns is the accepting form: the passed record may have
+   * branches loaded that only the member itself is typed with. */
+  type BuiltMember<Inst, M extends keyof Inst, R> = Inst[M] extends { readonly kind: "polymorphicBelongsTo" }
+    ? R & PolyIs<Association.PolyTargetClass<Inst[M]>, {}, "atLeast">
+    : R;
   export type RecordSlotOf<V> = V extends RecordSlot<infer R> ? R : never;
   /** The record member an include value yields: the slot's content for a
    * value a write built, else the plain member (`any`, an include tree
@@ -1020,7 +1027,11 @@ namespace Payload {
   export type Reparented<R, Owner, A> = Omit<R, InjectedOf<R, A> | RoutedThrough<R, A>> & {
     readonly [K in InjectedOf<R, A> & keyof RecordInst<R>]: RecordInst<R>[K];
   } & {
-    readonly [K in RoutedThrough<R, A> & keyof RecordInst<R>]: RecordType<Owner, {}, {}, "exact">;
+    readonly [K in RoutedThrough<R, A> & keyof RecordInst<R>]: BuiltMember<
+      RecordInst<R>,
+      K,
+      RecordType<Owner, {}, {}, "exact">
+    >;
   };
   type InjectedOf<R, A> = InjectedKeys<RecordInst<R>, A>;
   type RoutedThrough<R, A> = RoutedMembers<RecordInst<R>, InjectedOf<R, A>>;
@@ -1042,13 +1053,13 @@ namespace Payload {
     : [V] extends [Served<infer Owner>]
       ? // the inverse of a has-side child: the parent served bare, a
         // record the payload passed there set aside
-        RecordSlot<RecordType<Owner, {}, {}, "exact">>
+        RecordSlot<BuiltMember<Inst, M, RecordType<Owner, {}, {}, "exact">>>
       : IsUnion<V> extends true
       ? {}
       : IsRecord<V> extends true
         ? Inst[M] extends { readonly kind: "hasOne" }
           ? RecordSlot<Reparented<V, Inst, Inst[M]>>
-          : RecordSlot<V>
+          : RecordSlot<BuiltMember<Inst, M, V>>
         : [V] extends [Marked<any, "changes">]
           ? {}
           : [V] extends [readonly (infer E)[]]
@@ -1057,7 +1068,7 @@ namespace Payload {
               // record itself (loaded as far as ITS payload built, plus the
               // parent as its inverse on a has side), never the optional
               // handle a load would give
-              RecordSlot<Inserted<Inst, M, V>>;
+              RecordSlot<BuiltMember<Inst, M, Inserted<Inst, M, V>>>;
   type Inserted<Inst, M extends keyof Inst, V> = InsertedClass<Inst, M, V> extends infer T extends Class
     ? Inst[M] extends { readonly kind: "hasOne" | "hasMany" }
       ? RecordType<InstanceType<T>, BuiltIncludes<InstanceType<T>, V, Inst, Inst[M]>, {}, "exact">

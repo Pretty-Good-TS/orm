@@ -182,6 +182,15 @@ interface Adapter {
    * client-side (load every candidate row and keep the first per group)
    * would declare this flag alone.
    *
+   * `polymorphicTargetIncludes`: the adapter loads a polymorphic include
+   * node whose targets carry their own conditions, children and
+   * annotations (`Query.PolymorphicTarget`: what `Preload.is(Target, …)`
+   * compiles to). Its own flag because an adapter written before the
+   * fields existed would ignore them, and answer with rows the query
+   * filtered out and without the children it asked for. A whole load of
+   * every target needs no flag. `@pretty-good/orm/plugins/lower-includes`
+   * contributes it.
+   *
    * Absent, core refuses a query carrying that form before any round
    * trip.
    *
@@ -202,6 +211,7 @@ interface Adapter {
     readonly conflictTargets?: boolean;
     readonly firstRowSubqueries?: boolean;
     readonly firstRowPerGroup?: boolean;
+    readonly polymorphicTargetIncludes?: boolean;
     readonly jsonEquality: boolean;
   };
   /**

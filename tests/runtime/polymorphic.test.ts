@@ -470,12 +470,12 @@ describe("polymorphic associations", () => {
         Note.on(adapter)
           .includes({ subject: Note.scopes.short as never })
           .all()
-      ).rejects.toThrow(/can only be included whole/);
+      ).rejects.toThrow(/spans several models/);
       await expect(
         Note.on(adapter)
           .includes({ subject: { profile: {} } as never })
           .all()
-      ).rejects.toThrow(/can only be included whole/);
+      ).rejects.toThrow(/spans several models/);
     });
   });
 

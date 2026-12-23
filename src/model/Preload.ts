@@ -91,6 +91,54 @@ namespace Preload {
     return Object.assign(body, { preloadSpec: spec });
   }
 
+  // ------------------ one target of a polymorphic member -------------------
+
+  /** What `Preload.is(Target, value)` returns, for a demand written as a
+   * type: `{ template: Preload.Is<typeof Service, { teacher: {} }> }`. */
+  export type Is<M extends Class, V> = Record_.EntryFor<M, V>;
+
+  /** What one target of a polymorphic member loads
+   * (polymorphic-narrowing.md): the value of the member in an include
+   * tree. `value` is what an include of a plain belongsTo to `model`
+   * takes, a child tree or a scope; a target with no entry loads whole.
+   *
+   * ```ts
+   * Bookable.includes({
+   *   template: [
+   *     Preload.is(BookableTemplate, { classTagLinks: { classTag: {} } }),
+   *     Preload.is(Service, Service.scopes.active),
+   *   ],
+   * });
+   * ```
+   *
+   * Entries merge like every other include value, target by target. Read
+   * a target back with `record.template.is(Service)`. */
+  // The empty tree is its own overload: `V` is not inferred from `{}` (it
+  // falls back to its constraint, which would type every child as maybe
+  // loaded). The tree overload is last, so a misspelt child is what the
+  // error names.
+  export function is<M extends Class>(model: M, value: Record_.WholeLoad): Is<M, {}>;
+  export function is<M extends Class, const V extends Record_.ScopedIncludeValue<InstanceType<M>>>(
+    model: M,
+    value: V,
+  ): Is<M, V>;
+  export function is<M extends Class, const V extends Record_.Includes<InstanceType<M>>>(
+    model: M,
+    value: V & Record_.Includes<InstanceType<M>> & LinkIncludes<InstanceType<M>, V> & Record_.PlainTree,
+  ): Is<M, V>;
+  export function is(model: Class, value: unknown): any {
+    const name =
+      typeof model === "function" ? (model as { readonly modelName?: unknown }).modelName : undefined;
+    if (typeof name !== "string")
+      throw new Error(`Preload.is(Target, value): the first argument must be a model class.`);
+    if ((typeof value !== "object" && typeof value !== "function") || value === null)
+      throw new Error(
+        `Preload.is(${name}, value): the value must be an include tree or a scope of ${name}; ` +
+          `write Preload.is(${name}, {}) to load it whole.`,
+      );
+    return { [name]: value, [Record_.entriesKey]: [name] };
+  }
+
   // ----------------------- aggregate demands -----------------------------
   // aggregate-preloads.md. An aggregate demand is a spec VALUE written
   // EXACTLY like its access site: `Preload.aggregate(Post, (p) =>

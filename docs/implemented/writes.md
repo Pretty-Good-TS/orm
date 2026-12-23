@@ -440,7 +440,13 @@ applied to the write that just ran; settled 2026-10-21):
   key and touches no row of the target. The branch IS the passed record,
   by reference (`charge.paymentMethod === pm`), with its own loaded tree,
   narrowing, annotations and adapter, and `IncludesOf<C>` carries its
-  type through unchanged. No extra select, so a plain create stays one
+  type through unchanged. (Changed 2026-12-22: on a polymorphic slot the
+  member is a view over the passed record, not the same object, so
+  `note.subject === user` is false. The view adds `is(Target)`, which
+  every loaded polymorphic member has:
+  [polymorphic-narrowing.md](../designing/polymorphic-narrowing.md).
+  Its columns, loaded branches and annotations are the passed record's.)
+  No extra select, so a plain create stays one
   statement. A record keeps the adapter it was loaded through, so a
   graph assembled across a transaction boundary is mixed only because
   the caller mixed it; the doc says so.
@@ -1173,7 +1179,7 @@ reading:
 - Bulk verbs are refused on a model with a row-aware `onUpdate`
   generator unless the changes supply those columns (§2).
 - A record in a slot comes back by reference when its row was not
-  written (belongsTo, polymorphic) and as a new record from `returning`
+  written (belongsTo; a polymorphic one as a view over it, §3) and as a new record from `returning`
   when it was (has side), typed as `update` would type it; a child
   already pointing at the receiver is not written (§3, settled with the
   user).
@@ -1312,8 +1318,8 @@ section above holds as written except where this section says otherwise.
   already pointed at the receiver is still not written, but it comes back
   as a NEW record over the same row (the passed record's state inherited,
   the inverse served), since a record is never changed in place.
-  belongsTo and polymorphic record slots are untouched (`charge.paymentMethod
-  === pm`). The dropped-branches rule of `update` keeps its reason
+  A belongsTo record slot is untouched (`charge.paymentMethod === pm`),
+  and a polymorphic one is a view over the passed record (§3). The dropped-branches rule of `update` keeps its reason
   everywhere else: a changed key names a row the write has not seen.
 - **An inline insert in a singular slot comes back as the record itself**
   (`RecordSlot`), never the optional handle a load would give, since the
