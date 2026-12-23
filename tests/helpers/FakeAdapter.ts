@@ -7,6 +7,7 @@ import Polymorphic from "../../src/query/Polymorphic.js";
 import Query from "../../src/query/Query.js";
 import Column from "../../src/model/Column.js";
 import Reflect_ from "../../src/model/Reflect.js";
+import { arrays } from "../../src/plugins/arrays.js";
 // Side-effect: installs the Temporal global the seed normalization reads.
 import "../../src/query/Temporal.js";
 
@@ -87,6 +88,9 @@ export class FakeAdapter implements Adapter {
     readonly conflictTargets: boolean;
     /** Rows hold canonical text and the matcher compares json by value. */
     readonly jsonEquality: true;
+    /** The executor is the matcher, which evaluates the array operators
+     * the default `arrays()` plugin defines. */
+    readonly arrayColumns: true;
   };
   /** Declared unique column sets per table (`unique: { accounts: [["email"]] }`):
    * what `onConflict` resolves against and what a plain duplicate insert
@@ -109,8 +113,10 @@ export class FakeAdapter implements Adapter {
        * a circular import's TDZ). */
       models?: readonly { readonly modelName: string }[];
       /** Statement middleware — a MOUNTING list like the real surfaces:
-       * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`). */
-      plugins?: readonly Adapter.PluginEntry[];
+       * nested presets and falsy conditionals flatten (`Adapter.PluginEntry`),
+       * the defaults (`arrays()`) come after, and the function form edits
+       * them. */
+      plugins?: Adapter.Base.Options<unknown, unknown>["plugins"];
       /** Declared, never sniffed; defaults to Postgres like the test rig. */
       dialect?: Adapter.Dialect;
       /** Unique column sets per table, the fake's stand-in for unique
@@ -160,10 +166,10 @@ export class FakeAdapter implements Adapter {
       columns,
       ...options?.matcher,
     };
-    this.plugins =
-      options?.plugins === undefined
-        ? undefined
-        : Adapter.flattenPlugins(options.plugins);
+    const given = options?.plugins;
+    this.plugins = Adapter.flattenPlugins(
+      typeof given === "function" ? given([arrays()]) : [...(given ?? []), arrays()],
+    );
     this.unique = options?.unique ?? {};
     this.capabilities = {
       correlatedSubqueries: options?.capabilities?.correlatedSubqueries ?? true,
@@ -173,13 +179,14 @@ export class FakeAdapter implements Adapter {
       firstRowPerGroup: options?.capabilities?.firstRowPerGroup ?? true,
       conflictTargets: options?.capabilities?.conflictTargets ?? true,
       jsonEquality: true,
+      arrayColumns: true,
     };
     if (options?.capabilities?.group === false)
       Object.defineProperty(this, "group", { value: undefined });
   }
 
   private evaluator() {
-    return Matcher.create(this.matcher);
+    return Matcher.forAdapter(this);
   }
 
   /** The declared kind of `table.column`, when `models` covers the table. */

@@ -480,11 +480,19 @@ namespace Trait {
         : `"${K & string}" is declared with a different column: the trait requires ${KindName<TraitColumns[K]>}, the host declares ${KindName<HostColumns[K]>}`
       : `"${K & string}" is required by the trait and the host does not declare it`;
   }[keyof TraitColumns];
-  type KindName<C> = C extends Column.Any ? Column.KindOf<NonNullable<C["Type"]>> & string : "a column";
+  /** A column's kind as a refusal names it, an array's with its element's:
+   * two columns are declared alike only when their names are the same. */
+  type KindName<C> = C extends Column.Any
+    ? Column.KindOf<NonNullable<C["Type"]>> extends infer K
+      ? K extends "array"
+        ? `an array of ${Column.KindOf<Column.ElementOf<C["Type"]>> & string}`
+        : K & string
+      : never
+    : "a column";
   type ColumnAgrees<T, H, Name extends string> = T extends Column.Any
     ? H extends Column.Any
-      ? [Column.KindOf<NonNullable<T["Type"]>>] extends [Column.KindOf<NonNullable<H["Type"]>>]
-        ? [Column.KindOf<NonNullable<H["Type"]>>] extends [Column.KindOf<NonNullable<T["Type"]>>]
+      ? [KindName<T>] extends [KindName<H>]
+        ? [KindName<H>] extends [KindName<T>]
           ? "orm/self" extends Column.BrandKeys<NonNullable<T["Type"]>>
             ? `${Name}.id` extends Column.TagOf<NonNullable<H["Type"]>>
               ? true

@@ -1,0 +1,355 @@
+import { Schema } from "effect";
+import { describe, expect, test } from "vitest";
+import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import { arrays, Arrays } from "../../src/plugins/arrays.js";
+import { lowerScalarAggregates } from "../../src/plugins/lower-scalar-aggregates.js";
+import { translateDriverDates } from "../../src/plugins/translate-driver-dates.js";
+import Adapter from "../../src/query/Adapter.js";
+import ArrayOperators from "../../src/query/ArrayOperators.js";
+import Derived from "../../src/query/Derived.js";
+import Matcher from "../../src/query/Matcher.js";
+import type Query from "../../src/query/Query.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json, predicate } from "../helpers/ir.js";
+import Statements from "../helpers/statements.js";
+
+// Array columns without a database (array-columns.md): the text format, the
+// codec, the refusals, the IR the ref methods emit, and how the operators'
+// semantics reach the matcher. The semantics themselves are pinned against
+// Postgres in tests/integration/arrays.test.ts.
+
+describe("Postgres array text", () => {
+  const { parse, format } = Column.Array;
+
+  test("reads what Postgres writes", () => {
+    expect(parse("{}")).toEqual([]);
+    expect(parse("{a,b}")).toEqual(["a", "b"]);
+    expect(parse("{NULL,null,Null}")).toEqual([null, null, null]);
+    expect(parse('{"NULL","null",""}')).toEqual(["NULL", "null", ""]);
+    expect(parse('{"a,b","{x}"," y ","\\"","\\\\"}')).toEqual(["a,b", "{x}", " y ", '"', "\\"]);
+    expect(parse('{ a b , "c" }')).toEqual(["a b", "c"]);
+    expect(parse(" { } ")).toEqual([]);
+    // an escaped character is itself, so an escaped null is the text
+    expect(parse("{\\NULL,a\\,b}")).toEqual(["NULL", "a,b"]);
+  });
+
+  test("refuses what is not a one-dimensional array counted from 1", () => {
+    expect(() => parse("[0:1]={1,2}")).toThrow(/states its bounds/);
+    expect(() => parse("{{1,2},{3,4}}")).toThrow(/nested/);
+    for (const text of ["", "a", "{a", '{"a}', "{a,}", "{,a}", "{a}b", '{"a"b}', '{a"b"}', "{a\\"])
+      expect(() => parse(text), text).toThrow(/malformed array text/);
+  });
+
+  test("writes text that reads back the same", () => {
+    expect(format([])).toBe("{}");
+    expect(format(["a", null, 1, true])).toBe('{"a",NULL,"1","true"}');
+    const elements = ['"', "\\", ",", "{}", "", "NULL", " ", "\n", "é", null];
+    expect(parse(format(elements))).toEqual(elements);
+  });
+});
+
+describe("the declaration", () => {
+  test("an element that cannot be one is refused, naming the cure", () => {
+    const declare = (element: unknown) => () => Column.Array(element as never);
+    expect(declare(Column.Array(Column.String))).toThrow(/a nested array is not supported; declare Column.Json/);
+    expect(declare(Column.Json(Schema.Json))).toThrow(/an array of json documents is not supported/);
+    expect(declare(Schema.String)).toThrow(/declares no column kind/);
+    expect(declare(Column.Literal(1, 2))).toThrow(/declares no column kind/);
+  });
+
+  test("an order over the whole array is refused", () => {
+    expect(() => (Column.Array(Column.String) as any).pipe(Column.declarationOrder)).toThrow();
+    expect(() => (Column.Array(Column.String) as any).pipe((Column.sortKey as any)((f: any) => f.a))).toThrow(
+      /no order as a whole; order by an element, at\(i\), or by length\(\)/,
+    );
+  });
+
+  test("introspection reports the kind and the element's own declarations", () => {
+    class Doc extends Model.define("IntrospectedArrays", "docs", {
+      methods: Column.Nullable(Column.Array(Column.Literal("card", "cash").pipe(Column.meta({ label: "how" })))),
+    }).base() {}
+    const [methods] = Model.columns(Doc);
+    expect(methods).toMatchObject({
+      kind: "array",
+      nullable: true,
+      element: { kind: "text", literals: ["card", "cash"], meta: { label: "how" } },
+    });
+  });
+});
+
+describe("the codec", () => {
+  test("a parsed array and array text decode alike, element by element", () => {
+    const cases: readonly (readonly [Column.Any, readonly unknown[], string])[] = [
+      [Column.String, ["a", "NULL"], '{a,"NULL"}'],
+      [Column.Int32, [1, -2], "{1,-2}"],
+      [Column.Int64.bigint, ["9007199254740993"], "{9007199254740993}"],
+      [Column.Float64, [0.5], "{0.5}"],
+      [Column.Numeric(12, 2), ["1.50"], "{1.50}"],
+      [Column.Boolean, [true, false], "{t,f}"],
+      [Column.Instant, ["2026-01-01T00:00:00Z"], '{"2026-01-01 00:00:00+00"}'],
+      [Column.PlainDate, ["2026-01-01"], "{2026-01-01}"],
+      [Column.Nullable(Column.Int32), [1, null], "{1,NULL}"],
+    ];
+    for (const [element, parsed, text] of cases) {
+      const column = Column.Array(element as never) as Column.Any;
+      const decoded = Column.decode(column, parsed) as readonly unknown[];
+      expect(Column.encode(column, Column.decode(column, text))).toEqual(Column.encode(column, decoded));
+      expect(Object.isFrozen(decoded)).toBe(true);
+    }
+  });
+
+  test("a failing element names its index, in both directions", () => {
+    const methods = Column.Array(Column.Literal("card", "cash"));
+    expect(() => Column.decode(methods, ["card", "cheque"])).toThrow(/1/);
+    expect(() => Column.decode(methods, "{card,cheque}")).toThrow(/1/);
+    expect(() => Column.decode(Column.Array(Column.Int32), "{1,x}")).toThrow(/1/);
+    expect(() => Column.encode(methods, ["card", null])).toThrow(/1/);
+    expect(() => Column.decode(methods, "[0:1]={card,cash}")).toThrow(/bounds/);
+    expect(() => Column.decode(methods, "card")).toThrow(/does not start with/);
+  });
+});
+
+class Owner extends Model.define("RuntimeOwner", "owners", {
+  id: Column.Int32.pipe(Column.primaryKey),
+  tags: Column.Array(Column.String),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        docs = Association.hasMany(Doc, { inverse: (d) => d.owner });
+      },
+  )
+  .base() {}
+class Doc extends Model.define("RuntimeDoc", "docs", {
+  id: Column.Int32.pipe(Column.primaryKey),
+  ownerId: Column.Int32.pipe(Column.foreignKey(() => Owner)),
+  tags: Column.Array(Column.String),
+  scores: Column.Nullable(Column.Array(Column.Nullable(Column.Int32))),
+  amounts: Column.Array(Column.Numeric(12, 2)),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        owner = Association.belongsTo(Owner);
+      },
+  )
+  .scope({ tagged: (q) => q.where((d) => d.tags.has("a")) })
+  .base() {}
+
+const seeds = () => ({
+  owners: [
+    { id: 1, tags: ["x"] },
+    { id: 2, tags: [] },
+    { id: 3, tags: ["x", "y"] },
+  ],
+  docs: [
+    { id: 1, owner_id: 1, tags: ["a", "b"], scores: [1, null], amounts: ["1.00"] },
+    { id: 2, owner_id: 1, tags: "{a}", scores: null, amounts: "{2.5}" },
+    { id: 3, owner_id: 2, tags: [], scores: [], amounts: [] },
+  ],
+});
+const fakeOf = (options: ConstructorParameters<typeof FakeAdapter>[1] = {}) =>
+  new FakeAdapter(seeds(), { models: [Owner, Doc], ...options });
+
+describe("the ref methods", () => {
+  const conditionOf = async (build: (d: any) => any): Promise<unknown> => {
+    const adapter = fakeOf();
+    await Doc.on(adapter).where(build).all();
+    return json(adapter.lastSelect().conditions)[0];
+  };
+
+  test("emit equality as a comparison and the containment tests as predicates", async () => {
+    expect(await conditionOf((d) => d.tags.eq(["a", "b"]))).toEqual({
+      operand: { column: "tags" },
+      op: "eq",
+      value: ["a", "b"],
+    });
+    expect(await conditionOf((d) => d.tags.has("a"))).toEqual(predicate("orm.array.has", "tags", { value: "a" }));
+    for (const verb of ["contains", "containedBy", "overlaps"] as const)
+      expect(await conditionOf((d) => d.tags[verb](["a"]))).toEqual(
+        predicate(`orm.array.${verb}`, "tags", { list: ["a"] }),
+      );
+    expect(await conditionOf((d) => d.tags.length().gte(2))).toEqual({
+      operand: { derived: { of: { column: "tags" }, name: "orm.array.length", args: {}, kind: "int32" } },
+      op: "gte",
+      value: 2,
+    });
+    expect(await conditionOf((d) => d.tags.at(-1).eq("a"))).toEqual({
+      operand: { derived: { of: { column: "tags" }, name: "orm.array.at", args: { index: -1 }, kind: "text" } },
+      op: "eq",
+      value: "a",
+    });
+  });
+
+  test("criteria read an array as one value", async () => {
+    const adapter = fakeOf();
+    expect((await Doc.on(adapter).where({ tags: ["a", "b"] }).all()).map((d) => d.id)).toEqual([1]);
+    expect(json(adapter.lastSelect().conditions)).toEqual([
+      { operand: { column: "tags" }, op: "eq", value: ["a", "b"] },
+    ]);
+  });
+
+  test("refuse by name what the types refuse", () => {
+    const where = (build: (d: any) => any) => () => Doc.where(build);
+    expect(where((d) => d.scores.has(null))).toThrow(/has on "scores" of RuntimeDoc.*null element against nothing/);
+    expect(where((d) => d.scores.contains([1, null]))).toThrow(/contains on "scores"/);
+    expect(where((d) => d.tags.overlaps("a"))).toThrow(/overlaps on "tags" of RuntimeDoc takes an array/);
+    expect(where((d) => d.tags.at(1.5))).toThrow(/takes a whole number/);
+    expect(where((d) => d.tags.gt(["a"]))).toThrow(/a whole array has no order/);
+    expect(where((d) => d.tags.like("a"))).toThrow(/a whole array has no order/);
+    expect(() => Doc.order((d) => d.tags as any)).toThrow(/picks a whole array/);
+    expect(() => (Doc as any).max((d: any) => d.tags)).toThrow(/picks a whole array/);
+    expect(() => Column.Array.has({} as any, { value: "a" })).toThrow(/takes a reference to an array column/);
+    expect(() => Column.Array.length("abc" as any)).toThrow(/takes a reference to an array column/);
+  });
+});
+
+describe("how the semantics reach the matcher", () => {
+  test("every signature has one definition of its name and input, and the reverse", () => {
+    const signatures = Object.values(ArrayOperators).filter(
+      (value): value is Derived.Signature => typeof value === "object" && "input" in value,
+    );
+    const definitions = Object.values(Arrays).map((carrier) => carrier[Derived.ref]);
+    expect(definitions.map(({ name, input }) => ({ name, input })).sort((a, b) => a.name.localeCompare(b.name))).toEqual(
+      signatures.map(({ name, input }) => ({ name, input })).sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    const bound = new KyselyAdapter({} as any, { dialect: "postgres" }).plugins.find((p) => p.name === "orm.arrays")!;
+    expect(bound.derivations!.map((binding) => binding.definition)).toEqual(definitions);
+  });
+
+  test("the default stack carries the operators on Postgres only", () => {
+    const names = (dialect: "postgres" | "mysql" | "sqlite") =>
+      new KyselyAdapter({} as any, { dialect }).plugins.map((plugin) => plugin.name);
+    expect(names("postgres")).toContain("orm.arrays");
+    expect(names("mysql")).not.toContain("orm.arrays");
+    expect(names("sqlite")).not.toContain("orm.arrays");
+    const capable = (dialect: "postgres" | "sqlite") =>
+      Adapter.effectiveCapabilities(new KyselyAdapter({} as any, { dialect })).arrayColumns;
+    expect(capable("postgres")).toBe(true);
+    expect(capable("sqlite")).toBeUndefined();
+  });
+
+  test("array text in a row is read through the column", async () => {
+    const adapter = fakeOf();
+    expect((await Doc.on(adapter).where((d) => d.tags.eq(["a"])).all()).map((d) => d.id)).toEqual([2]);
+    expect((await Doc.on(adapter).where((d) => d.amounts.has("2.50")).all()).map((d) => d.id)).toEqual([2]);
+  });
+
+  test("numeric elements compare by value; a node from JSON takes the column from the matcher", () => {
+    const row = { amounts: ["1.00"] };
+    const node = predicate("orm.array.has", "amounts", { value: "1" }) as Query.Condition;
+    const adapter = fakeOf();
+    expect(Matcher.forAdapter(adapter).evaluate(node, row, "docs")).toBe(true);
+  });
+
+  test("a preload serves an array filter where the operators are mounted, and queries where they are not", async () => {
+    const run = async (adapter: FakeAdapter) => {
+      const owner = (await Owner.on(adapter).includes({ docs: {} }).find(1))!;
+      const before = adapter.calls.length;
+      const tagged = await owner.docs.tagged();
+      return { ids: tagged.map((d) => d.id), queries: adapter.calls.length - before };
+    };
+    expect(await run(fakeOf())).toEqual({ ids: [1, 2], queries: 0 });
+    // an adapter whose stack carries no array semantics: the matcher cannot
+    // answer, so the filter is sent (the fake's own executor cannot run it)
+    await expect(run(fakeOf({ plugins: () => [] }))).rejects.toThrow(/orm\.array\.has/);
+  });
+
+  test("an override in the matcher configuration wins", async () => {
+    const adapter = fakeOf({
+      matcher: { derivations: { "orm.array.has": () => true } },
+    });
+    expect((await Doc.on(adapter).where((d) => d.tags.has("nope")).all()).length).toBe(3);
+  });
+});
+
+describe("toJSON", () => {
+  test("an array column serializes its elements' wire forms, a bigint as a string", async () => {
+    class Serial extends Model.define("ArraySerial", "serials", {
+      id: Column.Int32,
+      bigs: Column.Array(Column.Int64.bigint),
+      days: Column.Nullable(Column.Array(Column.Nullable(Column.PlainDate))),
+    }).base() {}
+    const adapter = new FakeAdapter({ serials: [{ id: 1, bigs: "{9007199254740993}", days: "{2026-01-02,NULL}" }] });
+    expect((await Serial.on(adapter).first())!.toJSON()).toEqual({
+      id: 1,
+      bigs: ["9007199254740993"],
+      days: ["2026-01-02", null],
+    });
+  });
+});
+
+describe("the predicate condition form", () => {
+  const evaluate = (condition: Query.Condition, row: Record<string, unknown>) =>
+    Matcher.forAdapter({ plugins: [arrays()], matcher: undefined } as any).evaluate(condition, row);
+  const has = predicate("orm.array.has", "tags", { value: "a" }) as Query.Condition;
+
+  test("NULL is UNKNOWN: selected neither way", () => {
+    expect(evaluate(has, { tags: ["a"] })).toBe(true);
+    expect(evaluate({ not: has }, { tags: ["b"] })).toBe(true);
+    expect(evaluate(has, { tags: null })).toBe(false);
+    expect(evaluate({ not: has }, { tags: null })).toBe(false);
+  });
+
+  test("lower-scalar-aggregates splices one over an aggregate, and refuses it under not", async () => {
+    // a boolean derivation over a per-record aggregate, as a filter
+    const isEven = {
+      [Derived.ref]: {
+        name: "test.isEven",
+        input: ["int64"],
+        evaluate: (value: any) => Number(value) % 2 === 0,
+      },
+    } as Derived.Carrier<{}>;
+    const scalar: Query.Scalar = {
+      model: "RuntimeDoc",
+      table: "docs",
+      select: { agg: "count", kind: "int64" },
+      conditions: [
+        { operand: { column: "owner_id" }, op: "eq", outerColumn: "id", outerTable: "owners" },
+      ],
+    };
+    const even: Query.Condition = {
+      predicate: Derived.node(isEven[Derived.ref], {}, { scalar }, "int64", Column.Boolean, "test"),
+    };
+    const select = (condition: Query.Condition): Query.Select => ({
+      type: "select",
+      model: "RuntimeOwner",
+      table: "owners",
+      conditions: [condition],
+      includes: [],
+      order: [],
+    });
+    const adapter = fakeOf({
+      plugins: [lowerScalarAggregates()],
+      capabilities: { scalarSubqueries: false },
+    });
+    const run = (condition: Query.Condition) => Statements.select(adapter, select(condition));
+    // two docs for owner 1, one for owner 2, none (0, even) for owner 3
+    const rows = await run(even);
+    expect(rows.map((row) => row.id)).toEqual([1, 3]);
+    const sent = adapter.lastSelect().conditions;
+    expect(JSON.stringify(sent)).not.toContain("scalar");
+    await expect(run({ not: even })).rejects.toThrow(/under NOT/);
+  });
+});
+
+describe("translate-driver-dates", () => {
+  test("converts each Date of an array column, in rows, keys and annotations", async () => {
+    class Visit extends Model.define("ArrayVisit", "visits", {
+      id: Column.Int32,
+      at: Column.Array(Column.Instant),
+      on: Column.Nullable(Column.Array(Column.Nullable(Column.PlainDate))),
+    }).base() {}
+    const date = new Date("2026-01-15T00:00:00.000Z");
+    const adapter = new FakeAdapter(
+      { visits: [{ id: 1, at: [date], on: [date, null] }] },
+      { plugins: [translateDriverDates({ models: [Visit], plainDate: "+00:00" })] },
+    );
+    const visit = (await Visit.on(adapter).first())!;
+    expect(visit.at.map(String)).toEqual(["2026-01-15T00:00:00Z"]);
+    expect(visit.on!.map(String)).toEqual(["2026-01-15", "null"]);
+  });
+});

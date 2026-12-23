@@ -88,7 +88,7 @@ namespace Derivation {
    * input columns the definition's kinds stand for. */
   export const pending = <Args, In, Opaque extends boolean = false>(
     definition: Derived.Definition<Args>,
-    input: readonly Column.Any[] = definition.input.map(Column.ofKind),
+    input: readonly Column.Any[],
   ): Pending<Args, In, Opaque> => ({
     name: definition.name,
     input,

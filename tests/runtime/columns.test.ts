@@ -622,7 +622,7 @@ describe("Column.declarationOrder", () => {
 
 describe("Column.ofKind", () => {
   test("names the canonical column of every kind", () => {
-    const kinds: Column.Kind[] = [
+    const kinds: Exclude<Column.Kind, "array">[] = [
       "int16", "int32", "int64", "float32", "float64", "numeric", "text", "boolean",
       "instant", "plainDateTime", "plainDate", "plainTime", "duration", "json",
     ];

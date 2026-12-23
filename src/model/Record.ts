@@ -1563,7 +1563,7 @@ const matcherFor = (
   adapter: Adapter,
   columns?: Matcher.Extension["columns"],
 ): Matcher.Instance =>
-  Matcher.create(adapter.matcher, Orm.config.matcher, { columns });
+  Matcher.forAdapter(adapter, Orm.config.matcher, { columns });
 
 /** The `columns` hook for serving a scope chain over a loaded branch: the
  * branch target's columns, plus those of its directly reachable association

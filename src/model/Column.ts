@@ -1,7 +1,9 @@
-import { Clock, Effect, Schema, SchemaAST, SchemaGetter } from "effect";
+import { Clock, Effect, Schema, SchemaAST, SchemaGetter, SchemaParser } from "effect";
 import type * as Brand from "effect/Brand";
 import * as Issue from "effect/SchemaIssue";
 import type Orm from "../Orm.js";
+import ArrayOperators from "../query/ArrayOperators.js";
+import ArrayText from "../query/ArrayText.js";
 import JsonText from "../query/JsonText.js";
 import Chainable from "../utils/Chainable.mts";
 import Decimal from "../query/Decimal.js";
@@ -37,13 +39,15 @@ import TemporalValues from "../query/Temporal.js";
 // core never sniffs the annotation bag for keys it doesn't own, which keeps
 // effect's own vocabulary (brands, titles, JSON Schema hints) out of what the
 // ORM reports as the author's declarations.
-// The json phantom: the schema a json value was declared with rides the
-// value type under this key so the ref surface (`at`, `contains`) and the
-// serializer read it from the type alone; a custom column over a json
-// base (Column.decodeTo) keeps the schema and adds the decoded type
-// beside it, so `Untagged` yields the decoded value, not the stored shape.
+// The structure phantom: what a structured value was declared with rides the
+// value type under this key so the ref surface and the serializer read it
+// from the type alone. A json value carries its `schema` (`at`, `contains`);
+// an array value carries its `element` column's value type (`has`, `at`).
+// `decoded` beside it is what `Untagged` yields: always there for an array,
+// and for a custom column over a json base (Column.decodeTo), whose decoded
+// value is not the stored shape.
 // Type-level only: no value ever has the property.
-declare const jsonSchemaKey: unique symbol;
+declare const structureKey: unique symbol;
 // The generator phantom (writes.md §5): an app-generated column carries its
 // generator's E and R on the value type under this key, beside the
 // `orm/generate` brand, so the write verbs read them off the instance type.
@@ -74,7 +78,19 @@ namespace Column {
     | "plainDate"
     | "plainTime"
     | "duration"
-    | "json"; // a JSON document; wire form is canonical text (json.md)
+    | "json" // a JSON document; wire form is canonical text (json.md)
+    | "array"; // an array of one element column (array-columns.md); its element's kind rides beside it (Kinded)
+
+  /** The kinds an array's element can have: every kind but json and array. */
+  export type ScalarKind = Exclude<Kind, "json" | "array">;
+
+  /** A kind that may be an array, with the element's kind beside it: what
+   * anything that names a value's kind without naming its column carries
+   * (`Query.Derived`). An array kind with no element, and an element on
+   * any other kind, do not compile. */
+  export type Kinded =
+    | { readonly kind: Exclude<Kind, "array">; readonly element?: never }
+    | { readonly kind: "array"; readonly element: ScalarKind };
 
   // ----------------------------- constructors ----------------------------
   // Every constructor declares its kind twice: as the `orm/kind` annotation
@@ -431,19 +447,28 @@ namespace Column {
   type Retargeted<From extends Any, To extends Schema.Top> = "json" extends KindOf<From["Type"]>
     ? To & {
         readonly Type: To["Type"] & {
-          readonly [jsonSchemaKey]?: {
+          readonly [structureKey]?: {
             readonly schema: JsonSchemaOf<From["Type"]>;
             readonly decoded: To["Type"];
           };
         };
       }
-    : To;
+    : "array" extends KindOf<From["Type"]>
+      ? To & {
+          readonly Type: To["Type"] & {
+            readonly [structureKey]?: {
+              readonly element: ElementOf<From["Type"]>;
+              readonly decoded: To["Type"];
+            };
+          };
+        }
+      : To;
 
   // What a codec inherits from its base: the numeric parameters, the
-  // encode subset, and the Int64 mode (the constructor the value-type rule
+  // encode subset, an array's element column, and the Int64 mode (the constructor the value-type rule
   // compares, and the id kind a single-column polymorphic layout restores
   // through).
-  const inheritedKeys = ["orm/numeric", "orm/encodeSubset", "orm/int64Mode"] as const;
+  const inheritedKeys = ["orm/numeric", "orm/encodeSubset", "orm/element", "orm/int64Mode"] as const;
 
   /** Pipes a codec onto a base column: `Column.String.pipe(Column.decodeTo(
    * Schema.instanceOf(RRule), { decode, encode }))`. `decode` receives the
@@ -546,10 +571,11 @@ namespace Column {
       if (kind !== "json")
         throw new Error(
           `Column.sortKey declares an order over a json base's stored shape; this column is ` +
-            `${kind === undefined ? "not a column constructor" : constructorNames[kind]}, which orders as itself.`,
+            `${kind === undefined ? "not a column constructor" : constructorNames[kind]}, which ` +
+            `${kind === "array" ? "has no order as a whole; order by an element, at(i), or by length()" : "orders as itself"}.`,
         );
       const picked = pick(JsonPath.root()) as unknown;
-      const tokens = Array.isArray(picked) ? picked : [picked];
+      const tokens = globalThis.Array.isArray(picked) ? picked : [picked];
       if (tokens.length === 0)
         throw new Error(`Column.sortKey: an empty tuple orders by nothing; pick at least one path.`);
       const stored: readonly SortKey.Path[] = tokens.map((token) => {
@@ -923,6 +949,7 @@ namespace Column {
     plainTime: "Column.PlainTime",
     duration: "Column.Duration",
     json: "Column.Json",
+    array: "Column.Array",
   } as const satisfies { readonly [kind in Kind]: string };
   /** The constructor a column was declared with, as a refusal names it
    * (`Column.Int64.number` by its mode); undefined for an unkinded column. */
@@ -999,8 +1026,8 @@ namespace Column {
   export type JsonColumn<S extends Schema.Top> = Schema.brand<
     Schema.decodeTo<
       Schema.declareConstructor<
-        JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } },
-        JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } },
+        JsonValue<S> & { readonly [structureKey]?: { readonly schema: S } },
+        JsonValue<S> & { readonly [structureKey]?: { readonly schema: S } },
         readonly [S]
       >,
       typeof Schema.String
@@ -1023,7 +1050,7 @@ namespace Column {
    * strips both (Column.Untagged). A column constructor inside the schema
    * is refused: json holds JSON values. Freeform: `Column.Json(Schema.Json)`. */
   export const Json = <S extends Schema.Top>(schema: S): JsonColumn<S> => {
-    type T = JsonValue<S> & { readonly [jsonSchemaKey]?: { readonly schema: S } };
+    type T = JsonValue<S> & { readonly [structureKey]?: { readonly schema: S } };
     refuseColumnConstructors(schema.ast as Node, undefined);
     // Both directions run the schema with every object node given an open
     // rest (`[key: string]: unknown`), so unknown keys survive decode and
@@ -1067,6 +1094,191 @@ namespace Column {
     }) as unknown as JsonColumn<S>;
   };
 
+  // ------------------------------ array columns -----------------------------
+  // An array column's WIRE FORM is a JS array of its element column's wire
+  // forms, null for a null element (array-columns.md). It is built on the
+  // codec primitive like every other family: the wire node accepts the two
+  // forms a driver hands back, which are disjoint (a parsed array, or
+  // Postgres array text for an array type the driver does not know; an array
+  // value is never a string), and the target runs every element through the
+  // element column, so an element that fails is an issue whose path is its
+  // index in both directions.
+
+  /** An array column's decoded value: the element's plain value type, the
+   * element column's own value type riding as a phantom. */
+  export type ArrayValue<V> = ReadonlyArray<Untagged<V>> & {
+    readonly [structureKey]?: {
+      readonly element: V;
+      readonly decoded: ReadonlyArray<Untagged<V>>;
+    };
+  };
+
+  /** The array column's schema type. */
+  export type ArrayColumn<E extends Any> = Schema.brand<
+    Schema.decodeTo<
+      Schema.declareConstructor<
+        ArrayValue<E["Type"]>,
+        ReadonlyArray<E["Encoded"]>,
+        readonly [Schema.$Array<E>]
+      >,
+      typeof arrayWire
+    >,
+    "orm/array"
+  >;
+
+  /** The value type of an array value's element column, brands and null
+   * kept: what the ref surface reads needles and `at` from. `never` for any
+   * other value. */
+  export type ElementOf<V> = NonNullable<V> extends { readonly [structureKey]?: infer P }
+    ? P extends { readonly element: infer E }
+      ? E
+      : never
+    : never;
+
+  /** `unknown` for a column that can be an array's element, else the
+   * refusal naming the cure. */
+  export type ElementAccepts<E extends Any> = [KindOf<E["Type"]>] extends [never]
+    ? Orm.TypeError<"Column.Array: the element declares no column kind; pass a Column constructor (Column.String, Column.Int32)">
+    : [KindOf<E["Type"]>] extends ["json"]
+      ? Orm.TypeError<"Column.Array: an array of json documents is not supported; declare Column.Json with an array schema">
+      : [KindOf<E["Type"]>] extends ["array"]
+        ? Orm.TypeError<"Column.Array: a nested array is not supported; declare Column.Json with an array schema">
+        : unknown;
+
+  const arrayWire = Schema.Union([Schema.String, Schema.Array(Schema.Unknown)]);
+
+  const scalarKindOf = (element: Any): ScalarKind => {
+    const { kind } = info(element);
+    if (kind === undefined)
+      throw new Error(
+        `Column.Array: the element declares no column kind; pass a Column ` +
+          `constructor (Column.String, Column.Int32).`,
+      );
+    if (kind === "json" || kind === "array")
+      throw new Error(
+        `Column.Array: ${kind === "json" ? "an array of json documents" : "a nested array"} is ` +
+          `not supported; declare Column.Json with an array schema.`,
+      );
+    return kind;
+  };
+
+  /** One element's array text as the wire form its column decodes: what the
+   * driver hands a scalar column of the same kind. Text the kind cannot be
+   * read from stays text, which the element column refuses by its index. */
+  const elementWire = (kind: ScalarKind, text: string): unknown => {
+    if (kind === "boolean") return text === "t" || text === "true" ? true : text === "f" || text === "false" ? false : text;
+    if (kind === "int64" || !numericKinds.has(kind)) return text;
+    const number = globalThis.Number(text);
+    return text === "" || (globalThis.Number.isNaN(number) && text !== "NaN") ? text : number;
+  };
+
+  const elementsOf = (kind: ScalarKind, value: string | readonly unknown[]): readonly unknown[] =>
+    typeof value === "string"
+      ? ArrayText.parse(value).map((text) => (text === null ? null : elementWire(kind, text)))
+      : value;
+
+  const arrayFunctions = {
+    /** Whether the array holds the element. */
+    has: <N, D>(ref: ArrayRefWith<"has", N, D>, args: { readonly value: NoInfer<N> }): D =>
+      testsOf(ref, "has").has(args.value),
+    /** Whether the array holds every element of the list. */
+    contains: <N, D>(ref: ArrayRefWith<"contains", N, D>, args: { readonly list: NoInfer<N> }): D =>
+      testsOf(ref, "contains").contains(args.list),
+    /** Whether the array holds nothing outside the list. */
+    containedBy: <N, D>(ref: ArrayRefWith<"containedBy", N, D>, args: { readonly list: NoInfer<N> }): D =>
+      testsOf(ref, "containedBy").containedBy(args.list),
+    /** Whether the array holds at least one element of the list. */
+    overlaps: <N, D>(ref: ArrayRefWith<"overlaps", N, D>, args: { readonly list: NoInfer<N> }): D =>
+      testsOf(ref, "overlaps").overlaps(args.list),
+    /** The number of elements, as `ref.length()`. */
+    length: <D>(ref: ArrayRef & { length(): D }): D => {
+      testsOf(ref, "length");
+      return ref.length();
+    },
+    /** The element at a zero-based index, as `ref.at(index)`. */
+    at: <D>(ref: ArrayRef & { at(index: number): D }, args: { readonly index: number }): D => {
+      testsOf(ref, "at");
+      return ref.at(args.index);
+    },
+    /** Postgres array text (`{a,"b c",NULL}`) read into its elements' texts,
+     * null for a NULL element: for text read outside the ORM. */
+    parse: ArrayText.parse,
+    /** Elements written as Postgres array text, each a wire form: for text
+     * written outside the ORM. */
+    format: ArrayText.format,
+  };
+
+  /** An array of one element column: `Column.Array(Column.String)`,
+   * `Column.Array(Column.Literal("card", "cash"))`. `Column.Nullable` on the
+   * element allows null elements; on the array, a NULL column. The decoded
+   * array is frozen: records share row objects. The element is any scalar
+   * column constructor, a custom column included; a nested array, a json
+   * element and an element with no kind are refused.
+   *
+   * On an array ref, `r.tags.has("a")` is a filter; the functions here give
+   * the same tests as derived values, to select or group by
+   * (`Column.Array.has(r.tags, { value: "a" })`). */
+  // By descriptor: a function's own `length` is read-only.
+  export const Array = Object.defineProperties(
+    arrayColumn,
+    Object.getOwnPropertyDescriptors(arrayFunctions),
+  ) as typeof arrayColumn & typeof arrayFunctions;
+
+  type ArrayRef = { readonly [ArrayOperators.tests]: object };
+  type ArrayRefWith<Verb extends string, N, D> = {
+    readonly [ArrayOperators.tests]: { readonly [verb in Verb]: (needle: N) => D };
+  };
+  const testsOf = <T extends object>(ref: { readonly [ArrayOperators.tests]: T }, verb: string): T => {
+    const tests = (ref as { readonly [ArrayOperators.tests]?: T } | null | undefined)?.[
+      ArrayOperators.tests
+    ];
+    if (tests === undefined)
+      throw new Error(
+        `Column.Array.${verb} takes a reference to an array column (r.tags), of its own ` +
+          `model or through a singular association.`,
+      );
+    return tests;
+  };
+
+  // A declaration, so `Array` above can be assembled from it.
+  function arrayColumn<E extends Any>(element: E & ElementAccepts<E>): ArrayColumn<E> {
+    const kind = scalarKindOf(element);
+    const target = Schema.declareConstructor<
+      ArrayValue<E["Type"]>,
+      ReadonlyArray<E["Encoded"]>
+    >()([Schema.Array(element as E)], ([items]) => (input, _ast, options) =>
+      Effect.map(
+        SchemaParser.decodeUnknownEffect(items)(input, options),
+        (decoded) => Object.freeze(decoded) as ArrayValue<E["Type"]>,
+      ),
+    );
+    return codec(arrayWire, target, "array", "Column.Array", {
+      decode: (value) => elementsOf(kind, value) as ReadonlyArray<E["Encoded"]>,
+      encode: (value) => value,
+    }).annotate({ "orm/element": element }) as unknown as ArrayColumn<E>;
+  }
+
+  /** The element column of an array column, through `Nullable`; undefined
+   * for any other column. */
+  export const elementOf = (column: Any): Any | undefined => {
+    const ast = column.ast as Parameters<typeof nodeAnnotations>[0] &
+      Parameters<typeof nullableMember>[0];
+    const member = (nullableMember(ast) as Parameters<typeof nodeAnnotations>[0]) ?? ast;
+    return nodeAnnotations(member)["orm/element"] as Any | undefined;
+  };
+
+  /** A value as it stands in a row, in its column's wire form: array text
+   * read into the elements' wire forms, anything else as it is. For a
+   * consumer that reads rows without decoding them. */
+  export const wireOf = (columnOf: () => Any | undefined, value: unknown): unknown => {
+    // Asked of every text a matcher reads, so the cheap test is first and
+    // the column is looked up only for text that can be an array's.
+    if (typeof value !== "string" || (value[0] !== "{" && value[0] !== "[")) return value;
+    const column = columnOf();
+    const element = column === undefined ? undefined : elementOf(column);
+    return element === undefined ? value : elementsOf(scalarKindOf(element), value);
+  };
+
   /** Encodes any SUBSET of a json schema's shape, the runtime twin of
    * JsonShape.Subset: recurses through structs (declared keys only; an
    * unknown key passes as is for the scan to judge) and arrays (elements
@@ -1089,7 +1301,7 @@ namespace Column {
       if (members.length === 1) return encodeSubset(members[0], value);
       // A structural value walks the member of its shape; a primitive
       // encodes through the whole union, whichever member it is.
-      const structural = Array.isArray(value)
+      const structural = globalThis.Array.isArray(value)
         ? members.find((candidate) => candidate._tag === "Arrays")
         : typeof value === "object"
           ? members.find((candidate) => candidate._tag === "Objects")
@@ -1101,11 +1313,11 @@ namespace Column {
     if (node._tag === "Arrays") {
       const elements = node.elements ?? [];
       const rest = node.rest ?? [];
-      if (!Array.isArray(value)) return encodeSubset(elements[0] ?? rest[0], value);
+      if (!globalThis.Array.isArray(value)) return encodeSubset(elements[0] ?? rest[0], value);
       return value.map((element, index) => encodeSubset(elements[index] ?? rest[0], element));
     }
     if (node._tag === "Objects") {
-      if (typeof value !== "object" || Array.isArray(value)) return value;
+      if (typeof value !== "object" || globalThis.Array.isArray(value)) return value;
       const members = value as { readonly [key: string]: unknown };
       const out: { [key: string]: unknown } = {};
       const index = node.indexSignatures?.[0];
@@ -1122,11 +1334,9 @@ namespace Column {
    * null. Nothing under it is a column, so nothing under it is branded. */
   export type JsonValue<S extends Schema.Top> = Exclude<S["Type"], null>;
 
-  export type JsonSchemaKey = typeof jsonSchemaKey;
-
   /** The schema a json value type was declared with: what the builder's
    * json predicates and the serializer walk. `never` for any other value. */
-  export type JsonSchemaOf<V> = NonNullable<V> extends { readonly [jsonSchemaKey]?: infer P }
+  export type JsonSchemaOf<V> = NonNullable<V> extends { readonly [structureKey]?: infer P }
     ? P extends { readonly schema: infer S extends Schema.Top }
       ? S
       : never
@@ -1443,7 +1653,7 @@ namespace Column {
         "orm/tagTargets"
       ];
       return column.annotate({
-        "orm/tagTargets": [...(Array.isArray(existing) ? existing : []), target],
+        "orm/tagTargets": [...(globalThis.Array.isArray(existing) ? existing : []), target],
       });
     };
   };
@@ -1517,8 +1727,8 @@ namespace Column {
       ...nodeAnnotations(ast),
     };
     return {
-      brands: Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [],
-      thunks: Array.isArray(merged["orm/tagTargets"]) ? (merged["orm/tagTargets"] as readonly (() => unknown)[]) : [],
+      brands: globalThis.Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [],
+      thunks: globalThis.Array.isArray(merged["orm/tagTargets"]) ? (merged["orm/tagTargets"] as readonly (() => unknown)[]) : [],
       owner: typeof merged["orm/owner"] === "string" ? merged["orm/owner"] : undefined,
       unownedSelf: merged["orm/self"] === true,
     };
@@ -1564,9 +1774,9 @@ namespace Column {
           if (error instanceof ReferenceError) continue;
           throw error;
         }
-        if (Array.isArray(value) && value.length === 0)
+        if (globalThis.Array.isArray(value) && value.length === 0)
           throw new Error(`Column.foreignKey: the targets list is empty; list at least one target.`);
-        items = Array.isArray(value) ? value.map((element) => tagItem(element, true)) : [tagItem(value, false)];
+        items = globalThis.Array.isArray(value) ? value.map((element) => tagItem(element, true)) : [tagItem(value, false)];
         tagTargets.set(thunk, items);
       }
       const resolved: string[] = [];
@@ -1589,7 +1799,7 @@ namespace Column {
    * keeps resolving on its own. */
   export const withTag = (column: Any, tag: string): Any => {
     const existing = nodeAnnotations(column.ast as Parameters<typeof nodeAnnotations>[0])["orm/tags"];
-    const tags = Array.isArray(existing) ? (existing as readonly string[]) : [];
+    const tags = globalThis.Array.isArray(existing) ? (existing as readonly string[]) : [];
     return tags.includes(tag) ? column : column.annotate({ "orm/tags": [...tags, tag] });
   };
 
@@ -1762,7 +1972,7 @@ namespace Column {
    * key out, but the phantom carries the schema, and the schema's own
    * type minus top-level null IS the plain value type, exact for a
    * literal union or a tuple too. */
-  type StripJsonSchema<U> = U extends { readonly [jsonSchemaKey]?: infer P }
+  type StripStructure<U> = U extends { readonly [structureKey]?: infer P }
     ? P extends { readonly decoded: infer D }
       ? D
       : P extends { readonly schema: infer S extends Schema.Top }
@@ -1880,12 +2090,12 @@ namespace Column {
    * generator phantom and json schema phantom stripped: what criteria and
    * comparison positions accept, so literals and plain values keep working
    * against tagged columns. */
-  export type Untagged<V> = StripJsonSchema<V extends Brand.Brand<string> ? Unbranded<V> : V>;
+  export type Untagged<V> = StripStructure<V extends Brand.Brand<string> ? Unbranded<V> : V>;
 
   /** The value type with its KIND brand, write-side brands and phantoms
    * stripped and its identity tags kept: what `ids()` yields (an id stays
    * an id). */
-  export type Unkinded<V> = StripJsonSchema<
+  export type Unkinded<V> = StripStructure<
     V extends Brand.Brand<string>
       ? [TagOf<V>] extends [never]
         ? Unbranded<V>
@@ -1948,6 +2158,8 @@ namespace Column {
    *   order (`Column.declarationOrder`); absent means by value.
    * - `meta` — the app's own metadata (`Column.meta({ ... })`), carried and
    *   never read by core.
+   * - `element`: an array column's element column, its own declarations
+   *   (kind, literals, meta).
    * - `sortKey`: a json column's declared order (`Column.sortKey`), the
    *   stored paths in priority order.
    * - `polymorphicRef`, `delimiter`, `polymorphicTargets`: the
@@ -1980,6 +2192,8 @@ namespace Column {
     readonly tags?: readonly string[];
     readonly meta?: Meta;
     readonly sortKey?: readonly SortKey.Path[];
+    /** An array column's element column, as declared (`Column.Array`). */
+    readonly element?: Info;
     /** A json column's needle encoder: canonical text of any SUBSET of its
      * shape (`contains`), which the schema's own encode would refuse. */
     readonly encodeSubset?: (value: unknown) => string;
@@ -2305,6 +2519,7 @@ namespace Column {
       tags?: readonly string[];
       meta?: Meta;
       sortKey?: readonly SortKey.Path[];
+      element?: Info;
       encodeSubset?: (value: unknown) => string;
       polymorphicRef?: "delimited" | "json";
       delimiter?: string;
@@ -2335,18 +2550,19 @@ namespace Column {
       out.dbType = merged["orm/dbType"];
     if (typeof merged["orm/columnName"] === "string")
       out.columnName = merged["orm/columnName"];
-    if (Array.isArray(merged["orm/literals"]))
+    if (globalThis.Array.isArray(merged["orm/literals"]))
       out.literals = merged["orm/literals"] as readonly (string | number | boolean)[];
     if (merged["orm/order"] === "declaration") out.order = "declaration";
-    if (Array.isArray(merged["orm/sortKey"])) out.sortKey = merged["orm/sortKey"] as readonly SortKey.Path[];
+    if (globalThis.Array.isArray(merged["orm/sortKey"])) out.sortKey = merged["orm/sortKey"] as readonly SortKey.Path[];
+    if (merged["orm/element"] !== undefined) out.element = info(merged["orm/element"] as Any);
     if (merged["orm/jsonNull"] === "asNull") out.jsonNull = "asNull";
     // Tags ride the `orm/tags` annotation (the type-level brand is not in
     // the AST). Thunk tags resolve on read, so `tags` is a getter: a
     // define-time read (the id dedupe) never calls a thunk whose class is
     // still in its TDZ. `Model.self` in a list resolves to the owner
     // `define` stamped.
-    const brands = Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [];
-    const thunks = Array.isArray(merged["orm/tagTargets"])
+    const brands = globalThis.Array.isArray(merged["orm/tags"]) ? (merged["orm/tags"] as readonly string[]) : [];
+    const thunks = globalThis.Array.isArray(merged["orm/tagTargets"])
       ? (merged["orm/tagTargets"] as readonly (() => unknown)[])
       : [];
     const owner = typeof merged["orm/owner"] === "string" ? merged["orm/owner"] : undefined;
@@ -2384,9 +2600,9 @@ namespace Column {
   /** The canonical column of a kind: what a value that carries only a kind
    * (an aggregate result, a derived node rehydrated from JSON) decodes and
    * compares through. Closed over `Kind`; `int64` is the number reading. */
-  const canonicalColumns = new Map<Kind, Any>();
-  const canonicalColumn = (kind: Kind): Any => {
-    switch (kind) {
+  const canonicalColumns = new Map<string, Any>();
+  const canonicalColumn = (of: Kinded): Any => {
+    switch (of.kind) {
       case "int16":
         return Int16;
       case "int32":
@@ -2415,16 +2631,30 @@ namespace Column {
         return Duration;
       case "json":
         return Json(Schema.Json);
+      // Null elements allowed: the kind does not say, and a value read back
+      // must not be refused for one.
+      case "array":
+        return Array(Nullable(ofKind(of.element)) as never);
     }
   };
-  export const ofKind = (kind: Kind): Any => {
-    // One canonical column per kind: the numeric and json constructors
-    // build a schema, and the matcher asks per row.
-    const cached = canonicalColumns.get(kind);
+  export const ofKind = (kinded: Kinded | Exclude<Kind, "array">): Any => {
+    const of: Kinded = typeof kinded === "string" ? { kind: kinded } : kinded;
+    // One canonical column per kind: the numeric, json and array
+    // constructors build a schema, and the matcher asks per row.
+    const key = of.kind === "array" ? `array/${of.element}` : of.kind;
+    const cached = canonicalColumns.get(key);
     if (cached !== undefined) return cached;
-    const column = canonicalColumn(kind);
-    canonicalColumns.set(kind, column);
+    const column = canonicalColumn(of);
+    canonicalColumns.set(key, column);
     return column;
+  };
+
+  /** The kind a column declares, with its element's beside it for an array;
+   * undefined for a column that declares none. */
+  export const kindedOf = (column: Any): Kinded | undefined => {
+    const { kind } = info(column);
+    if (kind === undefined) return undefined;
+    return kind === "array" ? { kind, element: scalarKindOf(elementOf(column)!) } : { kind };
   };
 
   /** A wire value decoded through a column: the one entry point every
@@ -2494,12 +2724,26 @@ namespace Column {
       : undefined;
   };
 
+  /** Whether two element wire forms are one value, as the element type's `=`
+   * says on Postgres: numbers and `numeric` by value (NaN equals itself),
+   * temporal values by value and durations by magnitude, text and booleans
+   * as they are. Neither side is null. */
+  export const sameElement = (kind: ScalarKind | undefined, a: unknown, b: unknown): boolean => {
+    const left = numberOf(kind, a);
+    const right = numberOf(kind, b);
+    if (left !== undefined && right !== undefined)
+      return left === right || Object.is(left, right);
+    // An unknown kind compares as text would: never by a parse.
+    return a === b || (kind !== undefined && kind !== "text" && compare(kind, a, b) === 0);
+  };
+
   export const compare = (
     kind: Kind | undefined,
     a: unknown,
     b: unknown,
   ): number | undefined => {
-    if (kind === "json") return undefined; // a json document has no order
+    // a json document has no order, and ordering whole arrays is not offered
+    if (kind === "json" || kind === "array") return undefined;
     if (kind !== undefined && numericKinds.has(kind)) {
       const left = numberOf(kind, a);
       const right = numberOf(kind, b);

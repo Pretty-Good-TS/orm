@@ -215,6 +215,10 @@ const validate = (
       // A derivation over the scalar folds client-side: refused by name
       // before any round trip when the matcher cannot evaluate it.
       Evaluate.assertEvaluable(adapter, condition.operand, NAME);
+    } else if ("predicate" in condition && Query.Operand.hasScalar(condition.predicate)) {
+      const shape = classify(scalarOf(condition.predicate), table);
+      if (typeof shape === "string") throw new Adapter.Refusal(shape);
+      Evaluate.assertEvaluable(adapter, condition.predicate, NAME);
     } else if (("operand" in condition && "subquery" in condition) || "exists" in condition) {
       const nested =
         "subquery" in condition
@@ -265,39 +269,22 @@ const groupValues = async (
 
 // ---- condition splicing ---------------------------------------------------
 
-/** One scalar-vs-value condition replaced by its literal in-list. Sound
- * under and/or at any depth (FALSE and UNKNOWN select identically there);
- * NOT was refused at validation. */
+/** One condition over a scalar replaced by its literal in-list: the outer
+ * keys whose value `passes`. Sound under and/or at any depth (FALSE and
+ * UNKNOWN select identically there); NOT was refused at validation. */
 const spliced = async (
   adapter: Adapter,
   run: Adapter.Execute,
   table: string,
-  condition: {
-    readonly operand: Query.StatementOperand;
-    readonly op: Query.Op;
-    readonly value: unknown;
-  },
+  operand: Query.StatementOperand,
+  passes: (value: unknown) => boolean,
 ): Promise<Query.Condition> => {
-  const scalar = scalarOf(condition.operand);
+  const scalar = scalarOf(operand);
   const shape = classify(scalar, table);
   if (typeof shape === "string") throw new Adapter.Refusal(shape);
   const values = await groupValues(run, scalar, shape);
-  const evaluate = Matcher.defaults[condition.op];
-  if (!evaluate)
-    throw new Adapter.Refusal(`${PREFIX} no evaluator for operator "${condition.op}".`);
-  // The comparison context the matcher's own evaluation would hand the
-  // operator: the operand's column (the derivation's output, or the
-  // aggregate's declared kind).
-  // With no declared kind (a numeric column, older IR) the group value
-  // compares as the number its text denotes, as it did before casts.
-  const context = {
-    column:
-      Evaluate.matcherOf(adapter).operandColumn(condition.operand, table) ?? Column.ofKind("float64"),
-  };
-  const over = (raw: unknown) => overGroupValue(adapter, condition.operand, scalar.table, raw);
-  const passing = [...values]
-    .filter(([, raw]) => evaluate(over(raw), condition.value, context) === true)
-    .map(([key]) => key);
+  const over = (raw: unknown) => overGroupValue(adapter, operand, scalar.table, raw);
+  const passing = [...values].filter(([, raw]) => passes(over(raw))).map(([key]) => key);
   const inList: Query.Condition = {
     operand: { column: shape.outerColumn },
     op: "in",
@@ -308,7 +295,7 @@ const spliced = async (
   // NULL compares UNKNOWN (never in the spliced list), so only `count`
   // comparisons and `isNull` probes can open this arm.
   const empty = shape.agg.agg === "count" ? 0 : null;
-  if (evaluate(over(empty), condition.value, context) !== true) return inList;
+  if (!passes(over(empty))) return inList;
   return {
     or: [
       inList,
@@ -321,6 +308,30 @@ const spliced = async (
       },
     ],
   };
+};
+
+/** A comparison's test of one value, as the matcher's own evaluation runs
+ * it: the operator over the operand's column (the derivation's output, or
+ * the aggregate's declared kind). With no declared kind (a numeric column,
+ * older IR) the value compares as the number its text denotes, as it did
+ * before casts. */
+const comparison = (
+  adapter: Adapter,
+  table: string,
+  condition: {
+    readonly operand: Query.StatementOperand;
+    readonly op: Query.Op;
+    readonly value: unknown;
+  },
+): ((value: unknown) => boolean) => {
+  const evaluate = Matcher.defaults[condition.op];
+  if (!evaluate)
+    throw new Adapter.Refusal(`${PREFIX} no evaluator for operator "${condition.op}".`);
+  const context = {
+    column:
+      Evaluate.matcherOf(adapter).operandColumn(condition.operand, table) ?? Column.ofKind("float64"),
+  };
+  return (value) => evaluate(value, condition.value, context) === true;
 };
 
 const rewriteConditions = (
@@ -357,7 +368,9 @@ const rewriteCondition = async (
     "value" in condition &&
     Query.Operand.hasScalar(condition.operand)
   )
-    return spliced(adapter, run, table, condition);
+    return spliced(adapter, run, table, condition.operand, comparison(adapter, table, condition));
+  if ("predicate" in condition && Query.Operand.hasScalar(condition.predicate))
+    return spliced(adapter, run, table, condition.predicate, (value) => value === true);
   return condition;
 };
 

@@ -29,15 +29,15 @@ namespace Query {
    * the definition's wire identity, `args` its authored arguments (plain
    * JSON, opaque to core), `kind` the kind this node yields, computed by
    * the builder from the definition and carried on the wire so a consumer
-   * without the definition still knows the node's type. In process the
+   * without the definition still knows the node's type (an array's
+   * `element` kind beside it). In process the
    * node ALSO carries its definition under `Derived.ref` (symbol-keyed,
    * invisible to JSON.stringify), the CustomCondition.ref discipline. */
   export type Derived<O> = {
     readonly of: O;
     readonly name: string;
     readonly args: unknown;
-    readonly kind: Column.Kind;
-  };
+  } & Column.Kinded;
 
   /** A value position: one leaf under zero or more derivations. Every node
    * has exactly one child, so the tree is a chain, never an expression:
@@ -140,13 +140,13 @@ namespace Query {
     readonly first?: { readonly order: readonly OrderEntry<LocalOperand>[] };
     readonly select:
       | { readonly operand: LocalOperand } // singular paths only
-      | { readonly agg: "count"; readonly kind?: Column.Kind } // count(*)
+      | { readonly agg: "count"; readonly kind?: Aggregate.Kind } // count(*)
       | {
           readonly agg: "max" | "min" | "sum" | "avg";
           readonly operand: LocalOperand;
           /** The declared result kind (Aggregate.kindOf); adapters cast
            * count, sum, and avg to it. */
-          readonly kind?: Column.Kind;
+          readonly kind?: Aggregate.Kind;
         };
     readonly conditions: readonly Condition[];
   };
@@ -191,6 +191,14 @@ namespace Query {
         readonly composite: readonly StatementOperand[];
         readonly op: "in";
         readonly value: readonly (readonly unknown[])[];
+      }
+    | {
+        /** A boolean-valued operand used as a condition: the row passes
+         * when it is true; NULL is UNKNOWN, as in SQL. An executor compiles
+         * the operand bare, never `operand = true`, which an index on the
+         * operand's column may not serve (array-columns.md "IR: the
+         * `predicate` condition form"). */
+        readonly predicate: StatementOperand;
       }
     | { readonly exists: Exists }
     | {
@@ -491,7 +499,7 @@ namespace Query {
     readonly operand?: LocalOperand;
     /** The declared result kind (Aggregate.kindOf); adapters cast count,
      * sum, and avg to it. Optional on the wire for hand-built IR. */
-    readonly kind?: Column.Kind;
+    readonly kind?: Aggregate.Kind;
   };
 
   /** A HAVING entry: an aggregate compared to a literal value. Entries AND
@@ -647,7 +655,13 @@ namespace Query {
    * added in these two functions and nowhere else. */
   export namespace Condition {
     export const operands = (c: Condition): readonly StatementOperand[] =>
-      "composite" in c ? c.composite : "operand" in c ? [c.operand] : [];
+      "composite" in c
+        ? c.composite
+        : "operand" in c
+          ? [c.operand]
+          : "predicate" in c
+            ? [c.predicate]
+            : [];
 
     /** The condition with its operands replaced positionally; the spread
      * keeps the arm's other fields and any symbol annex. */
@@ -659,7 +673,9 @@ namespace Query {
         ? { ...c, composite: operands }
         : "operand" in c
           ? { ...c, operand: operands[0]! }
-          : c;
+          : "predicate" in c
+            ? { ...c, predicate: operands[0]! }
+            : c;
 
     /** The conditions nested under the operands: every scalar leaf's own
      * filter. What every walker over nested conditions descends into. */
@@ -677,6 +693,9 @@ namespace Query {
   export namespace Aggregate {
     export type Verb = "count" | "sum" | "avg" | "min" | "max";
 
+    /** What an aggregate's declared kind can be: never an array. */
+    export type Kind = Exclude<Column.Kind, "array">;
+
     const integer: ReadonlySet<Column.Kind> = new Set(["int16", "int32", "int64"]);
     const float: ReadonlySet<Column.Kind> = new Set(["float32", "float64"]);
 
@@ -689,9 +708,10 @@ namespace Query {
     export const kindOf = (
       agg: Verb,
       operandKind: Column.Kind | undefined,
-    ): Column.Kind | undefined => {
+    ): Kind | undefined => {
       if (agg === "count") return "int64";
-      if (operandKind === undefined) return undefined;
+      // A whole array is not aggregable; the builder refuses the pick.
+      if (operandKind === undefined || operandKind === "array") return undefined;
       if (agg === "min" || agg === "max") return operandKind;
       if (integer.has(operandKind)) return agg === "sum" ? "int64" : "float64";
       if (float.has(operandKind)) return "float64";

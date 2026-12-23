@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import Column from "../../src/model/Column.js";
 import Derivation from "../../src/model/Derivation.js";
+import Adapter from "../../src/query/Adapter.js";
 import Derived from "../../src/query/Derived.js";
 import Evaluate from "../../src/query/Evaluate.js";
 import Statements from "../helpers/statements.js";
@@ -196,6 +197,102 @@ describe("matcher evaluation of derived operands", () => {
     expect(m.supports([{ operand: built, op: "eq", value: "x" }])).toBe(false);
     expect(() => m.operand(built, { name: "x" })).toThrow(/"test\.opaque" has no in-memory semantics/);
   });
+});
+
+describe("definitions mounted on the adapter", () => {
+  // A builder that does not hold the definition builds the node from its
+  // signature; the definition arrives with the adapter's plugins.
+  const signature: Derived.Signature = { name: "test.twice", input: ["int32", "int64"] };
+  const named = Derived.named(
+    signature,
+    { by: 2 },
+    { column: "amount" },
+    "int32",
+    Column.Int64.number,
+    "test",
+  );
+  const condition: Query.Condition = { operand: named, op: "eq", value: 12 };
+  const definition = twice[Derived.ref];
+  const mounted = { name: "test.plugin", definitions: [twice] };
+
+  test("a node built from a signature carries its output column and no definition", () => {
+    expect(json(named)).toEqual(json(node(twice, { by: 2 }, { column: "amount" }, "int32")));
+    expect(Derived.of((named as any).derived)).toBeUndefined();
+    expect(Derived.outputOf((named as any).derived)).toBe(Column.Int64.number);
+    expect(() =>
+      Derived.named(signature, {}, { column: "name" }, "text", Column.Int64.number, "test"),
+    ).toThrow(/"test\.twice" takes int32\/int64 input, and the operand yields text/);
+  });
+
+  test("evaluates by wire name through a mounted definition, and is unsupported without one", () => {
+    const bare = Matcher.forAdapter(new FakeAdapter());
+    expect(bare.supports([condition])).toBe(false);
+    expect(() => bare.evaluate(condition, { amount: 6 })).toThrow(/no in-memory semantics/);
+    const m = Matcher.forAdapter(new FakeAdapter({}, { plugins: [mounted] }));
+    expect(m.supports([condition])).toBe(true);
+    expect(m.evaluate(condition, { amount: 6 })).toBe(true);
+    // the same node after a JSON round trip
+    expect(m.evaluate(json(condition) as Query.Condition, { amount: 6 })).toBe(true);
+  });
+
+  test("a binding's own definition is mounted too", () => {
+    const m = Matcher.forAdapter(
+      new FakeAdapter({}, {
+        plugins: [{ name: "test.sql", derivations: [{ definition, compile: () => (of) => of }] }],
+      }),
+    );
+    expect(m.operand(named, { amount: 6 })).toBe(12);
+  });
+
+  test("an override, the adapter's matcher and the node's own definition win over a mounted one", () => {
+    const other: Derived.Definition<any> = { ...definition, evaluate: () => -1 };
+    const adapter = new FakeAdapter({}, { plugins: [{ name: "test.other", definitions: [{ [Derived.ref]: other }] }] });
+    expect(Matcher.forAdapter(adapter).operand(named, { amount: 6 })).toBe(-1);
+    const own = node(twice, { by: 2 }, { column: "amount" }, "int32");
+    expect(Matcher.forAdapter(adapter).operand(own, { amount: 6 })).toBe(12);
+    expect(
+      Matcher.forAdapter(adapter, { derivations: { "test.twice": () => 7 } }).operand(own, {
+        amount: 6,
+      }),
+    ).toBe(7);
+  });
+
+  test("two different definitions under one wire name are refused, naming both plugins", () => {
+    const other: Derived.Definition<any> = { ...definition };
+    expect(() =>
+      Adapter.definitions({
+        plugins: [mounted, { name: "test.other", definitions: [{ [Derived.ref]: other }] }],
+      }),
+    ).toThrow(/two different derivations are mounted under the wire name "test\.twice".*"test\.plugin" and "test\.other"/);
+    expect(
+      Adapter.definitions({ plugins: [mounted, { name: "again", definitions: [twice] }] }).size,
+    ).toBe(1);
+  });
+
+  test("the client-side seam sees a changed plugin list", () => {
+    const fake = new FakeAdapter({}, { plugins: [mounted] });
+    expect(Evaluate.operandOver(fake, named, { amount: 6 }, "charges")).toBe(12);
+    fake.plugins = [];
+    expect(() => Evaluate.assertEvaluable(fake, named, "test")).toThrow(/no in-memory semantics/);
+  });
+});
+
+test("an evaluator is handed the input column, or undefined when it is not known", () => {
+  const seen: unknown[] = [];
+  const spy = Derivation.define("test.input", [Column.Int32, Column.Int64.number])<
+    Record<string, never>
+  >((value, _args, _output, input) => {
+    seen.push(input);
+    return value;
+  }).output(Column.Int64.number);
+  const m = Matcher.create({
+    columns: (table) => (table === "charges" ? { amount: Column.Int32 } : undefined),
+  });
+  const once = node(spy, {}, { column: "amount" }, "int32");
+  const twiceOver = node(spy, {}, once, "int64");
+  m.operand(twiceOver, { amount: 1 }, "charges");
+  m.operand(once, { amount: 1 });
+  expect(seen).toEqual([Column.Int32, Column.Int64.number, undefined]);
 });
 
 test("the client-side evaluation seam reuses one matcher per adapter", () => {

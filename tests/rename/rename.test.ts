@@ -22,6 +22,7 @@ const FILES = [
   "Taggable.ts",
   "usage.ts",
   "columns.ts",
+  "arrays.ts",
   "queries.ts",
   "writes.ts",
 ].map(fixture);
@@ -617,6 +618,28 @@ describe("rename propagation", () => {
       positionOf(fixture("queries.ts"), "toJSON().title", "title")
     );
     expectSite(back, fixture("Book.ts"), "title: Column.String", "title");
+  });
+
+  test("array column ↔ criteria, operator refs, the function forms, a path, payloads, record reads", () => {
+    const file = fixture("arrays.ts");
+    const declaration = 'labels: Column.Array(';
+    const sites = [
+      '{ labels: ["new"] }',
+      's.labels.has("new")',
+      "s.labels.length()",
+      "Column.Array.has(s.labels",
+      "s.shelf.labels.at(0)",
+      "{ id: 1, labels: [] }",
+      'updateAll({ labels: ["used"] })',
+      'Shelf.where({ labels: ["used"] })',
+      "shelf.labels[0]",
+      "shelf.toJSON().labels",
+    ];
+    const labels = renameTargets(file, positionOf(file, declaration, "labels"));
+    for (const site of sites) expectSite(labels, file, site, "labels");
+    // and back, from a site whose key the narrowing also reads
+    const back = renameTargets(file, positionOf(file, sites[0]!, "labels"));
+    expectSite(back, file, declaration, "labels");
   });
 
   test("custom column ↔ class values; polymorphic ref column ↔ `ref` picker", () => {

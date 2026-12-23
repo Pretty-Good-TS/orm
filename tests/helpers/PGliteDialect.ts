@@ -57,7 +57,8 @@ class PGliteDriver implements Driver {
 // configure the driver to hand temporal columns back as TEXT, which the
 // Temporal codecs parse directly. Identity parsers for the four temporal
 // OIDs (date, time, timestamp, timestamptz) override PGlite's default
-// `(t) => new Date(t)`, so core never sees a JS Date. The reference adapter
+// `(t) => new Date(t)`, so core never sees a JS Date. An array of them
+// arrives as array text, which `Column.Array` reads. The reference adapter
 // exercising this is what lets core drop its Date-tolerance entirely. Json
 // rides the same route (json.md): the column decodes canonical text, and a
 // parsed object reaching decode is refused.
@@ -66,6 +67,11 @@ const textParsers = {
   1083: (value: string) => value, // time
   1114: (value: string) => value, // timestamp (without time zone)
   1184: (value: string) => value, // timestamptz
+  1182: (value: string) => value, // date[]
+  1183: (value: string) => value, // time[]
+  1115: (value: string) => value, // timestamp[]
+  1185: (value: string) => value, // timestamptz[]
+  1187: (value: string) => value, // interval[]
   114: (value: string) => value, // json
   3802: (value: string) => value, // jsonb
 };

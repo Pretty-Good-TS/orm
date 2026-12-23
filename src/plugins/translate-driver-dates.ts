@@ -92,7 +92,9 @@ const convert = (
   // Only a driver-minted Date needs translating; text (a configured driver,
   // an in-memory fixture) passes through untouched. The output is the
   // column's WIRE form, ISO text, which the text-only temporal codec
-  // decodes; a Temporal instance would be refused there.
+  // decodes; a Temporal instance would be refused there. An array column
+  // arrives as an array of them, each its element column's value.
+  if (Array.isArray(value)) return value.map((element) => convert(element, kind, zones, label));
   if (!(value instanceof Date)) return value;
   const instant = Temporal.Instant.fromEpochMilliseconds(value.getTime());
   if (kind === "instant") return instant.toString();
@@ -116,19 +118,22 @@ const convert = (
   ).toString();
 };
 
-/** The kinds this plugin converts. `interval`/`duration` is deliberately
+/** The kind a value's Dates convert by, an array's being its element's;
+ * undefined when it holds none. `interval`/`duration` is deliberately
  * excluded (see the module note). */
-const convertible = (kind: Kind | undefined): Kind | undefined =>
-  kind === "instant" || kind === "plainDateTime" || kind === "plainDate" || kind === "plainTime"
+const convertible = (of: Column.Kinded | undefined): Kind | undefined => {
+  const kind = of?.kind === "array" ? of.element : of?.kind;
+  return kind === "instant" || kind === "plainDateTime" || kind === "plainDate" || kind === "plainTime"
     ? kind
     : undefined;
+};
 
 /** A model's convertible temporal columns by database column name. */
 const temporalColumns = (cls: { readonly modelName: string }): ReadonlyMap<string, Kind> => {
   const meta = Reflect_.of(cls);
   const out = new Map<string, Kind>();
   for (const [prop, column] of meta.columnNames) {
-    const kind = convertible(Column.info(meta.columns[prop]!).kind);
+    const kind = convertible(Column.kindedOf(meta.columns[prop]!));
     if (kind !== undefined) out.set(column, kind);
   }
   return out;
@@ -164,7 +169,7 @@ export const translateDriverDates = (
     (annotations?.entries ?? []).map((entry) => {
       const column = Query.Operand.columnName(entry);
       if (column !== undefined) return columnsFor(modelName).get(column);
-      if ("derived" in entry) return convertible(entry.derived.kind);
+      if ("derived" in entry) return convertible(entry.derived);
       const leaf = Query.Operand.leaf(entry);
       if (!("scalar" in leaf)) return undefined;
       const select = leaf.scalar.select;
@@ -176,7 +181,7 @@ export const translateDriverDates = (
       if (!("operand" in select)) return undefined;
       // A derived select (a derivation inside the singular path, or min/max
       // over one): the derivation's declared kind, like a derived group key.
-      if ("derived" in select.operand) return convertible(select.operand.derived.kind);
+      if ("derived" in select.operand) return convertible(select.operand.derived);
       const inner = Query.Operand.columnName(select.operand);
       return inner === undefined ? undefined : columnsFor(leaf.scalar.model).get(inner);
     });
@@ -242,7 +247,7 @@ export const translateDriverDates = (
     const kinds = keys.map((key) => {
       const column = Query.Operand.columnName(key);
       if (column !== undefined) return cols.get(column);
-      return convertible("derived" in key ? key.derived.kind : undefined);
+      return convertible("derived" in key ? key.derived : undefined);
     });
     for (const row of rows) {
       const mutable = row as { [key: string]: unknown };

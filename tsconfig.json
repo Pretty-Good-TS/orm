@@ -29,6 +29,8 @@
   "include": ["src", "tests", "vitest.config.ts", "sandbox"],
   "exclude": [
     "src/utils",
+    "tests/registry/arrays-contributed",
+    "tests/registry/arrays-sqlite",
     "tests/registry/dialect-durations",
     "tests/registry/dialect-upsert",
     "tests/registry/fixture",

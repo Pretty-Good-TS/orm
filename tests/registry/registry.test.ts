@@ -46,6 +46,14 @@ describe("adapter registry", () => {
     compiles("tests/registry/json-undeclared");
   });
 
+  test("a dialect without array columns refuses the array surface", () => {
+    compiles("tests/registry/arrays-sqlite");
+  });
+
+  test("an adapter registered with a plugin's array columns opens it", () => {
+    compiles("tests/registry/arrays-contributed");
+  });
+
   test("declaring canonicalJson on a byte-comparing dialect opens json equality", () => {
     compiles("tests/registry/json-canonical");
   });
