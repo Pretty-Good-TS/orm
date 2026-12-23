@@ -1704,10 +1704,9 @@ checks the promise where it is made: configuring an adapter that doesn't match
 the registration is a type error. Unregistered, everything falls back to plain
 `Adapter`.
 
-Without a codegen schema, derive it from the models. `KyselyAdapter.Database`
-maps a list of models to their tables, as Kysely table interfaces: each
-column under its stored
-name (the name `Model.cols` qualifies), typed by its kind's wire form — text
+Without a codegen schema, derive it from the models. `KyselyAdapter.Table`
+types one model's table, as a Kysely table interface: each column under its
+stored name (the name `Model.cols` qualifies), typed by its kind's wire form — text
 for text, numeric, json and the temporal kinds, numbers for the integer and
 float kinds, `boolean`, `number | bigint | string` for `int64`, and an
 array of the element's form for an array column — with
@@ -1721,10 +1720,11 @@ runs only through the ORM. Name the forms your driver reads where they differ
 ```ts
 import { KyselyAdapter } from "@pretty-good/orm/adapters/kysely";
 
-const models = [Organization, TaxSettings] as const;
-type Database = KyselyAdapter.Database<typeof models, { int64: string }>;
-// one table: KyselyAdapter.Table<typeof Organization, { int64: string }>
-// its row, as Kysely spells it: Selectable<KyselyAdapter.Table<typeof Organization>>
+interface Database {
+  organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
+  tax_settings: KyselyAdapter.Table<typeof TaxSettings, { int64: string }>;
+}
+// a row, as Kysely spells it: Selectable<Database["organizations"]>
 
 declare module "@pretty-good/orm" {
   interface Registry {
@@ -1736,6 +1736,19 @@ declare module "@pretty-good/orm" {
 With the default wire forms, or overrides the seam accepts (`int64` as
 `string`), the derived schema passes the model ↔ schema seam: it is the
 seam's own vocabulary, and the seam reads the `Selectable` row.
+
+Write the table names out in the interface, as above. `KyselyAdapter.Database`
+derives the names too, from a list of models, but do not register that type:
+TypeScript must then resolve every model's class to know the table names, and
+a scope written as an expression (`(q) => q.where((o) => ...)`) reads the
+registered adapter while its own class is still being resolved. The compiler
+reports a circularity (TS2506, TS7022). Outside the registry the list form is
+fine, for example to check that the interface names every table:
+
+```ts
+const models = [Organization, TaxSettings] as const;
+const complete: Same<keyof Database, keyof KyselyAdapter.Database<typeof models>> = true;
+```
 
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:

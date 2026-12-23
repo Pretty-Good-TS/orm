@@ -11,12 +11,12 @@ import { describe, expect, test } from "vitest";
 // there. `@ts-expect-error` inside the programs covers the negative space —
 // tsc fails on unused directives, so a vacuous pass is impossible.
 describe("adapter registry", () => {
-  const compiles = (project: string) => {
+  const compiles = (project: string, compiler = "typescript") => {
     const root = fileURLToPath(new URL("../..", import.meta.url));
     expect(() =>
       execFileSync(
         process.execPath,
-        ["node_modules/typescript/bin/tsc", "-p", project],
+        [`node_modules/${compiler}/bin/tsc`, "-p", project],
         { cwd: root, encoding: "utf8", stdio: "pipe" }
       )
     ).not.toThrow();
@@ -52,6 +52,11 @@ describe("adapter registry", () => {
 
   test("an adapter registered with a plugin's array columns opens it", () => {
     compiles("tests/registry/arrays-contributed");
+  });
+
+  test("tables derived from models with inverse associations and expression scopes", () => {
+    compiles("tests/registry/derived");
+    compiles("tests/registry/derived", "@pretty-good/typescript");
   });
 
   test("declaring canonicalJson on a byte-comparing dialect opens json equality", () => {

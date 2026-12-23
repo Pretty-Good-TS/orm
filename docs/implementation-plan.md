@@ -4003,3 +4003,21 @@ Decided the same day, after the ordered hasMany. Records:
    node's `order`; the gates read `first` for `firstRowPerGroup` and an
    `order` without `first` for `orderedIncludes`.
 3. `Scalar.first` and `Select.first` are unchanged: no duplication there.
+
+## 2026-12-23: Tables derived from models, and a nullable foreign key
+
+Two items from the first consumer's organization endpoint.
+
+1. **A registered schema derived from a list of models is circular** when a
+   model has an expression scope and a two-way association. Cause and
+   options: [gaps.md](gaps.md) §3, "`KyselyAdapter.Database` in the
+   Registry". The README now registers an interface with the table names
+   written out and each table derived by `KyselyAdapter.Table`;
+   `tests/registry/derived` pins it under both compilers.
+2. **`Column.Nullable(X).pipe(Column.foreignKey(...))`** lost `null` in the
+   type: the tag was a brand on the union, and a brand intersected with
+   `null` is `never`. `foreignKey` now brands inside `Nullable`
+   (`Column.Marked`, as the write-side combinators do) and puts its
+   annotation on the inner schema, so both orders build the same column.
+   Tests: `tests/types/foreign-keys.test-d.ts` and
+   `tests/runtime/foreign-keys.test.ts`.

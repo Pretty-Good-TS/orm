@@ -1,0 +1,19 @@
+{
+  // A separate program on purpose: the Registry augmentation below merges
+  // program-wide, and the main suite configures FakeAdapters — registering
+  // KyselyAdapter there would (correctly) reject them. Compiled by
+  // tests/registry/registry.test.ts via `tsc -p`.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // utils/UFunction (reached through Reflect's type-only Case import)
+    // names NodeJS.*; the root program resolves it through its own file
+    // set, this one must ask for it.
+    "types": ["node"]
+  },
+  // Override the inherited exclude — the root config excludes this very
+  // directory from ITS program (paths resolve relative to the declaring
+  // config), which would otherwise empty this one.
+  "exclude": [],
+  "include": ["."]
+}

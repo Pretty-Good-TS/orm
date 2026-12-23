@@ -1564,13 +1564,20 @@ export namespace KyselyAdapter {
    * The Kysely schema of a list of models: each model's `Table`, keyed by
    * its table name. Models sharing a table (single-table inheritance, a
    * narrower model over the same rows) merge their columns into one
-   * table. Register the adapter over it instead of writing the schema by
-   * hand:
+   * table.
    *
-   *     const models = [Organization, TaxSettings] as const;
+   * Not for the `Registry`: its keys come from the models, so reading the
+   * registered adapter resolves every model's class, and a scope written as
+   * an expression reads it while its own class is being resolved (TS2506).
+   * Register an interface that names the tables and derives each one:
+   *
+   *     interface Database {
+   *       organizations: KyselyAdapter.Table<typeof Organization, { int64: string }>;
+   *       tax_settings: KyselyAdapter.Table<typeof TaxSettings, { int64: string }>;
+   *     }
    *     declare module "@pretty-good/orm" {
    *       interface Registry {
-   *         adapter: KyselyAdapter<KyselyAdapter.Database<typeof models, { int64: string }>, "postgres">;
+   *         adapter: KyselyAdapter<Database, "postgres">;
    *       }
    *     }
    */
