@@ -45,7 +45,11 @@
   narrowing the member's type),
   text-ordering (the adapter owns how text compares in memory: it reads
   its database's collation once, a column can state its own with
-  `Column.collation`, and nothing declines over a text order).
+  `Column.collation`, and nothing declines over a text order),
+  ordered-has-many (a relation as a `hasMany` target: its conditions
+  select the member's rows and its order is the order of the member's
+  array from an include, a lazy load and a write, behind the
+  `orderedIncludes` capability).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped

@@ -187,11 +187,18 @@ namespace Association {
    * the has side routes by that member's key, and the write types read
    * which of the child's columns the parent injects off it (writes.md
    * §3). The runtime holds the name as a string. */
-  export type HasMany<T extends Class, Inv extends PropertyKey = PropertyKey> = {
+  export type HasMany<T extends Class, Inv extends PropertyKey = PropertyKey, Narrow = {}> = {
     readonly [brand]: true;
     readonly kind: "hasMany";
     readonly target: () => T;
     readonly inverse: Inv;
+    /** Whether the target was given as a relation (run time only;
+     * ordered-has-many.md): its conditions say which rows belong to the
+     * member, its order is the order of the member's array. */
+    readonly relation: boolean;
+    /** A relation target's narrowing (type level only): what its
+     * plain-value conditions pin, which a write through the member fills. */
+    readonly narrows?: Narrow;
   };
   export type HasOne<
     T extends Class,
@@ -429,8 +436,8 @@ namespace Association {
   const normalizeTarget = (value: any): (() => Class) => {
     if (isRelation(value))
       throw new Error(
-        "A relation as an association target is Association.hasOne's form " +
-          "(Association.hasOne(Target.order(...), { inverse })); hasMany, belongsTo and " +
+        "A relation as an association target is the form of Association.hasOne and Association.hasMany " +
+          "(Association.hasMany(Target.order(...), { inverse })); belongsTo and " +
           "Association.via take the model class.",
       );
     return typeof value === "function" && value.prototype !== undefined
@@ -456,7 +463,7 @@ namespace Association {
    * the same scope called on a relation. Whether the relation is ordered
    * is read off the chain's method names, with nothing built or imported:
    * scope bodies are conditions only, so an order is an `order` call. */
-  const normalizeHasOneTarget = (
+  const normalizeRelationTarget = (
     value: any,
   ): { readonly target: () => Class; readonly relation: boolean; readonly first: boolean } => {
     const recording = recordingOf(value);
@@ -498,7 +505,7 @@ namespace Association {
    * after the import for a split one); undefined for a member whose
    * target is a model class, and while a split import is pending. */
   export const relationOf = (association: Any): TargetRelation | undefined =>
-    association.kind === "hasOne" && association.relation
+    (association.kind === "hasOne" || association.kind === "hasMany") && association.relation
       ? (association.target as { [targetRecipe]?: () => TargetRelation })[targetRecipe]?.()
       : undefined;
 
@@ -551,17 +558,35 @@ namespace Association {
       readonly inverse: InverseSelector<T, Inv>;
     },
   ): HasMany<T, Inv>;
+  /** The target as a relation (ordered-has-many.md). Its scope calls and
+   * `where` say which of the parent's rows belong to the member; its
+   * `order` is the order of the member's array, wherever the array comes
+   * from (an include, a lazy load, a write's result), with `id` ascending
+   * as the final tie-break. A write through the member fills the
+   * relation's plain-value conditions into the new rows. */
+  export function hasMany<T extends Class, Inv extends PropertyKey, I, O extends boolean, N>(
+    target: RelationTarget<T, I, O, N>,
+    options: { readonly inverse: InverseSelector<T, Inv> },
+  ): HasMany<T, Inv, N>;
   export function hasMany(
-    target: Class,
+    target: any,
     options?: { inverse?: (child: any) => any; through?: unknown },
   ): any {
-    if (options?.through !== undefined)
+    if (options?.through !== undefined) {
+      if (isRelation(target))
+        throw new Error(
+          "Association.hasMany: a relation target cannot be combined with through; " +
+            "a through member takes the model class.",
+        );
       return through("hasManyThrough", target, options as { through: unknown });
+    }
+    const normalized = normalizeRelationTarget(target);
     return {
       [brand]: true,
       kind: "hasMany",
-      target: normalizeTarget(target),
+      target: normalized.target,
       inverse: resolveInverse(options),
+      relation: normalized.relation,
     };
   }
 
@@ -595,7 +620,7 @@ namespace Association {
         );
       return { ...through("hasOneThrough", target, options as { through: unknown }), required: false };
     }
-    const normalized = normalizeHasOneTarget(target);
+    const normalized = normalizeRelationTarget(target);
     return {
       [brand]: true,
       kind: "hasOne",

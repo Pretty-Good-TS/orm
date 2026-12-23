@@ -53,7 +53,9 @@ const childStatement = (node: RecordNode, batch: Query.Condition): Query.Select 
   model: node.model,
   table: node.table,
   conditions: [...node.conditions, batch],
-  order: [],
+  // an ordered hasMany: one ordered list for all parents, grouped below in
+  // the order the rows arrive, so each parent's array is in order
+  order: node.order ?? [],
   includes: node.children,
   ...(node.annotations !== undefined ? { annotations: node.annotations } : {}),
   ...(node.first !== undefined ? { first: { per: node.foreignKey, ...node.first } } : {}),
@@ -314,6 +316,6 @@ const execute = (
  * include-node refusal fires first. */
 export const lowerIncludes = (): Adapter.Plugin => ({
   name: NAME,
-  capabilities: { polymorphicTargetIncludes: true },
+  capabilities: { polymorphicTargetIncludes: true, orderedIncludes: true },
   execute: Adapter.middleware((request, next, context) => execute(request, next, context)),
 });

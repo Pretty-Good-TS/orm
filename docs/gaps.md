@@ -133,10 +133,10 @@ sole write paths, bulk, criteria-driven, returning counts.
     :y`). Refused by name. The preload needs the first target row per
     owner across a join table, and the IR has no join; sorting loaded
     rows in memory is not faithful for text.
-  - **An ordered `hasMany`** (`has_many :posts, -> { order(:position) }`).
-    Wanted (Patrick, 2026-12-22); it reverses the recorded decision that
-    preloads carry no order. Designed, not built:
-    [ordered-has-many.md](designing/ordered-has-many.md).
+  - ~~**An ordered `hasMany`**~~ — shipped 2026-12-23
+    ([ordered-has-many.md](implemented/ordered-has-many.md)). Open
+    there: the same through a path, and `limit` in the target (the
+    first N rows per parent).
   - **The native `.query` anchor of a first-row member.** MySQL refuses
     an update whose WHERE reads its own table in a subquery.
   - **A client-side plan for `Select.first`** (adapters without window

@@ -303,7 +303,8 @@ export default function ormAssociationCodeSplit(
           if (!argument) return;
           if (argument.isArrayExpression())
             for (const element of argument.get("elements")) rewriteTarget(element);
-          else if (last !== "hasOne" || !rewriteRelationTarget(argument)) rewriteTarget(argument);
+          else if ((last !== "hasOne" && last !== "hasMany") || !rewriteRelationTarget(argument))
+            rewriteTarget(argument);
         } else if (names.length === 2 && names[0] === "belongsTo" && last === "polymorphic") {
           const argument = args[0];
           if (argument?.isArrayExpression())

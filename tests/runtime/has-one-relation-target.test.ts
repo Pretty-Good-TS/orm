@@ -414,14 +414,10 @@ describe("target rules, refused by name at first reflection", () => {
     const Owner = owner("RuleScalar", ((Child: any) => Child.order((c: any) => c.siblings.count())) as never);
     expect(() => Reflect_.of(Owner)).toThrow(/ordered by an association value/);
   });
-  test("a query on hasMany, belongsTo or via is refused at the declaration", () => {
-    expect(() => (Association.hasMany as any)(Branch.order((b) => b.id), { inverse: (b: any) => b.company })).toThrow(
-      /A relation as an association target is Association.hasOne's form/,
-    );
-    expect(() => (Association.belongsTo as any)(Branch.order((b) => b.id))).toThrow(/Association.hasOne's form/);
-    expect(() => (Association.via as any)(Branch.order((b) => b.id), (b: any) => [b.company, b.company])).toThrow(
-      /Association.hasOne's form/,
-    );
+  test("a relation on belongsTo or via is refused at the declaration", () => {
+    const form = /A relation as an association target is the form of Association.hasOne and Association.hasMany/;
+    expect(() => (Association.belongsTo as any)(Branch.order((b) => b.id))).toThrow(form);
+    expect(() => (Association.via as any)(Branch.order((b) => b.id), (b: any) => [b.company, b.company])).toThrow(form);
   });
   test("a query target with through is refused at the declaration", () => {
     expect(() =>

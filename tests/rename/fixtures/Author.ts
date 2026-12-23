@@ -22,6 +22,14 @@ export default class Author extends Model.define("Author", "authors", {
         topBook = Association.hasOne(Book.fiction().order((b) => b.rating, "desc"), {
           inverse: (pick) => pick.author,
         });
+        // an ordered hasMany (ordered-has-many.md): a criteria key, a scope
+        // call and an order pick in the target
+        rankedBooks = Association.hasMany(Book.byGenre("fiction").order((b) => b.rating, "desc"), {
+          inverse: (ranked) => ranked.author,
+        });
+        nonfiction = Association.hasMany(Book.where({ genre: "nonfiction" }).order((b) => b.title), {
+          inverse: (b) => b.author,
+        });
         firstTitled = Association.hasOne(Book.where({ genre: "nonfiction" }).order((b) => b.title), {
           inverse: (b) => b.author,
         });

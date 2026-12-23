@@ -5387,6 +5387,9 @@ const resolveEntry = (
       ...(first === undefined
         ? {}
         : { first: ir.conditions.length === 0 ? first : { ...first, filter: ir.conditions } }),
+      // an ordered hasMany (ordered-has-many.md): the order of each
+      // parent's array
+      ...(related?.order === undefined ? {} : { order: related.order }),
     };
     return [
       key,

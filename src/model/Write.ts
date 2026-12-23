@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import Adapter_ from "../query/Adapter.js";
 import type Adapter from "../query/Adapter.js";
 import Orm from "../Orm.js";
+import Matcher from "../query/Matcher.js";
 import Execute from "../query/Execute.js";
 import Failure from "../query/Failure.js";
 import type Query from "../query/Query.js";
@@ -331,6 +332,29 @@ namespace Write {
    * claim). `injected` is the caller's, computed once per branch. The
    * write holds the parent's row on every path, so the child never has to
    * load it. */
+  /** The rows a write built for a plural member, in the member's order
+   * (ordered-has-many.md): an ordered hasMany's array is in its order
+   * wherever it comes from, so the record a write returns and the record
+   * a later load returns agree. Sorted by the adapter's own comparison
+   * (text by its collation, text-ordering.md). A member with no order
+   * keeps the payload's order. */
+  const inMemberOrder = <I extends { readonly node: Node }>(
+    cls: any,
+    key: string,
+    association: Association.Any,
+    items: readonly I[],
+    adapter: Adapter,
+  ): readonly I[] => {
+    const order = items.length < 2 ? undefined : Reflect_.relationTarget(cls, key, association)?.order;
+    if (order === undefined) return items;
+    const target = Association.syncTarget(association as Association.Targeted);
+    const meta = Reflect_.of(target);
+    const byRow = new Map(items.map((item) => [item.node.row, item] as const));
+    return Matcher.forAdapter(adapter, Orm.config.matcher, { columns: () => meta.columnsByName })
+      .sorted([...byRow.keys()], order, meta.table)
+      .map((row) => byRow.get(row)!);
+  };
+
   const serveParent = (
     children: readonly any[],
     parentCls: any,
@@ -382,7 +406,9 @@ namespace Write {
             ? branch.record
             : branch.kind === "node"
               ? materializeNode(branch.node, adapter, memo)
-              : branch.items.map((item) => materializeNode(item.node, adapter, memo));
+              : inMemberOrder(node.cls, key, association, branch.items, adapter).map((item) =>
+                  materializeNode(item.node, adapter, memo),
+                );
       const target =
         association.kind === "polymorphicBelongsTo"
           ? value === null

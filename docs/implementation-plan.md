@@ -3924,3 +3924,25 @@ Ruled by Patrick the same day. Record:
 
 Left for the array work: `pluck`'s order and an array's `min`/`max` over
 text elements (`picksByOrder`), as that record lists.
+
+## 2026-12-23: An ordered `hasMany`
+
+Record: [ordered-has-many.md](implemented/ordered-has-many.md), designed
+2026-12-22, built on the choices ruled 2026-12-23.
+
+1. **`Association.hasMany` takes a relation**, recorded in the step and
+   replayed at each use as for `hasOne`. `Reflect_.relationTarget`
+   answers for it with `conditions` and `order`.
+2. **IR**: `IncludeNode.order` on a `hasMany` node, behind the capability
+   `orderedIncludes`, which `lower-includes` declares; it sends the order
+   as the child statement's `order`.
+3. **Lazy loads and scope calls** on the member are ordered selects.
+   Filters and aggregates through it use its conditions.
+4. **Writes**: `create`, `insertAll` and nested slots fill the relation's
+   plain-value conditions; the array a write returns is sorted into the
+   member's order by the adapter's comparison (text included).
+5. **Transform**: a `hasMany` target written as a call chain is split
+   like a `hasOne`'s.
+6. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
+
+Not built: the same through a path; `limit` in the target.

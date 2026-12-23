@@ -146,6 +146,11 @@ namespace Execute {
     ("first" in node && node.first !== undefined) ||
     Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasFirstPerGroup));
 
+  /** A hasMany node that carries an order, at any depth. */
+  const nodeHasOrder = (node: Query.IncludeNode): boolean =>
+    ("order" in node && node.order !== undefined) ||
+    Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasOrder));
+
   /** A polymorphic node with a target that carries its own conditions,
    * children or annotations, at any depth. */
   const nodeHasTargetBranch = (node: Query.IncludeNode): boolean => {
@@ -260,6 +265,13 @@ namespace Execute {
           `neither the adapter nor a mounted plugin declares the ` +
           `\`firstRowSubqueries\` capability. Execute through a capable adapter ` +
           `(the kysely adapter is one).`,
+      );
+    if (capabilities.orderedIncludes !== true && includes?.some(nodeHasOrder))
+      throw new Error(
+        `This query includes an ordered hasMany (\`IncludeNode.order\`: each ` +
+          `parent's array in the member's order), and neither the adapter nor a ` +
+          `mounted plugin declares the \`orderedIncludes\` capability. Mount ` +
+          `@pretty-good/orm/plugins/lower-includes, or load the member lazily.`,
       );
     if (
       capabilities.firstRowPerGroup !== true &&

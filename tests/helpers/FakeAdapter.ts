@@ -83,6 +83,8 @@ export class FakeAdapter implements Adapter {
      * matcher's `sorted`; `false` exercises core's gates. */
     readonly firstRowSubqueries: boolean;
     readonly firstRowPerGroup: boolean;
+    /** The fake orders an ordered hasMany's arrays itself. */
+    readonly orderedIncludes: boolean;
     /** The fake names conflict targets like Postgres unless told
      * otherwise (`{ conflictTargets: false }` reads like MySQL: any
      * declared unique set conflicts). */
@@ -138,6 +140,7 @@ export class FakeAdapter implements Adapter {
         compositeComparisons?: boolean;
         firstRowSubqueries?: boolean;
         firstRowPerGroup?: boolean;
+        orderedIncludes?: boolean;
         conflictTargets?: boolean;
         polymorphicTargetIncludes?: boolean;
         arrayAggregates?: boolean;
@@ -190,6 +193,7 @@ export class FakeAdapter implements Adapter {
       compositeComparisons: options?.capabilities?.compositeComparisons ?? true,
       firstRowSubqueries: options?.capabilities?.firstRowSubqueries ?? true,
       firstRowPerGroup: options?.capabilities?.firstRowPerGroup ?? true,
+      orderedIncludes: options?.capabilities?.orderedIncludes ?? true,
       conflictTargets: options?.capabilities?.conflictTargets ?? true,
       polymorphicTargetIncludes: options?.capabilities?.polymorphicTargetIncludes ?? true,
       jsonEquality: true,
@@ -372,7 +376,13 @@ export class FakeAdapter implements Adapter {
               : undefined;
           out[node.key] =
             node.kind === "hasMany"
-              ? this.attach(annotated(matches), node.children, shared, node.model)
+              ? this.attach(
+                  // an ordered hasMany: each parent's array in the node's order
+                  annotated(node.order === undefined ? matches : matcher.sorted(matches, node.order, node.table)),
+                  node.children,
+                  shared,
+                  node.model,
+                )
               : first
                 ? this.attach(annotated([first]), node.children, shared, node.model)[0]!
                 : null;

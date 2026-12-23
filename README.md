@@ -655,6 +655,43 @@ from ActiveRecord:
 `hasOne { through }` is the singular form: the first target reached through
 the path, `| undefined` like any hasOne.
 
+### An ordered `hasMany`
+
+`Association.hasMany` takes a model class, or a **relation** on it:
+
+```ts
+posts = Association.hasMany(Post.order((p) => p.position), { inverse: (p) => p.writer });
+published = Association.hasMany(Post.published().order((p) => p.publishedAt, "desc"), {
+  inverse: (p) => p.writer,
+});
+drafts = Association.hasMany(Post.where({ status: "draft" }), { inverse: (p) => p.writer });
+```
+
+The relation's scope calls and `where` calls say which of the parent's
+rows belong to the member. Its `order` is the order of the member's
+array wherever the array comes from: an include, a lazy load, a scope
+call on the member, and the record a write returns. `id` ascending is
+added as the last entry, and an entry over a nullable column puts NULLs
+last unless it says otherwise.
+
+- An include is still one statement per member: the child statement is
+  ordered and the rows are grouped by parent as they arrive. It gates on
+  the `orderedIncludes` capability, which the `lower-includes` plugin
+  declares.
+- A text order is the database's: in memory the adapter's collation is
+  used (see "Text ordering").
+- Filters and aggregates through the member (`w.published.some()`,
+  `w.published.count()`) use its conditions; the order plays no part.
+- A write through the member fills the relation's plain-value
+  conditions: `writer.drafts.create({ title })` inserts a draft. Nothing
+  is written from the order: where a new row sits is decided by its
+  column values.
+- The target takes scope calls, `where` and `order` over its own columns.
+  `limit`, `offset` and `through` are refused.
+
+Design record:
+[docs/implemented/ordered-has-many.md](docs/implemented/ordered-has-many.md).
+
 ### A `hasOne` that is the first row of many
 
 `Association.hasOne` takes a model class, or a **relation** on it. Given a
@@ -718,8 +755,7 @@ await template.lowestRanked.drafts();              // the first row, if it is in
   be the member only if it also sorted first. Write through the
   `hasMany` over the same table. It has no native `.query` anchor
   either.
-- A relation target cannot be combined with `through`, and `hasMany`
-  takes the model class.
+- A relation target cannot be combined with `through`.
 
 Design record:
 [docs/implemented/has-one-relation-target.md](docs/implemented/has-one-relation-target.md).
@@ -1002,9 +1038,11 @@ descriptive runtime error rather than wrong data. Scope args must be literals
 for loadedness typing to engage: a dynamic (union-typed) arg types as lazy at
 access sites, and a `Preload.Resolved` containing one is rejected outright.
 
-Preloads carry **no ordering guarantee** — ordering doesn't change which rows
-a subset contains, and a loaded array can always be sorted in memory, so a
-scope's `order` clause applies to normal queries but not to preloads.
+A preloaded array is in the order its member declares, and in no
+particular order when the member declares none. An order comes from the
+member's declaration only (`Association.hasMany(Post.order(...), ...)`,
+see "An ordered `hasMany`"): scope bodies are conditions, so a scope adds
+no order to a preload.
 
 The payoff is at function boundaries. `Model.RecordType<Inst, Tree>` (and
 `Preload.Resolved<typeof M, Tree>`, the same type derived from a spec)

@@ -427,6 +427,13 @@ namespace Query {
           readonly order: readonly OrderEntry<LocalOperand>[];
           readonly filter?: readonly Condition[];
         };
+        /** On a `hasMany` node whose target is an ordered relation
+         * (ordered-has-many.md): the order of the array attached to each
+         * parent. The reference plan sends it as the child statement's
+         * `order` and groups the rows as they arrive. Gates on
+         * `orderedIncludes`: an adapter that nests an include tree itself
+         * and does not know the field would attach unordered arrays. */
+        readonly order?: readonly OrderEntry<LocalOperand>[];
       }
     | {
         /** Association member name on the parent model (diagnostics; adapters

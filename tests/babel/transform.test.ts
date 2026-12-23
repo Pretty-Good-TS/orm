@@ -478,6 +478,21 @@ describe("association code-splitting transform", () => {
       expect(out).not.toContain('import Seal from "./Seal.js"');
     });
 
+    test("a hasMany target written as a relation is split the same way", async () => {
+      const out = await transform(`
+        import { Model, Association } from "@pretty-good/orm";
+        import Post from "./Post.js";
+        class Writer extends Model.define("Writer", "writers", {}).base() {
+          byRank = Association.hasMany(Post.published().order((p) => p.rank, "desc"), { inverse: (p) => p.writer });
+          posts = Association.hasMany(Post, { inverse: (p) => p.writer });
+        }
+      `);
+      expect(out).toContain('target: () => import("./Post.js").then(m => m.default)');
+      expect(out).toContain('relation: _Post => _Post.published().order(p => p.rank, "desc")');
+      expect(out).toContain('Association.hasMany(() => import("./Post.js").then(m => m.default), {');
+      expect(out).not.toContain('import Post from "./Post.js"');
+    });
+
     test("only the chain's root moves: another imported binding used inside the chain keeps its import", async () => {
       const out = await transform(`
         import { Model, Association } from "@pretty-good/orm";
@@ -535,12 +550,12 @@ describe("association code-splitting transform", () => {
         class Local extends Model.define("Local", "locals", {}).base() {}
         class X extends Model.define("X", "xs", {}).base() {
           a = Association.hasOne(Local.order((l) => l.id), { inverse: (l) => l.x });
-          b = Association.hasMany(Branch.order((b) => b.id), { inverse: (b) => b.x });
+          b = Association.belongsTo(Branch.order((b) => b.id));
           c = Other.hasOne(Branch.order((b) => b.id));
         }
       `);
       expect(out).toContain("Association.hasOne(Local.order(l => l.id), {");
-      expect(out).toContain("Association.hasMany(Branch.order(b => b.id), {");
+      expect(out).toContain("Association.belongsTo(Branch.order(b => b.id))");
       expect(out).toContain("Other.hasOne(Branch.order(b => b.id))");
       expect(out).toContain('import Branch from "./Branch.js"');
     });

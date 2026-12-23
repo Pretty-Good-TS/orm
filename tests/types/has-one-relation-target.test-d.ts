@@ -73,9 +73,9 @@ describe("the declaration", () => {
     Association.hasOne.required(Version.includes({ remarks: {} }), { inverse: (v) => v.template });
   });
 
-  test("a query is hasOne's target form only, and not with through", () => {
-    // @ts-expect-error hasMany takes the class
-    Association.hasMany(Branch.order((b) => b.id), { inverse: (b) => b.company });
+  test("a relation is a has-side target only, and not with through", () => {
+    // a hasMany takes one too (ordered-has-many.md)
+    void Association.hasMany(Branch.order((b) => b.id), { inverse: (b) => b.company });
     // @ts-expect-error belongsTo takes the class
     Association.belongsTo(Company.order((c) => c.id));
     Association.hasOne(Branch.order((b) => b.id), {

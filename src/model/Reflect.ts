@@ -1060,6 +1060,9 @@ namespace Reflect_ {
      * list ends in `id`, so the same row is first on every dialect and
      * in memory. */
     readonly first?: { readonly order: readonly Query.OrderEntry<Query.LocalOperand>[] };
+    /** On a hasMany whose relation carries an order (ordered-has-many.md):
+     * the order of the member's array, built by the same rule. */
+    readonly order?: readonly Query.OrderEntry<Query.LocalOperand>[];
   };
 
   /** An order entry over `model`'s rows with its NULL placement written out,
@@ -1098,7 +1101,7 @@ namespace Reflect_ {
    * as the tie-break unless some entry already is the bare `id` column
    * (rows cannot tie beyond `id`, so nothing after it could matter). */
   export const relationTarget = (ownerCls: any, key: string, association: Association.Any): RelationTarget | undefined => {
-    if (association.kind !== "hasOne" || !association.relation) return undefined;
+    if ((association.kind !== "hasOne" && association.kind !== "hasMany") || !association.relation) return undefined;
     const relation = Association.relationOf(association);
     const owner = of(ownerCls).name;
     if (relation === undefined)
@@ -1108,7 +1111,7 @@ namespace Reflect_ {
       );
     const refuse = (what: string): never => {
       throw new Error(
-        `"${key}" on ${owner}: the hasOne target ${what}. A relation as a hasOne target ` +
+        `"${key}" on ${owner}: the ${association.kind} target ${what}. A relation as a ${association.kind} target ` +
           `takes scope calls, where and order, and nothing else.`,
       );
     };
@@ -1122,7 +1125,7 @@ namespace Reflect_ {
     // form cannot see an order set inside a custom static of the target
     // (`Version.newestDrafts()`), so a disagreement is refused here, by
     // name, rather than leave a first-row member that takes writes.
-    if (relation.order.length > 0 !== association.first)
+    if (association.kind === "hasOne" && relation.order.length > 0 !== association.first)
       refuse(
         "sets its order where the declaration cannot see it (inside a static of the target); " +
           "write the order call in the target itself, Target.scope().order(...)",
@@ -1138,7 +1141,10 @@ namespace Reflect_ {
     });
     if (!order.some((entry) => Query.Operand.columnName(entry.operand) === "id"))
       order.push({ operand: { column: "id" }, direction: "asc" });
-    return { conditions: relation.conditions, first: { order } };
+    // a hasOne is the first row under the order; a hasMany's array is in it
+    return association.kind === "hasOne"
+      ? { conditions: relation.conditions, first: { order } }
+      : { conditions: relation.conditions, order };
   };
 
   /** The member a has side named as its inverse, on the (already resolved)

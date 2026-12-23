@@ -3139,13 +3139,16 @@ const loadStatement = Effect.fn("orm.Record.lazyLoad")(function* (
     // A first-row hasOne is its first row under the relation's order
     // (has-one-relation-target.md): an ordinary ordered select, limit 1.
     // (Under a scope call the conditions already name that one row.)
-    const first = chain.length === 0 ? Reflect_.relationTarget(state.cls, key, association)?.first : undefined;
+    // An ordered hasMany loads in its order, under a scope call too
+    // (ordered-has-many.md).
+    const related = Reflect_.relationTarget(state.cls, key, association);
+    const first = chain.length === 0 ? related?.first : undefined;
     const rows = yield* Execute.select(state.adapter, {
       type: "select",
       model: targetMeta.name,
       table: targetMeta.table,
       conditions,
-      order: first?.order ?? [],
+      order: first?.order ?? related?.order ?? [],
       includes: [],
       ...(plural ? {} : { limit: 1 }),
     });

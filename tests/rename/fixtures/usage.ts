@@ -124,3 +124,10 @@ export const coveredByAuthor = () =>
 export const pinnedOwner = async () =>
   (await Book.where({ holderType: Tag.modelName, ownerType: Author.modelName }).includes({ owner: {} }).first())!.owner
     .slug;
+
+// An ordered hasMany (ordered-has-many.md): the member in an include
+// literal, a spec, an existence filter, an aggregate and a write through it.
+export const rankedBooks = () => Author.includes({ rankedBooks: { author: {} } }).all();
+export const rankedSpec = Preload.spec(Author, { rankedBooks: {} });
+export const withRanked = () => Author.where((a) => a.rankedBooks.some((b) => b.rating.gte(4))).all();
+export const lazyRanked = async () => (await (await Author.first())!.rankedBooks).map((b) => b.title);

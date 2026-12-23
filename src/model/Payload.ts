@@ -793,7 +793,7 @@ namespace Payload {
         : Inst[M] extends { readonly kind: "hasMany" }
           ? readonly (
               | RecordOf<TargetOf<Inst[M]>>
-              | ChildValues<TargetOf<Inst[M]>, {}, Inst[M]>
+              | ChildValues<TargetOf<Inst[M]>, Association.NarrowsOf<Inst[M]>, Inst[M]>
               | ValuesOf<TargetOf<Inst[M]>>
             )[]
           : never;
@@ -1190,11 +1190,11 @@ namespace Payload {
     : Verb<
         T,
         "create",
-        <const C extends ChildValues<T, N, A>>(
+        <const C extends ChildValues<T, N & Association.NarrowsOf<A>, A>>(
           values: C &
-            ChildValues<T, N, A> &
+            ChildValues<T, N & Association.NarrowsOf<A>, A> &
             ValidTags<InstanceType<T>, C> &
-            Only<C, keyof ChildValues<T, N, A>> &
+            Only<C, keyof ChildValues<T, N & Association.NarrowsOf<A>, A>> &
             // the "neither" rule for the child's OTHER references (the
             // injected columns count as supplied), and "both" for the
             // child's own references as the payload spells them
@@ -1241,11 +1241,11 @@ namespace Payload {
       : Verb<
           T,
           "insertAll",
-          <const C extends ChildRows<T, N, A>>(
+          <const C extends ChildRows<T, N & Association.NarrowsOf<A>, A>>(
             rows: readonly (C &
-              ChildRows<T, N, A> &
+              ChildRows<T, N & Association.NarrowsOf<A>, A> &
               ValidTags<InstanceType<T>, C> &
-              Only<C, keyof ChildRows<T, N, A>>)[],
+              Only<C, keyof ChildRows<T, N & Association.NarrowsOf<A>, A>>)[],
             options?: InsertAllOptions,
           ) => Orm.EffectPromise<number, BulkError<InstanceType<T>>, Exclude<UpsertRequirements<InstanceType<T>>, Orm.Adapter>>
         >);

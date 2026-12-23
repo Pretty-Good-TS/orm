@@ -223,6 +223,13 @@ interface Adapter {
     readonly conflictTargets?: boolean;
     readonly firstRowSubqueries?: boolean;
     readonly firstRowPerGroup?: boolean;
+    /** `IncludeNode.order` (ordered-has-many.md): the array an ordered
+     * hasMany attaches to each parent is in the node's order. The
+     * lower-includes plugin declares it (it sends the order on the child
+     * statement); an adapter that nests an include tree itself declares
+     * it when it orders the arrays. Absent, core refuses an include of
+     * an ordered hasMany before any round trip. */
+    readonly orderedIncludes?: boolean;
     readonly polymorphicTargetIncludes?: boolean;
     readonly arrayColumns?: boolean;
     readonly arrayAggregates?: boolean;
