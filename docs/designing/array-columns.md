@@ -2,7 +2,9 @@
 
 Status: **DESIGN**, not implemented. Date: 2026-12-21, revised the same
 day after a design review (session b4eaab82, "Record 1" and section F)
-and Patrick's rulings and rules for deciding without him. Three slices,
+and Patrick's rulings, and again on 2026-12-22 after his rulings on that
+revision (operators as a plugin, one new condition form, kind `array`
+with an element field, NULLs last by default). Three slices,
 each adoptable and testable alone. Fills the "array-column ops" part of
 "Operator breadth" in [gaps.md](../gaps.md) §4, and is the Postgres
 design record that the ticket "Array columns on MySQL and SQLite,
@@ -81,6 +83,24 @@ ORM's existing vocabulary where a convention exists; any IR design that
 is not clearly the best goes under "IR questions for Patrick" with the
 alternative.
 
+Rulings on the revision (2026-12-22):
+
+- **The array operators are a plugin.** Their definitions and SQL
+  bindings ship as a plugin; `Column.Array`, the codec and the types stay
+  in core, gated by the capability the plugin contributes. (See "What is
+  a plugin and what is core". This replaces the ruling that was pending
+  on derived-values.md principle 3, for arrays only; `startOf` still
+  waits for its own.)
+- **One new condition form takes a boolean-valued operand directly**,
+  in place of "a boolean derivation compared to `true`". Json's `has`
+  and `contains` move to it. (See "The `predicate` condition form".)
+- **The kind is `"array"` with an `element` field**, in place of the
+  string `"text[]"`. (See "The kind pair".)
+- **ORM-wide: an order entry that states no NULL placement puts NULLs
+  last, in both directions.** `pluck` follows it here; `order()` itself
+  is a separate change (see "NULL placement: the ORM-wide rule").
+- **Everything else in the revision is accepted as designed.**
+
 ## What already exists (build on, don't rebuild)
 
 - **The column codec primitive** ([custom-columns.md](../implemented/custom-columns.md)
@@ -138,19 +158,19 @@ alternative.
 ## First principles
 
 1. **An array is a column with a kind, like every other column.** Its
-   kind is the element's kind with `[]` after it (`"text[]"`), its wire
+   kind is `"array"` and its element's kind sits beside it, its wire
    form is a JS array of the element's wire forms, its codec is built by
    the shared primitive, and every seam (encode at the door, bind,
    decode, matcher comparison by kind, group-key interning, serialize,
    the trait requirement check, introspection) delegates to the element
    column. Nothing inspects a value to decide it is an array.
 2. **Operators are definitions, not new IR arms, wherever the
-   derivation contract can hold them.** Slice 1 adds no IR arm. Slice 2
-   adds one condition arm (element existence) and extends `pluck` into
-   the aggregate shapes; slice 3 adds one group-key arm. Each new arm
-   exists because the derivation contract cannot express it, and each is
-   its own union member so every exhaustive consumer fails to compile
-   until it handles it.
+   derivation contract can hold them, and the definitions are a
+   plugin's.** Slice 1 adds one condition form (`predicate`), which is
+   not about arrays: it lets any boolean-valued operand be a condition.
+   Slice 2 adds one condition arm (element existence) and extends
+   `pluck` into the aggregate shapes; slice 3 adds one group-key arm.
+   Each exists because the derivation contract cannot express it.
 3. **Parity is Postgres' semantics, pinned case by case.** Nulls inside
    arrays, empty arrays, duplicates, and NULL arrays behave differently
    per operator in Postgres. Every cited case was run against PGlite on
@@ -165,9 +185,10 @@ alternative.
    `length()`), the database's behaviour wins and the internal rule
    gains a declared exception, recorded where the rule lives.
 5. **The capabilities say where arrays exist, one flag per curable
-   arm.** Storage is a dialect fact (`arrayColumns`); the two arms a
-   client-side plugin could compute alone have their own flags
-   (`arrayAggregates`, `elementGroupKeys`).
+   arm, and each flag is declared by the code that provides what it
+   covers.** The operators' plugin contributes `arrayColumns`; the
+   adapter, which compiles the two aggregate-side arms itself, declares
+   `arrayAggregates` and `elementGroupKeys`.
 
 ## The field: names and semantics elsewhere
 
@@ -197,25 +218,192 @@ exclude NULL arrays from `NOT` and `isEmpty`; Django's index is
 zero-based "to be consistent with Python"; Django's `ArrayAgg` keeps
 NULLs and returns its `default` over zero rows.
 
+## What is a plugin and what is core
+
+The question (Patrick, 2026-12-22): can the array derivations be a
+plugin rather than core derivations? **Yes, all of them.** Core keeps no
+array definition, no array evaluator and no array SQL. This section says
+where each part lives, and why the parts that stay in core stay.
+
+### The parts
+
+| Part | Where | Why there |
+| --- | --- | --- |
+| The operator definitions: wire name, input kind, in-memory evaluator, the "called on NULL input" flag (`has`, `contains`, `containedBy`, `overlaps`, `length`, `at`; in slice 2 `append`, `concat`, `remove`, `min`, `max`, `sum`, `avg`) | plugin: `@pretty-good/orm/plugins/arrays` | they are ordinary derivations; nothing in core needs them to build a query |
+| The operators' SQL bindings | plugin: `postgresArrays()`, exported by `@pretty-good/orm/adapters/kysely` | they are written against kysely's expression form |
+| The capability `arrayColumns` | contributed by `postgresArrays()` | mounting the operators is what makes array columns usable |
+| `Column.Array`, the kind, the codec, the array-text parser, freezing, introspection, criteria narrowing | core | models declare columns, and model modules are shared between programs that have different adapters or none |
+| The ref methods (`r.tags.has("a")`) and their types | core | refs are built by the relation; TypeScript types cannot arrive with a value mounted at run time |
+| The `predicate` condition form | core | it is a member of the condition union, and is not about arrays |
+| The element-existence arm, the `pluck` aggregate, the `element` group key: their IR, their matcher evaluation, their SQL in the kysely adapter | core and the adapter | see "What cannot leave core" |
+| Binding an array parameter as array text; the PGlite parsers for temporal arrays | the adapter and the dialect | see "What cannot leave core" |
+
+### How a core method builds a node for a definition it does not have
+
+`r.tags.has("a")` runs in core, and core does not import the
+definition. The method knows only the operator's **signature**: its wire
+name, how its arguments are encoded, and its output column. It builds
+the same plain node as any derivation,
+
+```ts
+{ of: { column: "tags" }, name: "orm.array.has", args: { value: "a" }, kind: "boolean" }
+```
+
+without the in-process reference to a definition that
+`Derivation.define` nodes carry. Everything downstream then finds the
+definition **by wire name in the adapter's plugin stack**:
+
+1. The kysely adapter compiles the node through
+   `Adapter.Base.derivedExpression`, which already falls back to the
+   wire name for a node that carries no definition (the path for a node
+   rehydrated from JSON). Nothing changes there.
+2. The matcher evaluates the node with the evaluator of the definition
+   mounted under that name. This is new, and small (next heading).
+
+`Derived.node` takes the signature (`{ name, input }`) where it takes a
+definition today; a definition is a signature with an evaluator, so
+existing callers do not change.
+
+### The evaluators travel with the plugin
+
+A binding already holds its whole definition, evaluator included
+(`Derivations.Binding.definition`). So mounting `postgresArrays()`
+delivers the evaluators as well as the SQL; the matcher only has to look
+at the stack:
+
+- The matcher gains one lookup layer: the definitions mounted on the
+  adapter, by wire name. Order of precedence: the app's
+  `Orm.configure({ matcher })`, the adapter's `matcher` extension, the
+  definition the node carries, **the mounted definitions**, core's
+  built-in table. The layer is added where matchers are created from an
+  adapter: `matcherFor` in `Record.ts` (serving from loaded records),
+  `Evaluate.matcherOf` (the client-side plugins and the bucket form), and
+  FakeAdapter.
+- `Plugin` gains one facet, `definitions`: derivation definitions with
+  no SQL. The factory `arrays()` in `@pretty-good/orm/plugins/arrays`
+  returns `{ name: "orm.arrays", definitions: [...] }`. It is for an
+  adapter that compiles nothing itself: an in-memory one (FakeAdapter
+  mounts it) or an HTTP one (it lets a browser serve preloads from
+  loaded records). Without it such a program is still correct: the
+  matcher reports the node unsupported and the query is sent.
+- This also closes a gap for third parties: today a derivation
+  rehydrated from JSON resolves only from core's table or from an
+  override the app configures by hand (derived-values.md "Rehydrated
+  nodes"). With the layer, mounting the plugin is enough.
+  [plugin-matcher.md](plugin-matcher.md)'s `derivations` table is then
+  only for overriding an evaluator.
+
+**One correction to the contract, needed wherever the evaluators live.**
+An evaluator receives the value, the arguments and the *output* column.
+`has` outputs a boolean, so it cannot tell a `numeric` element from a
+text one, and `"1.0"` equals `"1"` only as numerics. So the matcher
+passes the **input column** as a fourth argument, `undefined` when it is
+unknown (no `columns` hook), as it already passes the column to the
+comparison operators. Existing evaluators ignore it. The previous
+revision missed this.
+
+### What a developer writes
+
+- **Kysely on Postgres: nothing.** The adapter mounts `postgresArrays()`
+  in its default plugin set when its dialect is `postgres`, beside
+  `orm.derivations` and `orm.json`.
+- **Kysely on MySQL or SQLite:** nothing is mounted and the array
+  surface is a type error naming the cure. A plugin that emulates arrays
+  there would bind the same definitions.
+- **Another adapter that compiles SQL:** its author imports the
+  definitions (`Arrays.has`, `Arrays.contains`, ...) from
+  `@pretty-good/orm/plugins/arrays` and binds each, as for `Json.at`.
+- **Dropping it:** `plugins: (defaults) => defaults.filter((p) => p.name
+  !== "orm.arrays")`. Reading, writing and comparing array columns with
+  `eq`/`neq`/`in` then still work; every operator is refused by name,
+  and the element-existence arm is refused for the missing
+  `arrayColumns`. The types still offer the operators, the cost
+  derived-values.md already accepts for a dropped default.
+
+### What cannot leave core, and why
+
+1. **Element existence (`some`, `none`, `every`).** It is not a
+   derivation: `r.tags.some((t) => t.eq(r.primaryTag))` reads a second
+   column, and a derivation has exactly one input. A custom condition
+   does not fit either: its arguments are opaque, so no walker could
+   qualify or re-alias the column references inside them. So it is an IR
+   arm, and a plugin has no facet for compiling an arm that contains
+   further conditions. Rewriting it in a plugin's `execute` would miss
+   `Model.query` and `relation.filter`, which plugins never see.
+2. **`pluck` as an aggregate, and the `element` group key.** One folds
+   many rows into a value and the other gives a row several keys; a
+   derivation maps one value to one value.
+3. **Binding an array parameter.** `eq`, `in` and every write bind array
+   values with no operator involved, and `relation.filter` compiles
+   outside statement dispatch, so the conversion to array text has to be
+   in the adapter's own binder.
+4. **The signatures.** Core names each operator's wire name, argument
+   encoding and output once, in the module that builds the ref methods.
+   A test holds the two sides together: every signature has a mounted
+   definition of the same name and input kind, and every definition a
+   signature.
+
+Two consequences. A third party can bind or replace the array
+definitions, but cannot add a method to an array ref; a new operator of
+theirs is applied as a function (`myOp(r.tags, args)`), as for every
+derivation. And `append` and `concat` declare "called on NULL input",
+which `Derivation.define` does not offer, so a plugin outside this
+package could not have declared those two.
+
+**Weighed against json's arrangement** (definitions in core, only the
+bindings in the default plugin set). That is less work: the matcher needs
+no new layer. It keeps the array evaluators in every bundle and makes
+Postgres-only operators "core derivations", which derived-values.md
+principle 3 says must work on every dialect. As a plugin's, they fall
+under that principle's own last sentence ("derivations that fail
+either half are legitimate and belong to plugins, refused loudly where
+unbound"), so the principle stands unamended. Confidence that the plugin
+is the better arrangement: medium-high. The by-name path in the adapter
+exists and was read in the source; the matcher layer is designed, not
+built.
+
 ## The capabilities
 
 Three optional flags on `Adapter.capabilities`, absent reading false,
-each named for the IR it lets the adapter execute:
+each named for what it lets the stack execute:
 
-| Flag | What it covers | Cure by plugin |
-| --- | --- | --- |
-| `arrayColumns` | binding, reading and storing array columns; the array derivations; the element-existence arm | none: every client-side plan for these changes which rows a `limit` returns or needs the storage itself |
-| `arrayAggregates` | `pluck` as an aggregate (per record and per group) | a plugin computing the list from one extra fetch, ticketed |
-| `elementGroupKeys` | the fan-out group key (grouping by element) | a plugin fanning out and aggregating in memory, ticketed |
+| Flag | What it covers | Declared by | Cure by plugin |
+| --- | --- | --- | --- |
+| `arrayColumns` | the array surface as a whole: the array slot of a write payload, every operator, the element-existence arm | contributed by `postgresArrays()` | an emulation over a JSON column, ticketed |
+| `arrayAggregates` | `pluck` as an aggregate (per record and per group) | the kysely adapter, from its dialect | a plugin computing the list from one extra fetch, ticketed |
+| `elementGroupKeys` | the fan-out group key (grouping by element) | the kysely adapter, from its dialect | a plugin fanning out and aggregating in memory, ticketed |
 
-- The kysely adapter computes all three from the dialect:
-  `[D] extends ["postgres"] ? true : false` in `DialectCapabilities`,
-  `dialect === "postgres"` at run time. FakeAdapter declares all three
-  (its semantics are the matcher's).
-- **The type level.** `Relation.ts` gains `CanUseArrays`,
-  `CanAggregateArrays` and `CanGroupByElement`, read program-wide off
-  `Orm.DefaultAdapter`. When the registered adapter's capabilities are
-  a literal type without the flag, the surface the flag covers RETURNS
+- **Run time.** `Adapter.effectiveCapabilities` already merges what
+  plugins contribute. `DialectCapabilities` and `dialectCapabilities`
+  gain the two adapter-declared flags, true on Postgres. FakeAdapter
+  declares those two and mounts `arrays()`; since its executor is the
+  matcher, it also declares `arrayColumns` itself.
+- **Mounted on the wrong dialect** (`postgresArrays()` on a kysely
+  adapter for SQLite): the flag is claimed but the adapter's own code
+  refuses, by name, an array parameter and the element-existence arm on
+  any dialect but Postgres.
+- **The type level needs one addition.** The types read the registered
+  adapter's `capabilities`, and a plugin's contribution is not visible
+  there. The adapter must not add the flag to its own `capabilities`
+  either, because core reads that field as what the adapter executes by
+  itself (typed-capabilities.md). So an adapter class declares what its
+  default plugins contribute under a type-only member, beside the two it
+  already has (`Adapter.queryTypes`, `Adapter.failureType`):
+
+  ```ts
+  declare readonly [Adapter.contributes]:
+    [D] extends ["postgres"] ? { readonly arrayColumns: true } : {};
+  ```
+
+  `CanUseArrays` is true when either place has the flag. An app that
+  mounts an array plugin itself registers
+  `KyselyAdapter<DB, "sqlite"> & Adapter.Contributes<{ arrayColumns: true }>`.
+  This is the hand-written form of what typed-capabilities.md plans to
+  infer from the constructor, and that design would replace it. Probed
+  (see "Probes run").
+- `Relation.ts` gains `CanUseArrays`, `CanAggregateArrays` and
+  `CanGroupByElement`. When the registered adapter's types are literal
+  and lack the flag, the surface the flag covers RETURNS
   `Orm.TypeError<message>` (the message names the flag and the cure:
   "register the kysely adapter on Postgres, or declare Column.Json with
   an array schema"); for `arrayColumns` that is every operator and
@@ -228,23 +416,14 @@ each named for the IR it lets the adapter execute:
 - **`Column.Array` itself is never gated.** Column declarations live in
   model modules that may be shared between programs, and `Column.ts`
   does not read the registry.
-- **The run time.** `Lower.assertCapabilities` refuses, before any
-  round trip, a statement carrying the element-existence arm without
-  `arrayColumns`, a `pluck` aggregate without `arrayAggregates`, and an
-  `element` group key without `elementGroupKeys`, each naming the flag.
-  An array derivation with no mounted binding is refused at statement
-  entry naming the derivation and its path (the derived-values rule).
-  The kysely adapter refuses an array-valued parameter on MySQL and
-  SQLite by name, which catches whole-array `eq` and every write.
-- **Principle 3 of derived-values.md** says core's derivations work on
-  every supported dialect. The array derivations are core and bound on
-  Postgres only, the `orm.json.at` precedent and the same question the
-  2026-11-14 ledger entry "`Derivation.startOf`, built and waiting on a
-  ruling" asks. For arrays the column exists only where `arrayColumns`
-  holds, so the derivations are bound wherever the column exists. This
-  record reads principle 3 that way; the ruling on `startOf` should be
-  made once for both (listed under "Decisions taken under Patrick's
-  rules").
+- **The run-time refusals.** `Execute`'s `assertCapabilities` refuses,
+  before any round trip, a statement carrying the element-existence arm
+  without `arrayColumns`, a `pluck` aggregate without `arrayAggregates`,
+  and an `element` group key without `elementGroupKeys`, each naming the
+  flag. An array derivation with no mounted binding is refused naming
+  the derivation. The kysely adapter refuses an array-valued parameter
+  on MySQL and SQLite by name, which catches whole-array `eq` and every
+  write.
 
 ## Slice 1: the column, equality, the four containment filters, `length`, `at`
 
@@ -267,22 +446,20 @@ template.prices;                 // readonly Money[]
 ```
 
 - **One constructor.** `Column.Array(element)` takes a column schema.
-  The element supplies the kind; the array's kind is that kind followed
-  by `[]`. `Column.Kind` gains `` `${ScalarKind}[]` `` for the thirteen
-  scalar kinds (every kind except `json`), so every `kind: Column.Kind`
-  position stays a plain string on the wire.
-- **The helpers live on the constructor**, as the review asked and
-  Patrick ruled (no new top-level export): `Column.Array.has`,
-  `Column.Array.contains`, `Column.Array.containedBy`,
-  `Column.Array.overlaps`, `Column.Array.length`, `Column.Array.at`,
-  `Column.Array.append`, `Column.Array.remove`, `Column.Array.concat`,
-  `Column.Array.min`, `Column.Array.max`, `Column.Array.sum`,
-  `Column.Array.avg` (the applicable definitions, what an adapter binds
-  against and the plain door for the boolean value of a predicate), and
-  `Column.Array.parse`/`Column.Array.format` (Postgres array text, for
-  applications that read or write it outside the ORM). The parser lives
-  in an internal module (`src/query/ArrayText.ts`, beside the internal
-  `JsonText.ts`).
+  The element supplies the element kind; the column's own kind is
+  `"array"` ("The kind pair").
+- **The helpers live on the constructor** (no new export from the main
+  entry): `Column.Array.has`, `.contains`, `.containedBy`, `.overlaps`,
+  `.length`, `.at`, and in slice 2 `.append`, `.remove`, `.concat`,
+  `.min`, `.max`, `.sum`, `.avg`. Each is a function from a ref and
+  arguments to a derived ref, the plain door for the boolean value of a
+  predicate (to select it or group by it). They build nodes from the
+  signatures, so they stay in core; the definitions an adapter author
+  binds are `Arrays.has` and so on, from the plugin.
+  `Column.Array.parse`/`Column.Array.format` read and write Postgres
+  array text, for applications that do so outside the ORM. The parser
+  lives in an internal module (`src/query/ArrayText.ts`, beside the
+  internal `JsonText.ts`).
 - **Refused at the declaration, at the type level and at run time,
   each naming the cure:** a nested array (`Column.Array(Column.Array(...))`),
   a json element ("declare `Column.Json` with an array schema"), and an
@@ -292,11 +469,11 @@ template.prices;                 // readonly Money[]
 - **Nullability.** `Column.Nullable` on the element allows null
   elements; on the array, a NULL column. The two are independent.
 - **The value type** is `ReadonlyArray<Untagged<E>>` with the
-  `orm/<kind>[]` brand and an optional phantom carrying the element
+  `orm/array` brand and an optional phantom carrying the element
   column's value type (the json schema phantom's mechanism), so the ref
-  surface reads the element type from the type alone. `Column.Untagged`
-  strips both at every value door, so a plain `["card"]` is accepted.
-  Probed (see "Probes run").
+  surface reads the element type and the element kind from the type
+  alone. `Column.Untagged` strips both at every value door, so a plain
+  `["card"]` is accepted. Probed (see "Probes run").
 - **Piped metadata composes unchanged**: `Column.dbType`, `Column.meta`,
   `Column.defaultTo([])`, `Column.generated`. `Column.declarationOrder`
   and `Column.sortKey` on the array are refused (ordering by a whole
@@ -375,16 +552,18 @@ template.prices;                 // readonly Money[]
   from a json column are not frozen today and have the same exposure;
   that is ticketed in gaps.md §6 rather than changed here.
 - **Introspection.** `Model.columns(SomeModel)` reports an array column
-  with `kind: "text[]"` and an `element` field holding the element
+  with `kind: "array"` and an `element` field holding the element
   column's own info (its kind, its literals for a `Literal` element, its
   `meta`), through `Column.info`, which gains `element` for array
   columns.
-- **Traits.** A trait that requires an array column is checked by the
-  existing value-type rule (kind brand plus decoded value): the host's
-  column satisfies it only when its kind and decoded element type are
-  the same (a `Literal` element must be the same union; element
-  nullability must agree). Nothing changes in the trait machinery; the
-  build pins it with a type test.
+- **Traits.** A trait that requires an array column is satisfied only by
+  a host column with the same element kind and the same decoded element
+  type (a `Literal` element must be the same union; element nullability
+  must agree). The existing check compares `KindOf` and the decoded
+  value, and two array columns now have the same `KindOf`, so an `Int16`
+  array would satisfy a requirement for an `Int32` array; `ColumnAgrees`
+  in `Trait.ts` therefore compares the kind pair. The build pins it with
+  a type test.
 - **Change detection in writes.** None, as for every column:
   `record.update({ tags })` sends the value the caller set, and the
   hook context's `changes` holds every column the caller set, equal to
@@ -456,7 +635,7 @@ SomeModel.max((r) => r.tags);                                  // min/max need a
   error. "Holds a null element" is `r.scores.some((s) => s.isNull())`,
   so the refusal restricts nothing.
 - **`length()`** yields a number ref, nullable only when the array is
-  (see "Total derivations" below for the contract amendment).
+  (see "`length()` and the filters are not 'nullable always'" below).
 - **`at(index)`** yields a ref over the element column, always nullable
   (out of range, or a null element). Zero-based: `at(0)` is the first
   element, as in JavaScript; a negative index counts from the end,
@@ -474,57 +653,170 @@ SomeModel.max((r) => r.tags);                                  // min/max need a
   group keys intern an array as a tuple of element wire forms through the
   element column, so both executors bucket the same rows.
 
-### Total derivations: a contract amendment
+### `length()` and the filters are not "nullable always"
 
 derived-values.md says a derived ref is "Nullable always", because an
 absent json path or an `among` miss is NULL whatever the input. That is
 wrong for a developer calling `r.tags.length()` on a non-nullable
 column: Postgres' `cardinality` never returns NULL for a non-null array.
-So a definition may declare itself **total** (its evaluator never
-returns UNKNOWN for a non-null input), and a total derivation's ref is
-nullable exactly when its input is. `has`, `contains`, `containedBy`,
-`overlaps`, `length` are total; `at` and the element aggregates are not
-(out of range, all-NULL elements). `append` and `concat` go further (see
-"Derived arrays"). The flag is a property of the definition, so the IR
-does not change and a rehydrated core node resolves it through the
-built-in table. The build records the amendment in derived-values.md.
+So the signature of `has`, `contains`, `containedBy`, `overlaps` and
+`length` in core says the result is nullable exactly when the input is;
+`at` and the element aggregates stay nullable always (out of range,
+all-NULL elements). `append` and `concat` go further (see "Derived
+arrays"). This is a fact about types only: it is on the signature, not
+on the plugin's definition, and neither the IR nor the evaluation
+changes. The build records the exception in derived-values.md.
 
-### IR
+### IR: the `predicate` condition form
 
-No new arm, no new op. Equality is the existing operand arm with an
-array value; the four containment filters are boolean derivations
-compared to `true`; `length` and `at` are derivations:
+Equality is the existing operand arm with an array value; `length` and
+`at` are derivations in the existing arm. The four containment filters
+are boolean derivations, used as conditions through one new form:
+
+```ts
+| {
+    /** A boolean-valued operand used as a condition: the row passes when
+     * it is true; NULL is UNKNOWN, as in SQL. */
+    readonly predicate: StatementOperand;
+  }
+```
 
 ```ts
 { operand: { column: "tags" }, op: "eq", value: ["a", "b"] }
 
 // r.tags.has("a")
-{ operand: { derived: { of: { column: "tags" }, name: "orm.array.has",
-                        args: { value: "a" }, kind: "boolean" } },
-  op: "eq", value: true }
+{ predicate: { derived: { of: { column: "tags" }, name: "orm.array.has",
+                          args: { value: "a" }, kind: "boolean" } } }
 
 // r.tags.contains(["a", "b"]); containedBy and overlaps take the same args
-{ operand: { derived: { of: { column: "tags" }, name: "orm.array.contains",
-                        args: { list: ["a", "b"] }, kind: "boolean" } },
-  op: "eq", value: true }
+{ predicate: { derived: { of: { column: "tags" }, name: "orm.array.contains",
+                          args: { list: ["a", "b"] }, kind: "boolean" } } }
 
-{ derived: { of: { column: "tags" }, name: "orm.array.length", args: {}, kind: "int32" } }
-{ derived: { of: { column: "tags" }, name: "orm.array.at", args: { index: 0 }, kind: "text" } }
+{ operand: { derived: { of: { column: "tags" }, name: "orm.array.length",
+                        args: {}, kind: "int32" } }, op: "gte", value: 2 }
 ```
 
-Definitions live in `src/query/Derived.ts` beside `among`, `at` and
-`startOf`, registered as built-ins so a node rehydrated from JSON
-evaluates with no configuration. Input: every array kind. Arguments are
-element wire forms, encoded at the door through the element column by
-the ref methods, since derivation args are opaque to core. Whether the
-predicates should instead be new members of `Query.Op` is the first IR
-question.
+- **What it replaces.** The previous revision wrote `{ operand, op:
+  "eq", value: true }` and needed a rule in the kysely adapter to compile
+  that as the bare expression for derived booleans only. The rule is
+  gone: each form compiles as written. The difference matters for
+  indexes: with a generic plan Postgres served `tags @> $1` from a GIN
+  index and `(tags @> $1) = $2` by reading the whole table (probed).
+- **Who emits it.** The four containment filters and json's `has` and
+  `contains`. `r.active.eq(true)` on a boolean column keeps the operand
+  arm and its SQL, `active = $1`.
+- **In `having`** (slice 2) the same form is offered over an aggregate
+  leaf, for `having((g) => g.pluck(...).has("x"))`.
+- Arguments are element wire forms, encoded at the door through the
+  element column by the ref methods, since derivation arguments are
+  opaque to core.
+
+**The condition consumers it touches.** Counted by reading every
+function in `src` that tells condition shapes apart:
+
+| Function | Change |
+| --- | --- |
+| `Query.Condition.operands`, `Query.Condition.withOperands` | answer with, and replace, the one operand |
+| `KyselyAdapter.compile` | compile the operand, and nothing around it |
+| the matcher's `evaluate3` | the operand's value: true, false, or UNKNOWN for NULL |
+| the matcher's `supportsOne` | supported when the operand is |
+| `lower-scalar-aggregates`, `validate` and `rewriteCondition` | a predicate over a per-record aggregate is classified and spliced into an id list like a comparison (keep the ids whose value is true) |
+
+**Seven functions change.** Twelve more reach operands only through the
+two helpers and need no edit: `qualify` and `aliasOuterRefs` (kysely),
+`nested` and `hasScalar` (`Execute.ts`), the condition walkers of
+`flatten-scopes`, `forward-scopes`, `lower-scopes` (two), `lower-uncorrelated-subqueries`
+and `lower-composite-comparisons`, and `hasScalar` and `disqualified` in
+`lower-scalar-aggregates`. `hasSubquery` in
+`lower-uncorrelated-subqueries` is also unchanged, through
+`scalarConditions`. Five look for something a predicate is not, and are
+right to pass over it: `knownEmpty`, `Write`'s create defaults, the
+MySQL id lookup in the kysely `update`, `assertNativeTables` and
+`hasOuterRefs`.
+
+The compiler finds none of these: the chains of `if` end without an
+exhaustive check. A missed `compile` or `evaluate3` throws by name on
+the first use, but the two `lower-scalar-aggregates` sites are quiet:
+left out, a
+predicate over an aggregate would pass through that plugin unlowered to
+an adapter that never declared `scalarSubqueries`. The build pins both
+with a test.
+
+**Is it worse than what it replaces? No.** It costs seven small edits
+once, and removes a compile rule that treated one operand shape
+specially. Confidence: high; the count is from reading, not from a
+build.
+
+### The kind pair: `"array"` with an `element` field
+
+`Column.Kind` gains one member, `"array"`. Wherever a node carries a
+kind that can be an array, the element's kind sits beside it, and the
+type ties the two together:
+
+```ts
+type Kinded =
+  | { readonly kind: Exclude<Column.Kind, "array">; readonly element?: never }
+  | { readonly kind: "array"; readonly element: Column.ScalarKind }; // every kind but json and array
+```
+
+An array kind with no element, and an element on a scalar kind, do not
+compile (probed).
+
+**Every IR node that carries a kind:**
+
+| Node | Today | Change |
+| --- | --- | --- |
+| `Query.Derived` | `kind` | `Kinded`: `append`, `concat` and `remove` yield arrays |
+| `Query.Scalar.select`, `count` | `kind?` | none, always `int64` |
+| `Query.Scalar.select`, `max`/`min`/`sum`/`avg` | `kind?` | none: these never yield an array |
+| `Query.GroupAggregate` (and `GroupHaving`) | `kind?` | none for the existing verbs |
+| the `pluck` aggregate (slice 2, per record and per group) | new | always `kind: "array", element` |
+| the element-existence arm (slice 2) | new | none: its `kind` is the element's own, a scalar kind |
+| the `element` group key (slice 3) | new | none: its `kind` is the element's own, a scalar kind |
+
+So one existing node changes and one new node carries the pair.
+`IncludeNode.kind`, `Adapter.Request.kind` and an association's `kind`
+are other vocabularies.
+
+**What carries a kind outside the IR, and what changes:**
+
+- `Column.info` has `kind: "array"` and the `element` info.
+  `Column.ofKind` takes the pair, since a rehydrated array node needs its
+  element to find the column.
+- `Query.Aggregate.kindOf` returns the pair, and is given the element
+  for `pluck`.
+- The matcher's equality compares two arrays through the element kind,
+  read from the column it is already handed.
+- A definition's `input` is `["array"]`, one entry, where the string
+  form listed thirteen. Operators limited to some elements (`sum` on
+  numbers) check the element where the ref method is built.
+- A binding's `compile(args, kind)` is unchanged: no array binding casts.
+- A ref carries the element kind beside its kind, at run time and in its
+  type, so an `Int16` array ref is not accepted where an `Int32` array
+  ref is wanted.
+
+**Places the compiler would not find.** Each decides by excluding or by
+falling through to "text", so `"array"` would pass silently. The build
+handles each and pins it with a test: `ComparableKind` in `Relation.ts`
+(would allow `gt` and ordering), `WireOf` in `Naming.ts` and `Wire` in
+`Serialize.ts` (would call an array a string), `ColumnAgrees` and
+`KindName` in `Trait.ts` (would accept any array for any other), and
+`convertible` in `translate-driver-dates` (would skip an array of
+timestamps). The two places that list every kind (`constructorNames` and
+`canonicalColumn` in `Column.ts`) do fail to compile, and each gains one
+case.
+
+**Is it worse than the string form? No, on balance slightly better.**
+The cost is that comparing kinds means comparing two fields, which is
+the trait hazard above. Against that, exhaustive lists gain one entry
+instead of thirteen, nothing parses a kind out of a string, and nested
+arrays, if ever built, widen `element` rather than the name. The
+previous revision's argument for the string, that the field would go on every kind-carrying
+node, does not hold: it goes on two. Confidence: high.
 
 ### Postgres SQL
 
-Bound in a new default plugin, `coreArrays(dialect)` (name
-`orm.arrays`), mounted by the kysely adapter beside `orm.derivations`
-and `orm.json`, with bindings on Postgres only.
+Bound by `postgresArrays()` (plugin name `orm.arrays`).
 
 | Operation | SQL |
 | --- | --- |
@@ -539,16 +831,8 @@ and `orm.json`, with bindings on Postgres only.
 | `at(i)`, `i >= 0` | `(of)[$1]`, `$1 = i + 1` |
 | `at(i)`, `i < 0` | `(of)[cardinality(of) + $1]`, `$1 = i + 1` |
 
-- **A derived boolean compared to `true` compiles as the bare
-  expression.** The kysely adapter compiles `{ operand, op: "eq", value:
-  true }` whose operand is a derived node of kind `boolean` as the
-  expression alone, not `(x) = $2`. The two are equal under
-  three-valued logic (`NULL = true` is NULL, and so is `NULL`; under
-  `NOT` both stay NULL), and the bare form is the one a GIN index on the
-  column serves (a bound `true` parameter keeps a generic plan from
-  simplifying `x = true` to `x`). The rule applies to derived operands
-  only: `where({ active: true })` on a boolean column keeps its pinned
-  SQL, `active = $1`.
+- **A `predicate` compiles as the bare expression**, so `has` is
+  `tags @> $1`, which a GIN index on the column serves.
 - **`has` uses `@>`, not `= ANY`.** With a NULL element in the array and
   the needle absent, `x = ANY(col)` is NULL while `col @> '{x}'` is false
   (probe row 12): `@>` is two-valued for a non-null column, so
@@ -592,7 +876,7 @@ values by value, durations by Postgres' convention).
   `arrayColumns`; the three declaration refusals.
 - The ref family is `ColumnRef`'s base block plus an
   `ArrayOperators<V>` block chosen in `RefOperators` by `IsArray<V>`
-  (the kind brand ends in `[]`), tested before the string and number
+  (the kind brand is `orm/array`), tested before the string and number
   arms, as `IsJson` is. `ScalarRef` (a path-reached array, a per-record
   `pluck`) and `DerivedRef` (derived arrays) carry the same block.
 
@@ -603,26 +887,36 @@ carry a column name (`coreJson` in `src/adapters/kysely.ts`), so they
 work on an own json column only, while the array predicates of the same
 names work through a singular path and over any array operand. One word
 should have one reach. So slice 1 moves json's two predicates onto the
-array predicates' mechanism:
+same mechanism:
 
 - `orm.json.has` (args `{ key }`) and `orm.json.contains` (args
   `{ value }`, the canonical needle text) become boolean derivations over
-  the json kind, total, with their current `matches` bodies as the
-  evaluators (they already read one value: `parseStored(row[column])`
-  becomes the evaluator's input). The wire names stay the same.
-- Postgres: `(of) ? $1` and `(of) @> $2::jsonb`, compiled bare by the
-  boolean rule above, so a GIN index on the column still serves them.
+  the json kind, used through the `predicate` form:
+
+  ```ts
+  // before
+  { custom: "orm.json.has", args: { column: "data", key: "k" } }
+  // after
+  { predicate: { derived: { of: { column: "data" }, name: "orm.json.has",
+                            args: { key: "k" }, kind: "boolean" } } }
+  ```
+
+  Their current `matches` bodies become the evaluators (they already
+  read one value: `parseStored(row[column])` becomes the evaluator's
+  input). The wire names stay the same. The definitions stay in core
+  beside `orm.json.at`; the ruling moves the array operators only.
+- Postgres: `(of) ? $1` and `(of) @> $2::jsonb`, the SQL they have now.
 - Reach gained: `b.template.data.contains({ ... })` through a singular
   path (pushed inside the scalar), and later over a json subtree once
   `at` can yield json (json.md's named follow-up).
 - Parity: unchanged. The quirk table in json.md grain 2 is the
   evaluator's test matrix already, and it is re-run through a path.
-- What changes for code: the `columns` facet those two conditions
-  declare for qualification is no longer needed (an operand is qualified
-  by the existing operand walk); the ref sugar is unchanged.
-
-The move changes the IR form of two existing predicates, so it is the
-second IR question.
+- What changes for code: `Json.has` and `Json.contains` are applied to a
+  ref (`Json.has(r.data, { key })`) instead of being given a column
+  name; an app that overrides one in the matcher moves the override from
+  `conditions.custom` to `derivations`. The `columns` list custom
+  conditions declare for qualification loses its only user in core and
+  stays for third parties. The ref sugar is unchanged.
 
 ### Tests for slice 1
 
@@ -647,10 +941,24 @@ second IR question.
   every compile error above; `Untagged`, `Serialized`; criteria
   narrowing of a literal-element array and no narrowing of a text one; a
   trait requiring an array column satisfied only by the same element.
+- **Plugin**: every signature matched by a mounted definition; the
+  default stack on each dialect; the plugin dropped (operators refused by
+  name, reads, writes and `eq` working); an in-memory adapter with
+  `arrays()` serving from loaded records and without it querying; a node
+  that has crossed JSON evaluated through the mounted definition; a
+  `numeric` element compared by value (the input column reaching the
+  evaluator).
+- **The `predicate` form**: UNKNOWN under `not`; through a singular path;
+  under `filterAs`; every plugin passing it through; both
+  `lower-scalar-aggregates` sites.
+- **The kind pair**: the six silent sites listed above.
 - **Capability**: an isolated program `tests/registry/arrays-sqlite`
-  where the gated surfaces are `Orm.TypeError`; `tests/registry/unregistered`
-  showing them available; the run-time refusals.
-- **Introspection**: `Model.columns` reporting `kind` and `element`.
+  where the gated surfaces are `Orm.TypeError`, and the same program
+  with `Adapter.Contributes` where they are not;
+  `tests/registry/unregistered` showing them available; the run-time
+  refusals.
+- **Introspection**: `Model.columns` reporting `kind: "array"` and
+  `element`.
 - **Json predicates as derivations**: the existing json suite unchanged,
   plus `has` and `contains` through a singular path on both executors.
 - **Positions and plugins**: `length` and `at` in where, order, group
@@ -707,7 +1015,7 @@ SomeModel.where((r) => r.tags.none());     // empty, or the column is NULL
       /** The array operand: an own column, a path scalar, or a derivation. */
       readonly of: StatementOperand;
       /** The element kind, for the matcher's comparisons. */
-      readonly kind: Column.Kind;
+      readonly kind: Column.ScalarKind;
       /** Over the element, read as the column `value` of a one-column
        * scope. An empty list means "any element". */
       readonly conditions: readonly ElementCondition[];
@@ -736,7 +1044,6 @@ type ElementCondition =
 and the qualification of `of` work unchanged. The one walker the outer
 arm adds work to is filter composition under an alias (`filterAs`),
 which rewrites `outerTable` inside the arm as it does inside `exists`.
-Whether this arm is the best IR shape is the third IR question.
 
 **Postgres SQL:**
 
@@ -785,19 +1092,19 @@ SomeModel.groupBy((r) => r.tags.remove(null)).aggregate((g) => ({ n: g.count() }
   evaluator. `append` and `concat` declare themselves **called on NULL
   input** (Postgres' own term for a non-strict function): the framework
   hands the evaluator `null` and the evaluator returns the list. The
-  flag is a property of the definition, like `total`; the IR node is
-  unchanged (name, args, kind), and a node rehydrated from JSON resolves
-  the flag through the built-in table, so the matcher's fold reads one
-  flag at one place. The binding emits the plain Postgres function; no
+  flag is a property of the plugin's definition; the IR node is
+  unchanged, and the matcher reads the flag from the same mounted
+  definition it takes the evaluator from, so its fold reads one flag at
+  one place. The binding emits the plain Postgres function; no
   `CASE` guard. One consequence the build pins: derived-values.md pushes
   a derivation over a singular path inside the scalar's select, which is
   equivalent only for strict derivations. For a called-on-NULL
   derivation the builder still pushes inside, so a missing associated
   row gives NULL (the empty subquery) rather than `[value]`; that is the
   SQL a person writes, and the matcher, evaluating inside the scalar the
-  same way, agrees. Third-party definitions may not declare the flag
-  (`Derivation.define` does not offer it), as they may not declare
-  `check` today, so the exception stays inside core.
+  same way, agrees. `Derivation.define` does not offer the flag, as it
+  does not offer `check` today, so the exception stays inside this
+  package.
 - `remove(null)` removes every NULL element (Postgres compares with "is
   not distinct from", probe row 15), offered only when the element is
   nullable; `append(null)` likewise.
@@ -805,7 +1112,7 @@ SomeModel.groupBy((r) => r.tags.remove(null)).aggregate((g) => ({ n: g.count() }
   on a `Literal` array accepts only the union's members. `append` and
   `concat` on an own column are never null (a NULL column acts as
   empty); through a singular path they are nullable (a missing row).
-  `remove` follows the total rule (nullable exactly when the input is).
+  `remove` is nullable exactly when its input is.
 - **Positions**: every position a column-rooted derived ref takes:
   `where` (every slice 1 operator chains off it), projection,
   annotations, group keys (grouping by a derived array, which the
@@ -845,7 +1152,7 @@ await record.things.pluck((t) => t.name);
 // per group
 SomeModel.groupBy((m) => m.kind)
   .aggregate((g) => ({
-    names: g.pluck((m) => m.name, { order: [(m) => m.createdAt, "desc", { nulls: "last" }] }),
+    names: g.pluck((m) => m.name, { order: [(m) => m.createdAt, "desc"] }), // NULL dates last
     labels: g.pluck((m) => m.label, { distinct: true }),
   }))
   .having((g) => g.pluck((m) => m.label).has("urgent"));
@@ -875,11 +1182,11 @@ SomeModel.groupBy((m) => m.kind)
   order now sorts by the value too, so the lazy access and a served
   demand agree (today the handle's `pluck` has no defined order, so this
   defines it rather than changing a promise).
-- **NULL placement is explicit in every order entry.** The builder
-  writes `nulls` into each IR entry: the person's choice, or Postgres'
-  default (last ascending, first descending) written out, so the result
-  is the same on every dialect and the matcher needs no dialect setting
-  to agree. The value tie-break is ascending with NULLs last.
+- **NULL placement.** An entry that states none puts NULLs last, in both
+  directions, by the ORM-wide rule; `{ nulls: "first" }` overrides it.
+  The builder writes `nulls` into each IR entry of the aggregate, so the
+  result is the same on every dialect and the matcher needs no dialect
+  setting. The value tie-break is ascending, NULLs last.
 - **Zero rows give `[]`**, never NULL: an empty list is the empty-set
   value as `count`'s 0 is, and the type has no `| null`. Postgres'
   `array_agg` over zero rows is NULL (probe row 17), so the binding wraps
@@ -898,9 +1205,9 @@ SomeModel.groupBy((m) => m.kind)
   g.pluck(...).has("x"))`, `.length().gte(2)`, `.eq([...])`. Today
   `GroupHaving` compares one aggregate to a literal with an op; it
   becomes an operand whose leaf is an aggregate, so a derivation can sit
-  over the aggregate (fourth IR question). This also lets `having` use
-  any derivation over any aggregate (for example a `startOf` over `max`),
-  which the ORM could not express before.
+  over the aggregate. This also lets `having` use any derivation over
+  any aggregate (for example a `startOf` over `max`), which the ORM
+  could not express before.
 - **Serving.** An aggregate preload's identity is (verb, picked column,
   scope set); for `pluck` it also holds the order entries and the
   distinct flag, at the runtime key, in the alias and in the type-level
@@ -908,8 +1215,8 @@ SomeModel.groupBy((m) => m.kind)
   with another.
 
 **IR.** `Aggregate.Verb` gains `"pluck"`; the kind table gives
-`kindOf("pluck", k) = k + "[]"`. This is the existing verb's name, not
-a new verb at the API: the IR needs a member for the aggregate form
+`kindOf("pluck", k)` = `{ kind: "array", element: k }`. This is the
+existing verb's name, not a new verb at the API: the IR needs a member for the aggregate form
 because the whole-relation `pluck` is a projection, not an aggregate.
 The pluck form of `GroupAggregate` and of `Scalar.select`:
 
@@ -917,16 +1224,26 @@ The pluck form of `GroupAggregate` and of `Scalar.select`:
 | {
     readonly agg: "pluck";
     readonly operand: LocalOperand;
-    readonly kind: Column.Kind;                         // "text[]"
-    readonly order: readonly OrderEntry<LocalOperand>[]; // required, nulls required in each
+    readonly kind: "array";
+    readonly element: Column.ScalarKind;                 // the plucked value's kind
+    readonly order: readonly OrderEntry<LocalOperand>[]; // required, `nulls` required in each
     readonly distinct?: boolean;
   }
 ```
 
-`OrderEntry<O>` is today's `Query.OrderEntry` made generic over its
-operand (`StatementOperand` by default), the type the has-one branch
-defines separately as `Query.PickOrder`; sharing one type and one
-matcher sort is the fifth IR question.
+`OrderEntry<O>` is `Query.OrderEntry` made generic over its operand
+(`StatementOperand` by default). The hasOne branch has already made that
+change (its order for the first row is `OrderEntry<LocalOperand>`), so
+this design uses the type and the matcher sort that branch adds.
+
+`GroupHaving` becomes two forms over an aggregate leaf, the comparison
+and the `predicate` form:
+
+```ts
+export type GroupHaving =
+  | { readonly operand: Operand<{ readonly aggregate: GroupAggregate }>; readonly op: Op; readonly value: unknown }
+  | { readonly predicate: Operand<{ readonly aggregate: GroupAggregate }> };
+```
 
 **Postgres SQL** (no cast: the result's type is the operand's array type):
 
@@ -971,6 +1288,42 @@ The rule, which follows "the intuitive behaviour wins":
 The same rule should govern the has-one branch's picked row (review
 section F, item 3).
 
+### NULL placement: the ORM-wide rule, and what it costs `order()`
+
+Patrick's ruling (2026-12-22): an order entry that states no NULL
+placement puts NULLs last, ascending and descending, everywhere. The
+hasOne branch does this for the row it picks, and `pluck` does it above.
+`order()` on a relation does not yet: today it takes the dialect's
+default (derived-values.md "NULL placement"), which on Postgres puts
+NULLs first when descending and on MySQL and SQLite first when
+ascending. Changing it is its own piece of work, ticketed in gaps.md §4,
+because it alters results of released queries. Two things that change
+must settle, found while aligning `pluck`:
+
+- **`last()` must reverse the rule.** `invert` in `Relation.ts` flips a
+  stated placement and leaves an unstated one unstated. Under the new
+  rule an unstated entry means "last", so its reverse has to be written
+  as "first", or `last()` returns a wrong row when NULLs exist.
+- **`DESC NULLS LAST` does not use an ordinary index on Postgres.** Run
+  on Postgres 18.3 (PGlite, 50,000 rows, one ordinary index per column):
+  `ORDER BY x DESC LIMIT 5` reads the index backward, while `ORDER BY x
+  DESC NULLS LAST LIMIT 5` sorts the whole table, **also when `x` is
+  declared `NOT NULL`**. Ascending is unaffected, since last is
+  Postgres' own ascending default. "Newest first with a limit" is the
+  most common ordered query, so writing the clause everywhere would slow
+  it badly on large tables. On a column that cannot be NULL the
+  placement means nothing, so the clause can be left out with the same
+  rows returned. On a nullable column the cost is the price of the rule,
+  and the cure is an index declared `(x DESC NULLS LAST)`. This is the
+  second question under "IR questions for Patrick".
+
+`pluck` as an aggregate is not affected: Postgres sorts the values inside
+each aggregate, and the entries state `nulls` whether or not the column
+can be NULL. The hasOne branch's picked row is exposed to the same
+Postgres behaviour when its order descends, since it states `nulls` on
+every entry of a statement-level order; its own statements were not
+measured here.
+
 ### What slice 2 needs from computed values in writes
 
 Only one thing in slice 2 needs that change: writing a derived array
@@ -1010,10 +1363,11 @@ guarded by `Column.lockVersion` where concurrency matters.
   NULL), NULL element, duplicates for `remove`, a missing path row
   giving NULL; as a group key and under `distinct`.
 - Element aggregates: NULLs skipped, empty and NULL arrays NULL, kinds
-  and casts, text `min`/`max` reported unsupported to the matcher.
+  and casts, a non-numeric element refused for `sum` and `avg`, text
+  `min`/`max` reported unsupported to the matcher.
 - `pluck` at each grain on both executors: zero rows `[]`, NULLs kept,
-  order with ties and explicit NULL placement, `distinct` keeping one
-  NULL, `distinct` with another order refused, `having` with `has`,
+  order with ties, NULLs last by default in both directions and first
+  when stated, `distinct` keeping one NULL, `distinct` with another order refused, `having` with `has`,
   `length` and `eq`, a handle's lazy `pluck` and its served demand
   agreeing, preload serving keyed on order and distinct, the scalar
   plugin's empty group, a text order reported unsupported to the matcher
@@ -1097,7 +1451,7 @@ export type GroupKey =
        * array is empty or NULL yields no pair. At most one per statement.
        * The key's value is the element. */
       readonly element: LocalOperand;
-      readonly kind: Column.Kind; // the element kind
+      readonly kind: Column.ScalarKind; // the element kind
     };
 
 export type Group = {
@@ -1108,8 +1462,7 @@ export type Group = {
 
 The key comes back under its positional alias `$g:<index>` like every
 key and decodes through the element column (carried in process on the
-node, as derived keys carry their output column). This is the sixth IR
-question.
+node, as derived keys carry their output column).
 
 ### Postgres SQL
 
@@ -1210,96 +1563,74 @@ out by the design".
 
 ## The emulation ticket stays open
 
-The kind (`text[]`), the wire form (a JS array of element wire forms),
-the ref surface and every IR shape are dialect-free. An emulating
-adapter would declare the three flags for its dialect; its binder would
-write an array parameter as JSON text instead of Postgres array text (an
-array at a bind position is always an array column's value); the codec
-already accepts a parsed array, and JSON text is told apart from
-Postgres array text by its first character (`[` against `{`, since
-bounds-decorated Postgres text is refused); and each derivation, the
-element arm, the `pluck` aggregate and the `element` key get a binding
-over that dialect's JSON functions (`json_each`, `JSON_TABLE`,
-`JSON_ARRAYAGG`), with the matcher unchanged because it is the
-definition of the semantics. Because `pluck` aggregates and element keys
-have their own flags, an emulation can ship storage and predicates first.
+The kind pair, the wire form (a JS array of element wire forms), the ref
+surface and every IR shape are dialect-free, and the operators being a
+plugin gives an emulation its place: a second set of bindings for the
+same definitions, contributing `arrayColumns` on its dialect. The
+evaluators are shared, because they are the definition of the semantics.
+What it needs beyond a plugin is the same list as "What cannot leave
+core": the adapter's binder writes an array parameter as JSON text there
+instead of Postgres array text; the codec already accepts a parsed
+array, and JSON text is told apart from Postgres array text by its first
+character (`[` against `{`, since bounds-decorated Postgres text is
+refused); and the adapter compiles the element arm, the `pluck`
+aggregate and the `element` key over that dialect's JSON functions
+(`json_each`, `JSON_TABLE`, `JSON_ARRAYAGG`). Because `pluck` aggregates
+and element keys have their own flags, an emulation can ship storage and
+predicates first.
 
 ## IR questions for Patrick
 
-Each states the design this record takes, then the alternative and what
-differs.
+New since the rulings of 2026-12-22. Each states what this record
+assumes, then the alternative and what differs.
 
-1. **The containment filters are boolean derivations compared to
-   `true`.** IR: `{ operand: { derived: { name: "orm.array.has", ... },
-   kind: "boolean" }, op: "eq", value: true }`, compiled as the bare
-   expression. They then work through a singular path and over derived
-   and plucked arrays with no further IR. Alternative: four new members
-   of `Query.Op` (`has`, `contains`, `containedBy`, `overlaps`) with the
-   needle as `value`. That reads more directly on the wire and needs no
-   bare-boolean compile rule, but every adapter and consumer gains four
-   ops that mean nothing on any other kind, and gaps.md §4 records that
-   a new operator "is now a definition plus a binding". Confidence: high
-   that derivations are the better fit; the cost if wrong is rewriting
-   four definitions as ops before any IR consumer outside the repo
-   exists.
-2. **Json `has` and `contains` move from custom conditions to boolean
-   derivations**, same wire names, same semantics. IR changes from
-   `{ custom: "orm.json.has", args: { column, key } }` to the derived
-   form in item 1. Alternative: keep them custom conditions and ticket
-   the path reach. Moving gives one word one reach and one mechanism;
-   it changes the IR of two predicates already released in
-   0.1.0-alpha.0 (no HTTP adapter exists, so no stored or remote IR
-   depends on it). Confidence: medium-high; the matcher bodies carry
-   over unchanged.
-3. **Element existence is one condition arm with a closed inner type**
-   (`ElementCondition`: comparisons of the element to a literal or to an
-   outer column, and `and`/`or`/`not`), and `none`/`every` are `not`
-   around it. Alternative A: reuse `Query.Condition` inside the arm with
-   a reserved column name, so every existing walker descends into it;
-   this needs no new type but lets subqueries and custom conditions
-   inside, which the arm cannot compile, and makes every column walker
-   learn to skip `value`. Alternative B: a new operand leaf `{ element:
-   true }` usable anywhere; that reaches every operand fold in the
-   codebase (about sixty sites) for one feature. Confidence: medium-high.
-4. **`having` takes an operand whose leaf is an aggregate**:
-   `GroupHaving` becomes `{ operand: Operand<{ aggregate: GroupAggregate }>;
-   op; value }`, the flat form being the leaf case. Alternative: keep
-   `GroupHaving` flat and add an optional `derived` chain field beside
-   `agg`. The operand form reuses the one fold every consumer already
-   has and also opens `having` to any derivation over any aggregate;
-   the field form is smaller but is a second way to spell a derivation
-   chain. Confidence: medium; the change touches every `having`
-   consumer (FakeAdapter, kysely, the scalar plugin).
-5. **One order-entry type**: `Query.OrderEntry<O = StatementOperand>`,
-   used by `Select.order` as today, by the `pluck` aggregate as
-   `OrderEntry<LocalOperand>` with `nulls` required in that position,
-   and by the has-one branch in place of its `Query.PickOrder`, with
-   one matcher sort for all three. Alternative: separate types per
-   position (today's `OrderEntry` and the has-one branch's `PickOrder`,
-   plus an inline one here). Requiring `nulls` only in the aggregate
-   position keeps `Select.order` unchanged; requiring it everywhere
-   would make every order dialect-independent but changes existing IR.
-   Confidence: high on sharing the type; medium on where `nulls` is
-   required.
-6. **Grouping by element is a group-key arm** (`{ element:
-   LocalOperand; kind }` in `Group.keys`), design B above. Alternatives:
-   a set-returning derivation (design A, rejected for silently wrong
-   generic folds) or a client-side plan (design C, kept as the curing
-   plugin). Confidence: high.
-7. **Array kinds are template-literal members of `Column.Kind`**
-   (`"text[]"`). Alternative: one kind `"array"` plus an `element`
-   field on every node that carries a kind. The template literal keeps
-   `kind` a single string everywhere (derivation nodes, aggregate kinds,
-   casts) and makes the Postgres type name the element's plus `[]`;
-   the field form would add a second field to every kind-carrying node.
-   Confidence: high.
-8. **`pluck` gains an IR aggregate member** (`agg: "pluck"`), while the
-   whole-relation `pluck` stays a projection. Alternative: express the
-   per-record and per-group forms as projections too. A scalar and a
-   group aggregate are aggregates in the IR, so the verb needs a member
-   there; the name matches the API. Confidence: high.
+1. **The name of the new condition form: `predicate`.** It holds a
+   boolean-valued operand, in `where` conditions and in `having`.
+   Alternatives: `holds` or `test`. The kysely adapter's types already
+   use "predicate" for a boolean SQL expression, the same idea.
+   Confidence: medium; it is a name, and free to change before anything
+   is built.
+2. **What `order()` writes for a column that cannot be NULL**, once the
+   ORM-wide "NULLs last" rule reaches it. This matters for speed, not
+   for which rows come back: on Postgres `ORDER BY created_at DESC NULLS
+   LAST LIMIT 20` ignores an ordinary index on `created_at` and sorts
+   the whole table, even when the column is `NOT NULL`.
+   - Recommended: the builder leaves `nulls` out of the entry when the
+     operand is an own column the model declares non-nullable, and writes
+     `"last"` otherwise. The IR's documentation then says an entry
+     without `nulls` is one whose value cannot be NULL. If the model says
+     non-nullable and the database holds NULLs anyway, those rows take
+     the database's default place.
+   - Alternative: write `"last"` on every entry. One rule with no
+     exception, and every descending query with a limit needs an index
+     declared `DESC NULLS LAST` to stay fast.
+   - The same choice applies to the hasOne branch, which today writes
+     `nulls` on every entry of the first row's order.
+   - Confidence: high in the measurement (run on Postgres 18.3 through
+     PGlite); medium-high in the recommendation, whose weak point is a
+     model that misdeclares nullability.
+3. **Three IR positions now use the word `element`**: the field beside
+   `kind: "array"` (a kind, such as `"text"`), the element-existence
+   condition arm (`{ element: { of, kind, conditions } }`), and the
+   fan-out group key (`{ element: LocalOperand, kind }`). They sit in
+   different types, so nothing is ambiguous to a program, but a group key
+   `{ element: { column: "tags" }, kind: "text" }` reads close to a kind
+   pair. Recommended: keep all three, since each does mean "an element of
+   this array". Alternative: rename the key arm to `elementOf`.
+   Confidence: medium.
 
-## Decisions taken under Patrick's rules (2026-12-21)
+### Settled by the rulings of 2026-12-22
+
+- Containment filters use the `predicate` form (was question 1), and
+  json's `has` and `contains` move to it (question 2).
+- The kind is `"array"` with an `element` field (question 7).
+- Accepted as designed: the element-existence arm with its closed inner
+  type, `none` and `every` being `not` around it (question 3); `having`
+  over an operand with an aggregate leaf (question 4); one order-entry
+  type (question 5); grouping by element as a group-key arm
+  (question 6); `agg: "pluck"` as an aggregate member (question 8).
+
+## Decisions taken under Patrick's rules (2026-12-21, revised 2026-12-22)
 
 Not IR, decided by the rules above; each with the alternative.
 
@@ -1312,20 +1643,24 @@ Not IR, decided by the rules above; each with the alternative.
   indexes, as Django does.
 - **A per-record or per-group `pluck` with no order sorts by the
   value**, NULLs last. Alternative: a required `order`.
+- **Core names the operators but holds no definition of them**: the ref
+  methods build nodes by wire name and the mounted plugin supplies the
+  evaluator and the SQL. Alternative: definitions in core and only the
+  bindings in the plugin, as json does.
+- **`arrayAggregates` and `elementGroupKeys` stay the adapter's own
+  flags**, because its own code compiles them. Alternative: the plugin
+  contributes all three.
 - **Grouping by element counts a row once per distinct element; empty
   and NULL arrays are in no group.** Alternatives: per occurrence; empty
   and NULL arrays under the NULL key.
 - **The method is `element()`.** Alternatives: `each()` (beside
   `every()`), `unnest()` (SQL's word).
 - **Whole-array grouping and `distinct` are offered.**
-- **`length()` and the other total derivations are nullable only when
-  their input is**, amending derived-values.md's "nullable always".
+- **`length()` and the four filters are nullable only when their input
+  is**, amending derived-values.md's "nullable always".
 - **Decoded arrays are frozen.**
-- **The array derivations are core, bound on Postgres only**, reading
-  derived-values.md principle 3 as "bound wherever the column exists";
-  the `startOf` ruling should be made the same way.
 
-## Probes run (2026-12-21)
+## Probes run (2026-12-21 and 2026-12-22)
 
 - **Postgres semantics, PGlite 0.5** (a scratch script, not kept). The
   rows this record cites: (1) `{1,NULL} @> {NULL}` false; (2) `{1,NULL}
@@ -1352,11 +1687,31 @@ Not IR, decided by the rules above; each with the alternative.
   back as text `{card}`, `timestamptz[]` and `date[]` as arrays of JS
   `Date`. The lateral `SELECT DISTINCT` over an enum array ran as
   written above.
-- **Types** (a scratch program compiled with the fork compiler, not
+- **Postgres, second round, 2026-12-22** (PGlite 0.5.4, Postgres 18.3,
+  a scratch script, not kept). `array_cat(NULL, {1})` is `{1}` and
+  `array_cat(NULL, {})` is `{}`; `array_agg(v ORDER BY k DESC NULLS
+  LAST, v ASC NULLS LAST)` and `array_agg(DISTINCT v ORDER BY v DESC
+  NULLS LAST)` run and place NULL last. Plans over 50,000 rows: `ORDER
+  BY x DESC LIMIT 5` is a backward index scan and `ORDER BY x DESC NULLS
+  LAST LIMIT 5` a full sort, for a nullable and for a `NOT NULL` column
+  alike; both ascending forms use the index. With a generic plan, `tags
+  @> $1` uses the GIN index and `(tags @> $1) = $2` scans the table.
+  Index behaviour on MySQL and SQLite was not probed.
+- **Types, second round, 2026-12-22** (a scratch program, fork compiler,
+  not kept). The first round's checks pass again with the brand
+  `orm/array`; the kind pair refuses an array without an element and an
+  element on a scalar kind; `KindOf` alone does not tell an `Int32`
+  array from an `Int64` one and the pair does; the `predicate` form sits
+  in the condition union beside the operand arm; `Adapter.contributes`
+  gives true for kysely on Postgres, false on SQLite and on an unnamed
+  dialect, true on SQLite with `Adapter.Contributes`, true unregistered,
+  false for an adapter without the flag. These mirror the real types and
+  are not wired into them.
+- **Types, first round** (a scratch
   kept). Mirroring `Column.ts`'s brand helpers: a kind brand on a
   readonly array plus an element phantom strips through `Untagged` to
   the plain element array, a literal union included; `KindOf` reads
-  `"text[]"`; the element type flows into `has`, `contains`, `at` and
+  the array kind; the element type
   the element ref of `some`/`every`; `Column.Array` refuses a nested
   array, a json element and an unkinded element at the type level; an
   out-of-union needle, a null needle, `isNull` on a non-nullable
@@ -1367,23 +1722,26 @@ Not IR, decided by the rules above; each with the alternative.
   array through a `const` type parameter; the build's first task is
   those probes, with the width-poisoning pins typed-capabilities.md
   requires.
-- Not re-probed after the revision: `array_cat` with a NULL first
-  argument (row 15 probed `NULL || {1}`, the same function), and
-  `array_agg(... ORDER BY ... NULLS LAST)` (standard Postgres syntax).
+- Not probed: the matcher's mounted-definitions layer, and building
+  nodes from signatures; both are designed from reading the source.
 
 ## Sequencing
 
-1. **Slice 1** (crux-warden's milestone 7 needs it): the kind and its
-   template-literal members, `ArrayText`, the codec, the driver parsers
-   and the `translate-driver-dates` extension, the dialect-aware binder,
-   `ColumnCompatible`, serialization, freezing, introspection, the
-   capabilities with their type gates and isolated program, the total
-   flag, the derivations and the ref block, criteria narrowing, then the
-   json predicates moved to derivations.
+1. **Slice 1** (crux-warden's milestone 7 needs it), in this order: the
+   kind pair with its six silent sites, `ArrayText`, the codec, the
+   driver parsers and the `translate-driver-dates` extension, the
+   dialect-aware binder, `ColumnCompatible`, serialization, freezing,
+   introspection; the `predicate` form through its seven functions, with
+   json's two predicates moved onto it (testable before any array
+   operator exists); the `definitions` facet, the matcher's mounted
+   layer and the evaluator's input column; the arrays plugin with
+   `Adapter.contributes`, the type gates and the isolated program; the
+   signatures and the ref block; criteria narrowing.
 2. **Slice 2**, not waiting on computed writes: the element arm, the
-   derived arrays with the called-on-NULL flag, element aggregates,
-   `OrderEntry<O>` and `pluck` at the per-record and per-group grains,
-   `having` over an aggregate operand, the text-order rule.
+   derived arrays with the called-on-NULL flag, element aggregates (both
+   added to the plugin), `pluck` at the per-record and per-group grains
+   on the hasOne branch's `OrderEntry<O>`, `having` over an aggregate
+   operand in both forms, the text-order rule.
 3. **Slice 3**: the `element` key arm, the bucket fan-out.
 4. **Computed values in writes** (its own record) adds the atomic write
    of a derived array whenever it lands; nothing above waits on it.

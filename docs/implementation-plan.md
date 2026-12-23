@@ -3292,3 +3292,35 @@ built. This entry amends the previous one.
    that decoded json values are not frozen. Eight IR questions are
    listed for Patrick in the record.
 
+## 2026-12-22: Array columns, the operators as a plugin
+
+[array-columns.md](designing/array-columns.md) revised after Patrick's
+rulings on the previous revision; still DESIGN, nothing built. This entry
+amends the two before it.
+
+1. **The array operators are a plugin.** Definitions and evaluators in
+   `@pretty-good/orm/plugins/arrays`, SQL in `postgresArrays()` from the
+   kysely entry, mounted by default on Postgres and contributing
+   `arrayColumns`. Core keeps the column, codec, types and ref methods,
+   which build nodes by wire name; the matcher finds evaluators through
+   the definitions mounted on the adapter (a new lookup layer and a
+   `Plugin.definitions` facet). Element existence, the `pluck` aggregate,
+   the `element` group key and parameter binding cannot leave core or the
+   adapter; the record says why. A type-only `Adapter.contributes` member
+   makes a default plugin's capability visible to the types.
+2. **One new condition form, `{ predicate: operand }`**, replaces a
+   boolean derivation compared to `true`. Seven functions change; json's
+   `has` and `contains` move to it.
+3. **Kind `"array"` with an `element` field** replaces `"text[]"`. One
+   existing IR node (`Query.Derived`) and one new one (the `pluck`
+   aggregate) carry the pair; six places that would silently accept the
+   new kind are listed.
+4. **NULLs last by default, both directions**, in `pluck`. The same rule
+   for `order()` is ticketed in gaps.md §4, with a measured cost: `DESC
+   NULLS LAST` skips an ordinary Postgres index even on a `NOT NULL`
+   column.
+5. **Corrected**: an evaluator needs the input column to compare elements
+   by kind, which the previous revision missed; it becomes the
+   evaluator's fourth argument.
+
+Three new IR questions are listed for Patrick in the record.

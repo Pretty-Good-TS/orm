@@ -300,6 +300,21 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (a pinned divergence for `eq` and `at`).
   - **Array slicing** (Django's `tags__0_2`, Postgres' `col[a:b]`), a
     derivation not yet designed.
+- **NULLs last by default in `order()`** — ruled by Patrick 2026-12-22 as
+  an ORM-wide rule, not started. An order entry that states no NULL
+  placement puts NULLs last, ascending and descending, on every dialect.
+  Today `order()` takes the dialect's default (Postgres puts NULLs first
+  when descending; MySQL and SQLite first when ascending), so this
+  changes the results of released queries and replaces the rule in
+  [derived-values.md](implemented/derived-values.md) "NULL placement".
+  The hasOne branch's picked row and the designed array `pluck` already
+  follow the rule. To settle when built: `last()` must reverse an
+  unstated placement to "first"; and `DESC NULLS LAST` does not use an
+  ordinary Postgres index, even on a `NOT NULL` column (measured, see
+  [array-columns.md](designing/array-columns.md) "NULL placement: the
+  ORM-wide rule"), so the record recommends leaving the clause out for a
+  column that cannot be NULL. That choice waits for Patrick. *Fit:
+  natural.*
 - **Operator breadth** — missing vs the field: `notIn`, `between` sugar,
   case-insensitive match (`ilike`), string sugar (`startsWith`/`contains`),
   array-column ops, JSON path ops (we have JSON *equality* with matcher
@@ -326,7 +341,11 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   `overlaps`/`length`/`at` as derivations; element predicates, derived
   arrays, element aggregates and `pluck` per record and per group;
   grouping by element), behind the `arrayColumns`, `arrayAggregates` and
-  `elementGroupKeys` capabilities.*
+  `elementGroupKeys` capabilities. Update 2026-12-22: the array operators'
+  definitions, evaluators and SQL are designed as a plugin the kysely
+  adapter mounts by default on Postgres, not as core derivations; a
+  boolean-valued operand becomes a condition through one new form,
+  `predicate`, which json's `contains`/`has` move to.*
 - **Raw SQL escape hatch** — `find_by_sql`, `$queryRaw`, `sql` fragments
   (every comparison ORM has one). *Fit: tension.* Raw strings in the IR
   would break the HTTP-adapter portability and the matcher-parity
