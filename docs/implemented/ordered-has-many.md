@@ -103,8 +103,8 @@ Aggregates over the member (`count`, `sum`, …) ignore the order.
 
 ## The IR
 
-One optional field, `IncludeNode.order` on a record node of kind
-`hasMany`, behind the capability `orderedIncludes`. It is the shape the
+One optional field, `IncludeNode.order` on a record node, behind the
+capability `orderedIncludes` when the node is a `hasMany`. It is the shape the
 `hasOne` fields have (`first` behind `firstRowPerGroup`): an optional
 field that changes what an adapter must return needs a flag, or an
 adapter that predates it returns unordered arrays with no error.
@@ -167,13 +167,22 @@ an ordered hasMany" in `tests/rename/rename.test.ts`.
 4. The README sentence is narrowed.
 5. An order comes only from the member's declaration.
 
-## IR questions for Patrick
+## IR, decided 2026-12-23
 
-1. **The capability name `orderedIncludes`.** It follows
-   `polymorphicTargetIncludes`, which the polymorphic work added for its
-   include field.
-2. **`IncludeNode.order` beside `IncludeNode.first.order`.** A `hasOne`
-   node keeps its order inside `first`; a `hasMany` node has `order` at
-   the top. Alternative: one `order` field on both, with `first` reduced
-   to a marker and its `filter`. It would be the smaller IR; it changes
-   the `hasOne` fields that are already released on master.
+- The capability name `orderedIncludes` is accepted.
+- **One `order` field on a record node.** The first build gave a
+  `hasMany` node `order` and kept a `hasOne` node's order inside
+  `first` (`first: { order, filter? }`). They are unified: `order` is
+  the node's one order. On a `hasMany` node it is the order of each
+  parent's array. On a `hasOne` node it is the order the first row is
+  taken under, and `first` marks that (`first: {}`, or
+  `first: { filter }` for a scoped include).
+- The gates still name each form: a node with `order` and no `first`
+  needs `orderedIncludes`; a node with `first` needs
+  `firstRowPerGroup` and not `orderedIncludes`.
+- **`Scalar.first` and `Select.first` keep their own `order`.** There
+  is no duplication there. A scalar has no other order. On a select,
+  `order` is the statement's `ORDER BY`, applied to the rows that are
+  kept, and `first.order` is the order inside each group that decides
+  which row is kept; a statement can carry both, and they mean
+  different things.

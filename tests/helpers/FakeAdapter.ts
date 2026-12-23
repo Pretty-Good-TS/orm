@@ -377,7 +377,7 @@ export class FakeAdapter implements Adapter {
           // A first-row hasOne: the first under the order, kept only if it
           // passes the node's filter.
           const ordered =
-            node.first === undefined ? matches[0] : matcher.sorted(matches, node.first.order, node.table)[0];
+            node.first === undefined ? matches[0] : matcher.sorted(matches, node.order ?? [], node.table)[0];
           const first =
             ordered !== undefined && matcher.evaluateAll(node.first?.filter ?? [], ordered, node.table)
               ? ordered

@@ -416,24 +416,29 @@ namespace Query {
          * `table` that loads these rows), each back under `$a:<index>` on
          * the child rows. Same contract as `Select.annotations`. */
         readonly annotations?: Annotations;
+        /** The order of this node's rows for each parent, when the
+         * member's target is an ordered relation: the ONE order field of a
+         * record node.
+         *
+         * - On a `hasMany` node (ordered-has-many.md) it is the order of
+         *   the array attached to each parent. The reference plan sends
+         *   it as the child statement's `order` and groups the rows as
+         *   they arrive. Gates on `orderedIncludes`: an adapter that
+         *   nests an include tree itself and does not know the field
+         *   would attach unordered arrays.
+         * - On a `hasOne` node it is the order `first` takes the first
+         *   row under, and is present exactly when `first` is. */
+        readonly order?: readonly OrderEntry<LocalOperand>[];
         /** On a `hasOne` node whose target is an ordered relation
          * (has-one-relation-target.md): the node attaches, per parent, the
-         * FIRST row under `order` among the rows that pass `conditions`,
-         * and only if that row also passes `filter` (a scoped include of
-         * the member: the first row, if it is in the scope). The reference
-         * plan sends it as the child statement's `Select.first`. Gates on
+         * FIRST row under the node's `order` among the rows that pass
+         * `conditions`, and only if that row also passes `filter` (a
+         * scoped include of the member: the first row, if it is in the
+         * scope). An object, empty when there is no filter, so the filter
+         * has one home. The reference plan sends it, with the order, as
+         * the child statement's `Select.first`. Gates on
          * `firstRowPerGroup`. */
-        readonly first?: {
-          readonly order: readonly OrderEntry<LocalOperand>[];
-          readonly filter?: readonly Condition[];
-        };
-        /** On a `hasMany` node whose target is an ordered relation
-         * (ordered-has-many.md): the order of the array attached to each
-         * parent. The reference plan sends it as the child statement's
-         * `order` and groups the rows as they arrive. Gates on
-         * `orderedIncludes`: an adapter that nests an include tree itself
-         * and does not know the field would attach unordered arrays. */
-        readonly order?: readonly OrderEntry<LocalOperand>[];
+        readonly first?: { readonly filter?: readonly Condition[] };
       }
     | {
         /** Association member name on the parent model (diagnostics; adapters

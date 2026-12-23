@@ -334,7 +334,8 @@ describe("a polymorphic inverse, declared by a trait", () => {
       kind: "hasOne",
       foreignKey: "subject_id",
       conditions: [{ operand: { column: "subject_type" }, op: "eq", value: "Folder" }],
-      first: { order: [{ operand: { column: "id" }, direction: "desc" }] },
+      order: [{ operand: { column: "id" }, direction: "desc" }],
+      first: {},
     });
     // shelf 1 shares its id with folder 1
     const shelf = (await Shelf.on(memos).includes({ latestMemo: {}, latestStarred: {} }).first())!;
@@ -458,12 +459,12 @@ describe("preload", () => {
         scope: null,
         conditions: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
         children: [],
-        first: {
-          order: [
-            { operand: { column: "created_at" }, direction: "desc" },
-            { operand: { column: "id" }, direction: "asc" },
-          ],
-        },
+        // the node's one order, and the mark that its first row is taken
+        order: [
+          { operand: { column: "created_at" }, direction: "desc" },
+          { operand: { column: "id" }, direction: "asc" },
+        ],
+        first: {},
       },
     ]);
   });
@@ -552,13 +553,11 @@ describe("preload", () => {
     expect(json(adapter.lastSelect().includes[0])).toMatchObject({
       key: "lowestRanked",
       conditions: [],
-      first: {
-        order: [
-          { operand: { column: "rank" }, direction: "asc", nulls: "last" },
-          { operand: { column: "id" }, direction: "asc" },
-        ],
-        filter: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }],
-      },
+      order: [
+        { operand: { column: "rank" }, direction: "asc", nulls: "last" },
+        { operand: { column: "id" }, direction: "asc" },
+      ],
+      first: { filter: [{ and: [{ operand: { column: "saved_at" }, op: "isNull", value: null }] }] },
     });
     // the reference plan carries the filter on the child statement
     const lowered = fake({ plugins: [lowerIncludes()] });
@@ -1008,6 +1007,38 @@ describe("where, order and annotations through the member", () => {
     );
   });
 
+  test("one order field on the include node: a hasOne's is gated by firstRowPerGroup, a hasMany's by orderedIncludes", async () => {
+    // a first-row hasOne needs firstRowPerGroup and not orderedIncludes
+    const noOrdered = fake({ capabilities: { orderedIncludes: false } });
+    expect((await Template.on(noOrdered).where({ id: 1 }).includes({ draftVersion: {} }).first())!.draftVersion?.id).toBe(4);
+    const noGroups = fake({ capabilities: { firstRowPerGroup: false } });
+    await expect(Template.on(noGroups).includes({ draftVersion: {} }).all()).rejects.toThrow(/firstRowPerGroup/);
+    // a hand-built node: `order` without `first` on a hasOne is not a first row
+    const node: Query.IncludeNode = {
+      key: "draftVersion",
+      kind: "hasOne",
+      model: "Version",
+      table: "versions",
+      foreignKey: "template_id",
+      scope: null,
+      conditions: [],
+      children: [],
+      order: [{ operand: { column: "id" }, direction: "desc" }],
+      first: {},
+    };
+    const select: Query.Select = { type: "select", model: "Template", table: "templates", conditions: [], order: [], includes: [node] };
+    const rows = await Statements.select(fake(), select);
+    expect(rows.map((row) => (row["draftVersion"] as { id: number } | null)?.id ?? null)).toEqual([4, 6, null, 7]);
+    // the reference plan hands the node's order to the child statement's `first`
+    const lowered = fake({ plugins: [lowerIncludes()] });
+    await Statements.select(lowered, select);
+    expect(json(lowered.selects()[1]!.first)).toEqual({
+      per: "template_id",
+      order: [{ operand: { column: "id" }, direction: "desc" }],
+    });
+    expect(lowered.selects()[1]!.order).toEqual([]);
+  });
+
   test("each form gates on its own capability, before any round trip", async () => {
     const noSubqueries = fake({ capabilities: { firstRowSubqueries: false } });
     await expect(Template.on(noSubqueries).where((t) => t.draftVersion.body.eq("x")).all()).rejects.toThrow(/firstRowSubqueries/);
@@ -1057,7 +1088,8 @@ describe.each([
           scope: null,
           conditions: [],
           children: [],
-          first: { order: [{ operand: { column: "opened" }, direction: "asc" }], filter },
+          order: [{ operand: { column: "opened" }, direction: "asc" }],
+          first: { filter },
         },
       ],
     }),

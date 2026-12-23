@@ -5385,12 +5385,14 @@ const resolveEntry = (
         ...(related?.conditions ?? []),
       ],
       ...(routing?.via === undefined ? {} : { via: routing.via }),
-      ...(first === undefined
-        ? {}
-        : { first: ir.conditions.length === 0 ? first : { ...first, filter: ir.conditions } }),
-      // an ordered hasMany (ordered-has-many.md): the order of each
-      // parent's array
-      ...(related?.order === undefined ? {} : { order: related.order }),
+      // The node's one order: of each parent's array on an ordered hasMany
+      // (ordered-has-many.md), and the order the first row is taken under
+      // on a first-row hasOne, which `first` marks.
+      ...(first !== undefined
+        ? { order: first.order, first: ir.conditions.length === 0 ? {} : { filter: ir.conditions } }
+        : related?.order !== undefined
+          ? { order: related.order }
+          : {}),
     };
     return [
       key,

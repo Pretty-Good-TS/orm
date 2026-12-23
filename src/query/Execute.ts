@@ -146,9 +146,11 @@ namespace Execute {
     ("first" in node && node.first !== undefined) ||
     Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasFirstPerGroup));
 
-  /** A hasMany node that carries an order, at any depth. */
+  /** A node whose ARRAY is ordered, at any depth: a record node with an
+   * `order` and no `first` (with `first` the order is the first row's,
+   * which `firstRowPerGroup` gates). */
   const nodeHasOrder = (node: Query.IncludeNode): boolean =>
-    ("order" in node && node.order !== undefined) ||
+    ("order" in node && node.order !== undefined && node.first === undefined) ||
     Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasOrder));
 
   /** A polymorphic node with a target that carries its own conditions,

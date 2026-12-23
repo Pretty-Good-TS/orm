@@ -209,8 +209,9 @@ type OrderEntry<O = StatementOperand> = { operand: O; direction: "asc" | "desc";
 
 // Query.Scalar
 readonly first?: { readonly order: readonly OrderEntry<LocalOperand>[] };
-// Query.IncludeNode (kind "hasOne")
-readonly first?: { readonly order: ...; readonly filter?: readonly Condition[] };
+// Query.IncludeNode (kind "hasOne"): the node's own `order`, and the mark
+readonly order?: readonly OrderEntry<LocalOperand>[];
+readonly first?: { readonly filter?: readonly Condition[] };
 // Query.Select
 readonly first?: { readonly per: string; readonly order: ...; readonly filter?: readonly Condition[] };
 ```
@@ -219,8 +220,12 @@ readonly first?: { readonly per: string; readonly order: ...; readonly filter?: 
   the rows that pass its conditions (`ORDER BY … LIMIT 1`). Many rows are
   not an error. No row is NULL, as before.
 - **`IncludeNode.first`**: the node attaches, per parent, the first row
-  under `order` among the rows that pass the node's conditions, and only
-  if that row also passes `filter` (a scoped include).
+  under the node's `order` among the rows that pass the node's
+  conditions, and only if that row also passes `filter` (a scoped
+  include). The order is the node's one `order` field, which an ordered
+  `hasMany` node uses for its array (unified 2026-12-23,
+  [ordered-has-many.md](ordered-has-many.md) "IR, decided"); `first` is
+  `{}` when there is no filter.
 - **`Select.first`**: of the rows that pass `conditions`, keep the first
   under `order` for each distinct value of the column `per`, then drop
   the kept rows that fail `filter`. Everything else in the statement

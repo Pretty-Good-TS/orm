@@ -54,11 +54,15 @@ const childStatement = (node: RecordNode, batch: Query.Condition): Query.Select 
   table: node.table,
   conditions: [...node.conditions, batch],
   // an ordered hasMany: one ordered list for all parents, grouped below in
-  // the order the rows arrive, so each parent's array is in order
-  order: node.order ?? [],
+  // the order the rows arrive, so each parent's array is in order. (On a
+  // first-row hasOne the node's order goes into `first` instead.)
+  order: node.first === undefined ? (node.order ?? []) : [],
   includes: node.children,
   ...(node.annotations !== undefined ? { annotations: node.annotations } : {}),
-  ...(node.first !== undefined ? { first: { per: node.foreignKey, ...node.first } } : {}),
+  // a first-row hasOne: the node's order is the order within each parent
+  ...(node.first !== undefined
+    ? { first: { per: node.foreignKey, order: node.order ?? [], ...node.first } }
+    : {}),
 });
 
 const attachBelongsTo = (run: Adapter.Execute, rows: Row[], node: RecordNode) =>

@@ -3989,3 +3989,17 @@ Record: [ordered-has-many.md](implemented/ordered-has-many.md), designed
 6. Tests: runtime, types, PGlite parity with pinned SQL, babel, rename.
 
 Not built: the same through a path; `limit` in the target.
+
+## 2026-12-23: One `order` field on the include node
+
+Decided the same day, after the ordered hasMany. Records:
+[ordered-has-many.md](implemented/ordered-has-many.md) "IR, decided" and
+[has-one-relation-target.md](implemented/has-one-relation-target.md) "IR".
+
+1. `IncludeNode.order` is the one order of a record node: the array's on
+   a hasMany, the first row's on a hasOne. `IncludeNode.first` is
+   `{ filter? }` and no longer carries an order.
+2. `lower-includes` builds the child statement's `Select.first` from the
+   node's `order`; the gates read `first` for `firstRowPerGroup` and an
+   `order` without `first` for `orderedIncludes`.
+3. `Scalar.first` and `Select.first` are unchanged: no duplication there.
