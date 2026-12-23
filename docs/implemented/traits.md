@@ -917,10 +917,10 @@ carries the mark with a trait's block generators onto the host;
 mark to find the trait's own generators. A first cut read "generated in
 the trait's columns and not in `Declared`", which missed a `.generate`
 entry on a column that also pipes a generator (found by the review). A
-host `.generate` entry on a column that already has a piped generator is
-still refused at compile time (the ruling above). Open, recorded for the
-user: the runtime does not refuse it, and with `{ override: true }` the
-entry never runs, because the column's generator fills the column first.
+`.generate` entry on a column that pipes its own generator is not
+supported (user ruling 2026-12-22): the model's step, the trait's step
+and `.with` all refuse it by name, with no override
+([writes.md](writes.md) §5).
 Known leftover, type only: a host that declares the
 column itself, without the generator, is still typed as generating it,
 because the host instance is intersected with the trait's instance, whose

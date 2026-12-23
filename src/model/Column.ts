@@ -1862,6 +1862,9 @@ namespace Column {
     ? U
     : V;
 
+  /** The brand keys of a value type read by index, with no conditional. */
+  export type OwnBrandKeys<V> = keyof NonNullable<V>[typeof brandTypeId & keyof NonNullable<V>];
+
   /** The value type with its identity tags, kind brand, write-side brands,
    * generator phantom and json schema phantom stripped: what criteria and
    * comparison positions accept, so literals and plain values keep working
@@ -2084,6 +2087,15 @@ namespace Column {
     | (T & Pick<NonNullable<V>, typeof brandTypeId & keyof NonNullable<V>>)
     | (T & null)
     | (T & undefined);
+  /** `Refusal` when the column's type `V` records a generator, `unknown`
+   * when it does not, decidable while `V` is an unresolved schema type: a
+   * value carrying a probe under the generator key is `V` only if `V`
+   * records nothing there. A `T` of only null (or `any`) carries no probe
+   * and passes, so a caller tests the brand keys first where they
+   * resolve, and the runtime refuses what remains. */
+  export type UngeneratedFits<V, T, Refusal> = [Rebranded<T, V> & { readonly [generateKey]?: "probe" }] extends [V]
+    ? unknown
+    : Refusal;
   /** The value a generator function produces: its return, or the success
    * type of the Effect it returns. Read by inference over both arms at
    * once, which resolves over a generic return where a conditional on

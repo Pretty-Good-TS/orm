@@ -1296,7 +1296,8 @@ trait's is marked `Model.scope(body, { override: true })` or
 `Model.generate(fn, { override: true })`. A generator piped on a trait's
 column (`Column.generate`) is stored on the column, so `...T.columns`
 copies it into the host's column; it is not the trait's generator and
-collides with nothing at `.with`. A trait composes others with
+collides with nothing at `.with`. A column's generator is declared in one
+place: a `.generate` entry for a column that pipes its own is refused. A trait composes others with
 its own `.with`. The design record, with everything the build settled:
 [docs/implemented/traits.md](docs/implemented/traits.md).
 

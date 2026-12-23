@@ -12,6 +12,7 @@ import {
   type NewMembers,
   type ReservedScopeName,
   type ScopeRefs,
+  refusePipedGenerator,
   relationMethods,
   reservedColumnNames,
   reservedScopeNames,
@@ -364,7 +365,8 @@ namespace Trait {
     >(
       block: G &
         GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
-        NoExcessKeys<G, Columns>,
+        NoExcessKeys<G, Columns> &
+        NoPipedGenerator<G, Columns>,
     ): FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
     /** Hook blocks, each function taking the parameters third. */
     hooks<
@@ -569,12 +571,39 @@ namespace Trait {
     keyof ColumnsOf<T> | keyof AbstractOf<T> | keyof Instances<ComposedOf<T>> | BaseInstanceKeys
   >;
   type BaseInstanceKeys = typeof Payload_.hookTypesKey | typeof Record_.keysKey | typeof Record_.hooksKey | "params" | "toJSON";
-  /** The host columns that already have a generator: piped on the
-   * column (`Column.generate`) or added by a `.generate` step. A later
-   * generator for one of them is refused (user ruling 2026-10-27). */
-  export type GeneratedColumns<Columns> = {
-    [K in keyof Columns]-?: Column.IsGenerate<ValueOf<Columns[K]>> extends true ? K : never;
+  /** The columns a `.generate` step already fills. A later generator for
+   * one of them is refused unless marked as an override (user ruling
+   * 2026-10-27). */
+  export type GeneratedColumns<Columns> = BlockGeneratedKeys<Columns>;
+  /** The columns with a generator piped on the column itself
+   * (`Column.generate`). A column's generator is declared in one place
+   * (user ruling 2026-12-22, writes.md §5), so a `.generate` entry for
+   * one of these is refused at every step, override included. */
+  export type PipedGeneratedKeys<Columns> = {
+    [K in keyof Columns]-?: Column.IsGenerate<ValueOf<Columns[K]>> extends true
+      ? Column.IsGenerateBlock<ValueOf<Columns[K]>> extends true
+        ? never
+        : K
+      : never;
   }[keyof Columns];
+  /** The named error for such an entry. */
+  export type PipedGeneratorRefusal<K> =
+    Orm.TypeError<`"${K & string}" has a generator piped on its column (Column.generate); a column's generator is declared in one place`>;
+  /** The trait step's check: no entry over a piped generator. The host's
+   * step filters keys instead (`NoGenerateCollision`); here a column's
+   * type may depend on a type parameter, where a filter never resolves,
+   * so the check is a value over brand keys read by index. A column whose
+   * whole schema type is unresolved (`Column.Literal(prefix)`) leaves the
+   * keys unresolved too, and `Column.UngeneratedFits` decides it. */
+  type NoPipedGenerator<G, Columns> = {
+    readonly [K in keyof G as K extends keyof Columns ? K : never]: "orm/generate" extends Column.OwnBrandKeys<
+      (Columns[K & keyof Columns] & Column.Any)["Type"]
+    >
+      ? "orm/generateBlock" extends Column.OwnBrandKeys<(Columns[K & keyof Columns] & Column.Any)["Type"]>
+        ? unknown
+        : Column.UngeneratedFits<(Columns[K & keyof Columns] & Column.Any)["Type"], Column.GeneratorValue<G[K]>, PipedGeneratorRefusal<K>>
+      : unknown;
+  };
 
   // ============================ collisions =================================
   // traits.md "Collisions": `.with(B)` computes the collision set against
@@ -912,6 +941,7 @@ namespace Trait {
           throw new Error(`.generate on a trait: "${prop}" is not one of the trait's required columns; a trait's generator fills only its own.`);
         if (typeof generator !== "function")
           throw new Error(`.generate on a trait: the entry for "${prop}" is not a function; an entry is (draft, q, params) => value.`);
+        refusePipedGenerator(state.columns[prop] as Column.Any, prop, ".generate on a trait");
       }
       return chain({ ...state, generators: [...state.generators, block as never] });
     },

@@ -66,26 +66,13 @@ sole write paths, bulk, criteria-driven, returning counts.
   copy the trait column's generator onto the host's column at runtime.
   *Fit: natural; needs the first option's type work or a decision for
   the second.*
-- **A host `.generate` entry on a column that pipes its own generator**
-  (found 2026-12-21). The types refuse it (user ruling 2026-10-27); the
-  runtime does not, and with `{ override: true }` the entry never runs,
-  because column generators run before every block and fill the column.
-  The intended fix (user decision 2026-12-21, option A) is a runtime
-  refusal by name, with `override` making the entry replace the column's
-  generator. Not built, because two parts have no clean form yet: (1) a
-  column's generator record (E, R, `onUpdate`) is a phantom on its value
-  type, and a second generator intersects the two records, so the entry's
-  E and R are lost (`never & Boom` is `never`) and `IsUpdateGenerated`
-  stays the column's; replacing the record needs a phantom-replacing
-  step beside `Column.Untagged`'s brand splitting (two blocks with
-  `override` share this flaw today); (2) the replacing entry either runs
-  at its block's position, where earlier blocks see the column
-  `undefined` instead of the column generator's value, or with the
-  column generators, where it does not see the draft as earlier blocks
-  left it. *Fit: tension; needs a ruling on (2).* Interim (2026-12-21):
-  the runtime refuses such an entry at `.generate` by name, with or
-  without `override`, pointing here; the types refuse it without
-  `override` only.
+- **Error and service types of an overridden `.generate` entry** (type
+  only, found 2026-12-21). When a later `.generate` entry replaces an
+  earlier one with `{ override: true }`, the column's type intersects the
+  two generators' error and service types instead of keeping the later
+  entry's, so an error can be lost (`never & Boom` is `never`). *Fit:
+  natural; needs a type step that replaces the generator record on the
+  column's value type.*
 - ~~**`create` / `insert` (single + bulk)**~~ — shipped: `Query.Insert`,
   `returning` (emulated on MySQL), `create` materializes the returned
   row, database-generated columns declared with `Column.generated`.
@@ -532,6 +519,14 @@ they don't get "fixed":
   subset-serving; AR's variant silently redefines what `user.posts`
   means, which the loadedness types make structurally impossible here.
 - **`inverse_of`** → typed inverse selectors on the belongsTo side.
+- **A `.generate` entry on a column that pipes its own generator** → not
+  supported, by decision (user ruling 2026-12-22): a column's generator is
+  declared in one place, either piped on the column (`Column.generate`) or
+  as a `.generate` entry. The types and the runtime refuse the entry by
+  name on a model, on a trait, and at `.with` when a trait's entry meets
+  a host column with a piped generator; `{ override: true }` does not
+  change that. To replace a piped generator, remove it from the column
+  ([writes.md](implemented/writes.md) §5).
 - **Query execution, pooling, dialects** → adapters, on purpose.
   The library will never own a connection.
 - **Callbacks as the extension mechanism** → undecided (§5), but the bar

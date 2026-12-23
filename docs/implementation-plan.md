@@ -3428,3 +3428,22 @@ R, the `Column.updatedAt` refresh typing, and the earlier blocks'
 visibility cleanly, so it stopped before code. Why, and the options:
 [gaps.md](gaps.md) §1, "A host `.generate` entry on a column that pipes
 its own generator". The not-fixed trait case has its own entry there too.
+
+## 2026-12-22: A column's generator is declared in one place
+
+User ruling, replacing option A above: a `.generate` entry on a column
+that pipes its own generator (`Column.generate`) is not supported,
+`{ override: true }` included. Record: [writes.md](implemented/writes.md)
+§5; [gaps.md](gaps.md) lists it under "Covered differently".
+
+1. The types and the runtime refuse it by name in the model's step, the
+   trait's step, and at `.with` (a trait's entry over a host column with a
+   piped generator, which the runtime accepted and never ran).
+   `refusePipedGenerator` in Define.ts is the one runtime check.
+2. The trait's type check reads brand keys by index
+   (`Column.OwnBrandKeys`), so it resolves for a column typed by a type
+   parameter; `Column.UngeneratedFits` decides an unresolved
+   `Column.Literal(prefix)`. A trait entry returning only `null` or `any`
+   passes the types and is refused at runtime.
+3. Tests: `tests/runtime/generation.test.ts` and
+   `tests/types/traits.test-d.ts`.

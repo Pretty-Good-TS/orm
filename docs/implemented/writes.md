@@ -553,6 +553,14 @@ class Post extends Model.define("Post", "posts", { ... })
   chain order, and a block sees the draft filled by earlier blocks. A
   same-block sibling is not visible, the scope-block rule. The step is
   repeatable.
+- A column's generator is declared in one place (user ruling
+  2026-12-22): an entry for a column with a generator piped on it
+  (`Column.generate`) is refused by name, in the types and at runtime,
+  with or without `{ override: true }`. Column generators run before
+  every block and fill the column, so the entry would never run. The
+  same holds for a trait's own step, and at `.with` for a trait's entry
+  over a host column with a piped generator. One case only the runtime
+  refuses: a trait's entry that returns nothing but `null` (or `any`).
 - The step marks its columns `orm/generate` in the chain's columns
   type, so `Values` makes them optional and E and R thread exactly as
   for the column form.
