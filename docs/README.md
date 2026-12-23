@@ -66,10 +66,11 @@
   build (preloadable annotations, the include collapse ladder, required
   scope groups). Deliberately standalone: nothing links
   in, so deciding against one costs nothing.
-- **Root** — the two LIVING documents, not status-bound:
+- **Root** — the LIVING documents, not status-bound:
   [implementation-plan.md](implementation-plan.md) (the dated ledger —
   newest records at the end amend older ones) and [gaps.md](gaps.md)
-  (the running gap analysis against established ORMs).
+  (the running gap analysis against established ORMs); and
+  [releasing.md](releasing.md) (how a version is published to npm).
 
 Docs move as their status headers flip — `designing/` → `partially-implemented/` →
 `implemented/`; the header stays the source of truth, the directory is
