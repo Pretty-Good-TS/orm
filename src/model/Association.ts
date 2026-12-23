@@ -198,6 +198,7 @@ namespace Association {
     Inv extends PropertyKey = PropertyKey,
     Required extends boolean = boolean,
     First extends boolean = boolean,
+    Narrow = {},
   > = {
     readonly [brand]: true;
     readonly kind: "hasOne";
@@ -217,6 +218,10 @@ namespace Association {
     readonly first: First;
     /** Whether the target was given as a relation (run time only). */
     readonly relation: boolean;
+    /** A relation target's narrowing (type level only): what its
+     * plain-value conditions pin, which a write through the member fills
+     * and so need not supply, as `Model.where({...}).create(...)` does. */
+    readonly narrows?: Narrow;
   };
   /** A relation as a `hasOne` target: matched by the phantom every
    * relation carries, so `T` infers as the model class the relation was
@@ -224,8 +229,8 @@ namespace Association {
    * `O` is whether `order` was called. `I` is the relation's include
    * tree, which must be empty: what loads beneath a member is the
    * caller's choice, made in the include tree. */
-  export type RelationTarget<T extends Class, I, O extends boolean> = {
-    readonly [relTypes]?: { readonly cls: T; readonly i: I; readonly ordered: O };
+  export type RelationTarget<T extends Class, I, O extends boolean, N = {}> = {
+    readonly [relTypes]?: { readonly cls: T; readonly i: I; readonly ordered: O; readonly n: N };
   } & ([keyof I] extends [never]
     ? unknown
     : {
@@ -364,6 +369,9 @@ namespace Association {
       ? false
       : true
     : true;
+
+  /** The narrowing a member's relation target carries; `{}` otherwise. */
+  export type NarrowsOf<A> = A extends { readonly narrows?: infer N } ? ([unknown] extends [N] ? {} : NonNullable<N>) : {};
 
   export type Any =
     | HasMany<Class>
@@ -577,10 +585,10 @@ namespace Association {
    * ascending the final tie-break; it loads, filters and orders like any
    * hasOne and takes no writes. With no `order` it is an ordinary hasOne
    * over those rows. */
-  export function hasOne<T extends Class, Inv extends PropertyKey, I, O extends boolean>(
-    target: RelationTarget<T, I, O>,
+  export function hasOne<T extends Class, Inv extends PropertyKey, I, O extends boolean, N>(
+    target: RelationTarget<T, I, O, N>,
     options: { readonly inverse: InverseSelector<T, Inv> },
-  ): HasOne<T, Inv, false, O>;
+  ): HasOne<T, Inv, false, O, N>;
   export function hasOne(
     target: any,
     options?: { inverse?: (child: any) => any; through?: unknown },
@@ -620,10 +628,10 @@ namespace Association {
       target: T,
       options: { readonly inverse: InverseSelector<T, Inv> },
     ): HasOne<T, Inv, true, false>;
-    export function required<T extends Class, Inv extends PropertyKey, I, O extends boolean>(
-      target: RelationTarget<T, I, O>,
+    export function required<T extends Class, Inv extends PropertyKey, I, O extends boolean, N>(
+      target: RelationTarget<T, I, O, N>,
       options: { readonly inverse: InverseSelector<T, Inv> },
-    ): HasOne<T, Inv, true, O>;
+    ): HasOne<T, Inv, true, O, N>;
     export function required(target: any, options?: unknown): any {
       return { ...(hasOne as any)(target, options), required: true };
     }

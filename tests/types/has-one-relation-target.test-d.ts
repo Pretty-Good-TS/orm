@@ -12,11 +12,13 @@ import { Branch, Company, Sheet, Template, Version } from "../helpers/picks.js";
 describe("the declaration", () => {
   test("the descriptor records the target class, the inverse, presence and that it is a query", () => {
     const primary = Association.hasOne(Branch.order((b) => b.id), { inverse: (b) => b.company });
-    expectTypeOf(primary).toEqualTypeOf<Association.HasOne<typeof Branch, "company", false, true>>();
+    expectTypeOf(primary).toMatchTypeOf<Association.HasOne<typeof Branch, "company", false, true, any>>();
+    expectTypeOf(primary.first).toEqualTypeOf<true>();
     const draft = Association.hasOne(Version.drafts().order((v) => v.createdAt, "desc"), {
       inverse: (v) => v.template,
     });
-    expectTypeOf(draft).toEqualTypeOf<Association.HasOne<typeof Version, "template", false, true>>();
+    expectTypeOf(draft).toMatchTypeOf<Association.HasOne<typeof Version, "template", false, true, any>>();
+    expectTypeOf(draft.first).toEqualTypeOf<true>();
     // an ad hoc where, a parameterized scope, several order calls
     const adHoc = Association.hasOne(
       Branch.inCity("Oslo")
@@ -25,17 +27,22 @@ describe("the declaration", () => {
         .order((b) => b.city, "desc", { nulls: "last" }),
       { inverse: (b) => b.company },
     );
-    expectTypeOf(adHoc).toEqualTypeOf<Association.HasOne<typeof Branch, "company", false, true>>();
+    expectTypeOf(adHoc).toMatchTypeOf<Association.HasOne<typeof Branch, "company", false, true, any>>();
+    expectTypeOf(adHoc.first).toEqualTypeOf<true>();
     const required = Association.hasOne.required(Branch.order((b) => b.id), { inverse: (b) => b.company });
-    expectTypeOf(required).toEqualTypeOf<Association.HasOne<typeof Branch, "company", true, true>>();
+    expectTypeOf(required).toMatchTypeOf<Association.HasOne<typeof Branch, "company", true, true, any>>();
+    expectTypeOf(required.first).toEqualTypeOf<true>();
     // a relation with no order is an ordinary hasOne: not a first row
     const unordered = Association.hasOne(Version.drafts(), { inverse: (v) => v.template });
-    expectTypeOf(unordered).toEqualTypeOf<Association.HasOne<typeof Version, "template", false, false>>();
+    expectTypeOf(unordered).toMatchTypeOf<Association.HasOne<typeof Version, "template", false, false, any>>();
+    expectTypeOf(unordered.first).toEqualTypeOf<false>();
     const filtered = Association.hasOne.required(Version.where((v) => v.rank.gte(1)), { inverse: (v) => v.template });
-    expectTypeOf(filtered).toEqualTypeOf<Association.HasOne<typeof Version, "template", true, false>>();
+    expectTypeOf(filtered).toMatchTypeOf<Association.HasOne<typeof Version, "template", true, false, any>>();
+    expectTypeOf(filtered.first).toEqualTypeOf<false>();
     // a model class is not a relation target
     const plain = Association.hasOne(Sheet, { inverse: (s) => s.template });
-    expectTypeOf(plain).toEqualTypeOf<Association.HasOne<typeof Sheet, "template", false, false>>();
+    expectTypeOf(plain).toMatchTypeOf<Association.HasOne<typeof Sheet, "template", false, false, any>>();
+    expectTypeOf(plain.first).toEqualTypeOf<false>();
   });
 
   test("the target and the inverse are checked like a bare class's", () => {
@@ -153,6 +160,10 @@ describe("scopes on the member, and the native anchor", () => {
     void template.draftVersion.query.select;
     const loaded = (await Template.includes({ draftVersion: {} }).first())!;
     expectTypeOf(loaded.draftVersion!.query).toBeNever();
+    // nor on a scope call on the member, loaded or not
+    expectTypeOf(template.draftVersion.ranked().query).toBeNever();
+    expectTypeOf(loaded.draftVersion!.ranked()!.query).toBeNever();
+    expectTypeOf(template.plain.query).not.toBeNever();
     // presence survives: the loaded optional member is still possibly undefined
     // @ts-expect-error optional
     void loaded.draftVersion.body;
@@ -169,11 +180,11 @@ describe("no writes on a first-row member", () => {
 
   test("no create slot and no update slot; a plain hasOne keeps both", async () => {
     const at = Temporal.Now.instant();
-    void Template.create({ name: "n", plain: { title: "t" } });
+    void Template.create({ name: "n", plain: { title: "t", kind: "page" } });
     // @ts-expect-error not a payload slot
     void Template.create({ name: "n", draftVersion: { body: "b", createdAt: at } });
     const template = (await Template.first())!;
-    void template.update({ plain: { title: "t" } });
+    void template.update({ plain: { title: "t", kind: "page" } });
     // an unordered relation is an ordinary hasOne: both slots and create
     void Template.create({ name: "n", savedVersion: { body: "b", rank: null, savedAt: at, createdAt: at } });
     void template.update({ savedVersion: (await Version.first())! });
@@ -182,6 +193,19 @@ describe("no writes on a first-row member", () => {
     void template.update({ draftVersion: { body: "b" } });
     // @ts-expect-error nor for a record
     void template.update({ draftVersion: (await Version.first())! });
+  });
+
+  test("a relation target's plain-value conditions make those columns optional in a write through the member", async () => {
+    const template = (await Template.first())!;
+    // `cover` is Sheet.where({ kind: "cover" }): kind is filled
+    void template.cover.create({ title: "t" });
+    void template.cover.create({ title: "t", kind: "cover" });
+    void Template.create({ name: "n", cover: { title: "t" } });
+    void template.update({ cover: { title: "t" } });
+    // @ts-expect-error title is not pinned by a plain value: still required
+    void template.cover.create({});
+    // @ts-expect-error a model-class target pins nothing
+    void template.plain.create({ title: "t" });
   });
 
   test("a required first-row member is not a required slot", () => {

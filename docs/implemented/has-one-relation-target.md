@@ -42,6 +42,15 @@ which of the two was written:
   a singular path is read in `where` or `order`, and the member takes
   writes. `Association.hasOne(Version)` and
   `Association.hasOne(Version.relation(), ...)` behave the same.
+  A write through such a member fills the relation's plain-value
+  conditions into the new row, exactly as `Model.where({...}).create(...)`
+  does (ruled by Patrick, 2026-12-22): with
+  `cover = Association.hasOne(Sheet.where({ kind: "cover" }), ...)`,
+  `template.cover.create({ title: "t" })` and the nested slot
+  `Template.create({ name: "n", cover: { title: "t" } })` insert a sheet
+  with `kind` "cover", and the payload types make `kind` optional. A
+  condition that is not a plain value (`like`, `isNotNull`, an `or`)
+  fills nothing. An explicit value wins.
 
 ## Rules
 
@@ -84,7 +93,7 @@ member is the caller's choice, made in the include tree.
 | declared by a trait's `.associations` step | yes |
 | nested write slot (`Template.create({ draftVersion: {...} })`) | no: compile error, and refused by name |
 | `template.draftVersion.create(...)` | no: compile error, and refused by name |
-| `.query` (the native anchor) on the member | no: compile error (the member reads as `never`), and refused by name |
+| `.query` (the native anchor) on the member, and on a scope call on it | no: compile error (`query` reads as `never`), and refused by name |
 
 **Scopes on the member.** Two readings were possible: "the first row, if
 it is in the scope" and "the first row among those in the scope". The
@@ -145,7 +154,9 @@ into a relation, checks the rules above, and returns the conditions and,
 for an ordered relation, the order as the member uses it:
 
 - every entry states its NULL placement: an entry written without one
-  gets `nulls: "last"`;
+  gets `nulls: "last"`, in both directions. This is the ORM's rule for
+  every order that defines a value (ruled by Patrick, 2026-12-22): a row
+  with a value comes before a row without one;
 - `id` ascending is appended, unless some entry already is the bare `id`
   column (rows cannot tie beyond `id`, so nothing after it could matter).
 
@@ -225,20 +236,65 @@ both on every dialect.
 
 ### The statements
 
-**Preload**, one statement per member for all parents:
+**Preload**, one statement per member for all parents. On Postgres and
+MySQL it is a lateral join (ruled by Patrick, 2026-12-22): one derived
+row per parent key drives a correlated `ORDER BY … LIMIT 1` subquery.
+
+```sql
+select "branches".* from (
+  select "organization_id" as "$key" from "branches" where 1 = 0
+  union all select $1 union all select $2 union all select $3
+) as "$groups"
+cross join lateral (
+  select * from "branches" where "organization_id" = "$groups"."$key"
+  order by "opened" asc nulls last, "id" asc nulls last limit $4
+) as "branches"
+```
+
+The driver's first arm returns no row; it gives the bound keys the
+column's type (a bare `VALUES` list of parameters would be text). The
+member's own conditions go inside the lateral subquery; a scoped
+include's scope goes outside it (`… as "versions" where "saved_at" is
+null`).
+
+With an index on (parent key, order column, id) Postgres reads one row
+per parent. `EXPLAIN (ANALYZE)` on PGlite, 20,000 rows, 3 parents,
+index `(company_id, opened, id)` (pinned by a test):
+
+```text
+Nested Loop (actual rows=3.00 loops=1)
+  ->  Append (actual rows=3.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+  ->  Limit (actual rows=1.00 loops=3)
+        ->  Index Scan using plan_branches_first on plan_branches (actual rows=1.00 loops=3)
+              Index Cond: (company_id = (1))
+              Index Searches: 3
+```
+
+The index must match the order as the member uses it: every entry is
+`NULLS LAST`, which is an ascending index's default and must be written
+out for a descending column (`(template_id, created_at desc nulls last,
+id)`).
+
+The adapter chooses the lateral form when the `Select.first` statement
+names its groups as a top-level `per IN (values)` condition, which is
+what the include plan sends. Otherwise, and always on SQLite (no lateral
+join), it is a window function, which reads every candidate row:
 
 ```sql
 select * from (
   select *, row_number() over (
-    partition by "organization_id" order by "id" asc nulls last
+    partition by "organization_id" order by "opened" asc nulls last, "id" asc nulls last
   ) as "$first"
   from "branches" where "organization_id" in ($1, $2, $3)
 ) as "branches" where "$first" = $4
 ```
 
-A scoped include adds the scope after the first row is taken:
-`… where "$first" = $2 and "saved_at" is null`. The adapter removes the
-`$first` column from the rows.
+Both forms run on PGlite in the tests and return the same rows as the
+in-memory adapter. The MySQL form is the same statement with MySQL's NULL
+placement keys; it has not been run on a MySQL server.
 
 **Lazy load**, an ordinary select:
 
@@ -397,6 +453,17 @@ An imported function called directly (`Association.hasOne(audited(Profile),
      `Matcher.Extension.dialect` from the first build is removed;
    - `OrderEntry` is generic; `Select.first` is defined with `projection`
      and `count`.
+4. **Patrick's rulings** (2026-12-22), applied in the commit after that:
+   - a write through an unordered relation target fills its plain-value
+     conditions (the descriptor type carries the relation's narrowing);
+   - NULLs last in both directions is the rule;
+   - the preload is a lateral join on Postgres and MySQL;
+   - `first.filter` stays;
+   - `query` on a scope-call sub-handle of a first-row member is a
+     compile error too;
+   - an ordered `hasMany` is wanted: designed in
+     [ordered-has-many.md](../designing/ordered-has-many.md), not built
+     here.
 
 Where it lives: `Association.hasOne`, `Association.relationOf`
 (`src/model/Association.ts`); the recording (`src/model/RelationState.ts`,
@@ -436,21 +503,14 @@ Each has an entry in [gaps.md](../gaps.md), section 2.
   memory, which the text rule above forbids for a text order. Building
   only the lazy and `where` forms would give a member that cannot be
   included, so none of it is built.
-- **A relation as the target of `hasMany`** (an ordered or filtered
-  `hasMany`). Refused at compile time and at the declaration. The
-  filtered half is what a scope on the member already gives
-  (`user.posts.published()`), and the ORM's recorded stance is that a
-  filtered association must not pose as the whole one. The ordered half
-  contradicts a recorded decision: "Preloads carry no ordering
-  guarantee" (README), and the include node deliberately has no `order`
-  field (`Query.IncludeNode`). It would be one `order` field on the node
-  and an `ORDER BY` on the child statement. That decision is Patrick's.
+- **A relation as the target of `hasMany`** (an ordered `hasMany`).
+  Refused at compile time and at the declaration on this branch. Patrick
+  wants it (2026-12-22), which reverses the recorded decision that
+  preloads carry no order. Design:
+  [ordered-has-many.md](../designing/ordered-has-many.md).
 - **The native `.query` anchor of a first-row member** (reason above).
-  The type of a scope-call sub-handle (`template.draftVersion.ranked()`)
-  still offers `query`; it is refused at run time.
 - **A client-side plan for `Select.first`** for adapters without window
   functions. The flag gates.
-- **Lateral-join or `DISTINCT ON` compilation** of the preload.
 - **A correlated reference inside the target** (a target whose `where`
   compares with the parent's columns): the target is built on the target
   model alone.
@@ -458,94 +518,31 @@ Each has an entry in [gaps.md](../gaps.md), section 2.
   taking the first row of its own table) are refused like every chain
   that names the outer table again. Loading and preloading work.
 
-## Choices for Patrick
+## Ruled by Patrick, 2026-12-22
 
-Each item can still be made the other way. It names what is built, the
-alternative, one example of what differs for a person using the ORM, and
-what switching costs.
+- An ad hoc `where` in the target is accepted.
+- Writes through a relation target fill its plain-value conditions.
+- An order entry with no stated NULL placement places NULLs last, in both
+  directions.
+- The preload is a lateral join on Postgres and MySQL and a window
+  function on SQLite.
+- `first.filter` stays as built.
 
-1. **An ad hoc `where` in the target.**
-   - Built: accepted. `Association.hasOne(Version.where({ savedAt: null
-     }).order((v) => v.createdAt, "desc"), ...)` works.
-   - Alternative: only scope calls. The same member must then be written
-     `Version.drafts().order(...)`, with `drafts` declared as a scope on
-     `Version`; the `where` form is refused at first reflection.
-   - Reason for the built one: a scope call and a `where` become the same
-     conditions, and the member is identified by its own name, so the
-     scope name is not needed to find it later.
-   - Switching: one check in `Reflect_.relationTarget`.
-2. **How the preload is compiled.**
-   - Built: a window function, the same SQL on Postgres, MySQL and
-     SQLite. For 100 organizations with 50 branches each, the database
-     numbers all 5,000 branches and returns 100.
-   - Alternative: a lateral join (Postgres, MySQL) or `DISTINCT ON`
-     (Postgres). With an index on `(organization_id, id)` a lateral join
-     reads 100 branches.
-   - Switching: inside the kysely adapter's `firstRows`; the IR and core
-     do not change.
-3. **When the target relation is built.**
-   - Built: at each use of the member, from a recording. A scope in the
-     target that compares with the current time uses the time of each
-     query. Each use costs one replay (about 10 to 16 µs).
-   - Alternative: build once at first reflection and keep it. No replay
-     cost; a clock-reading scope is then fixed at process start.
-   - Switching: memoize in `Reflect_.relationTarget`.
-4. **Writes through an unordered relation that has conditions.**
-   - Built: they work as for a model class. `template.savedVersion
-     .create({ body: "x", ... })` inserts a version with `template_id`
-     set and nothing else filled from the relation's conditions; if the
-     values do not satisfy `savedAt is not null`, the new row is not the
-     member.
-   - Alternative: refuse writes for any relation target with conditions.
-   - Switching: one more reading of the descriptor in the write types and
-     in `Write.ts`; the descriptor would carry a second flag.
+## Open
 
-## IR questions for Patrick
-
-IR that works and is tested, where I am not sure it is the best shape.
-
-1. **`first.filter`: conditions that apply after the first row is taken.**
-   - Built: an optional `filter` list inside `Select.first` and
-     `IncludeNode.first`. `conditions` choose the candidates; `filter`
-     keeps or drops the one row taken per group.
-   - Alternative A: no IR. A scoped include of a first-row member runs
-     two statements (the first rows, then `id in (…) and <scope>`).
-   - Alternative B: a select whose source is another select (a general
-     derived table), with `first` on the inner one.
-   - Weakest point of the built one: a field inside a field, with its own
-     order of evaluation that a reader of `Select` must learn.
-2. **`Select.first` as a field of `Select`, not a statement kind of its
-   own.**
-   - Built: a field, with every combination defined (it behaves as a
-     table of the first rows, so `projection`, `count`, `order`, `limit`
-     and `annotations` apply to those rows) and tested on both
-     executors.
-   - Alternative: a separate request kind (`{ kind: "first", … }`), which
-     every exhaustive consumer would then fail to compile until it
-     handled it. A field needs the capability flag to stop an adapter
-     that ignores it from returning every row.
-3. **The default NULL placement in a `first`: `last`, in both
-   directions.**
-   - Built: an order entry written without `nulls` gets `"last"`.
-     `Association.hasOne(Version.order((v) => v.rank, "desc"), ...)` takes
-     the highest rank, never a row whose rank is NULL while another has
-     one.
-   - Alternative: Postgres' rule (NULL is the largest value: last
-     ascending, first descending), so the member agrees with
-     `Version.order((v) => v.rank, "desc").first()` run on Postgres, and
-     takes a NULL-rank row first when descending.
-   - Either way the placement is written into the IR, so every dialect
-     and the matcher agree.
-   - Cost of explicit placement: MySQL has no `NULLS LAST`, so each entry
-     becomes two sort keys there, which can stop an index from serving
-     the order.
-4. **The capability names `firstRowSubqueries` and `firstRowPerGroup`.**
-   The first follows `scalarSubqueries` and `correlatedSubqueries`. The
-   second has no precedent to follow.
-5. **`Matcher.supports` treats a column of unknown kind as text** in a
-   `first` order, and so declines. The alternative is to decline only for
-   a known text kind; an in-memory use with no `columns` hook would then
-   be served by code-point order.
+- **When the target relation is built.** Built: at each use of the
+  member, from a recording, so a scope in the target that compares with
+  the current time uses the time of each query; each use costs one replay
+  (about 10 to 16 µs). Alternative: build once at first reflection and
+  keep it; a clock-reading scope is then fixed at process start.
+  Switching is a memo in `Reflect_.relationTarget`.
+- **`Select.first` as a field of `Select`**, not a statement kind of its
+  own. A field needs the capability flag to stop an adapter that ignores
+  it from returning every row; a separate request kind would make every
+  exhaustive consumer fail to compile until it handled it.
+- **The capability names** `firstRowSubqueries` and `firstRowPerGroup`.
+- **`Matcher.supports` treats a column of unknown kind as text** in a
+  `first` order, and so declines.
 
 ## Risks and notes
 
@@ -563,6 +560,13 @@ These need no decision.
   declared a constructor of its own would lose it on records. Reflection
   refuses a non-association field in a step; a constructor in a step is
   not refused today.
+- **The lateral form has not been run on MySQL.** It needs MySQL 8.0.14
+  or later. Its SQL differs from the tested Postgres statement only in
+  the NULL placement keys.
+- **The lateral form is chosen by reading the statement's conditions**
+  (a top-level `IN` on the group column). A plugin that rewrote that
+  condition into another shape would get the window form: the same rows,
+  the slower plan.
 - **The window is module-level state.** It is safe because construction
   is synchronous and the restore is in a `finally` (tested: a throwing
   initializer, a nested reflection). It would stop being safe if

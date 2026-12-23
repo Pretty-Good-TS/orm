@@ -96,6 +96,10 @@ export class Template extends Model.define("Template", "templates", {
           { inverse: (v) => v.template },
         );
         plain = Association.hasOne(Sheet, { inverse: (s) => s.template });
+        // plain-value conditions: a write through the member fills them
+        cover = Association.hasOne(Sheet.where({ kind: "cover" }).where((s) => s.title.like("%")), {
+          inverse: (s) => s.template,
+        });
       },
   )
   .base() {}
@@ -139,6 +143,7 @@ export class Sheet extends Model.define("Sheet", "sheets", {
   id: Column.Int32.pipe(Column.generated),
   templateId: Column.Int32.pipe(Column.foreignKey(() => Template)),
   title: Column.String,
+  kind: Column.Literal("page", "cover"),
 })
   .associations(
     (Base) =>
@@ -200,7 +205,7 @@ export const pickSeed = (): { [table: string]: { [column: string]: unknown }[] }
     { id: 3, version_id: 2, text: "old draft" },
     { id: 4, version_id: 5, text: "hm" },
   ],
-  sheets: [{ id: 1, template_id: 1, title: "One" }],
+  sheets: [{ id: 1, template_id: 1, title: "One", kind: "page" }],
 });
 
 // A trait that declares a query-target member over a POLYMORPHIC inverse:

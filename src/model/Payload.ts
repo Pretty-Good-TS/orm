@@ -766,7 +766,7 @@ namespace Payload {
       : Inst[M] extends { readonly kind: "hasOne" }
         ?
             | RecordOf<TargetOf<Inst[M]>>
-            | ChildValues<TargetOf<Inst[M]>, {}, Inst[M]>
+            | ChildValues<TargetOf<Inst[M]>, Association.NarrowsOf<Inst[M]>, Inst[M]>
             | ValuesOf<TargetOf<Inst[M]>>
         : Inst[M] extends { readonly kind: "hasMany" }
           ? readonly (
@@ -803,7 +803,7 @@ namespace Payload {
       : Inst[M] extends { readonly kind: "hasOne" }
         ?
             | RecordOf<TargetOf<Inst[M]>>
-            | ChildValues<TargetOf<Inst[M]>, {}, Inst[M]>
+            | ChildValues<TargetOf<Inst[M]>, Association.NarrowsOf<Inst[M]>, Inst[M]>
             | ValuesOf<TargetOf<Inst[M]>>
             | ChangesOf<TargetOf<Inst[M]>>
         : never;

@@ -3778,7 +3778,8 @@ describe("a hasOne whose target is a relation", () => {
     await sql`create table sheets (
       id integer primary key,
       template_id integer not null references templates(id),
-      title text not null
+      title text not null,
+      kind text not null
     )`.execute(db);
     const seeded = pickSeed();
     for (const table of pickTables)
@@ -3801,7 +3802,7 @@ describe("a hasOne whose target is a relation", () => {
     return [...capturedSql];
   };
 
-  test("preload: one window-function statement for every parent", async () => {
+  test("preload: one lateral-join statement for every parent", async () => {
     const picked = await both(async (executor) =>
       (
         await Company.on(executor)
@@ -3823,8 +3824,8 @@ describe("a hasOne whose target is a relation", () => {
     const statements = await captured((executor) => Company.on(executor).includes({ oldestBranch: {} }).all());
     expect(statements).toEqual([
       'select * from "companies"',
-      'select * from (select *, row_number() over (partition by "company_id" order by "opened" asc nulls last, "id" asc nulls last) as "$first" ' +
-        'from "branches" where "company_id" in ($1, $2, $3)) as "branches" where "$first" = $4',
+      'select "branches".* from (select "company_id" as "$key" from "branches" where 1 = 0 union all select $1 union all select $2 union all select $3) as "$groups" ' +
+        'cross join lateral (select * from "branches" where "company_id" = "$groups"."$key" order by "opened" asc nulls last, "id" asc nulls last limit $4) as "branches"',
     ]);
   });
 
@@ -3863,8 +3864,9 @@ describe("a hasOne whose target is a relation", () => {
     ]);
     const statements = await captured((executor) => Template.on(executor).includes({ longest: {} }).all());
     expect(statements[1]).toBe(
-      'select * from (select *, row_number() over (partition by "template_id" order by "rank" desc nulls last, "created_at" asc nulls last, "id" asc nulls last) as "$first" ' +
-        'from "versions" where ("body" like $1 and "template_id" in ($2, $3, $4, $5))) as "versions" where "$first" = $6',
+      'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1 union all select $2 union all select $3 union all select $4) as "$groups" ' +
+        'cross join lateral (select * from "versions" where "body" like $5 and "template_id" = "$groups"."$key" ' +
+        'order by "rank" desc nulls last, "created_at" asc nulls last, "id" asc nulls last limit $6) as "versions"',
     );
     // the numbering column never reaches the records
     const [template] = await Template.on(adapter).where({ id: 1 }).includes({ longest: {} }).all();
@@ -4082,8 +4084,8 @@ describe("a hasOne whose target is a relation", () => {
     capturedSql.length = 0;
     await Folder.on(capturing).includes({ latestMemo: {} }).all();
     expect(capturedSql[1]).toBe(
-      'select * from (select *, row_number() over (partition by "subject_id" order by "id" desc nulls last) as "$first" ' +
-        'from "memos" where ("subject_type" = $1 and "subject_id" in ($2, $3))) as "memos" where "$first" = $4',
+      'select "memos".* from (select "subject_id" as "$key" from "memos" where 1 = 0 union all select $1 union all select $2) as "$groups" ' +
+        'cross join lateral (select * from "memos" where "subject_type" = $3 and "subject_id" = "$groups"."$key" order by "id" desc nulls last limit $4) as "memos"',
     );
   });
 
@@ -4107,8 +4109,9 @@ describe("a hasOne whose target is a relation", () => {
       return (await Template.on(executor).where({ id: 2 }).first())!.lowestRanked.drafts().then(() => template);
     });
     expect(statements[1]).toBe(
-      'select * from (select *, row_number() over (partition by "template_id" order by "rank" asc nulls last, "id" asc nulls last) as "$first" ' +
-        'from "versions" where "template_id" in ($1)) as "versions" where "$first" = $2 and "saved_at" is null',
+      'select "versions".* from (select "template_id" as "$key" from "versions" where 1 = 0 union all select $1) as "$groups" ' +
+        'cross join lateral (select * from "versions" where "template_id" = "$groups"."$key" order by "rank" asc nulls last, "id" asc nulls last limit $2) as "versions" ' +
+        'where "saved_at" is null',
     );
     expect(statements[3]).toBe(
       'select * from "versions" where ((select "id" as "value" from "versions" where "template_id" = $1 ' +
@@ -4180,6 +4183,61 @@ describe("a hasOne whose target is a relation", () => {
         ).map((row) => row["id"]),
       ).toEqual([4]);
     }
+  });
+
+  test("the three compilations agree: lateral join, window function (SQLite's form), and memory", async () => {
+    // the same adapter declared as SQLite compiles the window form, which
+    // Postgres runs too
+    const windowed = new KyselyAdapter(
+      new Kysely({ dialect: capturingDialect(pgliteDialect(client), capturedSql) }),
+      { dialect: "sqlite", canonicalJson: true },
+    );
+    const read = async (executor: Adapter) =>
+      (
+        await Template.on(executor)
+          .order((t) => t.id)
+          .includes({
+            draftVersion: { remarks: {} },
+            lowestRanked: Model.scoped(Version.scopes.drafts, {}),
+            rankedNullsFirst: {},
+            longest: {},
+          })
+          .all()
+      ).map((t) => [
+        t.draftVersion?.id ?? null,
+        t.draftVersion?.remarks.length ?? null,
+        t.lowestRanked.drafts()?.id ?? null,
+        t.rankedNullsFirst?.id ?? null,
+        t.longest?.id ?? null,
+      ]);
+    const lateral = await read(adapter);
+    capturedSql.length = 0;
+    expect(await read(windowed)).toEqual(lateral);
+    expect(capturedSql.filter((statement) => statement.includes("row_number() over")).length).toBe(4);
+    expect(capturedSql.some((statement) => statement.includes("lateral"))).toBe(false);
+    expect(await read(fake)).toEqual(lateral);
+  });
+
+  test("the lateral preload reads one row per parent through an index on (parent key, order column, id)", async () => {
+    await sql`create table plan_branches (
+      id integer primary key, company_id integer not null, city text not null, opened integer not null
+    )`.execute(db);
+    await sql`insert into plan_branches (id, company_id, city, opened)
+      select n, n % 200, 'c', n % 37 from generate_series(1, 20000) as n`.execute(db);
+    await sql`create index plan_branches_first on plan_branches (company_id, opened, id)`.execute(db);
+    await sql`analyze plan_branches`.execute(db);
+    const plan = await sql<{ "QUERY PLAN": string }>`explain (analyze, costs off, timing off, summary off)
+      select "plan_branches".* from (select "company_id" as "$key" from "plan_branches" where 1 = 0
+        union all select 1 union all select 2 union all select 3) as "$groups"
+      cross join lateral (select * from "plan_branches" where "company_id" = "$groups"."$key"
+        order by "opened" asc nulls last, "id" asc nulls last limit 1) as "plan_branches"`.execute(db);
+    const lines = plan.rows.map((row) => row["QUERY PLAN"]);
+    process.env["ORM_EXPLAIN_LOG"] && (await import("node:fs")).appendFileSync(process.env["ORM_EXPLAIN_LOG"], lines.join("\n") + "\n");
+    const text = lines.join("\n");
+    expect(text).toMatch(/Index Scan using plan_branches_first/);
+    // one row read per parent: the index scan runs three times, one row each
+    expect(text).toMatch(/Index Scan using plan_branches_first[^\n]*rows=1(\.00)? loops=3/);
+    expect(text).not.toMatch(/Sort|WindowAgg/);
   });
 
   test("composed into a hand-written kysely query through relation.filter", async () => {

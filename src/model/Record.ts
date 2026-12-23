@@ -65,10 +65,11 @@ export type HandleQuery<T> = {
   readonly query: RelationQuery<Orm.DefaultAdapter, TableOfClass<T>>;
 };
 
-/** A first-row hasOne (has-one-relation-target.md) has no native anchor:
- * the anchor's WHERE would cover every row the first is taken from. Its
- * `query` member reads as `never`, so any use of it is a compile error. */
-type Unanchored<H> = H extends undefined ? H : H & { readonly query: never };
+/** A singular handle's anchor. A first-row hasOne
+ * (has-one-relation-target.md) has none, on the member and on every scope
+ * call on it: its `query` reads as `never`, so any use is a compile
+ * error. */
+type OneQuery<T, Anchored extends boolean> = Anchored extends false ? { readonly query: never } : HandleQuery<T>;
 
 /** Preloaded plural values are the plain array (effect.md §3). */
 export type LoadedMany<R> = R[];
@@ -468,6 +469,7 @@ type OneScopeCalls<
   Children,
   NAcc,
   L extends Loadedness,
+  Anchored extends boolean = true,
 > = ChainAtCap<Chain> extends true
   ? unknown
   : [keyof ScopesOf<T>] extends [never]
@@ -478,7 +480,7 @@ type OneScopeCalls<
   ) => { readonly [Scope.exprBrand]: { readonly n: infer SN; readonly opaque: infer SO } }
     ? <const A extends P>(
         ...args: A
-      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, L>
+      ) => OneSubHandle<T, B, [...Chain, { name: S; args: A; opaque: SO }], Children, NAcc & SN, L, Anchored>
     : never;
 };
 
@@ -494,11 +496,12 @@ type OneSubHandle<
   Children,
   NAcc,
   L extends Loadedness,
+  Anchored extends boolean = true,
 > = ChainServed<B, Chain> extends true
   ?
       | (RecordType<InstanceType<T>, Children, NAcc, L> &
-          OneScopeCalls<T, B, Chain, Children, NAcc, L> &
-          HandleQuery<T>)
+          OneScopeCalls<T, B, Chain, Children, NAcc, L, Anchored> &
+          OneQuery<T, Anchored>)
       | undefined
   : MaybeUnloaded<
       false,
@@ -508,8 +511,8 @@ type OneSubHandle<
         RecordType<InstanceType<T>, {}, NAcc, L>,
         RecordType<InstanceType<T>, {}, NAcc, L> | undefined
       > &
-        OneScopeCalls<T, B, Chain, Children, NAcc, L> &
-        HandleQuery<T>
+        OneScopeCalls<T, B, Chain, Children, NAcc, L, Anchored> &
+        OneQuery<T, Anchored>
     >;
 
 // Loadedness at the record level is decided by this phantom, not by the
@@ -775,13 +778,14 @@ export type SingularHandle<
   Creatable extends boolean = false,
   Owner = never,
   Assoc = never,
-> = SingularBranch<T, NormalizeValue<IV>, Required, L, Creatable, Owner, Assoc>;
+  Anchored extends boolean = true,
+> = SingularBranch<T, NormalizeValue<IV>, Required, L, Creatable, Owner, Assoc, Anchored>;
 // Only the EXACT unloaded form creates: the accepting form (`"atLeast"`)
 // may hold the loaded record, which is the record itself and has no
 // `create`, and a loaded record must stay assignable to it.
 type MaybeCreate<T extends Class, Creatable extends boolean, Owner, L extends Loadedness, Assoc> = Creatable extends true
   ? L extends "exact"
-    ? Payload.HandleCreate<T, Owner, {}, Assoc>
+    ? Payload.HandleCreate<T, Owner, Association.NarrowsOf<Assoc>, Assoc>
     : unknown
   : unknown;
 
@@ -802,14 +806,15 @@ type SingularBranch<
   Creatable extends boolean = false,
   Owner = never,
   Assoc = never,
+  Anchored extends boolean = true,
 > = [IV] extends [never]
   ? MaybeUnloaded<
       Required,
       L,
       UnloadedOne<T, Required, L> &
         MaybeCreate<T, Creatable, Owner, L, Assoc> &
-        OneScopeCalls<T, "none", [], {}, {}, L> &
-        HandleQuery<T> &
+        OneScopeCalls<T, "none", [], {}, {}, L, Anchored> &
+        OneQuery<T, Anchored> &
         ServesPhantom<never> &
         ChildrenPhantom<T, {}, L>
     >
@@ -820,7 +825,7 @@ type SingularBranch<
         UnloadedOne<T, Required, L> &
           MaybeCreate<T, Creatable, Owner, L, Assoc> &
           OneScopeCalls<T, Scope.DNF<IV>, [], {}, {}, L> &
-          HandleQuery<T> &
+          OneQuery<T, Anchored> &
           ServesPhantom<ServesSpace<Scope.DNF<IV>>, ExactSpace<Scope.DNF<IV>>> &
           ChildrenPhantom<T, {}, L>
       >
@@ -831,15 +836,15 @@ type SingularBranch<
           UnloadedOne<T, Required, L> &
             MaybeCreate<T, Creatable, Owner, L, Assoc> &
             OneScopeCalls<T, Scope.DNF<E>, [], ChildrenOf<IV>, {}, L> &
-            HandleQuery<T> &
+            OneQuery<T, Anchored> &
             ServesPhantom<ServesSpace<Scope.DNF<E>>, ExactSpace<Scope.DNF<E>>> &
             ChildrenPhantom<T, ChildrenOf<IV>, L>
         >
       : MaybeHandle<
           Required,
           RecordType<InstanceType<T>, IV, {}, L> &
-            OneScopeCalls<T, "all", [], IV, {}, L> &
-            HandleQuery<T> &
+            OneScopeCalls<T, "all", [], IV, {}, L, Anchored> &
+            OneQuery<T, Anchored> &
             ServesPhantom<unknown> &
             ChildrenPhantom<T, IV, L>
         >;
@@ -1141,12 +1146,10 @@ type LoadedMember<Inst, I, N, L extends Loadedness, K extends keyof Inst> = Inst
         // (has-one-relation-target.md)
         Inst[K] extends { readonly first: true } ? false : true,
         Inst,
-        Inst[K]
-      > extends infer H
-      ? Inst[K] extends { readonly first: true }
-        ? Unanchored<H>
-        : H
-      : never
+        Inst[K],
+        // nor a native anchor, on the member or on a scope call on it
+        Inst[K] extends { readonly first: true } ? false : true
+      >
     : Inst[K] extends {
             readonly [Association.brand]: true;
             readonly kind: "belongsTo";

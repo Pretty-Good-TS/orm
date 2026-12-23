@@ -559,7 +559,9 @@ so two rows that tie are always taken the same way. An order entry
 written without a NULL placement puts NULLs last, on every dialect.
 
 A relation with **no** `order` is an ordinary `hasOne` over the rows it
-selects: at most one row is expected, and it takes writes.
+selects: at most one row is expected, and it takes writes. A write through it
+fills the relation's plain-value conditions, as
+`Model.where({...}).create(...)` does.
 
 A first-row member reads like any `hasOne`:
 
@@ -578,9 +580,10 @@ await template.lowestRanked.drafts();              // the first row, if it is in
 ```
 
 - The preload is one statement per member, whatever the number of
-  parents: a window function numbers each parent's rows in the
-  relation's order and the first is kept. It gates on the
-  `firstRowPerGroup` capability.
+  parents. On Postgres and MySQL it is a lateral join that reads one row
+  per parent through an index on (parent key, order columns, id); on
+  SQLite a window function numbers each parent's rows and the first is
+  kept. It gates on the `firstRowPerGroup` capability.
 - In `where`, `order`, `annotate` and `pluck` the member is a subquery
   with `ORDER BY … LIMIT 1`. It gates on `firstRowSubqueries`. The
   kysely adapter declares both on every dialect. The lazy load is an

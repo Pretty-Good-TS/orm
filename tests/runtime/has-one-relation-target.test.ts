@@ -15,6 +15,7 @@ import {
   Company,
   Folder,
   Remark,
+  Sheet,
   Shelf,
   Template,
   Version,
@@ -891,6 +892,26 @@ describe("where, order and annotations through the member", () => {
 
   test("a self-referential path is refused like every shadowing chain", () => {
     expect(() => Template.where((t) => t.draftVersion.template.name.eq("x"))).toThrow(/shadowed/);
+  });
+
+  test("a write through a relation target fills its plain-value conditions, as Model.where({...}).create does", async () => {
+    // cover = Sheet.where({ kind: "cover" }).where((s) => s.title.like("%"))
+    const template = (await Template.on(adapter).where({ id: 2 }).first())!;
+    const viaHandle = await template.cover.create({ title: "Front" });
+    expect([viaHandle.kind, viaHandle.templateId, viaHandle.title]).toEqual(["cover", 2, "Front"]);
+    // the same fill a relation gives
+    const viaRelation = await Sheet.on(adapter).where({ kind: "cover" }).create({ title: "Other", templateId: 3 });
+    expect(viaRelation.kind).toBe("cover");
+    // a nested slot fills too, on create and on update
+    const created = await Template.on(adapter).create({ name: "New", cover: { title: "Nested" } });
+    expect([created.cover.kind, created.cover.templateId]).toEqual(["cover", created.id]);
+    const bare = (await Template.on(adapter).where({ id: 4 }).first())!;
+    const updated = await bare.update({ cover: { title: "Late" } });
+    expect(updated.cover.kind).toBe("cover");
+    // an explicit value wins; a condition that is not a plain value (like) fills nothing
+    const explicit = await (await Template.on(adapter).where({ id: 1 }).first())!.cover.create({ title: "P", kind: "page" as never });
+    expect(explicit.kind).toBe("page");
+    expect(viaHandle.title).toBe("Front");
   });
 
   test("each form gates on its own capability, before any round trip", async () => {

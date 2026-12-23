@@ -58,6 +58,34 @@ const bindValue = (value: unknown): unknown => {
  * under; never returned. */
 const FIRST_COLUMN = "$first";
 
+/** The derived table of group keys a lateral `Select.first` is driven by,
+ * and its one column. */
+const GROUP_SOURCE = "$groups";
+const GROUP_KEY = "$key";
+
+/** The groups a `Select.first` statement asks for, when it names them: a
+ * top-level `per IN (values)` condition over plain non-null values. The
+ * distinct values, and the statement's other conditions. */
+const groupValues = (
+  conditions: readonly Query.Condition[],
+  per: string,
+): { readonly values: readonly unknown[]; readonly rest: readonly Query.Condition[] } | undefined => {
+  const index = conditions.findIndex(
+    (c) =>
+      "operand" in c &&
+      "column" in c.operand &&
+      c.operand.column === per &&
+      c.op === "in" &&
+      "value" in c &&
+      Array.isArray(c.value) &&
+      c.value.length > 0 &&
+      c.value.every((value) => value !== null && typeof value !== "object"),
+  );
+  if (index === -1) return undefined;
+  const values = [...new Set((conditions[index] as { readonly value: readonly unknown[] }).value)];
+  return { values, rest: conditions.filter((_c, i) => i !== index) };
+};
+
 const OPERATORS = {
   eq: "=",
   neq: "!=",
@@ -870,9 +898,12 @@ export class KyselyAdapter<
    * positional alias (`$a:<index>`, never a caller key). */
   private selectRows(
     from: SelectQueryBuilder<any, any, any>,
-    annotations: Query.Annotations | undefined
+    annotations: Query.Annotations | undefined,
+    /** Named when the source is a `first` (`firstRows`), which may join
+     * a driver table beside the rows: the table's columns only. */
+    table?: string
   ): SelectQueryBuilder<any, any, any> {
-    const all = from.selectAll();
+    const all = table === undefined ? from.selectAll() : from.selectAll(table);
     if (annotations === undefined || annotations.entries.length === 0) return all;
     return all.select((eb) =>
       annotations.entries.map((entry, index) =>
@@ -902,20 +933,16 @@ export class KyselyAdapter<
     // compile. `distinct` is SQL DISTINCT. Include trees never reach this
     // method: the lower-includes plugin in the default set turns them into
     // the flat child statements this method runs.
-    // With `first` the statement reads from the derived table of first
-    // rows (`firstRows`), named like the table, so everything below
-    // compiles unchanged.
+    // With `first` the statement reads from the first rows (`firstRows`),
+    // under the table's own name, so everything below compiles unchanged.
     const first = query.first;
-    const source = first === undefined ? query.table : this.firstRows(query, first);
-    const from = (): SelectQueryBuilder<any, any, any> => {
-      const base = this.raw.selectFrom(source as any) as SelectQueryBuilder<any, any, any>;
-      return first === undefined
-        ? this.withConditions(base, query.conditions)
-        : this.withConditions(base.where(FIRST_COLUMN, "=", 1), first.filter ?? []);
-    };
+    const from = (): SelectQueryBuilder<any, any, any> =>
+      first === undefined
+        ? this.withConditions(this.raw.selectFrom(query.table) as SelectQueryBuilder<any, any, any>, query.conditions)
+        : this.firstRows(query, first);
     let qb: SelectQueryBuilder<any, any, any> =
       projection === undefined
-        ? this.selectRows(from(), query.annotations)
+        ? this.selectRows(from(), query.annotations, first === undefined ? undefined : query.table)
         : from().select((eb) =>
             projection.entries.map((entry, index) =>
               (this.compileOperand(eb, entry.value) as any).as(`$p:${index}`),
@@ -931,13 +958,48 @@ export class KyselyAdapter<
     return rows;
   }
 
-  /** `Select.first` as a derived table (has-one-relation-target.md): the
-   * rows passing the statement's conditions, numbered within each value of
-   * `per` by the order, aliased as the table itself so the enclosing
-   * statement reads its columns unchanged. The caller keeps row 1 and
-   * applies `first.filter`. */
-  private firstRows(query: Query.Select, first: NonNullable<Query.Select["first"]>) {
-    return this.withConditions(
+  /** `Select.first` (has-one-relation-target.md) as the FROM of a
+   * statement: the first row under `first.order` for each value of
+   * `first.per` among the rows passing the statement's conditions, under
+   * the table's own name, with `first.filter` applied to those rows. Two
+   * compilations, the same rows:
+   *
+   * - **A lateral join**, on Postgres and MySQL, when the statement names
+   *   the groups it wants as a top-level `per IN (values)` condition (what
+   *   the include plan sends: the parents' keys). One derived row per
+   *   value drives a correlated `ORDER BY … LIMIT 1` subquery, so with an
+   *   index on (per, order columns) the database reads one row per group.
+   *   The driver's first arm selects `per` from the table with a false
+   *   WHERE: it returns nothing and gives the bound values the column's
+   *   type.
+   * - **A window function** otherwise (SQLite has no lateral join; a
+   *   statement with no such condition has no list of groups to drive
+   *   one): the rows numbered within each group by the order, keeping
+   *   row 1. It reads every candidate row. */
+  private firstRows(
+    query: Query.Select,
+    first: NonNullable<Query.Select["first"]>,
+  ): SelectQueryBuilder<any, any, any> {
+    const groups = this.dialect === "sqlite" ? undefined : groupValues(query.conditions, first.per);
+    if (groups !== undefined) {
+      const driver = sql`(select ${sql.ref(first.per)} as ${sql.ref(GROUP_KEY)} from ${sql.table(query.table)} where 1 = 0${sql.join(
+        groups.values.map((value) => sql` union all select ${bindValue(value)}`),
+        sql``,
+      )})`;
+      const one = this.applyOrderFragments(
+        this.withConditions(this.raw.selectFrom(query.table).selectAll(), groups.rest).where(
+          sql<SqlBool>`${sql.ref(first.per)} = ${sql.ref(`${GROUP_SOURCE}.${GROUP_KEY}`)}`,
+        ),
+        first.order,
+      ).limit(1);
+      return this.withConditions(
+        (this.raw.selectFrom(driver.as(GROUP_SOURCE)) as SelectQueryBuilder<any, any, any>).crossJoinLateral(
+          one.as(query.table),
+        ) as SelectQueryBuilder<any, any, any>,
+        first.filter ?? [],
+      );
+    }
+    const numbered = this.withConditions(
       this.raw
         .selectFrom(query.table)
         .selectAll()
@@ -948,6 +1010,18 @@ export class KyselyAdapter<
         ),
       query.conditions,
     ).as(query.table);
+    return this.withConditions(
+      (this.raw.selectFrom(numbered as any) as SelectQueryBuilder<any, any, any>).where(FIRST_COLUMN, "=", 1),
+      first.filter ?? [],
+    );
+  }
+
+  private applyOrderFragments<QB extends SelectQueryBuilder<any, any, any>>(
+    qb: QB,
+    order: readonly Query.OrderEntry[],
+  ): QB {
+    for (const fragment of this.orderFragments(order)) qb = qb.orderBy(fragment as any) as QB;
+    return qb;
   }
 
   /** The aggregation statement: WHERE from the relation, GROUP BY the key
@@ -1001,18 +1075,11 @@ export class KyselyAdapter<
     const filtered = (): SelectQueryBuilder<any, any, any> =>
       first === undefined
         ? this.withConditions(this.raw.selectFrom(query.table) as SelectQueryBuilder<any, any, any>, query.conditions)
-        : this.withConditions(
-            (this.raw.selectFrom(this.firstRows(query, first) as any) as SelectQueryBuilder<any, any, any>).where(
-              FIRST_COLUMN,
-              "=",
-              1,
-            ),
-            first.filter ?? [],
-          );
+        : this.firstRows(query, first);
     // limit/offset in the IR bound the counted set (count the page, not the
     // table) — that needs a subquery.
     if (query.limit !== undefined || query.offset !== undefined) {
-      let inner = filtered().selectAll();
+      let inner = first === undefined ? filtered().selectAll() : filtered().selectAll(query.table);
       inner = this.applyOrder(inner, query.order);
       if (query.limit !== undefined) inner = inner.limit(query.limit);
       if (query.offset !== undefined) inner = inner.offset(query.offset);

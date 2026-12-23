@@ -750,7 +750,20 @@ namespace Write {
                 return {
                   kind: "node",
                   node: yield* nested(
-                    createNode(target, { ...slot.values, ...injected }, Relation_.stateOf(Relation_.create(target, { adapter: tx }))!, tx),
+                    // a relation target's conditions ride the insert's
+                    // relation, so its plain-value equalities fill the row
+                    // as `Model.where({...}).create(...)` does
+                    createNode(
+                      target,
+                      { ...slot.values, ...injected },
+                      Relation_.stateOf(
+                        Relation_.create(target, {
+                          adapter: tx,
+                          conditions: Reflect_.relationTarget(model, key, association)?.conditions ?? [],
+                        }),
+                      )!,
+                      tx,
+                    ),
                     ...prefix,
                   ),
                 };
