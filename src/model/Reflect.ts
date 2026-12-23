@@ -1226,6 +1226,50 @@ namespace Reflect_ {
     };
   };
 
+  /** What a polymorphic belongsTo narrowed to one of its targets
+   * (`b.template.is(BookableTemplate)`, polymorphic-narrowing.md) reads: a
+   * plain belongsTo to `target` over `foreignKey`, for exactly the rows
+   * whose `typeColumn` holds `type`. Both columns are on the OWNER's
+   * table. */
+  export type NarrowedRouting = {
+    readonly target: any;
+    readonly foreignKey: string;
+    readonly typeColumn: string;
+    readonly type: string;
+  };
+
+  /** The routing of a polymorphic belongsTo narrowed to `target`, which
+   * must be one of the member's declared targets. Synchronous, so the
+   * targets must have settled (the rule of every ref builder). */
+  export const narrowedRouting = (
+    ownerCls: any,
+    key: string,
+    association: Association.PolymorphicBelongsTo<any>,
+    target: unknown,
+  ): NarrowedRouting => {
+    const named = typeof target === "function" ? (target as { readonly modelName?: unknown }).modelName : undefined;
+    const what = `"${key}".is(${typeof named === "string" ? named : "..."}) on ${of(ownerCls).name}`;
+    const targets = peekPolymorphicTargets(ownerCls, key, association);
+    if (targets === undefined)
+      throw new Error(
+        `${what}: the member's code-split targets have not resolved yet; await any query touching the ` +
+          `member once, then narrow it.`,
+      );
+    const names = targets.map((cls) => of(cls).name).join(", ");
+    if (typeof named !== "string")
+      throw new Error(`${what} takes one of the member's target classes: ${names}.`);
+    if (!targets.includes(target as Class))
+      throw new Error(`${what}: ${named} is not a target of the member. Its targets are ${names}.`);
+    const ref = polymorphicRef(ownerCls, key, association);
+    if (ref.layout !== "columns")
+      throw new Error(
+        `${what}: the member stores its reference in one column (the ${ref.layout} layout), and is(...) reads ` +
+          `only the type and id column pair so far. Load the member and test it with Model.is, or use the ` +
+          `adapter's native query.`,
+      );
+    return { target, foreignKey: ref.idColumn, typeColumn: ref.typeColumn, type: named };
+  };
+
   /** Foreign-key column on the target table for a hasMany/hasOne whose
    * named inverse is a plain belongsTo: that member's own key (picked or
    * convention). A polymorphic inverse routes through `polymorphicRouting`

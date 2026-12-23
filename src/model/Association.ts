@@ -764,6 +764,15 @@ namespace Association {
     ? InstanceType<T>
     : never;
 
+  /** Union of a polymorphic belongsTo member's target CLASSES: what the
+   * member's `is(Target)` takes. */
+  export type PolyTargetClass<V> = V extends {
+    readonly [brand]: true;
+    readonly targets: readonly (() => infer T extends Class)[];
+  }
+    ? T
+    : never;
+
   /** Union of a polymorphic belongsTo member's target instances. */
   export type PolyTarget<V> = V extends {
     readonly [brand]: true;

@@ -159,25 +159,28 @@ export const native = <T extends Adapter.NativeTables<Orm.DefaultAdapter>>(
     [nativeBrand]: true,
   }) as unknown as NativeWhereExpr<T>;
 
-/** Native predicates execute in the scope of ONE table; this walks freshly
- * added conditions and refuses one declared for a table other than the one
- * it would filter (subquery/exists conditions switch scope to their own
+/** What every entry point checks of freshly added conditions, at any
+ * depth: that each is a condition (`refuseMember`), and that a native
+ * predicate is written for the table it filters. Native predicates execute
+ * in the scope of ONE table, so one declared for a table other than the one
+ * it would filter is refused (subquery/exists conditions switch scope to their own
  * table — a native inside a `some(...)` filter names the TARGET's table).
  * The type-level check at `where` catches direct use; this catches what the
  * types cannot see — natives nested through combinators or builders, where
  * the table phantom has been erased to WhereExpr. */
-const assertNativeTables = (
+const assertConditions = (
   table: string,
   conditions: readonly Query.Condition[],
 ): void => {
   for (const c of conditions) {
-    if ("or" in c) assertNativeTables(table, c.or);
-    else if ("and" in c) assertNativeTables(table, c.and);
-    else if ("not" in c) assertNativeTables(table, [c.not]);
+    refuseMember(c);
+    if ("or" in c) assertConditions(table, c.or);
+    else if ("and" in c) assertConditions(table, c.and);
+    else if ("not" in c) assertConditions(table, [c.not]);
     else if ("subquery" in c)
-      assertNativeTables(c.subquery.table, c.subquery.conditions);
+      assertConditions(c.subquery.table, c.subquery.conditions);
     else if ("exists" in c)
-      assertNativeTables(c.exists.table, c.exists.conditions);
+      assertConditions(c.exists.table, c.exists.conditions);
     else if ("native" in c && c.table !== table)
       throw new Error(
         `Condition.native("${c.table}", ...) used in a query over "${table}": a ` +
@@ -1041,7 +1044,7 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
       [K in keyof TI as IsAssociationKey<TI, K> extends true ? K : never]: [
         Association.Target<TI[K]>,
       ] extends [never]
-        ? PolymorphicRefRefused
+        ? Orm.TypeError<"a polymorphic member spans several tables; filter per target model">
         : TI[K] extends PluralAssociation
           ? PluralAggregates<Association.Target<TI[K]>>
           : PathRefs<Association.Target<TI[K]>, readonly [...D, unknown]>;
@@ -1051,19 +1054,26 @@ export type PathRefs<TI, D extends readonly unknown[]> = D["length"] extends 4
  * (`some`/`none`/`every`) and aggregate; singular members filter and open
  * a path. */
 type AssociationWhereRef<V> = [Association.Target<V>] extends [never]
-  ? PolymorphicRefRefused
+  ? PolymorphicWhereRef<V>
   : V extends PluralAssociation
     ? ExistsRef<Association.Target<V>> & PluralAggregates<Association.Target<V>>
     : ExistsRef<Association.Target<V>> & PathRefs<Association.Target<V>, readonly []>;
-/** A polymorphic member spans several tables and has no ref surface; the
- * refusal sits in the VALUE position so the key filter stays by name. */
-type PolymorphicRefRefused = Orm.TypeError<"a polymorphic member spans several tables; filter per target model">;
+/** A polymorphic member's ref surface (polymorphic-narrowing.md): the
+ * member spans several tables, so its one method picks a target, and what
+ * comes back is the ref surface a plain belongsTo to that target has. */
+type PolymorphicWhereRef<V> = {
+  /** The member as a belongsTo to one of its targets, for the rows whose
+   * reference names that target: `b.template.is(Service).some(...)`. Not a
+   * condition by itself; `.some()` asks whether the row's template is a
+   * Service that exists. */
+  is<C extends Association.PolyTargetClass<V>>(target: C): ExistsRef<InstanceType<C>>;
+};
 
 /** The expression-builder callback parameter: a homomorphic column-ref
  * projection (property accesses, never strings — they rename), plus
- * existence filters, aggregates, and path refs for the single-target
- * association members (polymorphic members span several tables and are
- * excluded — filter per target model). */
+ * existence filters, aggregates, and path refs for the association
+ * members (a polymorphic member spans several tables: `is(Target)` picks
+ * the one to filter by). */
 export type WhereRefs<Inst> = {
   [K in keyof Inst as Refuse<Inst, IsColumnKey<Inst, K> extends true ? K : never>]: RefuseValue<
     Inst,
@@ -1965,6 +1975,23 @@ const outerRefSym = Symbol("orm.ref.outerRef");
 // built Query.Scalar under it; own-column positions carry it `?: never`).
 const scalarSym = Symbol("orm.scalarRef");
 
+/** On every association member's ref surface: how the member is written, for
+ * the refusal of a member used where a condition belongs. */
+const memberSym = Symbol("orm.memberRef");
+
+/** An association member (`b.template`, `b.template.is(Service)`) is not a
+ * condition. Untyped code that returns one from a builder is refused by
+ * name; it would otherwise travel as an empty condition. */
+const refuseMember = (value: unknown): void => {
+  if (value === null || typeof value !== "object") return;
+  const member = (value as { readonly [memberSym]?: string })[memberSym];
+  if (member !== undefined)
+    throw new Error(
+      `${member} is a member of the model, not a condition; ask about its rows with ` +
+        `.some(), .none() or .every(...).`,
+    );
+};
+
 /** Identity of one expression-builder invocation: which scope a ref came
  * from, and the table outer references to it are qualified with. */
 type RefScope = { readonly token: object; readonly table: string };
@@ -1987,10 +2014,11 @@ const existsFilterConditions = (
     const condition = dnfCondition(target, Scope.dnfOf(filter));
     return condition === undefined ? [] : [condition];
   }
-  if (typeof filter === "function")
-    return [
-      (filter as (refs: any) => Query.Condition)(whereRefs(target, parent)),
-    ];
+  if (typeof filter === "function") {
+    const condition = (filter as (refs: any) => Query.Condition)(whereRefs(target, parent));
+    refuseMember(condition);
+    return [condition];
+  }
   throw new Error(
     `some/none take a scope expression (Model.scopes.x) or a builder ` +
       `callback, got ${JSON.stringify(filter)}.`,
@@ -2023,25 +2051,29 @@ const hasOuterRefs = (
  * have settled, like the native-anchor path. UNCORRELATED filters emit the
  * `subquery` (IN) form, which every adapter can run (a lowering plugin splits it);
  * filters referencing the enclosing builder's columns emit the correlated
- * `exists` form, which adapters must execute themselves. */
+ * `exists` form, which adapters must execute themselves. A polymorphic
+ * member filters once `narrowed` to a target: the belongsTo's condition
+ * with the type column's beside it. */
 const existsRef = (
   model: any,
   key: string,
   association: Association.Any,
   scope: RefScope,
+  narrowed?: Reflect_.NarrowedRouting,
 ) => {
+  const member = narrowed === undefined ? `"${key}"` : `"${key}".is(${narrowed.type})`;
   const build = (
     filter: unknown,
     negateInner: boolean,
     verb: string,
   ): Query.Condition => {
     const ownerName = Reflect_.of(model).name;
-    if (association.kind === "polymorphicBelongsTo")
-      throw new Error(
-        `"${key}".${verb} on ${ownerName}: a polymorphic member spans several ` +
-          `tables — existence filters need a single target.`,
-      );
-    const target = Association.syncTarget(association);
+    const target =
+      narrowed !== undefined
+        ? narrowed.target
+        : association.kind === "polymorphicBelongsTo"
+          ? refusePolymorphic(model, key, verb)
+          : Association.syncTarget(association);
     if (!target)
       throw new Error(
         `"${key}".${verb} on ${ownerName}: the association's code-split target ` +
@@ -2070,43 +2102,48 @@ const existsRef = (
     const refuseShadow = (...joins: readonly any[]) => {
       if (correlated && chainTables(...joins).includes(scope.table))
         throw new Error(
-          `"${key}".${verb} on ${ownerName}: a correlated reference to ` +
+          `${member}.${verb} on ${ownerName}: a correlated reference to ` +
             `"${scope.table}" would be shadowed — the same table appears ` +
             `inside the subquery, and the IR carries no aliases to ` +
             `disambiguate. Use the native anchor for self-referential ` +
             `correlation.`,
         );
     };
-    if (association.kind === "belongsTo") {
-      const foreignKey = Reflect_.belongsToForeignKey(model, key, association);
-      if (correlated) {
-        refuseShadow();
-        return {
-          exists: {
-            model: targetMeta.name,
-            table: targetMeta.table,
-            conditions: [
-              {
-                operand: { column: "id" },
-                op: "eq",
-                outerColumn: foreignKey,
-                outerTable: scope.table,
-              },
-              ...inner,
-            ],
-          },
-        };
-      }
-      return {
-        operand: { column: foreignKey },
-        op: "in",
-        subquery: {
-          model: targetMeta.name,
-          table: targetMeta.table,
-          select: "id",
-          conditions: inner,
-        },
-      };
+    if (association.kind === "belongsTo" || association.kind === "polymorphicBelongsTo") {
+      const foreignKey =
+        association.kind === "belongsTo"
+          ? Reflect_.belongsToForeignKey(model, key, association)
+          : narrowed!.foreignKey;
+      if (correlated) refuseShadow();
+      const names: Query.Condition = correlated
+        ? {
+            exists: {
+              model: targetMeta.name,
+              table: targetMeta.table,
+              conditions: [
+                {
+                  operand: { column: "id" },
+                  op: "eq",
+                  outerColumn: foreignKey,
+                  outerTable: scope.table,
+                },
+                ...inner,
+              ],
+            },
+          }
+        : {
+            operand: { column: foreignKey },
+            op: "in",
+            subquery: {
+              model: targetMeta.name,
+              table: targetMeta.table,
+              select: "id",
+              conditions: inner,
+            },
+          };
+      // The type column is on this builder's own row, so its condition
+      // stays outside the subquery, which keeps the semi-join uncorrelated.
+      return narrowed === undefined ? names : { and: [typeCondition(narrowed), names] };
     }
     if (
       association.kind === "hasManyThrough" ||
@@ -2299,22 +2336,24 @@ const existsRef = (
   // UNKNOWN in SQL and the matcher alike), but "no associated row"
   // plainly includes them — the IS NULL arm says so explicitly. (`every`
   // negates the same way, which is exactly its vacuous truth: a NULL fk
-  // means no associated row, and no row fails the filter.)
-  const negate = (condition: Query.Condition): Query.Condition =>
-    association.kind === "belongsTo"
-      ? {
-          or: [
-            {
-              operand: {
-                column: Reflect_.belongsToForeignKey(model, key, association),
-              },
-              op: "isNull",
-              value: null,
-            },
-            { not: condition },
-          ],
-        }
-      : { not: condition };
+  // means no associated row, and no row fails the filter.) A narrowed
+  // polymorphic member says it for both halves of its reference; a row
+  // that names another target makes the type condition plainly false.
+  const negate = (condition: Query.Condition): Query.Condition => {
+    const nullable =
+      narrowed !== undefined
+        ? [narrowed.typeColumn, narrowed.foreignKey]
+        : association.kind === "belongsTo"
+          ? [Reflect_.belongsToForeignKey(model, key, association)]
+          : [];
+    if (nullable.length === 0) return { not: condition };
+    return {
+      or: [
+        ...nullable.map((column) => ({ operand: { column }, op: "isNull" as const, value: null })),
+        { not: condition },
+      ],
+    };
+  };
   const some = (filter?: unknown): Query.Condition =>
     build(filter, false, "some");
   const none = (filter?: unknown): Query.Condition =>
@@ -2326,14 +2365,59 @@ const existsRef = (
   const every = (filter?: unknown): Query.Condition => {
     if (filter === undefined)
       throw new Error(
-        `"${key}".every on ${Reflect_.of(model).name}: every takes a ` +
+        `${member}.every on ${Reflect_.of(model).name}: every takes a ` +
           `target-side filter — every() with no filter would be vacuously ` +
           `true for every record.`,
       );
     return negate(build(filter, true, "every"));
   };
-  return { some, none, every };
+  return { some, none, every, [memberSym]: `${member} on ${Reflect_.of(model).name}` };
 };
+
+/** The type half of a narrowed polymorphic reference, as a condition on the
+ * row that holds it. */
+const typeCondition = (narrowed: Reflect_.NarrowedRouting): Query.Condition => ({
+  operand: { column: narrowed.typeColumn },
+  op: "eq",
+  value: narrowed.type,
+});
+
+/** Anything but `is` read off a polymorphic member: the member spans
+ * several tables, so there is no one target to filter or read. */
+const refusePolymorphic = (model: any, key: string, read: string): never => {
+  throw new Error(
+    `"${key}".${read} on ${Reflect_.of(model).name}: a polymorphic member spans several tables; ` +
+      `pick the target first, ${key}.is(Target).${read}.`,
+  );
+};
+
+/** Runtime of PolymorphicWhereRef: `is(Target)`, and a refusal by name for
+ * everything a single-target member would answer. */
+const polymorphicRef = (
+  model: any,
+  key: string,
+  association: Association.PolymorphicBelongsTo<any>,
+  scope: RefScope,
+): any =>
+  new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === memberSym) return `"${key}" on ${Reflect_.of(model).name}`;
+        if (typeof prop !== "string" || prop in Object.prototype) return undefined;
+        if (prop === "is")
+          return (target: unknown) =>
+            existsRef(
+              model,
+              key,
+              association,
+              scope,
+              Reflect_.narrowedRouting(model, key, association, target),
+            );
+        return refusePolymorphic(model, key, prop);
+      },
+    },
+  );
 
 // -------------------------- association scalars ---------------------------
 // Emission for Query.Scalar (scalar.md): a per-outer-row subquery over the
@@ -3072,6 +3156,8 @@ const whereRefs = (model: any, parent?: RefScope): any => {
         const association = Reflect_.of(model).associations.get(prop);
         if (association) {
           const scope: RefScope = { token, table };
+          if (association.kind === "polymorphicBelongsTo")
+            return polymorphicRef(model, prop, association, scope);
           const exists = existsRef(model, prop, association, scope);
           const step: PathStep = { source: model, key: prop, association };
           if (
@@ -3079,10 +3165,6 @@ const whereRefs = (model: any, parent?: RefScope): any => {
             association.kind === "hasManyThrough"
           )
             return { ...exists, ...pluralAggregates([step], scope, parent) };
-          // Polymorphic members keep the bare existence surface (whose
-          // calls refuse with the per-target message) — no single table to
-          // path into.
-          if (association.kind === "polymorphicBelongsTo") return exists;
           // Singular members: existence filters PLUS the path — scope
           // calls win nothing here (some/none/every are fixed names), so
           // plain precedence is safe.
@@ -3583,7 +3665,7 @@ const whereConditions = (model: any, argument: unknown): Query.Condition[] => {
         : criteriaConditions(model, argument as { [prop: string]: unknown });
   // Builders can nest natives through combinators, where the table phantom
   // has been erased — validate every entry point uniformly.
-  assertNativeTables(Reflect_.of(model).table, conditions);
+  assertConditions(Reflect_.of(model).table, conditions);
   return conditions;
 };
 

@@ -109,9 +109,9 @@ describe("refs by name", () => {
       | typeof Symbol.iterator
     >();
     // the polymorphic member and its reference columns: the member is a
-    // key by name whose ref surface is the refusal (filter per target)
+    // key by name whose ref surface only picks a target
     expectTypeOf<keyof WhereRefs<Note>>().toEqualTypeOf<"id" | "subjectType" | "subjectId" | "body" | "subject">();
-    expectTypeOf<WhereRefs<Note>["subject"]>().toHaveProperty("~orm.typeError");
+    expectTypeOf<keyof WhereRefs<Note>["subject"]>().toEqualTypeOf<"is">();
     expectTypeOf<keyof Model.Includes<Note>>().toEqualTypeOf<
       "subject" | typeof Record_.annotationsKey | typeof Record_.specKey | typeof Symbol.iterator
     >();
