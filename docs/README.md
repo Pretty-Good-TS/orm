@@ -31,7 +31,9 @@
   one home for associations, requirement-checked columns, parameters,
   scopes and generators with override hatches, hooks as chain blocks on
   models and traits with `afterCommit`, collisions resolved by a pending
-  override, `Model.Trait.With` for generic statics, composition).
+  override, `Model.Trait.With` for generic statics, composition),
+  column-names (`Column.name`, the per-column override of the snake_case
+  rule, read by the runtime and the types alike).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is
   recorded in place, and each residual names its owner:
   - [joins.md](partially-implemented/joins.md) — use-cases 1–4 shipped

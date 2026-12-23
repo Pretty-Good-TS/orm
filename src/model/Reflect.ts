@@ -79,12 +79,26 @@ namespace Reflect_ {
     readonly rowOf: (record: any) => { [column: string]: unknown };
   };
 
-  /** Database column name for a model property. */
+  /** The snake_case rule: the database column name for a model property
+   * whose column states no name of its own. */
   export const snakeCase = (name: string): string =>
     name
       .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
       .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
       .toLowerCase();
+
+  /** The database column name for one model property: the name the column
+   * states (`Column.name`), else the snake_case rule. Every place that
+   * turns a property into a column name goes through this or through
+   * `Meta.columnNames`, which is built from it. */
+  export const columnName = (prop: string, column: Column.Any | undefined): string =>
+    (column === undefined ? undefined : Column.info(column).columnName) ?? snakeCase(prop);
+
+  /** The database column name for a property of a model class: its entry
+   * in `columnNames`, else the snake_case rule (a property that is not a
+   * column, which the statement then names as written). */
+  export const columnOf = (cls: any, prop: string): string =>
+    of(cls).columnNames.get(prop) ?? snakeCase(prop);
 
   const cache = new WeakMap<object, Meta>();
 
@@ -135,12 +149,22 @@ namespace Reflect_ {
       if (Association.is(value)) associations.set(key, value);
     verifyLayers(cls, definition, instance);
     const columnNames = new Map(
-      Object.keys(definition.columns).map((prop) => [prop, snakeCase(prop)]),
+      Object.entries(definition.columns).map(([prop, column]) => [prop, columnName(prop, column)]),
     );
-    const propNames = new Map([...columnNames].map(([prop, column]) => [column, prop]));
+    const propNames = new Map<string, string>();
+    for (const [prop, column] of columnNames) {
+      const taken = propNames.get(column);
+      if (taken !== undefined)
+        throw new Error(
+          `Model ${definition.name}: properties "${taken}" and "${prop}" both map to ` +
+            `the column "${column}". State a different column name on one of them ` +
+            `with Column.name(...).`,
+        );
+      propNames.set(column, prop);
+    }
     const declaredByName: { readonly [column: string]: Column.Any } = Object.fromEntries(
       Object.entries(definition.columns).map(([prop, column]) => [
-        snakeCase(prop),
+        columnNames.get(prop)!,
         column,
       ]),
     );
@@ -449,7 +473,12 @@ namespace Reflect_ {
       // ref) is refused at reflection, before any query touches it; its
       // target checks run at resolution.
       if (association.kind === "polymorphicBelongsTo") {
-        bindPolymorphic(cls, key, association);
+        const binding = bindPolymorphic(cls, key, association);
+        // The delimited layout's target names, when the targets are known
+        // without an import; split targets are checked at resolution.
+        const targets = Association.peekPolymorphicTargets(association);
+        if (binding.layout === "delimited" && targets !== undefined)
+          checkDelimitedNames(meta.name, key, binding, targets);
         continue;
       }
       if (association.kind === "belongsTo") {
@@ -635,6 +664,50 @@ namespace Reflect_ {
     return binding;
   };
 
+  /** The delimiter a delimited binding uses now: the column's own, else
+   * the configured default, else ":". */
+  const delimiterOf = (binding: Extract<PolymorphicBinding, { layout: "delimited" }>): string =>
+    binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":";
+
+  /** The delimited layout stores `<model name><delimiter><id>` and reads it
+   * back by splitting on the FIRST delimiter (Polymorphic.read), so a
+   * target whose model name contains the delimiter (`Booking::BookableTemplate`
+   * under ":") would be read back as another type. Refused by name, with
+   * the model, the member and the delimiter. The columns and json layouts
+   * store the name whole and accept any name. */
+  const checkDelimitedNames = (
+    ownerName: string,
+    key: string,
+    binding: Extract<PolymorphicBinding, { layout: "delimited" }>,
+    targets: readonly unknown[],
+  ): void => {
+    const delimiter = delimiterOf(binding);
+    if (delimiter.length === 0)
+      throw new Error(
+        `"${key}" on ${ownerName}: the delimited reference column "${binding.prop}" has an empty ` +
+          `delimiter; declare a non-empty one (Column.PolymorphicRef.delimited.delimiter("|") or ` +
+          `Orm.configure({ polymorphic: { delimiter } })).`,
+      );
+    for (const target of targets) {
+      const name = (target as { readonly modelName?: unknown }).modelName;
+      // The first delimiter in "<name><delimiter>" must be the one appended:
+      // this also catches a name ending in the start of a self-overlapping
+      // delimiter ("Foo:" under "::" stores "Foo:::7", read as "Foo").
+      if (typeof name === "string" && (name + delimiter).indexOf(delimiter) !== name.length)
+        throw new Error(
+          `"${key}" on ${ownerName}: the target model "${name}" contains the delimiter ` +
+            `"${delimiter}" of the delimited reference column "${binding.prop}". The column stores ` +
+            `"<model name>${delimiter}<id>" and splits on the first "${delimiter}", so this model's ` +
+            `references would be read back as another type. Declare a delimiter the name does not ` +
+            `contain (Column.PolymorphicRef.delimited.delimiter("|")), or use the columns or json layout.`,
+        );
+    }
+  };
+
+  /** The delimiters each delimited member's target names were checked
+   * against in `polymorphicRef`. */
+  const delimitersChecked = new WeakMap<Association.PolymorphicBelongsTo<any>, ReadonlySet<string>>();
+
   /** The member's storage layout as the IR speaks it, from its binding:
    * database column names, and for the delimited layout the delimiter
    * (the column's own, else the configured default, else ":", read now). */
@@ -654,12 +727,21 @@ namespace Reflect_ {
         };
       case "json":
         return { layout: "json", column: column(binding.prop) };
-      case "delimited":
-        return {
-          layout: "delimited",
-          column: column(binding.prop),
-          delimiter: binding.delimiter ?? Orm.config.polymorphic?.delimiter ?? ":",
-        };
+      case "delimited": {
+        // The delimiter is read per use, so the name check runs again
+        // whenever it differs from the last one checked for this member
+        // (a delimiter configured after first reflection).
+        const delimiter = delimiterOf(binding);
+        const checked = delimitersChecked.get(association);
+        if (checked === undefined || !checked.has(delimiter)) {
+          const targets = Association.peekPolymorphicTargets(association);
+          if (targets !== undefined) {
+            checkDelimitedNames(of(ownerCls).name, key, binding, targets);
+            delimitersChecked.set(association, new Set(checked).add(delimiter));
+          }
+        }
+        return { layout: "delimited", column: column(binding.prop), delimiter };
+      }
     }
   };
 
@@ -684,6 +766,7 @@ namespace Reflect_ {
     idTags: readonly string[] | undefined,
   ): void => {
     const meta = of(ownerCls);
+    if (binding.layout === "delimited") checkDelimitedNames(meta.name, key, binding, targets);
     const prop = binding.layout === "columns" ? binding.typeProp : binding.prop;
     const column = binding.layout === "columns" ? "discriminator" : "reference";
     const names = declared.map((cls) => of(cls).name);
@@ -1179,7 +1262,8 @@ namespace Reflect_ {
   export type ColumnInfo = {
     /** Property name on the record. */
     readonly name: string;
-    /** Database column name (the snake_cased property name). */
+    /** Database column name: the name `Column.name` stated, else the
+     * snake_cased property name. */
     readonly column: string;
   } & Column.Info;
 

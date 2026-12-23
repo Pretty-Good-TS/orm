@@ -212,7 +212,8 @@ rewritten.
 
 A column **is** an [effect Schema](https://effect.website) — the record's
 property type is the schema's decoded `Type`, and the database column name is
-the snake_cased property name. `Column` provides the common constructors
+the snake_cased property name unless the column states its own with
+`Column.name(...)` (below). `Column` provides the common constructors
 (`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Literal(...)`,
 `Column.Nullable(...)`), but any effect schema works; hydration decodes rows
 through it.
@@ -272,6 +273,14 @@ class SomeModel extends Model.define("SomeModel", "some_models", {
 - `Column.defaultTo(value)` — the database-side default, as data.
 - `Column.dbType("uuid")` — the physical column type where the schema alone
   is ambiguous. Free-form: it is DDL tooling's vocabulary, not the ORM's.
+- `Column.name("address_line_1")` — the stored column name, where the
+  snake_case rule does not produce it (`addressLine1` becomes `address_line1`
+  under the rule). The property keeps its name on the record, in criteria,
+  payloads and `toJSON`; every statement, row read, foreign key, polymorphic
+  layout and `Model.cols` entry uses the stored name, and the kysely schema
+  seam checks the table for it. The name must be a string literal. Two
+  properties that map to one column are refused when the model is first
+  reflected.
 - `Column.meta({ ... })` — your own metadata, in whatever shape you declared
   as `Registry["columnMeta"]` (see [Registering the adapter
   type](#registering-the-adapter-type)). Carried, never read by the ORM;
@@ -376,7 +385,11 @@ subject = Association.belongsTo.polymorphic([User, PaymentMethod], { ref: () => 
 
 Single-column layouts bind `<member>Ref` by convention and are atomic,
 no half-null pairs. Delimited refs split on the FIRST delimiter (ids may
-contain it) and carry ids as text; the ORM restores each id to its target's
+contain it), so a target whose model name contains the delimiter (a Rails
+class name such as `Booking::BookableTemplate` under `:`) is refused when
+the owner model is first reflected, or when a code-split target resolves;
+declare another delimiter or use the columns or json layout, which store
+the name whole. Delimited refs carry ids as text; the ORM restores each id to its target's
 native type before comparing, so a numeric-id and a string-id target can
 share one branch. JSON refs keep the id's JSON type and compare
 **semantically** — key order never matters — matching Postgres jsonb `=`;
@@ -1454,7 +1467,7 @@ unselected column then fails at SQL time, loudly.)
 
 The model ↔ schema seam is verified at every filter site: each model column
 must exist on the DB table (through a type-level twin of the snake_case
-mapping) with a compatible type (compared via kysely's `Selectable`, so
+mapping, or under the name `Column.name` stated) with a compatible type (compared via kysely's `Selectable`, so
 codegen wrappers like `Generated<...>` compare by their read type) — if the
 model and your schema drift apart, the filter refuses to compile instead of
 failing in SQL. The `.query` anchors don't carry this check (they hand you a

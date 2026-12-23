@@ -2736,7 +2736,7 @@ const pathRef = (
           stepLevels(step.source, step.key, step.association, what),
         );
         assertNoShadow(scope, levels, what);
-        const column = Reflect_.snakeCase(prop);
+        const column = Reflect_.columnOf(target, prop);
         const node = buildScalar(scope, levels, { operand: { column } }, []);
         const declared = declaredOrder(target, prop);
         // A declaration-ordered column through a path: the positional
@@ -3000,7 +3000,7 @@ const whereRefs = (model: any, parent?: RefScope): any => {
               p in target ? Reflect.get(target, p, receiver) : path[p],
           });
         }
-        const column = Reflect_.snakeCase(prop);
+        const column = Reflect_.columnOf(model, prop);
         const schema = Reflect_.of(model).columns[prop];
         if (
           schema !== undefined &&
@@ -3456,7 +3456,7 @@ const criteriaConditions = (
     // must read it the same way.
     .filter(([, value]) => value !== undefined)
     .map(([prop, value]) => {
-      const column = Reflect_.snakeCase(prop);
+      const column = Reflect_.columnOf(model, prop);
       const schema = Reflect_.of(model).columns[prop];
       if (
         schema !== undefined &&
@@ -4566,11 +4566,9 @@ const modelByName = (root: any, name: string): any => {
 };
 
 /** The property behind a database column on one model — scalar decode works
- * from the IR (snake space), and column codecs are keyed by property. */
+ * from the IR (column names), and column codecs are keyed by property. */
 const propForColumn = (model: any, column: string): string => {
-  const prop = Object.keys(Reflect_.of(model).columns).find(
-    (candidate) => Reflect_.snakeCase(candidate) === column,
-  );
+  const prop = Reflect_.of(model).propNames.get(column);
   if (!prop)
     throw new Error(
       `Unknown column "${column}" on model ${Reflect_.of(model).name}.`,

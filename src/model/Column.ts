@@ -13,8 +13,9 @@ import type SortKey from "./SortKey.js";
 import TemporalValues from "../query/Temporal.js";
 
 // Column definitions. A column IS an effect Schema — the model property type
-// is the schema's decoded Type, and database column names are the
-// snake_cased property names (see Reflect.columnName). Expressive metadata
+// is the schema's decoded Type, and a database column name is the
+// snake_cased property name unless the column states its own
+// (`Column.name`, see Reflect_.columnName). Expressive metadata
 // (primary key, generated, defaults, physical db type) rides the schema's
 // own annotations under "orm/"-prefixed keys, so a column never stops being
 // a plain Schema: every constructor below is (or returns) a stock effect
@@ -1671,6 +1672,16 @@ namespace Column {
         : never
       : never;
 
+  /** The stored column name a value type carries (`Column.name`), `never`
+   * when the column takes the snake_case rule. Read like `NameOf`. */
+  export type ColumnNameOf<V> = V extends null | undefined
+    ? never
+    : V extends Brand.Brand<infer K>
+      ? K extends `orm/column:${infer N}`
+        ? N
+        : never
+      : never;
+
   /** Whether a value type carries the `orm/<B>` brand (on its non-null
    * member); a wide brand key names nothing. */
   type HasBrand<V, B extends string> = [NonNullable<V>] extends [Brand.Brand<infer K>]
@@ -1904,6 +1915,9 @@ namespace Column {
    * - `dbType` — a physical database type name, present only when the
    *   author pinned one with `Column.dbType(...)`; the escape hatch for
    *   specifics the kind doesn't capture (`uuid`, `citext`).
+   * - `columnName` — the stored column name, present only when the author
+   *   stated one with `Column.name(...)`; every statement, row read and
+   *   column reference uses it in place of the snake_cased property name.
    * - `generated`, `default` — the write side reads them: a generated
    *   column is optional in `Model.Values` and absent from `Model.Changes`,
    *   a defaulted one optional in both (writes.md §3). Carried for DDL too.
@@ -1944,6 +1958,7 @@ namespace Column {
     readonly int64Mode?: "number" | "bigint";
     readonly numeric?: { readonly precision?: number; readonly scale?: number };
     readonly dbType?: string;
+    readonly columnName?: string;
     readonly literals?: readonly (string | number | boolean)[];
     readonly order?: "declaration";
     /** `"asNull"` when the column reads a stored top-level json null as
@@ -2097,6 +2112,29 @@ namespace Column {
     <S extends Schema.Top>(column: S): S["Rebuild"] =>
       column.annotate({ "orm/dbType": type });
 
+  /** The door check for `Column.name`: the stored name must be a string
+   * literal, because the types build column references and the schema
+   * seam from it. */
+  type NameAccepts<N extends string> = string extends N
+    ? Orm.TypeError<"Column.name: the stored column name must be a string literal">
+    : unknown;
+
+  /** States the stored column name where the snake_case rule does not
+   * produce it: `addressLine1: Column.String.pipe(Column.name("address_line_1"))`
+   * (the rule gives `address_line1`). The property keeps its name on the
+   * record, in criteria, payloads and `toJSON`; statements, row reads,
+   * foreign keys, polymorphic layouts and `Model.cols` use the stored name.
+   * The name rides the value type as the `orm/column:<name>` brand
+   * (`Column.ColumnNameOf`), so `Model.cols` and the kysely schema seam
+   * read it too. Apply it outermost, like every combinator. */
+  export const name =
+    <const N extends string>(column: N & NameAccepts<N>) =>
+    <S extends Any>(schema: S): Marked<S, `orm/column:${N}`> => {
+      if (typeof column !== "string" || column.length === 0)
+        throw new Error(`Column.name: the stored column name must be a non-empty string.`);
+      return schema.annotate({ "orm/columnName": column }) as never;
+    };
+
   /** Opts a literal column into its DECLARATION order: `order()` sorts by
    * position in the list, `gt`/`lt` compare by position, `min`/`max` are
    * refused (they would return a position, not the literal), and
@@ -2200,6 +2238,7 @@ namespace Column {
       int64Mode?: "number" | "bigint";
       numeric?: { precision?: number; scale?: number };
       dbType?: string;
+      columnName?: string;
       literals?: readonly (string | number | boolean)[];
       order?: "declaration";
       jsonNull?: "asNull";
@@ -2233,6 +2272,8 @@ namespace Column {
       out.numeric = merged["orm/numeric"] as { precision?: number; scale?: number };
     if (typeof merged["orm/dbType"] === "string")
       out.dbType = merged["orm/dbType"];
+    if (typeof merged["orm/columnName"] === "string")
+      out.columnName = merged["orm/columnName"];
     if (Array.isArray(merged["orm/literals"]))
       out.literals = merged["orm/literals"] as readonly (string | number | boolean)[];
     if (merged["orm/order"] === "declaration") out.order = "declaration";

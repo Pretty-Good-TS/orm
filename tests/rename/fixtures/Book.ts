@@ -13,6 +13,9 @@ const Stats = Schema.Struct({ pages: Schema.Number, press: Schema.Struct({ runs:
 export default class Book extends Model.define("Book", "books", {
   id: Column.Int32.pipe(Column.generated),
   title: Column.String,
+  // a stated column name (Column.name): the property renames, the stored
+  // name is a plain string and does not
+  shelfMark: Column.Nullable(Column.String).pipe(Column.name("shelf_mark_v2")),
   genre: Column.Literal("fiction", "nonfiction"),
   rating: Column.Int32,
   price: Cents,
