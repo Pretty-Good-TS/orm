@@ -45,3 +45,6 @@ app.config.timestamp_*.mjs
 vite.config.ts.timestamp-*.mjs
 
 .build
+
+# direnv
+.direnv

@@ -48,6 +48,31 @@ The single largest gap was: **the ORM could not INSERT anything.** The
 IR had `Select`/`Update`/`Delete` only; `updateAll`/`deleteAll` were the
 sole write paths, bulk, criteria-driven, returning counts.
 
+- **A trait's piped generator on a host that declares the column itself**
+  (type only, found 2026-12-21). A trait may pipe a generator on a
+  required column: `Model.trait({ code: Column.String.pipe(Column.generate(make)) })`.
+  A host that spreads `...T.columns` gets the generator, which is stored
+  on the column schema. A host that declares `code: Column.String` itself
+  passes `.with` (the requirement check compares kind and value type,
+  not generators) and has no generator at runtime, so a `create` without
+  `code` writes no value. Its types still say the column is generated
+  (`Model.Values` makes it optional), because `.with` intersects the
+  host's instance type with the trait's (`InstanceType<T> & Traits` in
+  Define.ts), and the trait's `code` carries the `orm/generate` brand.
+  Leaving the trait's column keys out of that intersection (`Omit`) turns
+  the trait's methods into properties, which breaks host overrides
+  (TS2425) and the abstract-member checks. Options: build the trait's
+  instance type from columns without generator brands; or have `.with`
+  copy the trait column's generator onto the host's column at runtime.
+  *Fit: natural; needs the first option's type work or a decision for
+  the second.*
+- **Error and service types of an overridden `.generate` entry** (type
+  only, found 2026-12-21). When a later `.generate` entry replaces an
+  earlier one with `{ override: true }`, the column's type intersects the
+  two generators' error and service types instead of keeping the later
+  entry's, so an error can be lost (`never & Boom` is `never`). *Fit:
+  natural; needs a type step that replaces the generator record on the
+  column's value type.*
 - ~~**`create` / `insert` (single + bulk)**~~ — shipped: `Query.Insert`,
   `returning` (emulated on MySQL), `create` materializes the returned
   row, database-generated columns declared with `Column.generated`.
@@ -152,9 +177,20 @@ decision is made and partially built — column metadata rides effect Schema
 annotations via pipe-able `Column` combinators (`primaryKey`, `generated`,
 `defaultTo`, `dbType`), introspectable through `Model.columns(cls)`. Still
 missing for a generator: table-level declarations (indexes, uniqueness, FK
-constraints, composite keys) and the generator itself.*
+constraints, composite keys) and the generator itself. Update 2026-12-21:
+`Model.columns` (and `Column.info`) report `nullable: true` for a
+`Column.Nullable` column, which a schema-drift check against
+`information_schema` needs beside `kind` (asked for by the first consumer,
+whose test compares both ways). The other direction, models to the query
+builder's schema type, is built too: `KyselyAdapter.Database<Models, Wire>`
+and `KyselyAdapter.Table<M, Wire>` derive the Kysely schema an app registers,
+so a codegen step is optional.*
 
-- **Column naming overrides** — `Reflect_.snakeCase` is applied
+- ~~**Column naming overrides**~~ — *Update 2026-12-21: BUILT as
+  `Column.name("legacy_col")` ([column-names.md](implemented/column-names.md)).
+  The name reaches the type level as the `orm/column:<name>` brand, the
+  channel `define`'s `orm/prop:` stamp uses, rather than the ordering
+  declaration's; the record says why.* Before: `Reflect_.snakeCase` was applied
   unconditionally (Reflect.ts:77) with no per-column escape; `Column.dbType`
   pins the physical type, associations take `foreignKey` pickers, and
   polymorphic layouts are declared by `Column.PolymorphicRef` presets
@@ -506,6 +542,14 @@ they don't get "fixed":
   subset-serving; AR's variant silently redefines what `user.posts`
   means, which the loadedness types make structurally impossible here.
 - **`inverse_of`** → typed inverse selectors on the belongsTo side.
+- **A `.generate` entry on a column that pipes its own generator** → not
+  supported, by decision (user ruling 2026-12-22): a column's generator is
+  declared in one place, either piped on the column (`Column.generate`) or
+  as a `.generate` entry. The types and the runtime refuse the entry by
+  name on a model, on a trait, and at `.with` when a trait's entry meets
+  a host column with a piped generator; `{ override: true }` does not
+  change that. To replace a piped generator, remove it from the column
+  ([writes.md](implemented/writes.md) §5).
 - **Query execution, pooling, dialects** → adapters, on purpose.
   The library will never own a connection.
 - **Callbacks as the extension mechanism** → undecided (§5), but the bar

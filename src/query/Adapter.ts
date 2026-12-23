@@ -831,21 +831,40 @@ namespace Adapter {
    * over the adapter's GENERIC `query` method cannot work: conditional
    * inference does not instantiate generic signatures — probed). Resolves to
    * an explanatory error type when no adapter type is registered (or it is
-   * registered as `any`), or the adapter declares no native surface. */
+   * registered as `any`), or the adapter declares no native surface, or
+   * the table is not one it types (a missing literal, or `string` for a
+   * model whose table name is not a literal).
+   *
+   * At `UnknownTable` the entry is `unknown`: the surface every table's
+   * entry is assignable to and that nothing can be read from. */
   type NoSurface<A> = {
     "no native query surface is typed — register your concrete adapter type in the Registry (declare module \"@pretty-good/orm\" { interface Registry { adapter: ... } })": A;
   };
+  /** The table of a view that cannot know its table: `Model.Trait.With`,
+   * the host of a generic trait static. Every table name is assignable to
+   * it, and the native surface there is `unknown`, so every host's typed
+   * surface is assignable to the view's. Kept distinct from `string` (an
+   * intersection the compiler does not reduce), so a model whose table is
+   * typed `string` keeps the explanatory error: typed as the error, the
+   * view's surface matched no registered host and every generic trait
+   * static failed with TS2684. */
+  export type UnknownTable = string & {};
+  type IsUnknownTable<T> = (<G>() => G extends T ? 1 : 2) extends <G>() => G extends UnknownTable ? 1 : 2
+    ? true
+    : false;
   export type QueryEntry<A, T extends string> = IsAny<A> extends true
     ? NoSurface<A>
     : DeclaredOptional<A, typeof queryTypes> extends true
       ? Orm.TypeError<"declare the native query phantom as a required member: `declare readonly [Adapter.queryTypes]: { ... }`">
       : A extends { readonly [queryTypes]: infer M }
         ? M extends object
-          ? T extends keyof M
-            ? M[T]
-            : {
-                "the registered adapter declares no native query surface for this table": T;
-              }
+          ? IsUnknownTable<T> extends true
+            ? unknown
+            : T extends keyof M
+              ? M[T]
+              : {
+                  "the registered adapter declares no native query surface for this table": T;
+                }
           : NoSurface<A>
         : NoSurface<A>;
 

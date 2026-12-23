@@ -32,9 +32,11 @@
   scopes and generators with override hatches, hooks as chain blocks on
   models and traits with `afterCommit`, collisions resolved by a pending
   override, `Model.Trait.With` for generic statics, composition),
+  column-names (`Column.name`, the per-column override of the snake_case
+  rule, read by the runtime and the types alike),
   has-one-relation-target (a `hasOne` whose target is a relation: with
   an order, the first row of that relation per parent, preloaded with a
-  window function and read in `where` and `order` as an ordered scalar,
+  lateral join (a window function on SQLite) and read in `where` and `order` as an ordered scalar,
   behind the `firstRowPerGroup` and `firstRowSubqueries` capabilities,
   with no writes through it; with no order, an ordinary hasOne).
 - **[partially-implemented/](partially-implemented/)** — partially implemented; what shipped is

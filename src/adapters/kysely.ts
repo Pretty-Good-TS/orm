@@ -4,6 +4,7 @@ import type {
   DeleteResult,
   Expression,
   ExpressionBuilder,
+  Generated,
   InsertQueryBuilder,
   InsertResult,
   Kysely,
@@ -26,7 +27,7 @@ import Derived from "../query/Derived.js";
 import type Column from "../model/Column.js";
 import CustomCondition from "../query/CustomCondition.js";
 import Json from "../query/Json.js";
-import type { ColumnsMatch } from "../model/Naming.js";
+import type { ColumnsMatch, WireOf } from "../model/Naming.js";
 import Reflect_ from "../model/Reflect.js";
 import { SqlError } from "effect/sql";
 import Adapter from "../query/Adapter.js";
@@ -239,7 +240,8 @@ export type AliasedFilter<DB, T extends keyof DB, A extends string> = (
  * interpolations become bound parameters). Raw SQL is deliberately NOT a
  * core IR kind; it enters through the adapter that can host it, so it
  * exists exactly where a SQL database does. The callback runs in DB space
- * (snake_case columns) on the UNCHECKED side of the model ↔ schema seam,
+ * (stored column names: `Column.name`, else snake_case) on the UNCHECKED
+ * side of the model ↔ schema seam,
  * like `.query` anchors. Inside composed filters the enclosing query may
  * bind more tables: unqualified columns resolve against the innermost
  * scope — qualify explicitly when composing into joins. */
@@ -257,7 +259,8 @@ export type NativeExpression<DB, T extends keyof DB> = (
 ) => Expression<any>;
 
 // The model ↔ schema seam (Naming.ColumnsMatch), verified at the composition
-// site: every model column must exist in the DB table (snake_cased) with a
+// site: every model column must exist in the DB table (under its stored
+// name: `Column.name`, else snake_case) with a
 // compatible type. Comparison is against kysely's `Selectable` projection,
 // so codegen wrappers (`Generated<number>`, `ColumnType<Date, ...>`) compare
 // by their read type.
@@ -1270,4 +1273,79 @@ export namespace KyselyAdapter {
   > = Adapter.Base.Options<NativePredicate<any, any>, NativeExpression<any, any>> & {
     readonly dialect: D;
   } & Declared;
+
+  /** A wire form per column kind, overriding `Table`'s default for a
+   * driver that reads one form: `{ int64: string }` for node-postgres,
+   * which hands `bigint` columns back as text. */
+  export type Wire = { readonly [K in Column.Kind]?: unknown };
+
+  /** A model class as `Table` reads it: its table and its column
+   * references (`Model.cols`). */
+  export type ModelClass = (abstract new (...args: any) => any) & {
+    readonly table: string;
+    readonly cols: object;
+  };
+
+  /**
+   * A model's table as a Kysely schema declares it (Kysely's table
+   * interface; the row a select reads is `Selectable<Table<M>>`, the
+   * insert payload `Insertable<Table<M>>`). One key per column, under its
+   * stored name (the name `Model.cols` qualifies, so it follows the ORM's
+   * naming rule wherever that rule is stated), typed by the column's kind
+   * as the ORM's wire contract has it (`Naming.WireOf`: text for text,
+   * numeric, json and the temporal kinds, numbers for the integer and
+   * float kinds, `boolean`, and `number | bigint | string` for int64, whose
+   * form is the driver's), or by `W` where it names the kind. A nullable
+   * column adds `null`; a column without a kind (a literal union of
+   * numbers) is its own value type. A column the database fills
+   * (`Column.generated`, `Column.defaultTo`) is Kysely's `Generated<T>`,
+   * so a native insert may leave it out; an app-side generator
+   * (`Column.generate`) runs only through the ORM, so a native insert must
+   * supply that column. The model ↔ schema seam reads `Selectable`, so it
+   * accepts every table this produces.
+   *
+   *     type Gadgets = KyselyAdapter.Table<typeof Gadget, { int64: string }>;
+   *     type GadgetRow = Selectable<Gadgets>;
+   */
+  export type Table<M extends ModelClass, W extends Wire = {}> = {
+    -readonly [K in keyof M["cols"] as StoredName<M, K>]: TableColumn<InstanceType<M>[K & keyof InstanceType<M>], W>;
+  };
+  type StoredName<M extends ModelClass, K extends keyof M["cols"]> = M["cols"][K] extends `${M["table"]}.${infer Name}`
+    ? Name
+    : never;
+  type TableColumn<V, W extends Wire> = Column.IsGenerated<V> extends true
+    ? Generated<WireValue<V, W>>
+    : Column.IsDefaulted<V> extends true
+      ? Generated<WireValue<V, W>>
+      : WireValue<V, W>;
+  type WireValue<V, W extends Wire> = [Column.KindOf<V>] extends [never]
+    ? Column.Untagged<V>
+    : WireIn<Column.KindOf<V>, W> | (null extends V ? null : never);
+  type WireIn<K extends Column.Kind, W extends Wire> = K extends keyof W ? W[K] : WireOf<K>;
+
+  /**
+   * The Kysely schema of a list of models: each model's `Table`, keyed by
+   * its table name. Models sharing a table (single-table inheritance, a
+   * narrower model over the same rows) merge their columns into one
+   * table. Register the adapter over it instead of writing the schema by
+   * hand:
+   *
+   *     const models = [Organization, TaxSettings] as const;
+   *     declare module "@pretty-good/orm" {
+   *       interface Registry {
+   *         adapter: KyselyAdapter<KyselyAdapter.Database<typeof models, { int64: string }>, "postgres">;
+   *       }
+   *     }
+   */
+  export type Database<Models extends readonly ModelClass[], W extends Wire = {}> = {
+    -readonly [T in Models[number]["table"]]: Merged<TablesOn<Extract<Models[number], { readonly table: T }>, W>>;
+  };
+  // One table per model on the name, intersected: mapping the union of the
+  // models straight to `Table` would keep only the columns all of them have.
+  type TablesOn<M, W extends Wire> = (M extends ModelClass ? (table: Table<M, W>) => void : never) extends (
+    table: infer Tables,
+  ) => void
+    ? Tables
+    : never;
+  type Merged<Tables> = { [K in keyof Tables]: Tables[K] };
 }

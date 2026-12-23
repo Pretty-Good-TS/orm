@@ -1,14 +1,18 @@
+import type Adapter from "../query/Adapter.js";
 import type Association from "./Association.js";
 import type Class from "./Class.js";
 import type Column from "./Column.js";
 import {
   type BodyInstance,
+  type GenerateReturn,
   type Generated,
+  type GeneratorsFit,
   type Instance as ChainInstance,
   type ModelStatics,
   type NewMembers,
   type ReservedScopeName,
   type ScopeRefs,
+  refusePipedGenerator,
   relationMethods,
   reservedColumnNames,
   reservedScopeNames,
@@ -135,11 +139,14 @@ namespace Trait {
    * resolve (a by-name refs type over a deferred instance has no known
    * keys), so the view fixes the arguments at the trait's instance and
    * keeps the result at the host's. The rest of the statics are typed
-   * over no columns: a host's column-shaped statics (`cols`, the
-   * `instanceof` predicate) are assignable to the empty shape. */
+   * over no columns and any table: a host's column-shaped statics
+   * (`cols`, the `instanceof` predicate) are assignable to the empty
+   * shape, and its table-shaped ones (`query`, a relation's `query` and
+   * `filter`) to `Adapter.UnknownTable`, at which the native surface is
+   * `unknown`. */
   export type With<I> = (abstract new () => I) &
     HostQueries<I> &
-    Omit<ModelStatics<string, string, {}, {}>, "scopes" | keyof HostQueries<any>>;
+    Omit<ModelStatics<string, Adapter.UnknownTable, {}, {}>, "scopes" | keyof HostQueries<any>>;
   /** The query entry points a trait static reaches through a host,
    * arguments at the trait's view and results at the host's record. A
    * refs callback cannot be here: the host's `(refs: WhereRefs<InstanceType<This>>)`
@@ -151,17 +158,17 @@ namespace Trait {
    * a generic criteria parameter, a host's own signature is not
    * assignable to the view's. */
   export interface HostQueries<I> {
-    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
+    relation<This extends abstract new () => I>(this: This): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
     where<This extends abstract new () => I, R extends Relation_.WhereExpr>(
       this: This,
       build: (refs: Relation_.WhereRefs<I>) => R,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, string, This>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, Relation_.BuildOpaqueN<R>, Adapter.UnknownTable, This>;
     where<This extends abstract new () => I>(
       this: This,
       criteria: Relation_.Criteria<I>,
-    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
-    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
-    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, string, This>;
+    ): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
+    limit<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
+    offset<This extends abstract new () => I>(this: This, count: number): Relation_.Relation<InstanceType<This>, {}, {}, {}, Adapter.UnknownTable, This>;
     find<This extends abstract new () => I, V extends Relation_.IdOf<I>>(
       this: This,
       id: V & Relation_.ValidId<I, V>,
@@ -230,9 +237,6 @@ namespace Trait {
   type NoReservedScopes = { readonly [K in ReservedScopeName | "params"]?: never };
   /** A trait scope body: the filter relation and the parameters. */
   type ScopeDef<Rel, P> = (relation: Rel, params: P) => Scope.BodyReturn | ((...args: never[]) => Scope.BodyReturn);
-  type GenerateReturn<C> = C extends Column.Any
-    ? Column.Untagged<C["Type"]> | import("effect").Effect.Effect<Column.Untagged<C["Type"]>, any, any>
-    : never;
   type GenerateEntry<C, Draft, Rel, P> = ((draft: Draft, q: Rel, params: P) => GenerateReturn<C>) & {
     readonly [Write.generateOptionsKey]?: Write.GenerateOptions;
   };
@@ -240,7 +244,7 @@ namespace Trait {
     readonly [K in keyof Columns]?: GenerateEntry<
       Columns[K],
       Payload.DraftColumns<ChainInstance<Columns, Members>>,
-      Relation_.Relation<ChainInstance<Columns, Members>, Scopes, {}, {}, string>,
+      Relation_.Relation<ChainInstance<Columns, Members>, Scopes, {}, {}, Adapter.UnknownTable>,
       P
     >;
   };
@@ -346,7 +350,7 @@ namespace Trait {
       S extends Record<
         string,
         ScopeDef<
-          FilterRelation<ChainInstance<Columns, Members, Instances<Composed>> & Abstract, Scopes, {}, string>,
+          FilterRelation<ChainInstance<Columns, Members, Instances<Composed>> & Abstract, Scopes, {}, Adapter.UnknownTable>,
           OwnParams<P, Columns, Members, Abstract, Scopes>
         >
       >,
@@ -355,10 +359,14 @@ namespace Trait {
     ): FreeSteps<Columns, P, Abstract, Members, Scopes & S, Hooks, Declared, Composed, Statics>;
     /** Generators over the trait's required columns, each entry taking
      * the parameters third. */
-    generate<G extends GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>>>(
+    generate<
+      G extends GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
+        GeneratorsFit<G, Columns>,
+    >(
       block: G &
         GenerateBlock<Columns, Members, Scopes, OwnParams<P, Columns, Members, Abstract, Scopes>> &
-        NoExcessKeys<G, Columns>,
+        NoExcessKeys<G, Columns> &
+        NoPipedGenerator<G, Columns>,
     ): FreeSteps<Generated<Columns, G>, P, Abstract, Members, Scopes, Hooks, Declared, Composed, Statics>;
     /** Hook blocks, each function taking the parameters third. */
     hooks<
@@ -444,7 +452,7 @@ namespace Trait {
     Statics = {},
   > = (abstract new () => BodyInstance<Columns, Members, Instances<Composed>> &
     Abstract & { readonly params: OwnParams<P, Columns, Members, Abstract, Scopes> }) &
-    ModelStatics<string, string, Columns, Scopes> &
+    ModelStatics<string, Adapter.UnknownTable, Columns, Scopes> &
     Statics & {
       /** The required columns as declared, without the trait's own
        * generate marks, for `...T.columns` in a host's `define`: the
@@ -497,26 +505,36 @@ namespace Trait {
     [K in keyof S]: (S[K] extends (q: infer Q, params: never) => infer R ? (q: Q) => R : never) &
       (S[K] extends { readonly [Scope.optionsKey]: infer O } ? { readonly [Scope.optionsKey]: O } : {});
   };
-  /** The host's columns with the trait's generate marks carried over; the
-   * columns as they were when the trait generates nothing. */
-  export type WithGenerated<HostColumns, TraitColumns> = [GeneratedKeys<TraitColumns>] extends [never]
+  /** The host's columns with the trait's own generate marks carried over;
+   * the columns as they were when the trait generates nothing. */
+  export type WithGenerated<HostColumns, T> = [OwnGeneratedKeys<T>] extends [never]
     ? HostColumns
-    : Marked<HostColumns, TraitColumns>;
+    : Marked<HostColumns, ColumnsOf<T>, OwnGeneratedKeys<T>>;
   // The brand readers take a column's VALUE type (`C["Type"]`), as the
   // payload types read them off an instance.
   type ValueOf<C> = C extends Column.Any ? C["Type"] : never;
-  type GeneratedKeys<TraitColumns> = {
-    [K in keyof TraitColumns]-?: Column.IsGenerate<ValueOf<TraitColumns[K]>> extends true ? K : never;
-  }[keyof TraitColumns];
-  type Marked<HostColumns, TraitColumns> = {
+  /** The columns the trait's own `.generate` steps fill
+   * (`Column.IsGenerateBlock`). A generator piped on a required column
+   * (`Column.generate`) is stored on the column schema, so spreading
+   * `...T.columns` copies it into the host's column; it is not one of the
+   * trait's generators. Counted as one, the trait collided with the
+   * host's copy of its own column. */
+  export type OwnGeneratedKeys<T> = BlockGeneratedKeys<ColumnsOf<T>>;
+  type BlockGeneratedKeys<Columns> = {
+    [K in keyof Columns]-?: Column.IsGenerateBlock<ValueOf<Columns[K]>> extends true ? K : never;
+  }[keyof Columns];
+  type Marked<HostColumns, TraitColumns, Own> = {
     [K in keyof HostColumns]: K extends keyof TraitColumns
-      ? Column.IsGenerate<ValueOf<TraitColumns[K]>> extends true
+      ? K extends Own
         ? HostColumns[K] extends Column.Any
-          ? Column.Generate<
-              HostColumns[K],
-              Column.GeneratorOf<ValueOf<TraitColumns[K]>>["e"],
-              Column.GeneratorOf<ValueOf<TraitColumns[K]>>["r"],
-              Column.IsRowUpdateGenerated<ValueOf<TraitColumns[K]>>
+          ? Column.Marked<
+              Column.Generate<
+                HostColumns[K],
+                Column.GeneratorOf<ValueOf<TraitColumns[K]>>["e"],
+                Column.GeneratorOf<ValueOf<TraitColumns[K]>>["r"],
+                Column.IsRowUpdateGenerated<ValueOf<TraitColumns[K]>>
+              >,
+              "orm/generateBlock"
             >
           : HostColumns[K]
         : HostColumns[K]
@@ -553,10 +571,39 @@ namespace Trait {
     keyof ColumnsOf<T> | keyof AbstractOf<T> | keyof Instances<ComposedOf<T>> | BaseInstanceKeys
   >;
   type BaseInstanceKeys = typeof Payload_.hookTypesKey | typeof Record_.keysKey | typeof Record_.hooksKey | "params" | "toJSON";
-  /** The host columns a `.generate` already fills. */
-  export type GeneratedColumns<Columns> = {
-    [K in keyof Columns]-?: Column.IsGenerate<ValueOf<Columns[K]>> extends true ? K : never;
+  /** The columns a `.generate` step already fills. A later generator for
+   * one of them is refused unless marked as an override (user ruling
+   * 2026-10-27). */
+  export type GeneratedColumns<Columns> = BlockGeneratedKeys<Columns>;
+  /** The columns with a generator piped on the column itself
+   * (`Column.generate`). A column's generator is declared in one place
+   * (user ruling 2026-12-22, writes.md §5), so a `.generate` entry for
+   * one of these is refused at every step, override included. */
+  export type PipedGeneratedKeys<Columns> = {
+    [K in keyof Columns]-?: Column.IsGenerate<ValueOf<Columns[K]>> extends true
+      ? Column.IsGenerateBlock<ValueOf<Columns[K]>> extends true
+        ? never
+        : K
+      : never;
   }[keyof Columns];
+  /** The named error for such an entry. */
+  export type PipedGeneratorRefusal<K> =
+    Orm.TypeError<`"${K & string}" has a generator piped on its column (Column.generate); a column's generator is declared in one place`>;
+  /** The trait step's check: no entry over a piped generator. The host's
+   * step filters keys instead (`NoGenerateCollision`); here a column's
+   * type may depend on a type parameter, where a filter never resolves,
+   * so the check is a value over brand keys read by index. A column whose
+   * whole schema type is unresolved (`Column.Literal(prefix)`) leaves the
+   * keys unresolved too, and `Column.UngeneratedFits` decides it. */
+  type NoPipedGenerator<G, Columns> = {
+    readonly [K in keyof G as K extends keyof Columns ? K : never]: "orm/generate" extends Column.OwnBrandKeys<
+      (Columns[K & keyof Columns] & Column.Any)["Type"]
+    >
+      ? "orm/generateBlock" extends Column.OwnBrandKeys<(Columns[K & keyof Columns] & Column.Any)["Type"]>
+        ? unknown
+        : Column.UngeneratedFits<(Columns[K & keyof Columns] & Column.Any)["Type"], Column.GeneratorValue<G[K]>, PipedGeneratorRefusal<K>>
+      : unknown;
+  };
 
   // ============================ collisions =================================
   // traits.md "Collisions": `.with(B)` computes the collision set against
@@ -579,7 +626,7 @@ namespace Trait {
   // (`never`) contributes no keys.
   type ComposedScopeKeys<C> = C extends unknown ? keyof ScopesOf<C> : never;
   type ComposedStaticKeys<C> = C extends unknown ? keyof OwnStatics<C> : never;
-  type ComposedGeneratedKeys<C> = C extends unknown ? GeneratedKeys<ColumnsOf<C>> : never;
+  type ComposedGeneratedKeys<C> = C extends unknown ? OwnGeneratedKeys<C> : never;
   export type ScopeCollisions<T, Scopes> = Exclude<
     Extract<keyof ScopesOf<T>, keyof Scopes>,
     ComposedScopeKeys<ComposedOf<T>[number]>
@@ -589,7 +636,7 @@ namespace Trait {
     ComposedStaticKeys<ComposedOf<T>[number]>
   >;
   export type GenerateCollisions<T, Columns> = Exclude<
-    Extract<GeneratedKeys<ColumnsOf<T>>, GeneratedColumns<Columns>>,
+    Extract<OwnGeneratedKeys<T>, GeneratedColumns<Columns>>,
     ComposedGeneratedKeys<ComposedOf<T>[number]>
   >;
   export type Collisions<T, Columns, Members, Traits, Scopes, Statics, Required extends PropertyKey> =
@@ -894,6 +941,7 @@ namespace Trait {
           throw new Error(`.generate on a trait: "${prop}" is not one of the trait's required columns; a trait's generator fills only its own.`);
         if (typeof generator !== "function")
           throw new Error(`.generate on a trait: the entry for "${prop}" is not a function; an entry is (draft, q, params) => value.`);
+        refusePipedGenerator(state.columns[prop] as Column.Any, prop, ".generate on a trait");
       }
       return chain({ ...state, generators: [...state.generators, block as never] });
     },

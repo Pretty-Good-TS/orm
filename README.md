@@ -216,7 +216,8 @@ rewritten.
 
 A column **is** an [effect Schema](https://effect.website) — the record's
 property type is the schema's decoded `Type`, and the database column name is
-the snake_cased property name. `Column` provides the common constructors
+the snake_cased property name unless the column states its own with
+`Column.name(...)` (below). `Column` provides the common constructors
 (`Column.Number`, `Column.String`, `Column.Boolean`, `Column.Literal(...)`,
 `Column.Nullable(...)`), but any effect schema works; hydration decodes rows
 through it.
@@ -276,6 +277,14 @@ class SomeModel extends Model.define("SomeModel", "some_models", {
 - `Column.defaultTo(value)` — the database-side default, as data.
 - `Column.dbType("uuid")` — the physical column type where the schema alone
   is ambiguous. Free-form: it is DDL tooling's vocabulary, not the ORM's.
+- `Column.name("address_line_1")` — the stored column name, where the
+  snake_case rule does not produce it (`addressLine1` becomes `address_line1`
+  under the rule). The property keeps its name on the record, in criteria,
+  payloads and `toJSON`; every statement, row read, foreign key, polymorphic
+  layout and `Model.cols` entry uses the stored name, and the kysely schema
+  seam checks the table for it. The name must be a string literal. Two
+  properties that map to one column are refused when the model is first
+  reflected.
 - `Column.meta({ ... })` — your own metadata, in whatever shape you declared
   as `Registry["columnMeta"]` (see [Registering the adapter
   type](#registering-the-adapter-type)). Carried, never read by the ORM;
@@ -295,8 +304,13 @@ ORM's own vocabulary sits flat; yours sits under `meta`:
 Model.columns(SomeModel);
 // [{ name: "id", column: "id", kind: "int32", primaryKey: true, generated: true },
 //  { name: "kind", column: "kind", kind: "text", default: "a",
-//    meta: { label: "Kind" } }, ...]
+//    meta: { label: "Kind" } },
+//  { name: "retiredAt", column: "retired_at", kind: "instant", nullable: true }, ...]
 ```
+
+`nullable: true` marks a column declared with `Column.Nullable` (it holds
+SQL NULL); a NOT NULL column has no `nullable` key. A schema-drift check
+compares it with `information_schema.columns.is_nullable`.
 
 Note the import shape: everything is a named export —
 `import { Model, Association, Column, Preload, Condition } from "@pretty-good/orm"`.
@@ -380,7 +394,11 @@ subject = Association.belongsTo.polymorphic([User, PaymentMethod], { ref: () => 
 
 Single-column layouts bind `<member>Ref` by convention and are atomic,
 no half-null pairs. Delimited refs split on the FIRST delimiter (ids may
-contain it) and carry ids as text; the ORM restores each id to its target's
+contain it), so a target whose model name contains the delimiter (a Rails
+class name such as `Booking::BookableTemplate` under `:`) is refused when
+the owner model is first reflected, or when a code-split target resolves;
+declare another delimiter or use the columns or json layout, which store
+the name whole. Delimited refs carry ids as text; the ORM restores each id to its target's
 native type before comparing, so a numeric-id and a string-id target can
 share one branch. JSON refs keep the id's JSON type and compare
 **semantically** — key order never matters — matching Postgres jsonb `=`;
@@ -884,7 +902,7 @@ function serializeUser(
 ) { ... }
 
 serializeUser(await User.first());
-// ❌ type error: customerProfiles is Promise<...>, not loaded
+// ❌ type error: customerProfiles is lazy (an EffectPromise), not loaded
 
 serializeUser(await User.includes({ customerProfiles: { bookings: {} } }).first());
 // ✓
@@ -892,12 +910,52 @@ serializeUser(await User.includes({ customerProfiles: { bookings: {} } }).first(
 serializeUser(
   await User.includes({ customerProfiles: { bookings: {} }, paymentMethods: {} }).first()
 );
-// ✓ over-preloading is fine — loaded members are subtypes of lazy ones
+// ✓ over-preloading is fine — the accepting form takes either state
 ```
 
-Preloaded members are typed `Loaded & Promise<Loaded>`, which is what makes
-that last case work: code that demands less accepts records that loaded more,
-and preload-agnostic code can still `await record.assoc` uniformly.
+A loaded association is the plain value (`R[]`, `R | undefined`); an
+unloaded one is a lazy `Orm.EffectPromise` of it. The two forms differ only
+in the members the tree does not serve:
+
+| | a served member | a member the tree does not serve |
+|---|---|---|
+| `Model.RecordType.Strict<Inst, Tree>` (what a query returns) | `R[]` | `Orm.EffectPromise<R[], Orm.ReadError, never>`, lazy |
+| `Model.RecordType<Inst, Tree>` (what a parameter accepts) | `R[]` | `R[]` or that `EffectPromise`, a union |
+
+(A singular association reads `R | undefined` in place of `R[]`.)
+
+That union is what makes the last case work: code that demands less accepts
+records that loaded more. `await record.assoc` reads the value in every form,
+since awaiting a value that is not a promise returns it.
+
+#### Holding a record in Effect code
+
+`yield*` needs an Effect, so it compiles on a `Strict` record's lazy member
+and not on the accepting form's union. Effect code that holds a record by a
+type you wrote, such as a service, a parameter or a field, has two ways to
+load a member the tree does not serve:
+
+- Type the holder `Model.RecordType.Strict<Inst, Tree>` when it always holds a
+  query's result with exactly that tree. `yield* record.assoc` then works
+  directly.
+- Keep the accepting `Model.RecordType<Inst, Tree>` when it may hold a record
+  loaded further, and lift the member with `Association.load`, which
+  returns the loaded value as is and runs the lazy one:
+
+```ts
+// a service holding the record a middleware loaded with no associations
+class CurrentOrganization extends Context.Service<
+  CurrentOrganization,
+  Model.RecordType.Strict<Organization>
+>()("api/CurrentOrganization") {}
+
+const organization = yield* CurrentOrganization;
+const taxSettings = yield* organization.taxSettings; // Strict: lazy, yieldable
+
+// a helper taking any Organization record, loaded or not
+const taxSettingsOf = (organization: Model.RecordType<Organization>) =>
+  Association.load(organization.taxSettings); // Effect<TaxSettings | undefined>
+```
 
 ### Preloading after the fact: `record.include` and `SomeModel.include`
 
@@ -1323,7 +1381,11 @@ collide: `.with` returns a pending value whose
 `.override((t) => [t.member, t.scopes.name])` lists what the later trait
 wins, each override compiler-checked. A host scope or generator over a
 trait's is marked `Model.scope(body, { override: true })` or
-`Model.generate(fn, { override: true })`. A trait composes others with
+`Model.generate(fn, { override: true })`. A generator piped on a trait's
+column (`Column.generate`) is stored on the column, so `...T.columns`
+copies it into the host's column; it is not the trait's generator and
+collides with nothing at `.with`. A column's generator is declared in one
+place: a `.generate` entry for a column that pipes its own is refused. A trait composes others with
 its own `.with`. The design record, with everything the build settled:
 [docs/implemented/traits.md](docs/implemented/traits.md).
 
@@ -1432,6 +1494,38 @@ checks the promise where it is made: configuring an adapter that doesn't match
 the registration is a type error. Unregistered, everything falls back to plain
 `Adapter`.
 
+Without a codegen schema, derive it from the models. `KyselyAdapter.Database`
+maps a list of models to their tables, as Kysely table interfaces: each
+column under its stored
+name (the name `Model.cols` qualifies), typed by its kind's wire form — text
+for text, numeric, json and the temporal kinds, numbers for the integer and
+float kinds, `boolean`, and `number | bigint | string` for `int64` — with
+`null` added for a `Column.Nullable` column, and Kysely's `Generated<T>`
+around a column the database fills (`Column.generated`, `Column.defaultTo`), so
+a native insert may leave it out. A column the app generates
+(`Column.generate`, `Column.createdAt`) stays required there: its generator
+runs only through the ORM. Name the forms your driver reads where they differ
+(node-postgres reads `int8` as text):
+
+```ts
+import { KyselyAdapter } from "@pretty-good/orm/adapters/kysely";
+
+const models = [Organization, TaxSettings] as const;
+type Database = KyselyAdapter.Database<typeof models, { int64: string }>;
+// one table: KyselyAdapter.Table<typeof Organization, { int64: string }>
+// its row, as Kysely spells it: Selectable<KyselyAdapter.Table<typeof Organization>>
+
+declare module "@pretty-good/orm" {
+  interface Registry {
+    adapter: KyselyAdapter<Database, "postgres">;
+  }
+}
+```
+
+With the default wire forms, or overrides the seam accepts (`int64` as
+`string`), the derived schema passes the model ↔ schema seam: it is the
+seam's own vocabulary, and the seam reads the `Selectable` row.
+
 The same channel carries the shapes of your own metadata — the bags the ORM
 attaches to scopes and columns and never reads a key of:
 
@@ -1529,7 +1623,7 @@ unselected column then fails at SQL time, loudly.)
 
 The model ↔ schema seam is verified at every filter site: each model column
 must exist on the DB table (through a type-level twin of the snake_case
-mapping) with a compatible type (compared via kysely's `Selectable`, so
+mapping, or under the name `Column.name` stated) with a compatible type (compared via kysely's `Selectable`, so
 codegen wrappers like `Generated<...>` compare by their read type) — if the
 model and your schema drift apart, the filter refuses to compile instead of
 failing in SQL. The `.query` anchors don't carry this check (they hand you a

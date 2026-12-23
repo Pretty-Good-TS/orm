@@ -114,6 +114,16 @@ describe(".with at runtime", () => {
     }
   });
 
+  test("a generator on a required column rides the spread column and fills it on create", async () => {
+    class Coded extends Model.trait({ code: Column.String.pipe(Column.generate(() => "made")) }).base() {}
+    class Coupon extends Model.define("Coupon", "coupons", { id: Column.Int32.pipe(Column.generated), ...Coded.columns })
+      .with(Coded)
+      .base() {}
+    const adapter = new FakeAdapter({ coupons: [] }, { models: [Coupon] });
+    const created = await Coupon.on(adapter).create({});
+    expect(created.code).toBe("made");
+  });
+
   test("parameters: a host static reads them during class evaluation without reflecting; the cell resolves once; both readers agree", () => {
     expect(Photo.slugLimit).toBe(80);
     expect(Post.params(Sluggable).maxLength).toBe(40);
