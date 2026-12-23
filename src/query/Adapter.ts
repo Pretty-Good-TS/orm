@@ -201,6 +201,11 @@ interface Adapter {
    * `jsonEquality`: without it every array operator and an array column's
    * slot in a write payload are refused at compile time.
    *
+   * `arrayAggregates`: the adapter computes the values of a set of rows as
+   * one array (`Query.PluckAggregate`: `pluck` per record and per group).
+   * Declared by the adapter, whose aggregate expression it is, and read at
+   * the type level like `arrayColumns`.
+   *
    * The member is required, and `jsonEquality` is the one required flag
    * inside it. The other flags read as false when absent, which is the
    * honest reading; `jsonEquality` is normally true, so an adapter author's
@@ -220,6 +225,7 @@ interface Adapter {
     readonly firstRowPerGroup?: boolean;
     readonly polymorphicTargetIncludes?: boolean;
     readonly arrayColumns?: boolean;
+    readonly arrayAggregates?: boolean;
     readonly jsonEquality: boolean;
   };
   /**

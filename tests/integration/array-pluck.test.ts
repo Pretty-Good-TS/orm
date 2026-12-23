@@ -1,0 +1,305 @@
+import type { PGlite } from "@electric-sql/pglite";
+import { Kysely, sql } from "kysely";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { KyselyAdapter } from "../../src/adapters/kysely.js";
+import Model from "../../src/Model.js";
+import Association from "../../src/model/Association.js";
+import Column from "../../src/model/Column.js";
+import Derivation from "../../src/model/Derivation.js";
+import Preload from "../../src/model/Preload.js";
+import type Query from "../../src/query/Query.js";
+import { FakeAdapter } from "../helpers/FakeAdapter.js";
+import { json } from "../helpers/ir.js";
+import { agreeingIds } from "../helpers/parity.js";
+import { capturingDialect, pgliteClient, pgliteDialect } from "../helpers/PGliteDialect.js";
+
+// `pluck` per record and per group (array-columns.md, slice 2) on Postgres
+// and in the matcher over the same driver rows.
+
+class Shelf extends Model.define("PluckShelf", "pluck_shelves", {
+  id: Column.Int32.pipe(Column.primaryKey),
+  favourite: Column.Nullable(Column.String),
+})
+  .associations(
+    (Base) =>
+      class extends Base {
+        items = Association.hasMany(Item, { inverse: (i) => i.shelf });
+      },
+  )
+  .base() {}
+
+class Item extends Model.define("PluckItem", "pluck_items", {
+  id: Column.Int32.pipe(Column.primaryKey),
+  shelfId: Column.Int32.pipe(Column.foreignKey(() => Shelf)),
+  name: Column.String,
+  label: Column.Nullable(Column.String),
+  score: Column.Nullable(Column.Int32),
+  big: Column.Int64.bigint,
+  rank: Column.Literal("low", "high", "top").pipe(Column.declarationOrder),
+  at: Column.Nullable(Column.Instant),
+})
+  .scope({ scored: (q) => q.where((i) => i.score.isNotNull()) })
+  .associations(
+    (Base) =>
+      class extends Base {
+        shelf = Association.belongsTo(Shelf);
+      },
+  )
+  .base() {}
+
+let client: PGlite;
+let db: Kysely<any>;
+let adapter: KyselyAdapter<any, "postgres">;
+let fake: FakeAdapter;
+const statements: string[] = [];
+const instant = (text: string) => Temporal.Instant.from(text);
+
+beforeAll(async () => {
+  client = pgliteClient();
+  db = new Kysely({ dialect: capturingDialect(pgliteDialect(client), statements) });
+  adapter = new KyselyAdapter(db, { dialect: "postgres" });
+  await sql`create table pluck_shelves (id integer primary key, favourite text)`.execute(db);
+  await sql`create table pluck_items (
+    id integer primary key, shelf_id integer not null, name text not null, label text,
+    score integer, big bigint not null, rank text not null, at timestamptz
+  )`.execute(db);
+  await sql`insert into pluck_shelves values (1, 'x'), (2, NULL), (3, 'x')`.execute(db);
+  await sql`insert into pluck_items values
+    (1, 1, 'c', 'x', 5, 9007199254740993, 'top', '2026-01-02T00:00:00Z'),
+    (2, 1, 'a', NULL, NULL, 2, 'low', NULL),
+    (3, 1, 'b', 'x', 5, 3, 'high', '2026-01-01T00:00:00Z'),
+    (4, 1, 'd', NULL, 1, 4, 'high', '2026-01-03T00:00:00Z'),
+    (5, 2, 'e', 'y', 7, 5, 'low', NULL)
+  `.execute(db);
+  const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()) as any[];
+  fake = new FakeAdapter(
+    { pluck_shelves: await rows("pluck_shelves"), pluck_items: await rows("pluck_items") },
+    { models: [Shelf, Item] },
+  );
+}, 60000);
+
+afterAll(async () => {
+  await db?.destroy();
+});
+
+/** One value per shelf, the same on both executors. */
+const perShelf = async (pick: (s: any) => any): Promise<unknown[]> => {
+  const read = async (on: any) =>
+    (await (Shelf as any).on(on).order((s: any) => s.id).select((s: any) => ({ v: pick(s) })).all()).map(
+      (row: any) => row.v,
+    );
+  const onSql = await read(adapter);
+  expect(await read(fake)).toEqual(onSql);
+  // and as an annotation of the records
+  const annotated = async (on: any) =>
+    (await (Shelf as any).on(on).order((s: any) => s.id).annotate((s: any) => ({ v: pick(s) })).all()).map(
+      (row: any) => row.v,
+    );
+  expect(await annotated(adapter)).toEqual(onSql);
+  expect(await annotated(fake)).toEqual(onSql);
+  return onSql;
+};
+const shelves = (build: (s: any) => any) => agreeingIds({ sql: adapter, fake }, Shelf, build);
+
+/** Groups of items by shelf, the same on both executors, and again after
+ * the statement crossed JSON. */
+const perGroup = async (build: (g: any) => any, having?: (g: any) => any): Promise<[number, any][]> => {
+  const read = async (on: any) => {
+    const grouped = (Item as any).on(on).groupBy((i: any) => i.shelfId).aggregate(build);
+    const map = await (having === undefined ? grouped : grouped.having(having)).all();
+    return ([...map] as [number, any][]).sort(([a], [b]) => a - b);
+  };
+  const onSql = await read(adapter);
+  expect(await read(fake)).toEqual(onSql);
+  const query: Query.Group = json(fake.calls.filter((call: any) => call.method === "group").at(-1)!.query as any);
+  const keys = (rows: readonly any[]) => rows.map((row) => row["$g:0"]).sort();
+  expect(keys(await adapter.group(query))).toEqual(onSql.map(([key]) => key));
+  expect(keys(await fake.group(query))).toEqual(onSql.map(([key]) => key));
+  return onSql;
+};
+
+describe("pluck per record", () => {
+  test("every value, nulls kept, sorted by the value; no rows give an empty array", async () => {
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.name))).toEqual([["a", "b", "c", "d"], ["e"], []]);
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.label))).toEqual([["x", "x", null, null], ["y"], []]);
+  });
+
+  test("elements decode through the picked column", async () => {
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.big))).toEqual([
+      [2n, 3n, 4n, 9007199254740993n],
+      [5n],
+      [],
+    ]);
+    const at = await perShelf((s) => s.items.pluck((i: any) => i.at));
+    expect((at[0] as any[]).map(String)).toEqual([
+      "2026-01-01T00:00:00Z",
+      "2026-01-02T00:00:00Z",
+      "2026-01-03T00:00:00Z",
+      "null",
+    ]);
+    // a declared order sorts by position, as order() over the column does
+    expect(await perShelf((s) => s.items.pluck((i: any) => i.rank))).toEqual([
+      ["low", "high", "high", "top"],
+      ["low"],
+      [],
+    ]);
+  });
+
+  test("order: nulls last in both directions unless written, ties by the value", async () => {
+    const names = (order: any) => perShelf((s) => s.items.pluck((i: any) => i.name, { order }));
+    expect((await names([(i: any) => i.score]))[0]).toEqual(["d", "b", "c", "a"]);
+    expect((await names([(i: any) => i.score, "desc"]))[0]).toEqual(["b", "c", "d", "a"]);
+    expect((await names([(i: any) => i.score, "desc", { nulls: "first" }]))[0]).toEqual(["a", "b", "c", "d"]);
+    expect((await names([[(i: any) => i.label], [(i: any) => i.id, "desc"]]))[0]).toEqual(["b", "c", "d", "a"]);
+    expect((await names([(i: any) => i.name, "desc"]))[0]).toEqual(["d", "c", "b", "a"]);
+  });
+
+  test("distinct keeps one null, and takes the value's own order", async () => {
+    const labels = (options: any) => perShelf((s) => s.items.pluck((i: any) => i.label, options));
+    expect((await labels({ distinct: true }))[0]).toEqual(["x", null]);
+    expect((await labels({ distinct: true, order: [(i: any) => i.label, "desc", { nulls: "first" }] }))[0]).toEqual([
+      null,
+      "x",
+    ]);
+    expect((await perShelf((s) => s.items.pluck((i: any) => i.rank, { distinct: true })))[0]).toEqual([
+      "low",
+      "high",
+      "top",
+    ]);
+  });
+
+  test("a derivation over a column, distinct too", async () => {
+    const month = (i: any) => Derivation.startOf(i.at, { unit: "month", timeZone: "UTC" });
+    const plain = await perShelf((s) => s.items.pluck(month));
+    expect((plain[0] as any[]).map(String)).toEqual([
+      "2026-01-01T00:00:00Z",
+      "2026-01-01T00:00:00Z",
+      "2026-01-01T00:00:00Z",
+      "null",
+    ]);
+    const distinct = await perShelf((s) => s.items.pluck(month, { distinct: true }));
+    expect((distinct[0] as any[]).map(String)).toEqual(["2026-01-01T00:00:00Z", "null"]);
+  });
+
+  test("the array's operators in a filter", async () => {
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name).has("e"))).toEqual([2]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name).eq([]))).toEqual([3]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.label).eq(["x", "x", null, null]))).toEqual([1]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name).length().gte(1))).toEqual([1, 2]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name).at(-1).eq("d"))).toEqual([1]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.label).some((l: any) => l.eq(s.favourite)))).toEqual([1]);
+    expect(await shelves((s) => s.items.pluck((i: any) => i.name, { distinct: true }).contains(["a", "b"]))).toEqual([1]);
+  });
+});
+
+describe("pluck per group", () => {
+  test("beside the other aggregates, with its options", async () => {
+    expect(
+      await perGroup((g) => ({
+        n: g.count(),
+        names: g.pluck((i: any) => i.name, { order: [(i: any) => i.at, "desc"] }),
+        labels: g.pluck((i: any) => i.label, { distinct: true }),
+        scores: g.pluck((i: any) => i.score),
+      })),
+    ).toEqual([
+      [1, { n: 4, names: ["d", "c", "b", "a"], labels: ["x", null], scores: [1, 5, 5, null] }],
+      [2, { n: 1, names: ["e"], labels: ["y"], scores: [7] }],
+    ]);
+  });
+
+  test("having: the array's operators, and what is read off it", async () => {
+    const groups = async (having: (g: any) => any) =>
+      (await perGroup((g) => ({ n: g.count() }), having)).map(([key]) => key);
+    expect(await groups((g) => g.pluck((i: any) => i.label).has("x"))).toEqual([1]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).containedBy(["e", "f"]))).toEqual([2]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).overlaps(["a", "e"]))).toEqual([1, 2]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).length().gte(2))).toEqual([1]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).at(0).eq("e"))).toEqual([2]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).eq(["e"]))).toEqual([2]);
+    expect(await groups((g) => g.pluck((i: any) => i.name).in([["e"], ["f"]]))).toEqual([2]);
+    expect(await groups((g) => g.pluck((i: any) => i.label, { distinct: true }).neq(["y"]))).toEqual([1]);
+    // the entries every aggregate had before
+    expect(await groups((g) => g.count().gte(2))).toEqual([1]);
+    expect(await groups((g) => g.sum((i: any) => i.score).in([7, 8]))).toEqual([2]);
+    expect(await groups((g) => g.max((i: any) => i.at).gt(instant("2026-01-01T00:00:00Z")))).toEqual([1]);
+  });
+});
+
+describe("pluck of a whole relation", () => {
+  const both = async (build: (items: any) => any) => {
+    const onSql = await build((Item as any).on(adapter));
+    expect(await build((Item as any).on(fake))).toEqual(onSql);
+    return onSql;
+  };
+
+  test("the option's order follows the relation's", async () => {
+    expect(await both((q) => q.pluck((i: any) => i.name, { order: [(i: any) => i.score, "desc"] }))).toEqual(
+      expect.arrayContaining(["e"]),
+    );
+    expect(
+      await both((q) => q.order((i: any) => i.shelfId, "desc").pluck((i: any) => i.name, { order: [[(i: any) => i.at]] })),
+    ).toEqual(["e", "b", "c", "d", "a"]);
+  });
+
+  test("distinct, in the value's order", async () => {
+    expect(
+      await both((q) => q.pluck((i: any) => i.label, { distinct: true, order: [(i: any) => i.label] })),
+    ).toEqual(["x", "y", null]);
+  });
+});
+
+describe("a handle's pluck and an aggregate preload of it", () => {
+  const first = async (on: any, spec?: object) =>
+    (Shelf as any).on(on).includes(spec ?? {}).find(1);
+
+  test("the lazy value is what the served one is", async () => {
+    for (const on of [adapter, fake]) {
+      const lazy = await first(on);
+      expect(await lazy.items.pluck((i: any) => i.name)).toEqual(["a", "b", "c", "d"]);
+      expect(await lazy.items.scored().pluck((i: any) => i.name, { order: [(i: any) => i.score] })).toEqual([
+        "d",
+        "b",
+        "c",
+      ]);
+      const loaded = await first(on, {
+        items: (Preload as any).aggregate(Item, (p: any) => [
+          p.pluck((i: any) => i.name),
+          p.pluck((i: any) => i.name, { order: [(i: any) => i.score, "desc"] }),
+          p.pluck((i: any) => i.label, { distinct: true }),
+          p.scored().pluck((i: any) => i.name, { order: [(i: any) => i.score] }),
+        ]),
+      });
+      expect(loaded.items.pluck((i: any) => i.name)).toEqual(["a", "b", "c", "d"]);
+      // the ways to write one order are one demand
+      expect(loaded.items.pluck((i: any) => i.name, { order: [[(i: any) => i.score, "desc", { nulls: "last" }]] })).toEqual([
+        "b",
+        "c",
+        "d",
+        "a",
+      ]);
+      expect(loaded.items.pluck((i: any) => i.label, { distinct: true })).toEqual(["x", null]);
+      expect(loaded.items.scored().pluck((i: any) => i.name, { order: [(i: any) => i.score] })).toEqual(["d", "b", "c"]);
+    }
+  });
+
+  test("another order, or without distinct, is another demand", async () => {
+    const loaded = await first(adapter, {
+      items: (Preload as any).aggregate(Item, (p: any) => p.pluck((i: any) => i.label, { distinct: true })),
+    });
+    const plain = loaded.items.pluck((i: any) => i.label);
+    expect(Array.isArray(plain)).toBe(false);
+    expect(await plain).toEqual(["x", "x", null, null]);
+    const reversed = loaded.items.pluck((i: any) => i.label, { distinct: true, order: [(i: any) => i.label, "desc"] });
+    expect(Array.isArray(reversed)).toBe(false);
+    expect(await reversed).toEqual(["x", null]);
+  });
+
+  test("loaded records do not serve it: the order of text is the database's", async () => {
+    const loaded = await first(adapter, { items: {} });
+    const before = statements.length;
+    const plucked = loaded.items.pluck((i: any) => i.name);
+    expect(Array.isArray(plucked)).toBe(false);
+    expect(await plucked).toEqual(["a", "b", "c", "d"]);
+    expect(statements.length).toBe(before + 1);
+  });
+});

@@ -2923,14 +2923,16 @@ const scalarRef = (
   const selectColumn =
     "operand" in select ? Query.Operand.columnName(select.operand) : undefined;
   const schema =
-    "operand" in select &&
-    (!("agg" in select) || select.agg === "min" || select.agg === "max")
-      ? selectColumn !== undefined
-        ? targetColumns[selectColumn]
-        : "derived" in select.operand
-          ? Derived.outputOf(select.operand.derived)
-          : undefined
-      : undefined;
+    "agg" in select && select.agg === "pluck"
+      ? pluckedColumn(targetColumns, select)
+      : "operand" in select &&
+          (!("agg" in select) || select.agg === "min" || select.agg === "max")
+        ? selectColumn !== undefined
+          ? targetColumns[selectColumn]
+          : "derived" in select.operand
+            ? Derived.outputOf(select.operand.derived)
+            : undefined
+        : undefined;
   const operand: Query.StatementOperand = { scalar: node };
   if (schema !== undefined && Column.info(schema).polymorphicRef !== undefined)
     return polymorphicRefRef(selectColumn ?? "", schema, operand);
@@ -3023,12 +3025,11 @@ const pluralAggregates = (
       Reflect_.of(target).columnsByName,
     );
   };
-  const pickColumn = (pick: unknown, verb: string): AggregablePick => {
-    if (typeof pick !== "function")
-      throw new Error(
-        `"${path}".${verb}(...) on ${owner} takes a column pick, got ` +
-          `${JSON.stringify(pick)}.`,
-      );
+  const aggregate = (
+    verb: Query.Aggregate.Verb,
+    pick: unknown,
+    options?: unknown,
+  ): Query.ScalarAggregate => {
     const target = stepTarget(last);
     if (!target)
       throw new Reflect_.UnresolvedTarget(
@@ -3036,20 +3037,7 @@ const pluralAggregates = (
           `resolved yet — await any query touching the association once, ` +
           `then build the scalar.`,
       );
-    const picked = (pick as (refs: any) => any)(whereRefs(target));
-    return aggregablePick(
-      target,
-      picked,
-      `"${path}".${verb}(...) on ${owner}`,
-      verb,
-    );
-  };
-  const aggregate = (
-    verb: Exclude<Query.Aggregate.Verb, "count">,
-    pick: unknown,
-  ): Query.Scalar["select"] => {
-    const { operand, kind } = pickColumn(pick, verb);
-    return { agg: verb, operand, kind: Query.Aggregate.kindOf(verb, kind) };
+    return resolveAggregate(target, verb, pick, options, `"${path}".${verb}(...) on ${owner}`).spec;
   };
   return {
     count: (filter?: unknown) =>
@@ -3062,6 +3050,13 @@ const pluralAggregates = (
       ref("min", aggregate("min", pick), filter),
     max: (pick: unknown, filter?: unknown) =>
       ref("max", aggregate("max", pick), filter),
+    pluck: (pick: unknown, options?: unknown) => {
+      const plucked = ref("pluck", aggregate("pluck", pick, options), undefined);
+      return {
+        ...plucked,
+        ...structuredOperators(plucked, plucked[refSchemaSym], `"${path}".pluck(...) on ${owner}`),
+      };
+    },
   };
 };
 
@@ -4115,30 +4110,15 @@ const recordPartOfValue = (value: any): unknown =>
 const sameAggEntry = (a: any, b: any): boolean =>
   a.agg === b.agg &&
   a.pick === b.pick &&
+  a.options === b.options &&
   (a.expr == null) === (b.expr == null) &&
   (a.expr == null || Scope.exprEqual(a.expr, b.expr));
-
-/** Resolves an aggregate pick against the target's refs to its column and
- * property names — the runtime identity of a sum/avg/min/max demand. */
-export const resolveAggregatePick = (
-  target: any,
-  pick: unknown,
-  what: string,
-  verb: string,
-): AggregablePick => {
-  if (typeof pick !== "function")
-    throw new Error(
-      `${what} takes a column pick, got ${JSON.stringify(pick)}.`,
-    );
-  const picked = (pick as (refs: any) => any)(whereRefs(target));
-  return aggregablePick(target, picked, what, verb);
-};
 
 /** What an aggregate pick resolved to: a column (with its property, for
  * serving and decoding) or a derivation over one (no property; it decodes
  * through its output column). A scalar-rooted derived ref is refused: an
  * aggregate over an association scalar has no group form. */
-export type AggregablePick = {
+type AggregablePick = {
   readonly operand: Query.LocalOperand;
   readonly kind: Column.Kind | undefined;
   readonly prop?: string;
@@ -4149,7 +4129,7 @@ export type AggregablePick = {
 /** `what` labels refusals; `agg` is the aggregate verb itself when the
  * label is descriptive (a plural-path scalar, a preload demand), so the
  * min/max refusals reach every caller. */
-export const aggregablePick = (
+const aggregablePick = (
   model: any,
   ref: unknown,
   what: string,
@@ -4192,30 +4172,189 @@ export const aggregablePick = (
   };
 };
 
-/** The declared kind of an aggregate over a model's own column, through
- * the core table (Query.Aggregate.kindOf). */
-export const aggregateKind = (
+/** One aggregate verb call, resolved against the model whose rows it
+ * folds. */
+export type ResolvedVerb = {
+  readonly spec: Query.ScalarAggregate;
+  /** The property a bare column pick names; a derived pick has none and
+   * decodes through its output column. */
+  readonly prop: string | undefined;
+  /** The column the value is in the domain of: a min's or max's operand's,
+   * an array of a pluck's. */
+  readonly schema: Column.Any | undefined;
+  /** What the call reads, as an aggregate preload is keyed by it: the
+   * column, and a pluck's order and distinct as written. Undefined when a
+   * derivation is part of it, which no preload serves. */
+  readonly identity: string | undefined;
+};
+
+export const resolveAggregate = (
   model: any,
-  agg: Query.Aggregate.Verb,
-  prop: string,
-): Query.Aggregate.Kind | undefined => {
-  const schema = Reflect_.of(model).columns[prop];
-  return Query.Aggregate.kindOf(
-    agg,
-    schema === undefined ? undefined : Column.info(schema).kind,
+  verb: Query.Aggregate.Verb,
+  pick: unknown,
+  options: unknown,
+  what: string,
+): ResolvedVerb => {
+  if (verb === "count")
+    return { spec: { agg: "count", kind: "int64" }, prop: undefined, schema: undefined, identity: "" };
+  if (typeof pick !== "function")
+    throw new Error(
+      `${what} takes a column pick, got ${JSON.stringify(pick)}.`,
+    );
+  const ref = (pick as (refs: any) => any)(whereRefs(model));
+  const picked = aggregablePick(model, ref, what, verb);
+  if (verb === "pluck") return resolvePluck(model, ref, picked, options, what);
+  return {
+    spec: { agg: verb, operand: picked.operand, kind: Query.Aggregate.kindOf(verb, picked.kind) },
+    prop: picked.prop,
+    schema: verb === "min" || verb === "max" ? picked.schema : undefined,
+    identity: picked.column,
+  };
+};
+
+/** A `pluck`'s options as every grain takes them: `order` holds what
+ * `order()` takes, one tuple of it or a list of them. */
+type PluckOrder = {
+  readonly pick: (refs: any) => any;
+  readonly direction: "asc" | "desc";
+  readonly nulls: "first" | "last" | undefined;
+};
+const pluckOptions = (
+  options: unknown,
+  what: string,
+): { readonly order: readonly PluckOrder[]; readonly distinct: boolean } => {
+  if (options === undefined) return { order: [], distinct: false };
+  const { order = [], distinct = false } = (options ?? {}) as {
+    readonly order?: unknown;
+    readonly distinct?: unknown;
+  };
+  if (typeof options !== "object" || typeof distinct !== "boolean" || !Array.isArray(order))
+    throw new Error(
+      `${what} takes { order, distinct } as its options, got ${JSON.stringify(options)}.`,
+    );
+  const entries = typeof order[0] === "function" ? [order] : order;
+  return {
+    distinct,
+    order: entries.map((entry) => {
+      const [pick, direction = "asc", placement] = Array.isArray(entry) ? entry : [];
+      if (typeof pick !== "function" || (direction !== "asc" && direction !== "desc"))
+        throw new Error(
+          `${what}: \`order\` takes what order() takes, as a tuple or a list of tuples: ` +
+            `[(m) => m.createdAt, "desc"].`,
+        );
+      return { pick, direction, nulls: placement?.nulls };
+    }),
+  };
+};
+
+const refuseDistinctOrder = (what: string): never => {
+  throw new Error(
+    `${what}: distinct values can be ordered by the value itself only; ordering them by ` +
+      `another one has no single answer, since equal values may come from several rows.`,
   );
 };
 
-/** The serving identity of one aggregate demand: verb, column, and the
+/** `pluck` as an aggregate (array-columns.md): the picked values of a set of
+ * rows as one array, in the authored order and then by the value itself, so
+ * the array is one defined value. */
+const resolvePluck = (
+  model: any,
+  ref: any,
+  { operand, kind, prop, column }: AggregablePick,
+  options: unknown,
+  what: string,
+): ResolvedVerb => {
+  if (kind === undefined || kind === "json" || kind === "array")
+    throw new Error(
+      `${what} picks a ${kind === "json" ? "json value" : "column of no declared kind"}, which ` +
+        `cannot be an array's element. Pick a scalar field of it (at(...)), or load the records.`,
+    );
+  const { order, distinct } = pluckOptions(options, what);
+  const refs = whereRefs(model);
+  const own = orderOperands(model, ref, what)[0]!;
+  const authored = order.map(({ pick, ...entry }) => {
+    const by = pick(refs);
+    const operands = orderOperands(model, by, what);
+    if (operands.some(Query.Operand.hasScalar))
+      throw new Error(
+        `${what} is ordered by an association value; its order reads the row's own columns.`,
+      );
+    if (distinct && !operands.every((operand) => Query.Operand.same(operand, own)))
+      refuseDistinctOrder(what);
+    return { ...entry, column: by[columnSym] as string | undefined, operands };
+  });
+  const entries = [
+    ...authored.flatMap(({ operands, direction, nulls }) =>
+      operands.map((operand) => ({
+        operand,
+        direction,
+        ...(nulls === undefined ? {} : { nulls }),
+      })),
+    ),
+    ...(authored.some(({ operands }) => operands.some((by) => Query.Operand.same(by, own)))
+      ? []
+      : [{ operand: own, direction: "asc" as const }]),
+  ] as readonly Query.OrderEntry<Query.LocalOperand>[];
+  const spec: Query.PluckAggregate = {
+    agg: "pluck",
+    operand,
+    kind: "array",
+    element: kind,
+    order: entries.map((entry) => Reflect_.placed(model, entry)),
+    ...(distinct ? { distinct } : {}),
+  };
+  return {
+    spec,
+    prop,
+    schema: pluckedColumn(Reflect_.of(model).columnsByName, spec),
+    identity:
+      column === undefined || authored.some((entry) => entry.column === undefined)
+        ? undefined
+        : JSON.stringify([
+            column,
+            ...authored.map((entry) => [entry.column, entry.direction, entry.nulls ?? "last"]),
+            distinct,
+          ]),
+  };
+};
+
+const arrayColumns = new WeakMap<object, Column.Any>();
+/** The array column a pluck's value is one of: its elements are the picked
+ * column's, or a derivation's output, which can be NULL. */
+const pluckedColumn = (
+  columns: { readonly [column: string]: Column.Any },
+  { operand, element }: Query.PluckAggregate,
+): Column.Any => {
+  const name = Query.Operand.columnName(operand);
+  const picked =
+    name !== undefined
+      ? columns[name]
+      : "derived" in operand
+        ? Derived.outputOf(operand.derived)
+        : undefined;
+  const source = picked ?? Column.ofKind(element);
+  const known = arrayColumns.get(source);
+  if (known !== undefined) return known;
+  const array: Column.Any = Column.Array(
+    (name !== undefined && picked !== undefined) || Column.isNullable(source)
+      ? (source as any)
+      : Column.Nullable(source as any),
+  );
+  arrayColumns.set(source, array);
+  return array;
+};
+
+/** The serving identity of one aggregate demand: verb, what it reads
+ * (`ResolvedVerb.identity`), and the
  * order-free scope SET (a stored entry's single and-set / an access
  * chain). Exact identity is the whole rule — an aggregate is ONE value
  * over ONE row set, so the record side's subset matching has no analogue
  * (there are no rows to re-filter). */
 export const aggregateServeKey = (
   agg: string,
-  column: string | undefined,
+  identity: string,
   set: readonly Scope.RuntimeEntry[],
-): string => `${agg}(${column ?? ""})|${Scope.setKey(set)}`;
+): string => `${agg}(${identity})|${Scope.setKey(set)}`;
 
 /** SQL aggregate semantics over ALREADY-MATERIALIZED records (decoded
  * property values) — how a loaded record branch serves an aggregate
@@ -4224,7 +4363,7 @@ export const aggregateServeKey = (
  * (Column.compare accepts decoded values — a raw driver Date never appears
  * here). */
 export const foldAggregate = (
-  agg: "count" | "sum" | "avg" | "min" | "max",
+  agg: Query.Aggregate.Reduction,
   records: readonly any[],
   prop: string | undefined,
   column?: Column.Any,
@@ -4557,11 +4696,14 @@ const resolveAggregates = (
   const resolved = new Map<string, ResolvedAggregate>();
   for (const entry of entries) {
     const what = `preloaded ${entry.agg} on "${key}" of ${meta.name}`;
-    const picked =
-      entry.agg === "count"
-        ? undefined
-        : resolveAggregatePick(target, entry.pick, what, entry.agg);
-    if (picked !== undefined && picked.prop === undefined)
+    const { spec, prop, identity } = resolveAggregate(
+      target,
+      entry.agg,
+      entry.pick,
+      entry.options,
+      what,
+    );
+    if (identity === undefined)
       throw new Error(
         `${what}: a derived pick cannot be served; an aggregate preload's ` +
           `served overload is keyed on a column name (derived-values.md). ` +
@@ -4585,37 +4727,19 @@ const resolveAggregates = (
     const scope: RefScope = { token: {}, table: meta.table };
     const levels = stepLevels({ source: model, key, association }, what);
     assertNoShadow(scope, levels, what);
-    const select: Query.Scalar["select"] =
-      entry.agg === "count"
-        ? { agg: "count", kind: "int64" }
-        : {
-            agg: entry.agg,
-            operand: { column: picked!.column! },
-            kind: aggregateKind(target, entry.agg, picked!.prop!),
-          };
-    const scalar = buildScalar(scope, levels, select, inner);
-    const serveKey = aggregateServeKey(entry.agg, picked?.column, set);
+    const scalar = buildScalar(scope, levels, spec, inner);
+    const serveKey = aggregateServeKey(entry.agg, identity, set);
     if (resolved.has(serveKey)) continue;
     // Indexed, not serveKey-based: the alias is a SQL identifier (Postgres
     // silently truncates those at 63 bytes, which would break the value
     // lookup) and only needs uniqueness within this resolve.
     const alias = `$agg:${key}:${resolved.size}`;
-    const spec: Query.GroupAggregate =
-      picked === undefined
-        ? { agg: entry.agg, kind: "int64" }
-        : {
-            agg: entry.agg,
-            operand: { column: picked.column! },
-            kind: aggregateKind(target, entry.agg, picked.prop!),
-          };
     resolved.set(serveKey, {
       agg: entry.agg,
-      ...(picked === undefined ? {} : { column: picked.column }),
       serveKey,
       alias,
       node: { key, kind: "aggregate", alias, parentTable: meta.table, scalar },
-      decode: (rawValue) =>
-        decodeAggregate(target, spec, picked?.prop, rawValue),
+      decode: (rawValue) => decodeAggregate(target, spec, prop, rawValue),
     });
   }
   return [...resolved.values()];
@@ -5019,7 +5143,6 @@ const nodeAnnotations = (
 
 const aggSym = Symbol("orm.aggRef");
 const aggPropSym = Symbol("orm.aggRef.prop");
-const havingSym = Symbol("orm.having");
 
 /** Decodes ONE column value through the column's own schema — group keys
  * and min/max results come from the column's domain, so they get the
@@ -5042,8 +5165,8 @@ const columnDecoder = (
  * decodes through a fixed integer codec, `sum`/`avg` through a fixed
  * numeric codec (`number | null` — the domain widens; pg returns numeric
  * sums as strings), `min`/`max` through the COLUMN's own codec `| null`
- * (the value comes from the column's domain). Never bolted onto column
- * schemas. */
+ * (the value comes from the column's domain), `pluck` through an array of
+ * the column. Never bolted onto column schemas. */
 export const decodeAggregate = (
   model: any,
   agg: Query.GroupAggregate,
@@ -5052,6 +5175,8 @@ export const decodeAggregate = (
 ): unknown => {
   if (agg.agg === "count")
     return Column.decode(Column.ofKind("int64"), raw ?? 0);
+  if (agg.agg === "pluck")
+    return Column.decode(pluckedColumn(Reflect_.of(model).columnsByName, agg), raw);
   if (raw === null || raw === undefined) return null;
   if (agg.agg === "sum" || agg.agg === "avg")
     // No declared kind (a numeric column, older IR): no cast was emitted,
@@ -5161,71 +5286,58 @@ const groupKeyOf = (
   return Object.fromEntries(pick.entries.map((e, i) => [e.alias!, values[i]]));
 };
 
-/** Runtime of AggRefs: each verb resolves its pick to a column and returns
- * an aggregate ref — usable as an `aggregate` entry (aggSym carries the IR
- * fragment) and as a `having` operand (comparison methods build GroupHaving
- * conditions). */
+/** Runtime of AggRefs: each verb resolves its pick and returns an aggregate
+ * ref, usable as an `aggregate` entry (aggSym carries the IR fragment) and
+ * as a `having` operand: the operator block every ref has, over the
+ * aggregate as its operand. */
 const aggRefsFor = (model: any) => {
-  const refs = whereRefs(model);
-  const make = (
-    agg: Query.GroupAggregate["agg"],
-    picked?: {
-      operand: Query.LocalOperand;
-      kind: Column.Kind | undefined;
-      prop?: string;
-      schema?: Column.Any;
+  const outerRef: OuterRef = Object.assign(
+    (value: unknown) => {
+      if (isRefShaped(value))
+        throw new Error(`An aggregate in \`having\` compares with a value, not with a ref.`);
+      return undefined;
     },
-  ) => {
-    const spec: Query.GroupAggregate =
-      picked === undefined
-        ? { agg, kind: "int64" }
-        : {
-            agg,
-            operand: picked.operand,
-            kind: Query.Aggregate.kindOf(agg, picked.kind),
-          };
-    const prop = picked?.prop;
-    // min/max compare in the column's domain: encode at the door like any
-    // condition value. count/sum/avg are numeric already.
-    const schema = agg === "min" || agg === "max" ? picked?.schema : undefined;
-    const cmp =
-      (op: Query.Op) =>
-      (value: unknown): unknown => ({
-        ...spec,
-        op,
-        value:
-          op === "in" && Array.isArray(value)
-            ? value.map((v) => Column.encode(schema, v))
-            : Column.encode(schema, value),
-        [havingSym]: true,
-      });
+    { scope: { token: {}, table: Reflect_.of(model).table } },
+  );
+  const verb = (agg: Query.Aggregate.Verb) => (pick?: unknown, options?: unknown) => {
+    const { spec, prop, schema } = resolveAggregate(model, agg, pick, options, agg);
+    const operand = { aggregate: spec } satisfies Query.AggregateOperand as unknown as Query.StatementOperand;
+    const ref = {
+      [operandSym]: operand,
+      [refKindSym]: spec.kind,
+      [refSchemaSym]: schema,
+      [outerRefSym]: outerRef,
+      // min/max/pluck compare in the column's domain: values encode at the
+      // door like any condition value. count/sum/avg are numeric already.
+      ...operatorsFor(operand, schema, outerRef),
+    };
     return {
+      ...ref,
+      ...structuredOperators(ref, schema, `${agg}(...) in having on ${Reflect_.of(model).name}`),
       [aggSym]: spec,
       [aggPropSym]: prop,
-      eq: cmp("eq"),
-      neq: cmp("neq"),
-      gt: cmp("gt"),
-      gte: cmp("gte"),
-      lt: cmp("lt"),
-      lte: cmp("lte"),
-      in: cmp("in"),
     };
   };
-  const pickColumn = (pick: unknown, verb: string) => {
-    if (typeof pick !== "function")
-      throw new Error(
-        `${verb} takes a column pick, got ${JSON.stringify(pick)}.`,
-      );
-    const ref = (pick as (refs: any) => any)(refs);
-    return aggregablePick(model, ref, verb);
-  };
   return {
-    count: () => make("count"),
-    sum: (pick: unknown) => make("sum", pickColumn(pick, "sum")),
-    avg: (pick: unknown) => make("avg", pickColumn(pick, "avg")),
-    min: (pick: unknown) => make("min", pickColumn(pick, "min")),
-    max: (pick: unknown) => make("max", pickColumn(pick, "max")),
+    count: verb("count"),
+    sum: verb("sum"),
+    avg: verb("avg"),
+    min: verb("min"),
+    max: verb("max"),
+    pluck: verb("pluck"),
   };
+};
+
+/** The one comparison a `having` callback returned, as its IR entry. */
+const havingOf = (expr: any): Query.GroupHaving => {
+  const operand: Query.AggregateOperand | undefined =
+    expr === null || typeof expr !== "object" ? undefined : (expr.predicate ?? expr.operand);
+  if (operand === undefined || !("aggregate" in Query.Operand.leaf(operand)))
+    throw new Error(
+      `having takes a comparison built from the callback's builder ` +
+        `(e.g. (g) => g.count().gte(2)).`,
+    );
+  return expr;
 };
 
 // --------------------------- projection runtime ---------------------------
@@ -5336,6 +5448,8 @@ const scalarSchema = (root: any, scalar: Query.Scalar): Column.Any => {
     return Column.ofKind(
       select.kind ?? (select.agg === "count" ? "int64" : "float64"),
     );
+  if (column === undefined && "agg" in select && select.agg === "pluck")
+    return pluckedColumn({}, select);
   if (column === undefined) {
     const output = Derived.outputOf(
       (select.operand as { derived: object }).derived,
@@ -5343,6 +5457,8 @@ const scalarSchema = (root: any, scalar: Query.Scalar): Column.Any => {
     return output ?? Column.ofKind("text");
   }
   const target = modelByName(root, scalar.model);
+  if ("agg" in select && select.agg === "pluck")
+    return pluckedColumn(Reflect_.of(target).columnsByName, select);
   return Reflect_.of(target).columns[propForColumn(target, column)]!;
 };
 
@@ -5670,6 +5786,45 @@ const wholeAggregate = Effect.fn("orm.Relation.aggregate")(function* (
   );
 });
 
+/** The operands `order` sorts by for one picked ref: a sort-keyed json
+ * column's paths in priority order; a declaration-ordered column's position
+ * (own or through a path); then a derived ref, a scalar, a bare column. */
+const orderOperands = (
+  model: any,
+  picked: any,
+  what = `order on model ${Reflect_.of(model).name}`,
+): readonly Query.StatementOperand[] => {
+  if (picked !== null && typeof picked === "object") {
+    if (picked[refKindSym] === "array")
+      throw new Error(
+        `${what} picks a whole array, which has no ` +
+          `order here; order by its length() or one element, at(i).`,
+      );
+    if (sortKeySym in picked) return (picked[sortKeySym] as SortKeyChannel).operands;
+    if (positionalSym in picked) return [(picked[positionalSym] as Positional).operand()];
+    if (operandSym in picked) return [picked[operandSym]];
+    if (scalarSym in picked) return [{ scalar: picked[scalarSym] }];
+    if (columnSym in picked) return [{ column: picked[columnSym] }];
+  }
+  throw new Error(
+    `${what} picks a column ref or an ` +
+      `association scalar (an aggregate over a plural member, or a ` +
+      `singular path's column).`,
+  );
+};
+
+const orderEntriesOf = (
+  model: any,
+  pick: (refs: any) => any,
+  direction: "asc" | "desc",
+  nulls?: "first" | "last",
+): readonly Query.OrderEntry[] =>
+  orderOperands(model, pick(whereRefs(model))).map((operand) => ({
+    operand,
+    direction,
+    ...(nulls === undefined ? {} : { nulls }),
+  }));
+
 export const create = (model: any, seed?: Partial<State>): any => {
   const state: State = {
     model,
@@ -5703,53 +5858,6 @@ export const create = (model: any, seed?: Partial<State>): any => {
       ? state.order
       : [{ operand: { column: "id" }, direction: "asc" }];
 
-  const orderEntriesOf = (
-    pick: (refs: any) => any,
-    direction: "asc" | "desc",
-    nulls?: "first" | "last",
-  ): readonly Query.OrderEntry[] => {
-    const picked = pick(whereRefs(model));
-    if (picked !== null && typeof picked === "object" && picked[refKindSym] === "array")
-      throw new Error(
-        `order on model ${Reflect_.of(model).name} picks a whole array, which has no ` +
-          `order here; order by its length() or one element, at(i).`,
-      );
-    const placement = nulls === undefined ? {} : { nulls };
-    // A sort-keyed json column sorts by its paths in priority order, all in
-    // the query's direction; a declaration-ordered column (own or through
-    // a path) by the positional operand; then a derived ref, a scalar, a
-    // bare column.
-    if (picked !== null && typeof picked === "object" && sortKeySym in picked)
-      return (picked[sortKeySym] as SortKeyChannel).operands.map((operand) => ({
-        operand,
-        direction,
-        ...placement,
-      }));
-    if (
-      picked !== null &&
-      typeof picked === "object" &&
-      positionalSym in picked
-    )
-      return [
-        { operand: picked[positionalSym].operand(), direction, ...placement },
-      ];
-    if (picked !== null && typeof picked === "object" && operandSym in picked)
-      return [{ operand: picked[operandSym], direction, ...placement }];
-    if (picked !== null && typeof picked === "object" && scalarSym in picked)
-      return [
-        { operand: { scalar: picked[scalarSym] }, direction, ...placement },
-      ];
-    if (picked !== null && typeof picked === "object" && columnSym in picked)
-      return [
-        { operand: { column: picked[columnSym] }, direction, ...placement },
-      ];
-    throw new Error(
-      `order on model ${Reflect_.of(model).name} picks a column ref or an ` +
-        `association scalar (an aggregate over a plural member, or a ` +
-        `singular path's column).`,
-    );
-  };
-
   // ----------------------- projection (value world) -----------------------
 
   /** The projected builder (ProjectedRelation's runtime): rows-only chain
@@ -5782,7 +5890,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
           ...pstate,
           order: [
             ...pstate.order,
-            ...orderEntriesOf(pick, direction, options?.nulls),
+            ...orderEntriesOf(model, pick, direction, options?.nulls),
           ],
         },
         entries,
@@ -5905,17 +6013,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
         );
       const aggregated = (having: readonly Query.GroupHaving[]): any => ({
         having: (buildHaving: (g: any) => any) => {
-          const expr = buildHaving(aggRefsFor(model));
-          if (expr === null || typeof expr !== "object" || !(havingSym in expr))
-            throw new Error(
-              `having takes a comparison built from the callback's builder ` +
-                `(e.g. (g) => g.count().gte(2)).`,
-            );
-          const { agg, operand, op, value } = expr as any;
-          return aggregated([
-            ...having,
-            { agg, ...(operand === undefined ? {} : { operand }), op, value },
-          ]);
+          return aggregated([...having, havingOf(buildHaving(aggRefsFor(model)))]);
         },
         all: () =>
           EffectPromise.make(() =>
@@ -5958,10 +6056,8 @@ export const create = (model: any, seed?: Partial<State>): any => {
 
   /** The pick resolves synchronously (builder misuse throws at the call);
    * the statement is the deferred part. */
-  const aggregateVerb = (agg: Query.GroupAggregate["agg"], pick: unknown) => {
-    const ref = (aggRefsFor(model) as any)[agg](pick);
-    const spec: Query.GroupAggregate = ref[aggSym];
-    const prop: string | undefined = ref[aggPropSym];
+  const aggregateVerb = (agg: Query.Aggregate.Reduction, pick: unknown) => {
+    const { spec, prop } = resolveAggregate(model, agg, pick, undefined, agg);
     return EffectPromise.make(() => wholeAggregate(state, spec, prop));
   };
 
@@ -6002,7 +6098,7 @@ export const create = (model: any, seed?: Partial<State>): any => {
       chain({
         order: [
           ...state.order,
-          ...orderEntriesOf(pick, direction, options?.nulls),
+          ...orderEntriesOf(model, pick, direction, options?.nulls),
         ],
       }),
     limit: (count: number) => chain({ limit: count }),
@@ -6150,14 +6246,26 @@ export const create = (model: any, seed?: Partial<State>): any => {
     // Chain-terminating like count(): one entry, no user-facing key. The
     // pick is validated synchronously (builder misuse throws at the call);
     // only the round trip is deferred.
-    pluck: (pick: unknown) => {
+    pluck: (pick: unknown, options?: unknown) => {
       const what = `pluck on model ${Reflect_.of(model).name}`;
       if (typeof pick !== "function")
         throw new Error(`${what} takes a pick callback ((m) => m.column).`);
       const picked = (pick as (refs: any) => any)(whereRefs(model));
       const entry = resolveProjectionEntry(model, "", picked, what);
+      const { order, distinct } = pluckOptions(options, what);
+      const ordered: State = {
+        ...state,
+        order: [
+          ...state.order,
+          ...order.flatMap(({ pick, direction, nulls }) =>
+            orderEntriesOf(model, pick, direction, nulls).map((by) => Reflect_.placed(model, by)),
+          ),
+        ],
+      };
+      if (distinct && !ordered.order.every((by) => Query.Operand.same(by.operand, entry.value)))
+        refuseDistinctOrder(what);
       return EffectPromise.make(() =>
-        projectedRows(state, [entry], false).pipe(
+        projectedRows(ordered, [entry], distinct).pipe(
           Effect.flatMap((rows) =>
             Failure.decoding(Reflect_.of(model).name, () =>
               rows.map((row) => entry.decode(row["$p:0"])),

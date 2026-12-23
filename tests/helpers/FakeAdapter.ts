@@ -94,6 +94,8 @@ export class FakeAdapter implements Adapter {
     /** The executor is the matcher, which evaluates the array operators
      * the default `arrays()` plugin defines. */
     readonly arrayColumns: true;
+    /** The matcher folds `pluck`; `false` exercises core's gate. */
+    readonly arrayAggregates: boolean;
   };
   /** Declared unique column sets per table (`unique: { accounts: [["email"]] }`):
    * what `onConflict` resolves against and what a plain duplicate insert
@@ -133,6 +135,7 @@ export class FakeAdapter implements Adapter {
         firstRowPerGroup?: boolean;
         conflictTargets?: boolean;
         polymorphicTargetIncludes?: boolean;
+        arrayAggregates?: boolean;
         /** Aggregation is capability-by-CONSTRUCTION (method presence);
          * `group: false` hides the method to exercise core's refusal. */
         group?: boolean;
@@ -185,6 +188,7 @@ export class FakeAdapter implements Adapter {
       polymorphicTargetIncludes: options?.capabilities?.polymorphicTargetIncludes ?? true,
       jsonEquality: true,
       arrayColumns: true,
+      arrayAggregates: options?.capabilities?.arrayAggregates ?? true,
     };
     if (options?.capabilities?.group === false)
       Object.defineProperty(this, "group", { value: undefined });
@@ -446,9 +450,8 @@ export class FakeAdapter implements Adapter {
   /** Full matcher parity by construction: same-table grouping over the
    * seeded rows — WHERE through the Matcher, partition by the key columns'
    * SEMANTIC identity (JSON keys group structurally, like jsonb GROUP BY;
-   * NULL keys group together), SQL aggregate semantics (NULL data never
-   * contributes; empty input → count 0, others null), HAVING through the
-   * default operator evaluators (3VL: a null aggregate compares UNKNOWN). */
+   * NULL keys group together), the aggregates and HAVING through the
+   * matcher's own fold (3VL: a null aggregate compares UNKNOWN). */
   async group(query: Query.Group) {
     this.calls.push({ method: "group", query });
     const matcher = this.evaluator();
@@ -501,46 +504,14 @@ export class FakeAdapter implements Adapter {
         }
       }
     }
-    const aggregate = (agg: Query.GroupAggregate, groupRows: Row[]): unknown => {
-      const operand = agg.operand;
-      if (agg.agg === "count" && operand === undefined) return groupRows.length;
-      const values = groupRows
-        .map((row) => matcher.operand(operand!, row, query.table))
-        .filter((value) => value !== null && value !== undefined);
-      if (agg.agg === "count") return values.length;
-      if (values.length === 0) return null;
-      if (agg.agg === "sum")
-        return values.reduce((a: any, b: any) => a + b, 0);
-      if (agg.agg === "avg")
-        return (
-          (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
-        );
-      const kind = matcher.operandKind(operand!, query.table);
-      const before = (x: unknown, y: unknown) => {
-        const t = Column.compare(kind, x, y);
-        return t !== undefined ? t < 0 : (x as any) < (y as any);
-      };
-      return values.reduce((a, b) =>
-        agg.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
-      );
-    };
     const out: Row[] = [];
     for (const [groupKey, groupRows] of groups) {
-      const passes = query.having.every((having) => {
-        const evaluator = Matcher.defaults[having.op]!;
-        const column =
-          having.agg === "min" || having.agg === "max"
-            ? matcher.operandColumn(having.operand!, query.table)
-            : undefined;
-        return (
-          evaluator(aggregate(having, groupRows), having.value, { column }) === true
-        );
-      });
-      if (!passes) continue;
+      if (!query.having.every((having) => matcher.having(having, groupRows, query.table)))
+        continue;
       const row: Row = {};
       keyValues.get(groupKey)?.forEach((value, i) => (row[`$g:${i}`] = value));
       for (const [alias, agg] of Object.entries(query.aggregates))
-        row[alias] = aggregate(agg, groupRows);
+        row[alias] = matcher.aggregate(agg, groupRows, query.table);
       out.push(row);
     }
     return out;

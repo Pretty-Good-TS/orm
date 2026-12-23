@@ -190,6 +190,18 @@ const classify = (scalar: Query.Scalar, table: string): Routed | string => {
   };
 };
 
+/** Whether an element filter compares with a column of the row. */
+const comparesRow = (conditions: readonly Query.ElementCondition[]): boolean =>
+  conditions.some((c) =>
+    "or" in c
+      ? comparesRow(c.or)
+      : "and" in c
+        ? comparesRow(c.and)
+        : "not" in c
+          ? comparesRow([c.not])
+          : "outerColumn" in c,
+  );
+
 /** Validation pass over statement conditions — every refusal fires BEFORE
  * any round trip. */
 const validate = (
@@ -223,6 +235,15 @@ const validate = (
       const shape = classify(scalarOf(condition.predicate), table);
       if (typeof shape === "string") throw new Adapter.Refusal(shape);
       Evaluate.assertEvaluable(adapter, condition.predicate, NAME);
+    } else if ("element" in condition && Query.Operand.hasScalar(condition.element.of)) {
+      if (comparesRow(condition.element.conditions))
+        throw new Adapter.Refusal(
+          `${PREFIX} an aggregate's elements compared against an outer COLUMN have ` +
+            `no per-group constant to evaluate against — v1 refuses it. ${ROUTE_OUT}`,
+        );
+      const shape = classify(scalarOf(condition.element.of), table);
+      if (typeof shape === "string") throw new Adapter.Refusal(shape);
+      Evaluate.assertEvaluable(adapter, condition.element.of, NAME);
     } else if (("operand" in condition && "subquery" in condition) || "exists" in condition) {
       const nested =
         "subquery" in condition
@@ -295,10 +316,11 @@ const spliced = async (
     value: passing,
   };
   // Absent groups: an outer row with NO target rows never got a group row —
-  // SQL's empty-set value (count 0, every other aggregate NULL) decides it.
-  // NULL compares UNKNOWN (never in the spliced list), so only `count`
-  // comparisons and `isNull` probes can open this arm.
-  const empty = shape.agg.agg === "count" ? 0 : null;
+  // SQL's empty-set value (count 0, pluck an empty array, every other
+  // aggregate NULL) decides it. NULL compares UNKNOWN (never in the spliced
+  // list), so only `count` and `pluck` conditions and `isNull` probes can
+  // open this arm.
+  const empty = Query.Aggregate.empty(shape.agg.agg);
   if (!passes(over(empty))) return inList;
   return {
     or: [
@@ -375,6 +397,12 @@ const rewriteCondition = async (
     return spliced(adapter, run, table, condition.operand, comparison(adapter, table, condition));
   if ("predicate" in condition && Query.Operand.hasScalar(condition.predicate))
     return spliced(adapter, run, table, condition.predicate, (value) => value === true);
+  if ("element" in condition && Query.Operand.hasScalar(condition.element.of)) {
+    const element = { ...condition.element, of: { column: "value" } };
+    return spliced(adapter, run, table, condition.element.of, (value) =>
+      Evaluate.matcherOf(adapter).evaluate({ element }, { value }),
+    );
+  }
   return condition;
 };
 
@@ -456,7 +484,7 @@ const projectedPlan = async (
       // An absent group is SQL's empty-set value (count 0, else NULL); a
       // derivation over the scalar then folds over it client-side.
       const raw = valueMaps[index]!.get(row[`$p:${outerIndex.get(shape.outerColumn)!}`]);
-      const base = raw === undefined ? (shape.agg.agg === "count" ? 0 : null) : raw;
+      const base = raw === undefined ? Query.Aggregate.empty(shape.agg.agg) : raw;
       out[`$p:${index}`] =
         overGroupValue(adapter, entry.value, scalarOf(entry.value).table, base) ?? null;
     });
@@ -524,7 +552,7 @@ const annotationsPlan = async (
         return;
       }
       const raw = valueMaps[index]!.get(row[shape.outerColumn]);
-      const base = raw === undefined ? (shape.agg.agg === "count" ? 0 : null) : raw;
+      const base = raw === undefined ? Query.Aggregate.empty(shape.agg.agg) : raw;
       out[`$a:${index}`] = overGroupValue(adapter, entry, scalarOf(entry).table, base) ?? null;
     });
     return out;

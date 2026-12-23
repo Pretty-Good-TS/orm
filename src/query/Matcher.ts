@@ -96,6 +96,11 @@ namespace Matcher {
      * `derivations`.
      */
     readonly definitions?: ReadonlyMap<string, Derived.Definition<any>>;
+    /** The order of two texts as the database's collation has it. Without
+     * it text sorts by code point here, which a database rarely does, and
+     * `supports` reports every value that depends on a text order, so such
+     * a value is asked of the database. */
+    readonly compareText?: (a: string, b: string) => number;
   };
 
   export type Instance = {
@@ -154,6 +159,19 @@ namespace Matcher {
       order: readonly Query.OrderEntry[],
       table?: string,
     ): R[];
+    /** One aggregate's value over the rows of a group (Query.GroupAggregate
+     * semantics), what an in-memory adapter folds `group` with. */
+    aggregate(
+      aggregate: Query.GroupAggregate,
+      rows: readonly { readonly [column: string]: unknown }[],
+      table?: string,
+    ): unknown;
+    /** Whether a group of `rows` passes one HAVING entry. */
+    having(
+      having: Query.GroupHaving,
+      rows: readonly { readonly [column: string]: unknown }[],
+      table?: string,
+    ): boolean;
     /** Whether one derived node has an evaluator here (an override by wire
      * name, the definition's own, a mounted one, or core's built-in table). */
     evaluable(node: Query.Derived<unknown>): boolean;
@@ -336,6 +354,7 @@ namespace Matcher {
     const mounted = new Map<string, Derived.Definition<any>>();
     let tables: Extension["tables"];
     let columns: Extension["columns"];
+    let compareText: Extension["compareText"];
     for (const extension of extensions) {
       if (extension?.ops) Object.assign(ops, extension.ops);
       if (extension?.conditions?.custom)
@@ -345,14 +364,24 @@ namespace Matcher {
       for (const [name, definition] of extension?.definitions ?? []) mounted.set(name, definition);
       if (extension?.tables) tables = extension.tables;
       if (extension?.columns) columns = extension.columns;
+      if (extension?.compareText) compareText = extension.compareText;
     }
+
+    /** ORDER BY's comparison of two non-null wire forms of one kind. */
+    const ordered = (kind: Column.Kind | undefined, a: any, b: any): number =>
+      compareText !== undefined &&
+      (kind === "text" || kind === undefined) &&
+      typeof a === "string" &&
+      typeof b === "string"
+        ? compareText(a, b)
+        : (Column.compare(kind, a, b) ?? (a < b ? -1 : a > b ? 1 : 0));
 
 
     /** What a frame's columns are read as: a table's, by the `columns` hook,
      * or, over an array's elements, the one element column. */
     type Scope = {
       readonly table: string | undefined;
-      readonly element?: Column.Any;
+      readonly element?: Column.Any | undefined;
     };
 
     /** The column an operand's value decodes and compares through: a
@@ -369,16 +398,26 @@ namespace Matcher {
           (table === undefined || columns === undefined ? undefined : columns(table)?.[name]),
         scalar: (scalar) => {
           const select = scalar.select;
-          if ("agg" in select)
-            return select.kind === undefined
-              ? "operand" in select && (select.agg === "min" || select.agg === "max")
-                ? operandColumn(select.operand, { table: scalar.table })
-                : undefined
-              : Column.ofKind(select.kind);
-          return operandColumn(select.operand, { table: scalar.table });
+          return "agg" in select
+            ? aggregateColumn(select, scalar.table)
+            : operandColumn(select.operand, { table: scalar.table });
         },
         derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node),
       });
+
+    /** The column an aggregate's value compares through: its declared kind's,
+     * or, undeclared, a min's or max's operand's. */
+    const aggregateColumn = (
+      aggregate: Query.GroupAggregate,
+      table: string | undefined,
+    ): Column.Any | undefined =>
+      aggregate.agg === "pluck"
+        ? Column.ofKind(aggregate)
+        : aggregate.kind !== undefined
+          ? Column.ofKind(aggregate.kind)
+          : aggregate.operand !== undefined && (aggregate.agg === "min" || aggregate.agg === "max")
+            ? operandColumn(aggregate.operand, { table })
+            : undefined;
 
     /** The declared kind an operand yields, through `operandColumn`. */
     const operandKind = (
@@ -444,6 +483,11 @@ namespace Matcher {
           );
         },
       });
+
+    const aggregateLeaf = (
+      operand: Query.AggregateOperand,
+    ): { readonly aggregate: Query.GroupAggregate } =>
+      "derived" in operand ? aggregateLeaf(operand.derived.of) : operand;
 
     const needTables = () => {
       if (!tables)
@@ -519,7 +563,7 @@ namespace Matcher {
             // not flip it.
             return (lNull ? -1 : 1) * (first ? 1 : -1);
           }
-          const cmp = Column.compare(kind, l, r) ?? (l < r ? -1 : l > r ? 1 : 0);
+          const cmp = ordered(kind, l, r);
           return entry.direction === "asc" ? cmp : -cmp;
         });
       }
@@ -545,13 +589,11 @@ namespace Matcher {
         ),
       );
       const select = scalar.select;
-      // The selected operand's value for one matched row: a column read or
-      // a derivation over one, evaluated in the scalar's own frame.
-      const valueOf = (row: Frame["row"]): unknown =>
-        "operand" in select
-          ? operandValue(select.operand, [...stack, { table: scalar.table, row }])
-          : undefined;
       if (!("agg" in select)) {
+        // The selected operand's value for one matched row: a column read or
+        // a derivation over one, evaluated in the scalar's own frame.
+        const valueOf = (row: Frame["row"]): unknown =>
+          operandValue(select.operand, [...stack, { table: scalar.table, row }]);
         // `first` reads the first row under its order (`ORDER BY … LIMIT
         // 1`); many rows are normal there.
         if (scalar.first !== undefined) {
@@ -567,25 +609,49 @@ namespace Matcher {
           );
         return matches.length === 0 ? null : (valueOf(matches[0]!) ?? null);
       }
-      if (select.agg === "count") return matches.length;
-      const values = matches.map(valueOf).filter((value) => !isNullish(value));
+      return aggregateValue(select, matches, scalar.table, stack);
+    };
+
+    /** One aggregate over a set of rows of `table`, each evaluated in its
+     * own frame on top of `stack`. */
+    const aggregateValue = (
+      aggregate: Query.GroupAggregate,
+      rows: readonly Frame["row"][],
+      table: string | undefined,
+      stack: readonly Frame[],
+    ): unknown => {
+      const { operand } = aggregate;
+      if (operand === undefined) return rows.length;
+      const valueOf = (row: Frame["row"]): unknown =>
+        operandValue(operand, [...stack, { table, row }]) ?? null;
+      if (aggregate.agg === "pluck") {
+        const values = sortRows(rows, aggregate.order, table, stack).map(valueOf);
+        if (aggregate.distinct !== true) return values;
+        // Equal values are next to each other: the order reads the value.
+        return values.filter((value, i) => {
+          const previous = values[i - 1];
+          return (
+            i === 0 ||
+            (value === null || previous === null
+              ? value !== previous
+              : !Column.sameElement(aggregate.element, value, previous))
+          );
+        });
+      }
+      const values = rows.map(valueOf).filter((value) => value !== null);
+      if (aggregate.agg === "count") return values.length;
       if (values.length === 0) return null;
-      if (select.agg === "sum")
+      if (aggregate.agg === "sum")
         return values.reduce((a: any, b: any) => a + b, 0);
-      if (select.agg === "avg")
+      if (aggregate.agg === "avg")
         return (
           (values.reduce((a: any, b: any) => a + b, 0) as number) / values.length
         );
       // min/max order like the comparison evaluators: by the operand's
-      // declared kind when known, else by `<` (the same stand-in
-      // FakeAdapter's ORDER BY and group fold use).
-      const kind = operandKind(select.operand, { table: scalar.table });
-      const before = (x: unknown, y: unknown) => {
-        const order = Column.compare(kind, x, y);
-        return order !== undefined ? order < 0 : (x as any) < (y as any);
-      };
+      // declared kind when known, else by `<`.
+      const kind = operandKind(operand, { table });
       return values.reduce((a, b) =>
-        select.agg === "min" ? (before(b, a) ? b : a) : before(a, b) ? b : a,
+        (aggregate.agg === "min" ? ordered(kind, b, a) : ordered(kind, a, b)) < 0 ? b : a,
       );
     };
 
@@ -822,7 +888,8 @@ namespace Matcher {
     };
 
     /** Whether ordering by the operand gives the database's order here.
-     * Not for text: a database orders text by its collation, this matcher
+     * Not for text, unless the adapter supplies its collation's order
+     * (`compareText`): a database orders text by its collation, this matcher
      * by code point, so a first row taken by a text column may be another
      * row in memory. `supports` then answers false, and preload serving
      * runs the query on the database instead (its rule for every form it
@@ -830,7 +897,7 @@ namespace Matcher {
      * treated as text. */
     const faithfulOrder = (operand: Query.Operand<any>, table: string): boolean => {
       const kind = operandKind(operand, { table });
-      return kind !== undefined && kind !== "text";
+      return compareText !== undefined || (kind !== undefined && kind !== "text");
     };
 
     const operandOk = (operand: Query.Operand<any>): boolean =>
@@ -839,7 +906,7 @@ namespace Matcher {
         scalar: (scalar) =>
           tables !== undefined &&
           (!("operand" in scalar.select) || operandOk(scalar.select.operand)) &&
-          (scalar.first?.order ?? []).every(
+          (scalar.first?.order ?? ("order" in scalar.select ? scalar.select.order : [])).every(
             (entry) => operandOk(entry.operand) && faithfulOrder(entry.operand, scalar.table),
           ) &&
           scalar.conditions.every(supportsOne),
@@ -897,6 +964,27 @@ namespace Matcher {
       operandKind: (operand, table) => operandKind(operand, { table }),
       operandColumn: (operand, table) => operandColumn(operand, { table }),
       sorted: (rows, order, table) => sortRows(rows, order, table, []),
+      aggregate: (aggregate, rows, table) => aggregateValue(aggregate, rows, table, []),
+      having: (having, rows, table) => {
+        // The aggregate's value as the one column of a row of its own, which
+        // the entry then reads as a condition does.
+        const { aggregate } = aggregateLeaf("predicate" in having ? having.predicate : having.operand);
+        const over = (operand: Query.AggregateOperand) =>
+          Query.Operand.replaceLeaf(operand as Query.StatementOperand, { column: "value" });
+        const frame: Frame = {
+          table: undefined,
+          element: aggregateColumn(aggregate, table),
+          row: { value: aggregateValue(aggregate, rows, table, []) },
+        };
+        return (
+          evaluate3(
+            "predicate" in having
+              ? { predicate: over(having.predicate) }
+              : { ...having, operand: over(having.operand) },
+            [frame],
+          ) === true
+        );
+      },
       evaluable: (node) => derivationEvaluator(node) !== undefined,
       supports: (conditions) => conditions.every(supportsOne),
     };

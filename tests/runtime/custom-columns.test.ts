@@ -201,7 +201,7 @@ describe("Column.decodeTo: the seams dispatch by column", () => {
     expect(groups.get("published")).toEqual({ top: new Money(500) });
     const group = a.calls.find((call) => call.method === "group")!;
     expect(group.method === "group" && json(group.query.having)).toEqual([
-      { agg: "max", operand: { column: "cents" }, op: "gt", value: 300 },
+      { operand: { aggregate: { agg: "max", operand: { column: "cents" }, kind: "int32" } }, op: "gt", value: 300 },
     ]);
   });
 

@@ -140,16 +140,21 @@ namespace Query {
     readonly first?: { readonly order: readonly OrderEntry<LocalOperand>[] };
     readonly select:
       | { readonly operand: LocalOperand } // singular paths only
-      | { readonly agg: "count"; readonly kind?: Aggregate.Kind } // count(*)
-      | {
-          readonly agg: "max" | "min" | "sum" | "avg";
-          readonly operand: LocalOperand;
-          /** The declared result kind (Aggregate.kindOf); adapters cast
-           * count, sum, and avg to it. */
-          readonly kind?: Aggregate.Kind;
-        };
+      | ScalarAggregate;
     readonly conditions: readonly Condition[];
   };
+
+  /** An aggregate over the rows of a scalar's own statement. */
+  export type ScalarAggregate =
+    | { readonly agg: "count"; readonly kind?: Aggregate.Kind } // count(*)
+    | {
+        readonly agg: "max" | "min" | "sum" | "avg";
+        readonly operand: LocalOperand;
+        /** The declared result kind (Aggregate.kindOf); adapters cast
+         * count, sum, and avg to it. */
+        readonly kind?: Aggregate.Kind;
+      }
+    | PluckAggregate;
 
   export type Condition =
     | { readonly operand: StatementOperand; readonly op: Op; readonly value: unknown }
@@ -633,22 +638,46 @@ namespace Query {
 
   /** One aggregate value to compute per group: `count` without a column is
    * `COUNT(*)`; with one, the column-counting form (non-NULL values). NULL
-   * data never contributes to any aggregate, in every executor. */
-  export type GroupAggregate = {
-    readonly agg: Aggregate.Verb;
-    readonly operand?: LocalOperand;
-    /** The declared result kind (Aggregate.kindOf); adapters cast count,
-     * sum, and avg to it. Optional on the wire for hand-built IR. */
-    readonly kind?: Aggregate.Kind;
+   * data never contributes to one of these, in every executor; `pluck`
+   * keeps it. */
+  export type GroupAggregate =
+    | {
+        readonly agg: Aggregate.Reduction;
+        readonly operand?: LocalOperand;
+        /** The declared result kind (Aggregate.kindOf); adapters cast count,
+         * sum, and avg to it. Optional on the wire for hand-built IR. */
+        readonly kind?: Aggregate.Kind;
+      }
+    | PluckAggregate;
+
+  /** The values of a set of rows as one array (array-columns.md, `pluck`
+   * per record and per group): every row's value, NULLs included, in
+   * `order`, which is never empty and ends with the value itself, so the
+   * array is one defined value. No rows give the empty array, never NULL.
+   * With `distinct` each value is there once (one NULL among them), and
+   * `order` reads nothing but the value. `element` is the value's kind. As
+   * in a `first`, `nulls` is absent only over a column with no NULL to
+   * place. Gates on `arrayAggregates`. */
+  export type PluckAggregate = {
+    readonly agg: "pluck";
+    readonly operand: LocalOperand;
+    readonly kind: "array";
+    readonly element: Column.ScalarKind;
+    readonly order: readonly OrderEntry<LocalOperand>[];
+    readonly distinct?: true;
   };
 
-  /** A HAVING entry: an aggregate compared to a literal value. Entries AND
-   * together; NULL aggregate values compare UNKNOWN (SQL semantics), so a
+  /** What a HAVING entry reads: an aggregate of the group, or a derivation
+   * over one. */
+  export type AggregateOperand = Operand<{ readonly aggregate: GroupAggregate }>;
+
+  /** A HAVING entry, in the two forms a condition over one operand has: a
+   * comparison with a literal, and a boolean value that must be true.
+   * Entries AND together; a NULL compares UNKNOWN (SQL semantics), so a
    * group whose `sum` is null fails every comparison. */
-  export type GroupHaving = GroupAggregate & {
-    readonly op: Op;
-    readonly value: unknown;
-  };
+  export type GroupHaving =
+    | { readonly operand: AggregateOperand; readonly op: Op; readonly value: unknown }
+    | { readonly predicate: AggregateOperand };
 
   /**
    * The aggregation statement (aggregation.md): one result row per group —
@@ -720,6 +749,9 @@ namespace Query {
       readonly column: (name: string) => R;
       readonly scalar: (scalar: Scalar) => R;
       readonly derived: (inner: R, node: Derived<unknown>) => R;
+      /** The leaf of a HAVING entry's operand, for a consumer that is
+       * handed one. */
+      readonly aggregate?: (aggregate: GroupAggregate) => R;
     };
 
     /** The one fold every consumer is an instance of: the leaf first, then
@@ -729,7 +761,9 @@ namespace Query {
         ? handlers.derived(fold(operand.derived.of, handlers), operand.derived)
         : "scalar" in operand
           ? handlers.scalar(operand.scalar)
-          : handlers.column(operand.column);
+          : "aggregate" in operand && handlers.aggregate !== undefined
+            ? handlers.aggregate(operand.aggregate)
+            : handlers.column(operand.column);
 
     export const leaf = (
       operand: Operand<any>,
@@ -780,6 +814,23 @@ namespace Query {
       operand: O,
       f: (scalar: Scalar) => Scalar,
     ): O => mapLeaf(operand, (leaf) => ("scalar" in leaf ? { scalar: f(leaf.scalar) } : leaf));
+
+    /** Whether two operands are the same expression. */
+    export const same = (a: Operand<any>, b: Operand<any>): boolean =>
+      JSON.stringify(a) === JSON.stringify(b);
+
+    /** `operand` with every occurrence of the expression `of` in its chain
+     * replaced by `by`; undefined when it reads anything else. */
+    export const over = (
+      operand: LocalOperand,
+      of: LocalOperand,
+      by: LocalOperand,
+    ): LocalOperand | undefined => {
+      if (same(operand, of)) return by;
+      if (!("derived" in operand)) return undefined;
+      const inner = over(operand.derived.of, of, by);
+      return inner === undefined ? undefined : { derived: { ...operand.derived, of: inner } };
+    };
 
     export const replaceLeaf = <O extends Operand<any>>(
       operand: O,
@@ -838,7 +889,14 @@ namespace Query {
   }
 
   export namespace Aggregate {
-    export type Verb = "count" | "sum" | "avg" | "min" | "max";
+    /** An aggregate's value over no rows, as SQL has it. */
+    export const empty = (agg: Verb): 0 | null | readonly [] =>
+      agg === "count" ? 0 : agg === "pluck" ? [] : null;
+
+    export type Verb = "count" | "sum" | "avg" | "min" | "max" | "pluck";
+
+    /** The verbs whose result is one value of a scalar kind. */
+    export type Reduction = Exclude<Verb, "pluck">;
 
     /** What an aggregate's declared kind can be: never an array. */
     export type Kind = Exclude<Column.Kind, "array">;
@@ -853,7 +911,7 @@ namespace Query {
      * representation exists; an unknown operand kind stays unknown. The
      * builder sets this on every aggregate node and adapters cast to it. */
     export const kindOf = (
-      agg: Verb,
+      agg: Reduction,
       operandKind: Column.Kind | undefined,
     ): Kind | undefined => {
       if (agg === "count") return "int64";

@@ -97,23 +97,49 @@ namespace Execute {
           (branch) => hasScalar(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasScalar),
         );
 
-  /** A scalar leaf carrying `first` (has-one-relation-target.md), at any
-   * depth. */
-  const hasFirst = (conditions: readonly Query.Condition[]): boolean =>
+  /** A scalar leaf `test` holds for, at any depth. */
+  const hasScalarThat = (
+    test: (scalar: Query.Scalar) => boolean,
+    conditions: readonly Query.Condition[],
+  ): boolean =>
     conditions.some(
       (c) =>
         Query.Condition.operands(c).some((operand) => {
           const leaf = Query.Operand.leaf(operand);
-          return "scalar" in leaf && leaf.scalar.first !== undefined;
-        }) || hasFirst(nested(c)),
+          return "scalar" in leaf && test(leaf.scalar);
+        }) || hasScalarThat(test, nested(c)),
     );
 
-  const nodeHasFirst = (node: Query.IncludeNode): boolean =>
+  const nodeHasScalarThat = (
+    test: (scalar: Query.Scalar) => boolean,
+    node: Query.IncludeNode,
+  ): boolean =>
     node.kind === "aggregate"
-      ? node.scalar.first !== undefined || hasFirst(node.scalar.conditions)
+      ? test(node.scalar) || hasScalarThat(test, node.scalar.conditions)
       : Query.IncludeNode.branches(node).some(
-          (branch) => hasFirst(Query.IncludeNode.conditionsOf(branch)) || branch.children.some(nodeHasFirst),
+          (branch) =>
+            hasScalarThat(test, Query.IncludeNode.conditionsOf(branch)) ||
+            branch.children.some((child) => nodeHasScalarThat(test, child)),
         );
+
+  /** Reads the first row of an ordered set (has-one-relation-target.md). */
+  const readsFirst = (scalar: Query.Scalar): boolean => scalar.first !== undefined;
+  /** Computes an array of values (array-columns.md). */
+  const plucks = (scalar: Query.Scalar): boolean =>
+    "agg" in scalar.select && scalar.select.agg === "pluck";
+
+  /** Whether a grouping computes an array of values, as a result or for a
+   * HAVING entry. */
+  const groupPlucks = (query: Query.Group): boolean =>
+    Object.values(query.aggregates).some(({ agg }) => agg === "pluck") ||
+    query.having.some((having) =>
+      Query.Operand.fold<boolean>("predicate" in having ? having.predicate : having.operand, {
+        column: () => false,
+        scalar: () => false,
+        derived: (inner) => inner,
+        aggregate: ({ agg }) => agg === "pluck",
+      }),
+    );
 
   /** A record node that attaches the first row per parent, at any depth. */
   const nodeHasFirstPerGroup = (node: Query.IncludeNode): boolean =>
@@ -172,6 +198,7 @@ namespace Execute {
     projection?: Query.Select["projection"],
     annotations?: Query.Annotations,
     first?: Query.Select["first"],
+    group?: Query.Group,
   ): void => {
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
@@ -223,7 +250,8 @@ namespace Execute {
       );
     if (
       capabilities.firstRowSubqueries !== true &&
-      (hasFirst(conditions) || includes?.some(nodeHasFirst))
+      (hasScalarThat(readsFirst, conditions) ||
+        includes?.some((node) => nodeHasScalarThat(readsFirst, node)))
     )
       throw new Error(
         `This query carries a scalar subquery that reads the first row of an ` +
@@ -266,6 +294,19 @@ namespace Execute {
           `\`none\` or \`every\`), and neither the adapter nor a mounted plugin ` +
           `declares the \`arrayColumns\` capability. Execute through a capable ` +
           `adapter (the kysely adapter on Postgres is one).`,
+      );
+    if (
+      capabilities.arrayAggregates !== true &&
+      (hasScalarThat(plucks, conditions) ||
+        includes?.some((node) => nodeHasScalarThat(plucks, node)) ||
+        (group !== undefined && groupPlucks(group)))
+    )
+      throw new Error(
+        `This query plucks values per record or per group (one array of them, ` +
+          `computed by the database), and the adapter does not declare the ` +
+          `\`arrayAggregates\` capability. Execute through a capable adapter ` +
+          `(the kysely adapter on Postgres is one), or load the records and ` +
+          `collect the values from them.`,
       );
     if (capabilities.polymorphicTargetIncludes !== true && includes?.some(nodeHasTargetBranch))
       throw new Error(
@@ -460,6 +501,7 @@ namespace Execute {
             : undefined,
           request.kind === "select" ? request.query.annotations : undefined,
           request.kind === "select" || request.kind === "count" ? request.query.first : undefined,
+          request.kind === "group" ? request.query : undefined,
         );
       } catch (error) {
         return yield* Effect.die(error);

@@ -236,7 +236,7 @@ describe("aggregate — the collapse", () => {
       .having((g) => g.sum((pm) => pm.chargesCount).gt(9))
       .all();
     expect(lastGroup(adapter).having).toEqual([
-      { agg: "sum", operand: { column: "charges_count" }, op: "gt", value: 9 },
+      { operand: { aggregate: { agg: "sum", operand: { column: "charges_count" }, kind: "int64" } }, op: "gt", value: 9 },
     ]);
     expect([...rows.keys()]).toEqual(["card"]);
     // an aggregate over no non-null data is null → UNKNOWN → filtered

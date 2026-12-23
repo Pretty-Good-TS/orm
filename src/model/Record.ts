@@ -27,7 +27,7 @@ import {
   foldAggregate,
   foldIncludeArgument,
   mergeIncludes,
-  resolveAggregatePick,
+  resolveAggregate,
   resolveIncludes,
   scopeChainConditions,
   type ColumnPick,
@@ -1548,10 +1548,8 @@ export const $state = Symbol("orm.record.state");
  * adapter attached the raw value under, and the decoder (count → number,
  * sum/avg → number|null, min/max through the column's own codec). */
 export type ResolvedAggregate = {
-  readonly agg: "count" | "sum" | "avg" | "min" | "max";
-  /** Target-table column the aggregate reads (absent for count). */
-  readonly column?: string;
-  /** Normalized (verb, column, scope-set) identity — see aggregateServeKey. */
+  readonly agg: Query.Aggregate.Verb;
+  /** Normalized (verb, what it reads, scope-set) identity — see aggregateServeKey. */
   readonly serveKey: string;
   readonly alias: string;
   readonly node: Query.IncludeNode;
@@ -2439,7 +2437,7 @@ const lazyHandle = (
 
 // ----------------------- aggregate verbs (runtime) ------------------------
 
-const AGGREGATE_VERBS = ["count", "sum", "avg", "min", "max"] as const;
+const AGGREGATE_VERBS = ["count", "sum", "avg", "min", "max", "pluck"] as const;
 type AggregateVerb = (typeof AGGREGATE_VERBS)[number];
 
 /** The lazy aggregate statement: the handle's routing conditions plus the
@@ -2453,14 +2451,14 @@ const lazyAggregate = Effect.fn("orm.Record.aggregate")(function* (
   chain: readonly Scope.RuntimeEntry[],
   agg: AggregateVerb,
   pick: unknown,
+  options: unknown,
   what: string,
 ) {
   const state = stateOf(record);
   const target = yield* Effect.promise(() =>
     Association.resolveTarget(association as Association.Targeted),
   );
-  const picked =
-    agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
+  const { spec, prop } = resolveAggregate(target, agg, pick, options, what);
   const conditions: Query.Condition[] = [];
   if (
     association.kind === "hasManyThrough" ||
@@ -2500,11 +2498,6 @@ const lazyAggregate = Effect.fn("orm.Record.aggregate")(function* (
       order: [],
       includes: [],
     });
-  const spec: Query.GroupAggregate = {
-    agg,
-    operand: picked!.operand,
-    kind: Query.Aggregate.kindOf(agg, picked!.kind),
-  };
   const rows = yield* Execute.group(state.adapter, {
     type: "group",
     model: targetMeta.name,
@@ -2515,7 +2508,7 @@ const lazyAggregate = Effect.fn("orm.Record.aggregate")(function* (
     having: [],
   });
   return yield* Failure.decoding(targetMeta.name, () =>
-    decodeAggregate(target, spec, picked!.prop, rows[0]?.["value"]),
+    decodeAggregate(target, spec, prop, rows[0]?.["value"]),
   );
 });
 
@@ -2538,32 +2531,35 @@ const aggregateCall =
     chain: readonly Scope.RuntimeEntry[],
     agg: AggregateVerb,
   ) =>
-  (pick?: unknown) => {
+  (pick?: unknown, options?: unknown) => {
     const state = stateOf(record);
     const what = `"${key}".${agg}(...) on ${Reflect_.of(state.cls).name}`;
     const target = Association.syncTarget(association as Association.Targeted);
     let cacheKey: string | undefined;
     if (target) {
-      const picked =
-        agg === "count" ? undefined : resolveAggregatePick(target, pick, what, agg);
+      const { prop, identity } = resolveAggregate(target, agg, pick, options, what);
       // A derived pick is never served: serving identity is a column name
       // (derived-values.md), so it goes straight to the lazy statement.
-      if (picked === undefined || picked.prop !== undefined) {
-        const serveKey = aggregateServeKey(agg, picked?.column, chain);
+      if (identity !== undefined) {
+        const serveKey = aggregateServeKey(agg, identity, chain);
         const served = state.aggregates.get(key);
         if (served !== undefined && served.has(serveKey)) return served.get(serveKey);
-        const branch = resolveServed(record, key, association, chain);
-        if (branch.served)
-          return foldAggregate(
-            agg,
-            branch.value as readonly any[],
-            picked?.prop,
-            picked === undefined ? undefined : Reflect_.of(target).columns[picked.prop!],
-          );
+        // A pluck's array is in the database's order, which loaded records
+        // cannot tell for text, so it is always the database's answer.
+        if (agg !== "pluck") {
+          const branch = resolveServed(record, key, association, chain);
+          if (branch.served)
+            return foldAggregate(
+              agg,
+              branch.value as readonly any[],
+              prop,
+              prop === undefined ? undefined : Reflect_.of(target).columns[prop],
+            );
+        }
         cacheKey = serveKey;
       }
     }
-    const run = () => lazyAggregate(record, key, association, chain, agg, pick, what);
+    const run = () => lazyAggregate(record, key, association, chain, agg, pick, options, what);
     // Memoized per returned value at least (what the old lazy thenable did);
     // per record too when the serve identity is known.
     if (cacheKey === undefined) {

@@ -357,6 +357,8 @@ export type DialectCapabilities<
   /** Postgres and SQLite name the conflict target (`ON CONFLICT (cols)`);
    * MySQL resolves against any unique key (writes.md §2, §10). */
   readonly conflictTargets: [D] extends ["postgres" | "sqlite"] ? true : false;
+  /** `array_agg`, for `pluck` per record and per group. */
+  readonly arrayAggregates: [D] extends ["postgres"] ? true : false;
   readonly jsonEquality: [D] extends ["postgres" | "mysql"]
     ? true
     : [Declared] extends [{ readonly canonicalJson: true }]
@@ -377,6 +379,7 @@ const dialectCapabilities = <D extends Dialect, Declared extends KyselyAdapter.D
     firstRowSubqueries: true,
     firstRowPerGroup: true,
     conflictTargets: dialect !== "mysql",
+    arrayAggregates: dialect === "postgres",
     jsonEquality: dialect !== "sqlite" || declared.canonicalJson === true,
   }) as DialectCapabilities<D, Declared>;
 
@@ -861,12 +864,9 @@ export class KyselyAdapter<
    * kind on every driver (derived-values.md "Aggregate kinds"). */
   private aggregateExpression(
     eb: ExpressionBuilder<any, any>,
-    agg: {
-      readonly agg: Query.Aggregate.Verb;
-      readonly operand?: Query.LocalOperand;
-      readonly kind?: Column.Kind;
-    }
+    agg: Query.GroupAggregate
   ): Expression<any> {
+    if (agg.agg === "pluck") return this.pluckExpression(eb, agg);
     const bare: Expression<any> =
       agg.operand === undefined
         ? eb.fn.countAll()
@@ -877,6 +877,46 @@ export class KyselyAdapter<
     return this.dialect === "postgres"
       ? sql`${bare}::${sql.raw(type)}`
       : sql`cast(${bare} as ${sql.raw(type)})`;
+  }
+
+  /** The values of a set of rows as one array, in the aggregate's order;
+   * `array_agg` over no rows is NULL, and the value is the empty array.
+   *
+   * Postgres sorts a DISTINCT aggregate by the aggregated expression only,
+   * and matches the two by their text, bound parameters included. So an
+   * order that is more than the plain column (a declared order's position,
+   * or a derived value) sorts the distinct values one level out, where they
+   * are the elements of an array. */
+  private pluckExpression(
+    eb: ExpressionBuilder<any, any>,
+    { operand, order, distinct }: Query.PluckAggregate
+  ): Expression<any> {
+    if (this.dialect !== "postgres")
+      throw new Adapter.Refusal(
+        `KyselyAdapter (${this.dialect}): pluck per record and per group is compiled on ` +
+          `Postgres only.`,
+      );
+    const value = this.compileOperand(eb, operand);
+    const by = (entries: readonly Query.OrderEntry[]) => sql.join(this.orderFragments(entries));
+    if (distinct !== true)
+      return sql`coalesce(array_agg(${value} order by ${by(order)}), '{}')`;
+    if (
+      Query.Operand.columnName(operand) !== undefined &&
+      order.every((entry) => Query.Operand.same(entry.operand, operand))
+    )
+      return sql`coalesce(array_agg(distinct ${value} order by ${by(order)}), '{}')`;
+    const element: Query.LocalOperand = { column: `${ELEMENTS}.value` };
+    const sorted = order.map((entry) => {
+      const over = Query.Operand.over(entry.operand, operand, element);
+      if (over === undefined)
+        throw new Adapter.Refusal(
+          `KyselyAdapter: distinct values can be ordered by themselves only.`,
+        );
+      return { ...entry, operand: over };
+    });
+    return sql`(select coalesce(array_agg(${this.compileOperand(eb, element)} order by ${by(
+      sorted,
+    )}), '{}') from unnest(array_agg(distinct ${value})) as ${sql.id(ELEMENTS)}(${sql.id("value")}))`;
   }
 
   private compileScalar(scalar: Query.Scalar): Expression<any> {
@@ -967,6 +1007,7 @@ export class KyselyAdapter<
     const expression = Query.Operand.fold<NativeExpression<any, any>>(operand, {
       column: (name) => (builder) => builder.ref(name),
       scalar: (scalar) => () => this.compileScalar(scalar),
+      aggregate: (agg) => (builder) => this.aggregateExpression(builder, agg),
       derived: (inner, node) => this.derivedExpression(node, inner),
     });
     return expression(eb, sql);
@@ -1139,21 +1180,10 @@ export class KyselyAdapter<
     // structurally, placeholders included.
     if (query.keys.length > 0)
       qb = qb.groupBy(query.keys.map((_key, index) => sql.lit(index + 1)));
+    // An entry has a condition's two forms over one operand; only the leaf
+    // differs, which `compileOperand` reads.
     for (const having of query.having)
-      qb = qb.having((eb) => {
-        const expr = aggExpr(eb, having);
-        if (having.op === "isNull") return eb(expr, "is", null);
-        if (having.op === "in")
-          return (having.value as readonly unknown[]).length === 0
-            ? eb.lit(false)
-            : eb(expr, "in", (having.value as readonly unknown[]).map(this.bind));
-        const operator = OPERATORS[having.op as keyof typeof OPERATORS];
-        if (!operator)
-          throw new Adapter.Refusal(
-            `KyselyAdapter: unsupported having operator "${String(having.op)}".`,
-          );
-        return eb(expr, operator, this.bind(having.value));
-      });
+      qb = qb.having((eb) => this.compile(eb, having as unknown as Query.Condition));
     return qb.execute();
   }
 

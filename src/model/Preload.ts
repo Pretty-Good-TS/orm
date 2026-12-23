@@ -154,7 +154,7 @@ namespace Preload {
   // return an array. Merging accumulates demands beside record branches;
   // identical demands dedupe.
 
-  const AGGREGATE_BUILDER_VERBS = ["count", "sum", "avg", "min", "max"];
+  const AGGREGATE_BUILDER_VERBS = ["count", "sum", "avg", "min", "max", "pluck"];
 
   const aggregateBuilder = (
     chain: readonly { name: string; args: readonly unknown[] }[],
@@ -165,11 +165,12 @@ namespace Preload {
         get(_target, prop) {
           if (typeof prop !== "string") return undefined;
           if (AGGREGATE_BUILDER_VERBS.includes(prop))
-            return (pick?: unknown) => ({
+            return (pick?: unknown, options?: unknown) => ({
               [Record_.aggKey]: [
                 {
                   agg: prop,
                   ...(prop === "count" ? {} : { pick }),
+                  ...(options === undefined ? {} : { options }),
                   expr: chainExpr(chain),
                 },
               ],
