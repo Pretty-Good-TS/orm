@@ -419,21 +419,16 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   and the `min`/`max` of an array's text elements already refuse to
   answer in memory; the cure is the same rule, which makes an access that
   is synchronous today run a query. *Fit: natural, with a visible cost.*
-- **NULLs last by default in `order()`** — **Patrick's decision**, since
-  it changes the results of released queries; ticketed 2026-12-22, not
-  started. The ORM-wide rule: an order entry over a value that can be
-  NULL puts NULLs last, ascending and descending, on every dialect,
-  unless it says otherwise; an entry over a column the model declares
-  non-nullable carries no placement. Today `order()` takes the dialect's
-  default instead (Postgres puts NULLs first when descending; MySQL and
-  SQLite first when ascending;
-  [derived-values.md](implemented/derived-values.md) "NULL placement").
-  The hasOne branch's picked row and the array `pluck` follow
-  the rule. Cost, measured: on Postgres `DESC NULLS LAST` does not use an
-  ordinary index, so a descending `order()` with a limit on a *nullable*
-  column would sort the table unless its index is declared `DESC NULLS
-  LAST` ([array-columns.md](partially-implemented/array-columns.md) "NULL placement:
-  the ORM-wide rule"). *Fit: natural.*
+- **NULLs last by default in `order()`** — **decided against**
+  (Patrick, 2026-12-23). An `order()` entry that states no placement
+  leaves it to the database: Postgres puts NULLs last ascending and first
+  descending, MySQL and SQLite the opposite. `{ nulls: "last" }` states it
+  where it matters. A default would make every descending `order()` with a
+  limit on a nullable Postgres column sort the table, because `DESC NULLS
+  LAST` cannot use an ordinary index, and it would change the results of
+  released queries. `pluck` and the row a hasOne picks keep their
+  own rule, NULLs last
+  ([derived-values.md](implemented/derived-values.md) "NULL placement").
 - **`Column.declarationOrder` on a Postgres enum column** — found
   2026-12-22, not started. The compiled `array_position(text[], column)`
   has no match for an enum type, so the query fails in the database. A

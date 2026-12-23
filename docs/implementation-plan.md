@@ -3894,3 +3894,6 @@ real correctness issues for something that would matter in practice".
    and SQLite, which compare durations as text, two spellings of one
    length are equal in memory only. Record:
    [driver-dates.md](implemented/driver-dates.md).
+3. **`order()` keeps leaving NULL placement to the database.** The gaps.md
+   ticket for an ORM-wide NULLs-last default is now a recorded decision
+   against it. `pluck` and the row a hasOne picks keep NULLs last.

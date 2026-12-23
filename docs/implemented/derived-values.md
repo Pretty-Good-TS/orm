@@ -777,6 +777,13 @@ table reaches the matcher the way kinds already do, and in-memory ordering
 agrees with SQL on every dialect without the author doing anything. The
 `nulls` flag on `OrderEntry` is an override on top, landing in step 2.
 
+*Confirmed 2026-12-23 (Patrick): `order()` keeps this rule. A
+NULLs-last default for the whole ORM was considered and rejected, because
+on Postgres `DESC NULLS LAST` cannot use an ordinary index and because it
+would change released results. Two places do put NULLs last by themselves,
+since one stated result matters more there than an index: the lists
+`pluck` builds, and the row a hasOne association picks.*
+
 ## Dialect notes
 
 Path extraction exists on all three with three spellings. The cast

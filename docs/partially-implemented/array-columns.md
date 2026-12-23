@@ -103,7 +103,8 @@ Rulings on the revision (2026-12-22):
   last, in both directions; an entry over a column the model declares
   non-nullable carries no placement at all.** `pluck` follows it here;
   `order()` itself is a separate change (see "NULL placement: the
-  ORM-wide rule").
+  ORM-wide rule"). *Narrowed 2026-12-23: `order()` keeps the database's
+  placement, so the rule holds for `pluck` and the hasOne row only.*
 - **Everything else in the revision is accepted as designed.**
 
 ## What already exists (build on, don't rebuild)
@@ -1388,6 +1389,11 @@ section F, item 3).
 
 ### NULL placement: the ORM-wide rule, and what it costs `order()`
 
+*Ruled 2026-12-23 (Patrick): `order()` does not take this rule. It keeps
+leaving the placement of NULLs to the database, for the index cost
+measured below and because released results would change. The rule stands
+for `pluck` and for the row a hasOne picks.*
+
 The rule (decided 2026-12-22):
 
 - An entry over a value that can be NULL states its placement in the IR,
@@ -1403,7 +1409,7 @@ row it picks. `order()` on a relation does not follow it yet: today it
 takes the dialect's default (derived-values.md "NULL placement"), which
 on Postgres puts NULLs first when descending and on MySQL and SQLite
 first when ascending. Changing it alters the results of released
-queries, so it is ticketed in gaps.md §4 as Patrick's decision.
+queries; it was Patrick's decision, and stays as it is (above).
 
 **Why the non-nullable case is left out.** On Postgres 18.3 (PGlite,
 50,000 rows, one ordinary index per column), `ORDER BY x DESC LIMIT 5`
