@@ -3886,3 +3886,11 @@ real correctness issues for something that would matter in practice".
    default set on Postgres. Record:
    [derived-values.md](implemented/derived-values.md), "A calendar
    truncation, as a plugin".
+2. **Temporal values are equal by value in memory**, durations included:
+   `eq`, `neq`, `in`, group keys and distinct rows. The reason recorded
+   for comparing durations as written did not hold: a row stored as 90
+   minutes reads back from Postgres as `PT1H30M`, which SQL finds with a
+   filter for 90 minutes and memory did not. Accepted difference: on MySQL
+   and SQLite, which compare durations as text, two spellings of one
+   length are equal in memory only. Record:
+   [driver-dates.md](implemented/driver-dates.md).

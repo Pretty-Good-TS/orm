@@ -228,11 +228,8 @@ namespace Matcher {
     return a === b;
   };
 
-  // Equality is by wire form: canonical ISO text for temporal columns, so
-  // durations compare by written form (P1M is not P30D), which is also how
-  // groupBy and distinct bucket them and what a text backend's `=` does.
-  // Postgres compares intervals by magnitude instead; that is a dialect
-  // override (adapter `matcher` extension), not a default.
+  // Equality of values whose kind is unknown, or is text or boolean: as they
+  // are, and a parsed json value structurally.
   const equal = (a: unknown, b: unknown): boolean =>
     isJsonComposite(a) || isJsonComposite(b) ? jsonEqual(a, b) : a === b;
 
@@ -264,15 +261,15 @@ namespace Matcher {
         a.every((element, i) =>
           isNullish(element) || isNullish(b[i])
             ? isNullish(element) && isNullish(b[i])
-            : Column.sameElement(info?.element?.kind as Column.ScalarKind, element, b[i]),
+            : Column.sameValue(info?.element?.kind as Column.ScalarKind, element, b[i]),
         )
       );
     if (kind === "json") return jsonEqual(parsedJson(a), parsedJson(b));
-    const left = Column.numberOf(kind, a);
-    if (left !== undefined) return left === Column.numberOf(kind, b);
-    // decimal text: `1.0` and `1` are one value
-    if (kind === "numeric") return Column.sameElement(kind, a, b);
-    return equal(a, b);
+    // Every other kind by value, as the database's `=`: `1.0` is `1`, a
+    // driver's spelling of an instant is its ISO text, 90 minutes are PT1H30M.
+    return kind === undefined || kind === "text" || kind === "boolean"
+      ? equal(a, b)
+      : Column.sameValue(kind, a, b);
   };
 
   // Ordering needs the column's kind (Column.compare): temporal wire text
@@ -655,7 +652,7 @@ namespace Matcher {
             i === 0 ||
             (value === null || previous === null
               ? value !== previous
-              : !Column.sameElement(aggregate.element, value, previous))
+              : !Column.sameValue(aggregate.element, value, previous))
           );
         });
       }
@@ -799,10 +796,9 @@ namespace Matcher {
         // pair that is unequal or null: null there is UNKNOWN, otherwise
         // that pair decides through the operator's own evaluator; all equal
         // is true for the inclusive forms and false for the strict ones.
-        // Each family judges "same pair" by its own rule: equality by the
-        // `eq` evaluator (durations by form, as documented), the ordering
-        // operators by the order itself (neither gt nor lt: durations by
-        // magnitude, as Postgres orders intervals).
+        // Each family judges "same pair" through its own evaluators, so an
+        // adapter's override of one holds here too: equality by `eq`, the
+        // ordering operators by the order itself (neither gt nor lt).
         const equality = condition.op === "eq" || condition.op === "neq" || condition.op === "in";
         const samePair = (left: unknown, right: unknown, context: { column: unknown }): boolean | undefined => {
           if (isNullish(left) || isNullish(right)) return undefined;

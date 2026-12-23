@@ -336,12 +336,8 @@ type FilterArg<DB, R> = [TableOf<R>] extends [never]
 // The first real adapter: translates the IR onto a `Kysely<DB>` instance.
 // Includes are batched loads — one query per include level, `where fk in
 // (...)` — mirroring ActiveRecord's preload; rows come back nested under the
-// IncludeNode's key. No `matcher` extension is shipped yet. Postgres
-// matches the matcher's built-in defaults with one known exception:
-// interval equality. The matcher compares durations by written form, and
-// Postgres compares by magnitude (`'1 mon' = '30 days'`), so a Postgres
-// dialect should override duration `eq`/`neq`/`in` to `compare === 0`
-// once `Plugin.matcher` exists (docs/designing/plugin-matcher.md).
+// IncludeNode's key. No `matcher` extension is shipped: Postgres matches the
+// matcher's built-in defaults.
 //
 // `DB` is the app's kysely schema. Register the instantiated type once
 // (`declare module "@pretty-good/orm" { interface Registry { adapter:

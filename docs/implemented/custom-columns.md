@@ -377,9 +377,8 @@ The generalizations:
   mean: one definition of "same value" instead of two. Json keys intern
   by canonical text, the same equivalence as today's structural
   interning; Temporal keys by ISO text, so `registerTemporal` stops
-  being load-bearing for grouping. Duration keys keep today's divergence
-  from Postgres (`P1M` and `P30D` are two buckets in memory and one in
-  SQL), unchanged.
+  being load-bearing for grouping. *(2026-12-23: Duration keys intern by
+  length, so `P1M` and `P30D` are one bucket in memory as in SQL.)*
 - **One refusal for a non-JSON wire value**, at the binder and at the
   group key: anything with a prototype other than `Object`, `Array`, or
   null, besides bigint, is refused naming the value's constructor and
@@ -398,21 +397,17 @@ derived, on evidence:
   since `.` sorts under `Z`), so the matcher parses by kind and calls
   each type's own total order. That is why `Column.compare` is keyed by
   kind and why the matcher needs the `columns` hook.
-- **Equality is the encoding.** The ordered four have canonical
-  `toString`, so equal values encode identically. `Duration` encodes by
-  written form and orders by magnitude, so `P1M` and `P30D` compare
-  equal while encoding differently. That is the portable default's
-  choice, not a property of durations: a text backend's `=` is by form,
-  Postgres's is by magnitude, and per dialect equality and ordering
-  agree. Postgres normalizes within a stored field on write (`PT60M`
-  reads back as `PT1H`), so only cross-field forms like `P1M`/`P30D`
-  ever reach a row distinct from each other. The Postgres difference is
-  a matcher override ([plugin-matcher.md](plugin-matcher.md)), that
-  facet's first real consumer.
+- **Equality is by value, not by encoding** *(ruled 2026-12-23; it was the
+  encoding)*. The ordered four have canonical `toString`, so equal decoded
+  values encode identically, but a stored row can hold the driver's own
+  spelling. `Duration` encodes as written and compares by length, so `P1M`
+  and `P30D` are equal and encode differently. `Column.sameValue` decides,
+  and `Column.keyOf` gives equal values one group key
+  ([driver-dates.md](driver-dates.md)).
 - One edge to pin in tests rather than reason about: `PlainDate.compare`
   reads ISO fields only while `toString` carries a non-ISO calendar
   annotation, so a Hebrew-calendar `PlainDate` is the single case where
-  wire equality and `compare === 0` disagree. Decoded values always
+  equal text and `compare === 0` disagree (equality follows `compare`). Decoded values always
   carry the ISO calendar, so it can only arrive as a hand-authored
   condition value.
 

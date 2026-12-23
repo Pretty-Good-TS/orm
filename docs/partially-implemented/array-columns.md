@@ -850,7 +850,7 @@ Bound by `postgresArrays()` (plugin name `orm.arrays`).
 The matcher reads an array column's row value through the column
 context (the `columns` hook), normalizing array text to the wire form,
 so evaluators always receive a JS array of element wire forms. Element
-equality is `Column.sameElement`: numbers by value, `numeric` through
+equality is `Column.sameValue` (named `sameElement` until 2026-12-23): numbers by value, `numeric` through
 `Decimal.compare`, temporal values by value. (The draft said the matcher
 already compared scalars this way. It did not: see "As built, slice 1",
 "Found on the way".)
@@ -1051,7 +1051,7 @@ Not fixed. Each predates this work and has a ticket in
 [gaps.md](../gaps.md) §4:
 
 - The matcher compares scalar temporal columns by their text, where
-  array elements compare by value.
+  array elements compare by value. *Fixed 2026-12-23.*
 - A distinct projection ordered by a selected derived value that binds a
   parameter is refused by Postgres (`Json.at`, and now also
   `Column.Array.has` and the other tests). *Fixed in slice 2.*

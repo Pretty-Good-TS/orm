@@ -23,14 +23,15 @@ const miss = Symbol("Buckets.miss");
 /** The structurally keyed container `groupBy` returns, keyed by WIRE form
  * through the pick's columns (docs/designing/custom-columns.md "Group keys
  * intern by wire form"). The stored key is each component encoded through
- * its column (what the door does to a condition value) and checked to be
- * JSON, shaped like the decoded key; record-tuple interns that plain
+ * its column (what the door does to a condition value), checked to be JSON,
+ * and reduced to what equal values share (`Column.keyOf`: durations of one
+ * length have one key), shaped like the decoded key; record-tuple interns that plain
  * shape. The decoded key is kept beside the bucket and is what iteration
  * yields, and `get`/`has`/`delete` encode the key they are given the same
  * way, so a lookup by a fresh Temporal value, a plain json object, or a
  * decoded instance finds its bucket with nothing registered anywhere.
- * Bucket equality is therefore wire equality, the same "same value" the
- * matcher's `eq` means. A component that is not JSON after encoding (a
+ * Bucket equality is therefore the same "same value" the matcher's `eq`
+ * means. A component that is not JSON after encoding (a
  * declared column whose decoded value has no codec, a driver Date) is
  * refused naming the key. */
 class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E> {
@@ -76,7 +77,7 @@ class Buckets<E extends readonly [unknown, unknown]> extends RecordTuple.Map<E> 
         );
       }
       Wire.assert(value, position);
-      return value;
+      return Column.keyOf(entry.column, value);
     });
     if (this.shape === "bare") return encoded[0];
     if (this.shape === "tuple") return encoded;

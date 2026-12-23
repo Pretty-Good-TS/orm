@@ -436,7 +436,7 @@ export class FakeAdapter implements Adapter {
       return out;
     });
     if (projection.distinct)
-      rows = [...Distinct.rows(rows, projection.entries.length)];
+      rows = [...Distinct.rows(rows, projection, query.table, matcher)];
     if (query.offset !== undefined) rows = rows.slice(query.offset);
     if (query.limit !== undefined) rows = rows.slice(0, query.limit);
     return rows;
@@ -460,9 +460,8 @@ export class FakeAdapter implements Adapter {
       matcher.evaluateAll(query.conditions, row, query.table),
     );
     // Canonical form for grouping keys: sorted object keys (jsonb ignores
-    // property order). Temporal values are already ISO text in the stored
-    // rows, so durations bucket by written form, matching the matcher's
-    // by-form equality.
+    // property order). `Column.keyOf` first gives equal temporal values one
+    // key, as the matcher's equality has them.
     const normalize = (value: unknown): unknown =>
       Array.isArray(value)
         ? value.map(normalize)
@@ -487,13 +486,14 @@ export class FakeAdapter implements Adapter {
       // normalizing, so key order in the stored text does not split a
       // group. The bucket's key value stays the stored text (the builder
       // decodes it through the column). Kinds resolve once per statement.
+      const columns = keys.map((k) => matcher.operandColumn(k, query.table));
       const jsonKey = keys.map((k) => matcher.operandKind(k, query.table) === "json");
       for (const row of rows) {
         const values = keys.map((k) => matcher.operand(k, row, query.table) ?? null);
         const key = JSON.stringify(
           values.map((value, i) => {
             const parsed =
-              jsonKey[i] && typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+              jsonKey[i] && typeof value === "string" ? (JSON.parse(value) as unknown) : Column.keyOf(columns[i], value);
             return normalize(parsed) ?? null;
           }),
         );

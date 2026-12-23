@@ -401,27 +401,20 @@ namespace Column {
    * by driver config (`intervalstyle = iso_8601` plus a text parser), not
    * here (docs/designing/driver-dates.md).
    *
-   * The portable surface is storage plus BY-FORM equality. `eq`, `neq`,
-   * and `in` compare by the written form (`"P1M"` equals `"P1M"`, not
-   * `"P30D"`); groupBy/distinct bucket the same way. There is no portable
-   * ORDER: comparing durations needs a convention (a month as 30 days, a
-   * day as 24 hours) that is Postgres-specific, and non-Postgres databases
-   * store durations as text, which cannot be ordered as a duration. So
-   * `gt`/`lt`/`min`/`max` and `order` are gated on the dialect capability
-   * (`orderableDurations`); order intervals through the native query
-   * surface elsewhere.
+   * EQUALITY is by length: `eq`, `neq`, `in`, `groupBy` and a distinct
+   * projection hold `PT90M` equal to `PT1H30M`, and `P1M` to `P30D`, with a
+   * month as 30 days and a day as 24 hours. That is Postgres' `=` on an
+   * interval. A database that stores durations as text compares the text, so
+   * there two spellings of one length are different to SQL and equal in
+   * memory: write durations in one spelling on MySQL and SQLite.
    *
-   * Two Postgres facts to know (verified against PGlite). First, Postgres
-   * NORMALIZES on write within each of its three stored fields (months,
-   * days, microseconds), using exact identities only: `PT60M` is stored
-   * and read back as `PT1H`, `P1W` as `P7D`, `P14M` as `P1Y2M`. Cross-field
-   * forms are preserved (`P30D` stays `P30D`, `PT24H` stays `PT24H`), so a
-   * written form survives a round trip only across field boundaries.
-   * Second, Postgres's `=` and `GROUP BY` apply the 30-day/24-hour
-   * convention, so `'1 mon' = '30 days'` and `'1 day' = '24 hours'` are
-   * true and collapse to one group. The matcher applies no convention, so
-   * on Postgres it diverges from SQL exactly on those cross-field pairs
-   * and nowhere else; a text backend agrees with the matcher exactly. */
+   * ORDER needs an interval type in the database, so `gt`/`lt`/`min`/`max`
+   * and `order` are gated on the dialect capability (`orderableDurations`);
+   * order durations through the native query surface elsewhere.
+   *
+   * Postgres normalizes on write within each of its three stored fields
+   * (months, days, microseconds): `PT60M` reads back as `PT1H`, `P1W` as
+   * `P7D`, `P14M` as `P1Y2M`. `P30D` and `PT24H` stay as they are. */
   export const Duration = temporal("duration", Temporal.Duration, "Column.Duration");
 
   // ------------------------------ custom columns -----------------------------
@@ -2697,7 +2690,7 @@ namespace Column {
    * compare through the type's own total order (durations by magnitude,
    * see TemporalValues.compare); every other kind, and an unknown kind,
    * compares as the primitives do (number with number, string with
-   * string). Equality is NOT here: wire forms compare by value directly. */
+   * string). Equality is `sameValue`. */
   const numericKinds: ReadonlySet<Kind> = new Set([
     "int16",
     "int32",
@@ -2736,11 +2729,11 @@ namespace Column {
       : undefined;
   };
 
-  /** Whether two element wire forms are one value, as the element type's `=`
+  /** Whether two wire forms of a scalar kind are one value, as the type's `=`
    * says on Postgres: numbers and `numeric` by value (NaN equals itself),
    * temporal values by value and durations by magnitude, text and booleans
    * as they are. Neither side is null. */
-  export const sameElement = (kind: ScalarKind | undefined, a: unknown, b: unknown): boolean => {
+  export const sameValue = (kind: ScalarKind | undefined, a: unknown, b: unknown): boolean => {
     const left = numberOf(kind, a);
     const right = numberOf(kind, b);
     if (left !== undefined && right !== undefined)
@@ -2759,6 +2752,24 @@ namespace Column {
       from: (value: unknown) => { toString(): string };
     };
     return parsed(() => type.from(value))?.toString() ?? value;
+  };
+
+  const scalarKey = (kind: Kind | undefined, value: unknown): unknown => {
+    if (kind !== "duration" || typeof value !== "string") return canonicalElement(kind, value);
+    const duration = parsed(() => Temporal.Duration.from(value));
+    return duration === undefined ? value : TemporalValues.durationNanos(duration).toString();
+  };
+
+  /** What a wire value is looked up by where equal values must meet: a group
+   * key, a distinct row. A temporal value has one key for every spelling,
+   * and durations of one length share theirs, as in `sameValue`; an array is
+   * keyed element by element. Any other value is its own key. */
+  export const keyOf = (column: Any | undefined, value: unknown): unknown => {
+    if (column === undefined) return value;
+    const { kind, element } = info(column);
+    return kind === "array" && globalThis.Array.isArray(value)
+      ? value.map((entry) => scalarKey(element?.kind, entry))
+      : scalarKey(kind, value);
   };
 
   export const compare = (

@@ -69,13 +69,10 @@ is the layering the matcher already implements for `ops`.
 
 ## First consumers
 
-- **Duration equality on Postgres.** The portable matcher compares
-  durations by written form (`P1M` is not `P30D`); Postgres compares
-  intervals by magnitude, so the two are equal there. Only cross-field
-  forms can differ, since Postgres normalizes within a stored field on
-  write (`PT60M` reads back as `PT1H`). custom-columns.md ("What the
-  temporal columns taught") records this as a per-dialect `eq` override,
-  and it is the first override the kysely adapter would ship.
+- **Duration equality on Postgres.** *Closed 2026-12-23*: the matcher now
+  compares durations by length on every dialect, as Postgres does, so
+  there is no override to ship
+  ([driver-dates.md](../implemented/driver-dates.md)).
 - **MySQL collation.** The utf8mb4 default collation is case- and
   accent-insensitive for `eq` and `like`. A MySQL adapter must mirror that
   in `ops` or preload serving returns different rows than SQL does. Today

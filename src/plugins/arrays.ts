@@ -32,7 +32,7 @@ const define = <Args>(
           ? []
           : ArrayOperators.elementsOf(value, `The derivation "${signature.name}"`);
       const element = input === undefined ? undefined : Column.kindedOf(input)?.element;
-      return semantics(elements, args, (a, b) => Column.sameElement(element, a, b), output, {
+      return semantics(elements, args, (a, b) => Column.sameValue(element, a, b), output, {
         element,
         order,
       });

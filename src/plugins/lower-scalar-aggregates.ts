@@ -491,7 +491,7 @@ const projectedPlan = async (
     return out;
   });
   if (hoist) {
-    merged = [...Distinct.rows(merged, projection.entries.length)];
+    merged = [...Distinct.rows(merged, projection, query.table, Evaluate.matcherOf(adapter))];
     if (offset !== undefined) merged = merged.slice(offset);
     if (limit !== undefined) merged = merged.slice(0, limit);
   }

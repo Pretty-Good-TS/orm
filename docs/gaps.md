@@ -434,15 +434,6 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
   column would sort the table unless its index is declared `DESC NULLS
   LAST` ([array-columns.md](partially-implemented/array-columns.md) "NULL placement:
   the ORM-wide rule"). *Fit: natural.*
-- **The matcher compares scalar temporal values by their written form**
-  — found 2026-12-22 while building array columns, not started. `eq`,
-  `neq` and `in` over a scalar temporal column compare text, so a row
-  that still holds the driver's spelling, or two durations of equal
-  length written differently, can differ in memory from Postgres.
-  Elements of an array column compare by value (`Column.sameElement`).
-  The cure is one equality for both; for durations it reverses a stated
-  default, so it needs a decision. (`numeric` had the same fault and was
-  fixed the same day.) *Fit: natural.*
 - **`Column.declarationOrder` on a Postgres enum column** — found
   2026-12-22, not started. The compiled `array_position(text[], column)`
   has no match for an enum type, so the query fails in the database. A

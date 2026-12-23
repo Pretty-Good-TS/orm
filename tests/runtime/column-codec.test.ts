@@ -62,7 +62,7 @@ describe("Column.compare", () => {
     expect(Column.compare("instant", Temporal.Instant.from(a), b)).toBe(-1);
   });
 
-  test("durations order by magnitude while encoding by form", () => {
+  test("durations compare by length and encode as written", () => {
     // A cross-field pair on purpose: Postgres normalizes within a stored
     // field on write (PT60M reads back as PT1H), so only cross-field forms
     // ever reach a row distinct.
@@ -139,10 +139,10 @@ describe("execution compares wire forms by the column's kind", () => {
     expect(asc.map((e) => e.id)).toEqual([3, 1, 2]);
     const longest = await Event.on(seeded()).max((e) => e.ran);
     expect(longest!.toString()).toBe("P1M");
-    // equality stays by form: P1M and P30D are distinct rows
+    // equality is by length too: a month is 30 days
     const months = await Event.on(seeded())
       .where((e) => e.ran.eq(Temporal.Duration.from("P1M")))
       .all();
-    expect(months.map((e) => e.id)).toEqual([1]);
+    expect(months.map((e) => e.id)).toEqual([1, 2]);
   });
 });
