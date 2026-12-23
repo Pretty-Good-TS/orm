@@ -64,7 +64,7 @@
     record and per group); slice 3 (grouping by element) is designed
     there and not built.
 - **[designing/](designing/)** — designs awaiting build (typed
-  capabilities, the eslint plugin,
+  capabilities, row locking, the eslint plugin,
   the plugin matcher, narrowed where-refs, adapter authoring, an ordered
   hasMany, and polymorphic doors).
   Implementation-ready or close; not started.

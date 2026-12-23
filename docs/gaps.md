@@ -100,7 +100,10 @@ sole write paths, bulk, criteria-driven, returning counts.
   updatedAt: now })` (an empty update is a no-op, never a touch).
 - **Locking** — optimistic shipped (`Column.lockVersion`: compare-and-swap
   on `update` and `delete`, `Orm.StaleRecord` on a mismatch); pessimistic
-  (`SELECT ... FOR UPDATE`, an IR flag adapters may honor) remains open.
+  (`SELECT ... FOR UPDATE`) is designed, not built:
+  [row-locking.md](designing/row-locking.md), waiting on two questions about
+  the IR and the adapter contract. Until then, inside `Orm.transaction`:
+  `tx.query(User).select.selectAll().where(...).forUpdate()`.
 - **Counter caches** — no built-in; hooks and `.generate` now give an
   app the means (an `afterCreate` on the child updating the parent in
   the same transaction). *Fit: a trait. Update 2026-10-28: traits BUILT
