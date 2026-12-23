@@ -148,8 +148,9 @@ Everything else is reuse:
   enclosing scope's column compared with a literal); Patrick accepted the
   arm on 2026-12-21. The same day Patrick reversed the single-column
   refusal above ("having a JSON polymorphic column isn't uncommon"): `is`
-  works on every layout, by comparing the stored reference with one built
-  from the target id.*
+  works on every layout. Since a measurement on 2026-12-22 it does so by
+  parsing the stored reference strictly into the target id, so the
+  target's primary key serves the lookup.*
 
 A scalar's truth varies per outer row, so like `exists` it has **no
 client-side lowering** — the capability **GATES**. It gets its own flag,

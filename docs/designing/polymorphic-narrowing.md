@@ -1,8 +1,9 @@
 # Polymorphic narrowing: one target of a polymorphic member, in refs and in include trees (plan)
 
 Status: DESIGN, not implemented. Date: 2026-12-21. Revised the same day
-after Patrick's rulings and a design review (see "Rulings"). Open: the
-"IR questions for Patrick" at the end. Through paths and has sides over
+after Patrick's rulings and a design review, and on 2026-12-22 after the
+Postgres measurement he asked for (see "Rulings" and "Measurement").
+Through paths and has sides over
 polymorphic members have their own record,
 [polymorphic-doors.md](polymorphic-doors.md).
 
@@ -81,6 +82,16 @@ developer can call, the intuitive behaviour wins; a refusal only where it
 would not restrict anyone in practice, and everything left out gets its
 own entry in docs/gaps.md; names from the ORM's existing vocabulary; IR
 designs I am not sure of go under "IR questions for Patrick".
+
+From Patrick, 2026-12-22: every IR question answered as designed, except
+that building the reference was to be measured against parsing it first.
+
+12. **`polymorphicTargetIncludes`** is the mechanism for ruling 6.
+13. **The measurement decides between building and parsing.** It reversed
+    the choice for `is`: single-column layouts now PARSE the stored
+    reference into the target's id, strictly (see "Measurement"). The
+    correlated `exists` he had accepted for single-column filters goes
+    with it. Awaiting his confirmation.
 
 ## The cast
 
@@ -400,7 +411,7 @@ rows[0]!.template.classTagLinks; // the member is the BookableTemplate record on
 
 | Area | Form | Notes |
 |---|---|---|
-| `where` | `b.template.is(T).some/none/every(…)`; scalars through `b.template.is(T).col` compared with a value or an own column | Semi-join (pair layout) or correlated `exists` (single-column layouts) for `some`/`none`/`every`; correlated scalar for path columns and aggregates. |
+| `where` | `b.template.is(T).some/none/every(…)`; scalars through `b.template.is(T).col` compared with a value or an own column | Semi-join on every layout for `some`/`none`/`every`; correlated scalar for path columns and aggregates. |
 | `order` | `order((b) => b.template.is(T).col, dir, { nulls })` | Correlated scalar. Rows of another target or with a null reference sort as NULL. |
 | Nested `some`/`none`/`every` | `b.foo.some((f) => f.template.is(T).some(…))` | The routing sits at the level that owns the member. |
 | Scalars, annotations | `Preload.annotate(Bookable, (b) => ({ n: b.template.is(T).name }))`, `Bookable.annotate(…)` | A scalar entry; NULL for rows of another target. |
@@ -471,16 +482,20 @@ on 2026-12-21 knowing it adds an arm (not a new IR kind):
 
 ```ts
 | {
-    /** An ENCLOSING scope's column compared with a literal:
-     * `outer.table.outer.column <op> value`. Core synthesizes it for the
+    /** An ENCLOSING scope's operand compared with a literal; core emits
+     * a column leaf here: `outer.table.column <op> value`. Core synthesizes it for the
      * type predicate of a narrowed polymorphic member inside a scalar or
      * an `exists` hop; valid wherever an `outerColumn` reference is.
      * Comparisons touching NULL are UNKNOWN; `isNull` is allowed. */
-    readonly outer: { readonly table: string; readonly column: string };
+    readonly outer: { readonly table: string; readonly operand: LocalOperand };
     readonly op: Exclude<Op, "in" | "like">;
     readonly value: unknown;
   }
 ```
+
+The `{ table, operand }` shape was accepted on 2026-12-22, so that this
+arm and the operand-to-operand arm of
+[polymorphic-doors.md](polymorphic-doors.md) use one shape for the key.
 
 Its key is `outer`, not `outerColumn`, because consumers detect the
 operand-vs-outer arm with `"outerColumn" in condition` and then read
@@ -502,7 +517,7 @@ Bookable.order((b) => b.template.is(BookableTemplate).name);
     "select": { "operand": { "column": "name" } },
     "conditions": [
       { "operand": { "column": "id" }, "op": "eq", "outerColumn": "template_id", "outerTable": "bookables" },
-      { "outer": { "table": "bookables", "column": "template_type" }, "op": "eq", "value": "Booking::BookableTemplate" } ] } },
+      { "outer": { "table": "bookables", "operand": { "column": "template_type" } }, "op": "eq", "value": "Booking::BookableTemplate" } ] } },
   "direction": "asc" }
 ```
 ```sql
@@ -527,124 +542,224 @@ The first `template_type` line is the has side's existing inner type
 predicate; the second is the `outer` arm, two scopes out, which
 synthesized hops already do.
 
-### Delimited and JSON layouts: build the reference, compare it whole
+### Delimited and JSON layouts: parse the reference into the target's id
 
-A single-column reference is compared the way the ORM already compares
-it everywhere else: as a whole value against the reference the ORM would
-write for (target, id). The has side batches by
-`ref IN (Polymorphic.refValue(...))`, and the JSON column's equality is
-whole-value equality under `jsonEquality`. So `is` builds that value from
-the target row's id inside the query and compares it with the owner's
-stored column. The type is inside the value, so there is no separate type
-predicate, and nothing is split or cast.
+`is` reads the target's id out of the owner's stored reference and
+compares it with the target's bare id column. The database then finds the
+target row through its primary key. (The earlier revision built the
+reference from the target's id and compared whole values; "Measurement"
+says why that changed.)
 
-One core derivation does the building. It rides the existing `Derived`
-operand (derived-values.md); it is not a new IR kind or arm:
+The rule both records follow: **the derivation goes on the row the query
+starts from, never on the row it looks up**, so the looked-up column is
+bare and its ordinary index applies. `is` starts from the reference and
+looks up the target, so it parses the reference. A has side or an entry
+door starts from the target and looks up references, so it builds the
+reference ([polymorphic-doors.md](polymorphic-doors.md),
+`orm.polymorphic.ref`).
+
+One core derivation does the parsing. It rides the existing `Derived`
+operand (derived-values.md); it is not a new IR kind:
 
 ```ts
-// wire name "orm.polymorphic.ref", applied to the target's id column
+// wire name "orm.polymorphic.id", applied to the owner's reference column
 { "derived": {
-    "of": { "column": "id" },
-    "name": "orm.polymorphic.ref",
+    "of": { "column": "subject_ref" },
+    "name": "orm.polymorphic.id",
     "args": { "layout": "json", "type": "Booking::Service", "idKind": "number" },
     // or { "layout": "delimited", "delimiter": ":", "type": …, "idKind": … }
-    "kind": "json" } }   // "text" for the delimited layout
+    // plus "dbType": "uuid" when the target's id column declares it
+    "kind": "int64" } }   // "text" for a string id
 ```
 
-Core synthesizes it; it is not public API. Unlike `orm.json.at` it is
-bound on all three dialects (derived-values.md principle 3), because a
-JSON or delimited reference is a core column layout on all three.
+**The parse is strict.** It returns an id exactly when
+`Polymorphic.refValue(ref, type, id)`, the function the ORM writes
+references with, gives a value equal to the stored one. It returns NULL
+for everything else: another target, NULL, `Owner:01`, a JSON id of the
+wrong type, an extra JSON key. So "the parsed id equals the target's id"
+and "the stored reference equals the built one" are the same condition,
+and `is` agrees with the has side's queries, which build.
+
+Core synthesizes the derivation; it is not public API. It is bound on all
+three dialects (derived-values.md principle 3), because a JSON or
+delimited reference is a core column layout on all three.
 
 Positions:
 
-- **`some`/`none`/`every`** use the belongsTo's correlated `exists`,
-  with the routing equality between the built reference (derived from the
-  inner target id) and the owner's column:
+- **`some`** is the belongsTo's uncorrelated semi-join with the parsed id
+  as its operand, which is existing IR. The type check is inside the
+  parse, so there is no separate type predicate.
 
   ```ts
   Review.where((r) => r.subject.is(Service).some((s) => s.active()));
   ```
   ```json
-  { "exists": { "model": "Booking::Service", "table": "services", "conditions": [
-      { "operand": { "derived": { "of": { "column": "id" }, "name": "orm.polymorphic.ref",
-          "args": { "layout": "json", "type": "Booking::Service", "idKind": "number" }, "kind": "json" } },
-        "op": "eq", "outerColumn": "subject_ref", "outerTable": "reviews" },
-      { "operand": { "column": "status" }, "op": "eq", "value": "active" } ] } }
+  { "operand": { "derived": { "of": { "column": "subject_ref" }, "name": "orm.polymorphic.id",
+      "args": { "layout": "json", "type": "Booking::Service", "idKind": "number" }, "kind": "int64" } },
+    "op": "in", "subquery": { "model": "Booking::Service", "table": "services", "select": "id",
+      "conditions": [{ "operand": { "column": "status" }, "op": "eq", "value": "active" }] } }
   ```
   ```sql
-  WHERE EXISTS (SELECT 1 FROM services
-                WHERE jsonb_build_object('id', services.id, 'type', 'Booking::Service') = reviews.subject_ref
-                  AND services.status = 'active')
+  WHERE <parsed id of reviews.subject_ref> IN
+        (SELECT id FROM services WHERE status = 'active' AND id IS NOT NULL)
   ```
+- **`none`** (and `every`, which is `none` of the negated filter) spells
+  out the null arm, as the pair layout does, because the parse is NULL for
+  a row that names another target:
+  `{ or: [ { <parsed id> isNull }, { not: <the semi-join above> } ] }`.
+- **A filter that references the owner's columns** becomes the correlated
+  `exists`, linked as the scalars are.
+- **Scalars and path hops** link the target level by
+  `target.id = <parsed id of the enclosing row's reference>`. The parsed
+  side belongs to the enclosing scope, which the existing `outerColumn`
+  arm cannot say (its outer side is a bare column). It uses the arm
+  accepted in [polymorphic-doors.md](polymorphic-doors.md)
+  (`{ operand, op, outer: { table, operand } }`):
 
-  `none` is `{ not: exists }`, which is two-valued, so a null reference
-  satisfies it with no null arm. The uncorrelated semi-join is not used
-  here because `Subquery.select` is a column name and cannot project the
-  built reference; see IR question 2.
-- **Scalars and path hops** use the same routing equality as the level's
-  link: `(SELECT name FROM services WHERE <built ref of services.id> = reviews.subject_ref)`.
-  The derivation is on the inner target id and the owner's column is the
-  outer column, which the existing `outerColumn` arm expresses. No `outer`
-  arm is needed.
+  ```json
+  { "operand": { "column": "id" }, "op": "eq",
+    "outer": { "table": "reviews", "operand": { "derived": { "of": { "column": "subject_ref" },
+      "name": "orm.polymorphic.id", "args": { … }, "kind": "int64" } } } }
+  ```
+  ```sql
+  (SELECT name FROM services WHERE services.id = <parsed id of reviews.subject_ref>)
+  ```
 - **Include entries** need nothing: include execution reads each
   reference in JavaScript and selects `id IN (…)` per target.
 
 ### The derivation's SQL, per dialect
 
-`T` is the target's model name as a bound parameter, `id` the target's
-id column.
+`T` is the target's model name, `rest` the text after `T` and the
+delimiter, `ref` the owner's column. Every form is a `CASE` whose tests
+come before the cast, so a stored value never makes the cast fail.
 
-| Dialect | JSON layout | Delimited layout |
+| Dialect | Delimited layout, integer id | JSON layout, number id |
 |---|---|---|
-| Postgres | `jsonb_build_object('id', id, 'type', T)`; a bigint id kind uses `id::text` | `T \|\| delimiter \|\| id::text` |
-| MySQL | `JSON_OBJECT('id', id, 'type', T)`; bigint `CAST(id AS CHAR)` | `CONVERT(CONCAT(T, delimiter, id) USING utf8mb4) COLLATE utf8mb4_0900_bin` |
-| SQLite (`canonicalJson` declared) | `json_object('id', id, 'type', T)`; bigint `CAST(id AS TEXT)` | `T \|\| delimiter \|\| CAST(id AS TEXT)` |
+| Postgres | `CASE WHEN starts_with(ref, T \|\| delimiter) AND rest ~ '^(0\|-?[1-9][0-9]{0,17})$' THEN rest::bigint END` | `ref->>'type' = T`, `jsonb_typeof(ref->'id') = 'number'`, then no other key (`ref - '{id,type}' = '{}'`), a whole number within ±(2^53 − 1), then `::bigint` |
+| SQLite | prefix equal, and `CAST(CAST(rest AS INTEGER) AS TEXT) = rest` | `json_extract(ref, '$.type') = T`, `json_type(ref, '$.id') = 'integer'`, `json_remove(ref, '$.id', '$.type') = '{}'` |
+| MySQL | the same round-trip test as SQLite with `CAST(… AS SIGNED)`, every text comparison under `utf8mb4_0900_bin` | the JSON tests with `JSON_TYPE`, `JSON_REMOVE` |
 
-Why each piece:
-
-- The JSON form writes `id` before `type`, which is the canonical key
-  order (`Json.canonical` sorts keys), so SQLite's byte comparison sees
-  exactly the text the ORM writes. Postgres and MySQL compare JSON
-  semantically, so key order and number spelling do not matter there.
-- A bigint id is a decimal string inside the reference
-  (`Polymorphic.refValue`), so it is built as text.
-- MySQL's default collation compares text case-insensitively and
-  `'Booking::Service:7'` would equal `'booking::service:7'`; the matcher
-  and the other dialects compare bytes. The explicit binary collation
-  makes MySQL compare bytes too. (The has side's include batch compares
-  literal references and keeps the column's collation; that existing
-  divergence is ticketed from [polymorphic-doors.md](polymorphic-doors.md).)
-- Integer ids render as their decimal text on all three dialects (`1`,
-  `-5`, `9007199254740993`), which is what `String(id)` gives.
+- **bigint ids** may have 19 digits: on Postgres the text is compared with
+  the int8 bounds as `numeric` before the cast. In JSON a bigint id is a
+  decimal string, so the text tests apply to `ref->>'id'` after a check
+  that it is a JSON string.
+- **Text ids** are returned as text: the rest of the delimited value, or
+  the JSON string.
+- **uuid ids.** Postgres has no `uuid = text` operator, so the parse must
+  return a uuid for a `uuid` column. The id column says so with
+  `Column.dbType("uuid")`, which core passes as `args.dbType`; the binding
+  checks for a canonical lowercase uuid and casts. A `uuid` column without
+  the declaration fails with Postgres's own error
+  (`operator does not exist: uuid = text`). The README must say so.
+- The binding casts to `bigint` for every integer width. Postgres's
+  integer index operators work across widths, so an `int4` primary key is
+  still used. A cast to `numeric` would lose the index.
 
 ### Matcher parity for the single-column layouts
 
-The matcher evaluates the derivation with the function the ORM writes
-references with, `Polymorphic.refValue(ref, type, id)`, and compares
-through the layout column's kind: semantic JSON equality for the JSON
-layout (the `columns` hook already parses the implicit column as kind
-`"json"`), byte equality for delimited text. Cases:
+The matcher evaluates the parse from its definition: it extracts the
+candidate id, then returns it only if `Polymorphic.refValue(ref, type, id)`
+equals the stored value through the layout column's kind (semantic JSON
+equality, or byte equality for text).
 
-| Stored reference | SQL | Matcher |
-|---|---|---|
-| Written by the ORM | Equal for its target and id | Equal |
-| Another target's reference | Not equal | Not equal |
-| NULL | UNKNOWN (no match; `none` holds) | Same |
-| JSON with keys in another order, or spaces | Equal on Postgres and MySQL; not equal on byte-wise SQLite, whose `canonicalJson` declaration is the developer's promise that this does not occur | Equal (semantic) |
-| JSON id `1.0` for a number id | Equal (numeric) | Equal (`JSON.parse` gives 1) |
-| JSON id `"1"` for a number id | Not equal | Not equal |
-| Delimited `Owner:01`, or malformed text | Not equal | Not equal |
+| Stored reference | SQL and matcher |
+|---|---|
+| Written by the ORM | The id |
+| Another target's reference, NULL, malformed text or JSON | NULL |
+| JSON with keys in another order, or spaces | The id. (On SQLite the built form compares bytes and would not match.) |
+| JSON id `7.0` for a number id | The id on Postgres (numeric). SQLite's `json_type` says `real`; the binding must accept a whole `real` to match. |
+| JSON id `"7"` for a number id, `7.5`, or an extra key | NULL |
+| Delimited `Owner:01`, `Owner:+7`, `Owner:-0`, `Owner: 7` | NULL |
 
-The one place a developer can see two answers: the ORM's READ path parses
-leniently. `await sticker.subject` on `Owner:01` loads Owner 1
-(`Polymorphic.targetId` accepts integer text), while
-`is(Owner).some()` does not match it. The same split exists today between
-the read path and the has side's batch. Both happen only for references
-the ORM never writes. Making them agree means either making the read path
-refuse non-canonical references, which would refuse data that loads
-today, or making queries parse, which needs a cast per dialect with
-regular-expression guards for each id kind. Neither is in this record;
-the divergence is ticketed in docs/gaps.md.
+The strict parse and the built reference were compared on Postgres 18.4
+for 33 stored values (16 JSON, 17 delimited; number ids) and agreed on
+all. On SQLite, 26 values agreed except one JSON value with its keys in
+another order, where the parse gives the matcher's answer and the built
+form does not. The MySQL binding and the bigint JSON form have not been
+run.
+
+The one place a developer can see two answers is unchanged: the ORM's
+READ path parses leniently, so `await sticker.subject` on `Owner:01`
+loads Owner 1, while `is(Owner).some()` does not match it, and neither
+does the has side. Only references the ORM never writes are affected.
+Ticketed in docs/gaps.md.
+
+### Measurement (2026-12-22): build against parse
+
+Postgres 18.4 (a real server, not PGlite), default planner settings,
+512 MB shared buffers, everything in memory, Apple M3 Max. `services`
+(the target) has 100,000 rows with an `int4` primary key. `reviews` (the
+referencing table) has 1,000,000 rows: 60% name a service, 30% name
+another target, 10% are null. Median of three `EXPLAIN ANALYZE` runs
+after one warm-up, in milliseconds; a run over 5 seconds was taken once,
+and a query was cancelled at 60 seconds. "Pair" is the type/id column
+layout doing the same work, for scale.
+
+With primary keys only (no index on the reference):
+
+| Query | Pair | JSON build | JSON parse | Text build | Text parse |
+|---|---|---|---|---|---|
+| (a1) filter, 10 services match, all reviews | 30 | 50 | 224 | 32 | 201 |
+| (a2) filter, half the services match, all reviews | 128 | 461 | 1,553 | 222 | 872 |
+| (a3) filter, half match, first 50 reviews | 1.3 | 283 | 0.9 | 120 | 1.0 |
+| (a4) filter, half match, one author's 100 reviews | 0.6 | 29 | 0.6 | 21 | 0.7 |
+| (b1) order one author's 100 reviews | 1.9 | 6,054 | 0.8 | 2,815 | 1.7 |
+| (b2) order all reviews, first 50 | 1,597 | over 60,000 | 1,633 | over 60,000 | 1,729 |
+| (c1) annotate the first 50 reviews | 0.2 | 2,419 | 0.2 | 464 | 0.3 |
+| (c2) annotate one author's 100 reviews | 0.6 | 4,945 | 0.6 | 821 | 0.7 |
+| (c3) annotate all reviews | 642 | over 60,000 | 1,331 | over 60,000 | 1,611 |
+
+With an index added:
+
+| Query | Plain index on the reference: JSON build / parse | the same: text build / parse | Expression index on `services`: JSON / text build | Expression index on `reviews`: JSON / text parse |
+|---|---|---|---|---|
+| a1 | 0.4 / 181 | 0.4 / 181 | 0.3 / 0.3 | 0.3 / 0.3 |
+| a2 | 399 / 865 | 162 / 826 | 345 / 143 | 870 / 830 |
+| a3 | 181 / 0.9 | 78 / 0.8 | 0.6 / 1.3 | 0.8 / 0.8 |
+| a4 | 29 / 0.7 | 20 / 0.7 | 0.7 / 1.2 | 0.6 / 0.6 |
+| b1 | 4,593 / 0.8 | 864 / 0.8 | 0.9 / 1.4 | 0.7 / 0.8 |
+| b2 | over 60,000 / 1,579 | over 60,000 / 1,630 | 3,091 / 9,362 | 1,656 / 1,725 |
+| c1 | 2,368 / 0.2 | 420 / 0.3 | 0.3 / 1.1 | 0.2 / 0.2 |
+| c2 | 4,499 / 0.6 | 904 / 0.7 | 0.8 / 1.3 | 0.6 / 0.6 |
+| c3 | over 60,000 / 1,168 | over 60,000 / 1,119 | 2,786 / 8,801 | 1,218 / 1,239 |
+
+`none` over half the services (plain index present), pair / JSON build /
+JSON parse / text build / text parse: all reviews 112 / 1,100 / 380 / 686
+/ 971; first 50 reviews 8 / 2,760 / 8 / 413 / 8; one author 9 / 28 / 9 /
+10 / 9.
+
+Which index each form can use:
+
+| Index | Build | Parse | Who creates it |
+|---|---|---|---|
+| Primary key of the target | Never: the id is inside an expression | Yes, in every scalar and in filters over few reviews | Exists already |
+| Plain index on the reference | Yes, in filters, when few targets match | No | The developer; the has side's loads want it anyway |
+| Expression index on the target, over the built reference | Text: yes. JSON: **impossible as designed**. Postgres refuses it ("functions in index expression must be marked IMMUTABLE") because `jsonb_build_object` is only STABLE. The JSON numbers above use a different spelling, a text concatenation cast to `jsonb`. | Not needed | The developer, by hand, once per target table, in exactly the SQL the adapter emits |
+| Expression index on the reference, over the parsed id | Not needed | Yes, and it fixes a1 | The developer, by hand, once per target, in exactly the SQL the adapter emits (9 MB here) |
+
+What decides it:
+
+- **Order and annotation: parse, without doubt.** A scalar subquery runs
+  once per row. Built, each run scans all 100,000 services, so the cost is
+  reviews × services and a page of 50 takes 0.4 to 2.4 seconds. Parsed,
+  each run is one primary-key lookup, as fast as the pair layout.
+- **Filters: neither wins everywhere.** Parse wins when the query touches
+  few reviews (a page, one author). Build wins when few services match and
+  all reviews are searched with a plain index on the reference (a1: 0.4
+  against 181), and is about two to five times faster on a2.
+- **Filters parse too.** The page and the one-author query are the common
+  shapes of a list screen; the filter keeps the pair layout's uncorrelated
+  IR and needs no `correlatedSubqueries`; and `is` has one meaning in
+  every position. The cost is a1 and a2: one pass over the referencing
+  table, which grows with that table. The cure for a1 is the expression
+  index, or loading the services first and including their reviews (the
+  has side), which uses the plain index.
+- **Sending both conditions** was measured. It fixes a1 (0.4) but breaks
+  a3 (377 JSON, 289 text): the planner multiplies the two selectivities,
+  expects about one row, and gives up the early stop at 50. Not chosen.
+
+Because the strict parse and the built equality are the same condition,
+switching filters back later changes speed, never results.
 
 ### Include trees: per-target fields on the polymorphic node
 
@@ -689,20 +804,21 @@ target's `children` and `conditions` too.
 
 | Position | Pair layout | Delimited and JSON layouts | Gate |
 |---|---|---|---|
-| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `EXISTS (… built ref = owner.col …)` | Pair: none. Single-column: `correlatedSubqueries`; JSON also `jsonEquality`. |
+| `some`/`none`/`every`, uncorrelated filter | `type = 'T' AND fk IN (SELECT id …)`; lowerable client-side | `<parsed id> IN (SELECT id …)`; lowerable client-side | None; JSON: `jsonEquality`. |
 | Same, filter references the owner | `type = 'T' AND EXISTS (…)` | `EXISTS (…)` | `correlatedSubqueries` (as today); JSON also `jsonEquality`. |
-| Path column, aggregate, order, annotation, pluck | Scalar with the `outer` arm | Scalar with the built-ref routing | `scalarSubqueries` (as today); JSON also `jsonEquality`. |
+| Path column, aggregate, order, annotation, pluck | Scalar with the `outer` arm (literal) | Scalar with the `outer` arm (parsed id) | `scalarSubqueries` (as today); JSON also `jsonEquality`. |
 | Include entry | One select per target: `id IN (ids) AND <entry conditions>`, then that target's children | Same | `polymorphicTargetIncludes` when a per-target field is present; JSON-layout loads keep their existing `jsonEquality` gate. |
 
-The kysely adapter compiles the `outer` arm as
-`eb(eb.ref(`${table}.${column}`), op, value)`; the value is a model name,
+The kysely adapter compiles the literal `outer` arm as
+`eb(eb.ref(`${table}.${column}`), op, value)`, the column being the arm's
+operand leaf; the value is a model name,
 so no column codec runs on it.
 
 lower-scalar-aggregates needs no new refusal. Every scalar through a
 narrowed member is a singular path or a multi-hop chain (a narrowed
 member is singular, so an aggregate needs a plural step after it), and
 the plugin already refuses both shapes by name. Its classifier counts the
-`outer` arm and a derived routing operand as correlation, so neither
+`outer` arm, in both its forms, as correlation, so neither
 reaches its single-level plan.
 
 ## The in-memory matcher
@@ -713,9 +829,9 @@ reaches its single-level plan.
   innermost first) and compares it with the usual operator semantics
   (UNKNOWN on NULL). `Matcher.supports` treats it like an `outerColumn`
   arm: supported when the enclosing scalar or `exists` is.
-- `orm.polymorphic.ref` is evaluated by `Polymorphic.refValue`; the
-  comparison goes through the layout column's kind ("Matcher parity for
-  the single-column layouts").
+- `orm.polymorphic.id` is evaluated from its definition, with
+  `Polymorphic.refValue` as the test ("Matcher parity for the
+  single-column layouts").
 - Include entries run through lower-includes on FakeAdapter, so they need
   no matcher change.
 - Parity is checked case by case on PGlite (Postgres), and the JSON and
@@ -829,7 +945,6 @@ runtime refusal by name for untyped code.
 | `is` on the JSON layout without `jsonEquality` | Type error (`Orm.TypeError`); runtime | The JSON column's existing gate; the cure is `canonicalJson` or the delimited layout. |
 | A column, association or scope named `is` | Definition error | `is` is the member's method; an SQL keyword, unusual as a member name. |
 | A per-target include field on an adapter without `polymorphicTargetIncludes` | `Lower.assertCapabilities`, before any round trip | Ruling 6. |
-| A single-column `is` filter on an adapter without `correlatedSubqueries` | `Lower.assertCapabilities` | Gap entry (IR question 2 would lift it). |
 | `is(T)` where T is the owner's own model, in a correlated position | Runtime: the existing shadow refusal (no aliases in the IR) | Existing gap ("Correlation limits"). |
 | A path ref through `is` in a `groupBy` pick | Type error | As for every path ref (grouping is single-model). |
 
@@ -907,8 +1022,9 @@ which children, whether the bare member is loaded, and what
   and aggregates through `is`; every include state of the "Reading the
   member" table; `toJSON`; every refusal above, by message.
 - **IR snapshots** (tests/helpers/ir.ts): the pair semi-join, `none`,
-  correlated `exists`, the `outer` arm, the path hop, and the
-  single-column `exists` and scalar with `orm.polymorphic.ref`.
+  correlated `exists`, the `outer` arm in both forms, the path hop, and
+  the single-column semi-join, `none` and scalar with
+  `orm.polymorphic.id`.
 - **Plugins**: lower-includes per-target children, conditions, aggregates
   and annotations; its exhaustive switch refusing an unknown node kind;
   the `polymorphicTargetIncludes` refusal on an adapter without it;
@@ -921,7 +1037,11 @@ which children, whether the bare member is loaded, and what
   particular NULL ordering, `none` over null halves, and each row of the
   single-column parity table. The derivation's SQLite and MySQL bindings
   get compile-shape tests (tests/runtime, the kysely compiler without a
-  database), as the other per-dialect bindings do.
+  database), as the other per-dialect bindings do. The strict parse is
+  also compared with the built reference, value by value, and a `uuid` id
+  is covered with and without its `Column.dbType`. An `EXPLAIN` test pins
+  that a scalar through a single-column `is` searches the target's
+  primary key.
 - **Traits** (tests/runtime/traits.test.ts, tests/types/traits.test-d.ts):
   `is` and `Preload.is` on a host of a trait that declares a polymorphic
   member; the trait-scope cycle and its static form.
@@ -945,15 +1065,16 @@ which children, whether the bare member is loaded, and what
    scoped-entry states; the reserved name; record materialization;
    serialization; the merge tests; immutable `include`. crux-warden's
    template-with-tags load.
-4. **Refs, single-column layouts.** `orm.polymorphic.ref` (three kysely
-   bindings, the matcher); the correlated `exists` and scalar routing;
-   the `jsonEquality` gate at the type and at run time.
+4. **Refs, single-column layouts.** `orm.polymorphic.id` (three kysely
+   bindings, the matcher, `args.dbType`); the semi-join and its `none`;
+   the operand-to-operand `outer` arm and the scalar routing; the
+   `jsonEquality` gate at the type and at run time.
 5. **The type column narrows the member.**
 
 Slices 1–3 are what crux-warden needs. Slice 4 is independent of 3.
 Each slice ends with the package's typecheck, tests and lint, and the
 docs updates below. [polymorphic-doors.md](polymorphic-doors.md) builds
-after slice 4, whose derivation it reuses.
+after slice 4, whose derivation and arm it reuses.
 
 ## Docs to touch on build
 
@@ -962,7 +1083,7 @@ name, ordering), docs/gaps.md (close "Polymorphic members", keep the
 entries listed under "Left out"), joins.md's ruling note, the ledger,
 include-execution.md (the per-target plan and the exhaustive switch),
 json.md (the JSON layout's `is` under the equality gate),
-derived-values.md (the core derivation `orm.polymorphic.ref`), and this
+derived-values.md (the core derivation `orm.polymorphic.id`), and this
 record's status header.
 
 ## Left out, each with an entry in docs/gaps.md
@@ -973,8 +1094,9 @@ record's status header.
 2. Nested write payloads through a narrowed member (creating the
    template inline with the bookable).
 3. Narrowing to the targets that apply a trait (`is(Taggable)`).
-4. Single-column `is` filters on adapters without `correlatedSubqueries`
-   (IR question 2's alternative would lift it).
+4. A single-column `is` filter over the whole referencing table reads
+   every row: the plain index on the reference cannot serve it (a1 and a2
+   in "Measurement").
 5. Non-canonical single-column references: the read path parses them
    leniently, queries compare them exactly.
 6. Criteria narrowing skips nullable literal columns (found here; it
@@ -1022,48 +1144,25 @@ own target's entries only.
   nullable literal column. Cost on this program: 6,047,233 → 6,103,097
   instantiations (+0.9%), check time unchanged (1.19 s → 1.20 s).
 
-Not probed: the scoped-entry states and `is` on the member (the sketch
+Not verified: the scoped-entry states and `is` on the member (the sketch
 did not model them), two different scopes for one target, and anything
-at run time, including every SQL statement in this record.
+at run time except the single-column SQL measured above. The measured
+statements were written by hand; no adapter generated them.
 
-## IR questions for Patrick
+## IR questions, answered 2026-12-22
 
 1. **How per-target include fields are made impossible to ignore.**
-   Chosen: a capability flag, `polymorphicTargetIncludes`, contributed by
-   lower-includes and checked by `Lower.assertCapabilities` before any
-   round trip, plus lower-includes' switch made exhaustive. Reason: a flag
-   is the only one of the three mechanisms that is loud against an
-   executor already deployed. An older executor ignores an unknown field
-   (so a required discriminant field does nothing for it), and the
-   current lower-includes executes an unknown node kind as a has node (so
-   a new node kind would be misread silently by any executor built before
-   this change). Alternative: a new node kind whose targets are full
-   record nodes (`targets: { type, idKind?, node: RecordNode }[]`), with
-   the flag anyway; a cleaner shape, at the cost of a second polymorphic
-   node kind beside the existing one. This also settles the cross-record
-   rule the review asked for: a new union member needs no flag; a field
-   that changes which rows load needs a flag.
-2. **The single-column filter: correlated `exists`, or a projected
-   subquery.** Chosen: the correlated `exists` above, which needs no IR
-   change (the built reference rides the existing `Derived` operand and
-   `outerColumn` arm) and fails loudly on an older executor (it lacks the
-   derivation's binding). Its cost: it needs `correlatedSubqueries`, so an
-   adapter that can only run uncorrelated subqueries (and lowers them
-   client-side) cannot run it. Alternative: let `Subquery.select` be an
-   operand (`select: string | { operand: LocalOperand }`), so the filter
-   is `owner.subject_ref IN (SELECT <built ref of id> FROM services …)`,
-   uncorrelated and lowerable on every adapter. That widens a field every
-   executor reads, so it needs its own flag (an older matcher would read
-   the object as a column name and match nothing), and lower-uncorrelated-subqueries
-   must run the inner select as a projection.
-3. **Building the reference or parsing it.** Chosen: build the reference
-   from the target id (`orm.polymorphic.ref`) and compare whole values, so
-   parity is the JSON and text equality the ORM already defines. Alternative:
-   a derivation that parses the stored reference into an id
-   (`orm.polymorphic.id`), which would make queries agree with the lenient
-   read path but needs a guarded cast per dialect and id kind (regular
-   expressions mirroring `Polymorphic.targetId`'s grammar, overflow guards
-   for int32 ids, JSON type checks), with its own parity cases.
-   [polymorphic-doors.md](polymorphic-doors.md) has a position where the
-   built reference cannot be used without a further IR change; its IR
-   question 1 weighs the parse derivation there.
+   Accepted: the capability flag `polymorphicTargetIncludes`, contributed
+   by lower-includes and checked by `Lower.assertCapabilities` before any
+   round trip, plus lower-includes' switch made exhaustive. The rule for
+   both records: a new union member needs no flag; a field that changes
+   which rows load needs a flag.
+2. **The single-column filter.** Accepted as a correlated `exists`, then
+   made unnecessary by the answer to 3: with the parsed id as the operand
+   the filter is the ordinary uncorrelated semi-join, and `Subquery.select`
+   stays a column name.
+3. **Building the reference or parsing it.** Accepted as built, subject to
+   the measurement. The measurement reversed it for `is`: parse, strictly.
+   Has sides and entry doors still build. The earlier objection to parsing
+   was that it would follow the lenient read path and disagree with the
+   built comparison; the strict parse does not.

@@ -3,8 +3,10 @@
 Status: DESIGN, not implemented. Date: 2026-12-21. Split from
 [polymorphic-narrowing.md](polymorphic-narrowing.md) at Patrick's request
 that through doors be designed properly. Builds after that record's slice
-4, whose derivation (`orm.polymorphic.ref`) it reuses. Open: the "IR
-questions for Patrick" at the end.
+4, whose derivation (`orm.polymorphic.id`) and `outer` arm it reuses.
+Revised 2026-12-22: Patrick accepted both IR answers, and the Postgres
+measurement in that record changed how single-column exit doors are
+queried.
 
 ## What this covers
 
@@ -123,7 +125,44 @@ links to:
 |---|---|---|
 | `column` | `h.fk = c.id` | none |
 | `pair` | `h.idColumn = c.id` | `h.typeColumn = type`, an ordinary condition on the hop's own column |
-| `single` | `h.ref = <built reference of c.id>` (`orm.polymorphic.ref`) | none: the type is inside the value |
+| `single` | starting from `c`: `h.ref = <built reference of c.id>`; starting from `h`: `c.id = <parsed id of h.ref>` | none: the type is inside the value |
+
+The two `single` links are the same condition: the parse is strict, so it
+gives an id exactly when the built reference equals the stored one. Which
+is used depends on the direction, so that the looked-up column is always
+bare and its index applies (polymorphic-narrowing.md, "Measurement"). The
+enclosing scope's operand carries the derivation:
+
+- `orm.polymorphic.ref`, applied to the target's id, BUILDS the
+  reference. It serves has sides and entry doors.
+- `orm.polymorphic.id`, applied to the reference column, PARSES it
+  (polymorphic-narrowing.md). It serves exit doors, except in a scalar,
+  where the target is the outermost row of the subquery and the hop is
+  looked up, so the link builds.
+
+Measured on Postgres 18.4 with 1,000,000 referencing rows and a plain
+index on the reference: counting a has side for 50 targets took 0.3 ms
+(JSON) and 0.7 ms (delimited) built, all by index, and 0.2 ms on the pair
+layout. Parsing in that direction took 2,318 ms for 5 targets, because
+the plain index cannot serve it.
+
+### `orm.polymorphic.ref`, per dialect
+
+`T` is the target's model name, `id` the target's id column.
+
+| Dialect | JSON layout | Delimited layout |
+|---|---|---|
+| Postgres | `jsonb_build_object('id', id, 'type', T)`; a bigint id kind uses `id::text` | `T \|\| delimiter \|\| id::text` |
+| MySQL | `JSON_OBJECT('id', id, 'type', T)`; bigint `CAST(id AS CHAR)` | `CONVERT(CONCAT(T, delimiter, id) USING utf8mb4) COLLATE utf8mb4_0900_bin` |
+| SQLite (`canonicalJson` declared) | `json_object('id', id, 'type', T)`; bigint `CAST(id AS TEXT)` | `T \|\| delimiter \|\| CAST(id AS TEXT)` |
+
+- The JSON form writes `id` before `type`, the canonical key order
+  (`Json.canonical` sorts keys), so SQLite's byte comparison sees exactly
+  the text the ORM writes. Postgres and MySQL compare JSON by value.
+- A bigint id is a decimal string inside the reference
+  (`Polymorphic.refValue`), so it is built as text.
+- MySQL's default collation ignores case; the explicit binary collation
+  makes it compare bytes, as the matcher does.
 
 ## Positions, SQL and IR
 
@@ -159,20 +198,16 @@ as a literal. Per door:
   `Polymorphic.refValue`, as the has side's include batch does today.
 - **Exit, `pair`**: the hop subquery adds the type condition and keeps
   `idColumn IN (SELECT id FROM target …)`. Existing IR.
-- **Exit, `single`**: the hop's reference must equal the built reference
-  of a target id, and `Subquery.select` cannot project a built value. So
-  this step is a correlated `exists` over the target inside the hop's
-  subquery: `… FROM class_tag_links WHERE EXISTS (SELECT 1 FROM services
-  WHERE <built ref of services.id> = class_tag_links.template_ref AND …)`.
-  The statement stays uncorrelated with respect to the owner; the inner
-  statement needs `correlatedSubqueries` wherever it runs.
-  [polymorphic-narrowing.md](polymorphic-narrowing.md)'s IR question 2
-  (an operand in `Subquery.select`) would make it uncorrelated too.
+- **Exit, `single`**: the hop subquery's condition is
+  `<parsed id of h.ref> IN (SELECT id FROM target …)`. Existing IR,
+  uncorrelated, and lowerable client-side. (The earlier revision needed a
+  correlated `exists` here.)
 - **A shared node between two polymorphic doors.** Today a middle node's
   table is never queried: the chain goes `hop1.outFk IN (SELECT inFk FROM hop2 …)`.
-  When the door facing the shared node from either side is `single`, the
-  node's id must be read to build the reference, so the node becomes one
-  level of the chain (`hop1.outFk IN (SELECT id FROM node WHERE <built ref of node.id> IN (SELECT ref FROM hop2 …))`).
+  A `single` exit door keeps that: its parsed id is the node's id. When
+  the next hop's entry door is `single`, the node becomes one level of
+  the chain, so that the reference is built from the node's own id
+  (`hop1.outFk IN (SELECT id FROM node WHERE <built ref of node.id> IN (SELECT ref FROM hop2 …))`).
   With `column` and `pair` doors the chain stays as it is.
 
 `none` and `every` negate the chain as they do today.
@@ -188,24 +223,16 @@ equality. Per routing:
 - `column`: as today.
 - `pair`: the link is the id column equality; the type condition is an
   `extra` on the hop level, on the hop's own column. Existing IR.
-- `single`: the link is `h.ref = <built reference of c.id>`. Whether the
-  existing IR can say it depends on which side is the enclosing scope:
-  - when the hop is the enclosing scope and the class row is inner, the
-    derived operand is on the inner side and the hop's column is the
-    `outerColumn`: existing arm. This is the exit door in a correlated
-    filter (target innermost).
-  - when the class row is the enclosing scope and the hop is inner, the
-    equality needs a DERIVED operand on the outer side:
-    `stickers.subject_ref = <built reference of owners.id>`, where
-    `owners` is the enclosing scope. The `outerColumn` arm's outer side is
-    a bare column, so the existing IR cannot say it. This is every
-    `single` entry door and has side in a correlated filter or a scalar
-    (`owner.stickers.count()`, `order((o) => o.stickers.count())`,
-    `Preload.aggregate` over `stickers`), and a `single` exit door in a
-    scalar.
-
-  IR question 1 below decides how. Under the chosen answer it is one new
-  condition arm, and every position works on every layout.
+- `single`: the inner side of the link is a bare column and the enclosing
+  side carries the derivation, through the accepted arm
+  `{ operand, op, outer: { table, operand } }`:
+  - when the class row is the enclosing scope and the hop is inner
+    (every `single` entry door and has side, in a correlated filter or a
+    scalar, and a `single` exit door in a scalar):
+    `h.ref = <built reference of c.id>`.
+  - when the hop is the enclosing scope and the class row is inner (a
+    `single` exit door in a correlated filter):
+    `c.id = <parsed id of h.ref>`.
 
 ### Includes
 
@@ -248,8 +275,8 @@ reference value).
 | Routing | Uncorrelated filters, lazy loads | Correlated filters, scalars | Includes |
 |---|---|---|---|
 | `pair` | Existing IR | Existing IR | Existing IR |
-| `single` entry or has side | Existing IR (derived outer operand) | IR question 1 | Existing IR (`via`) |
-| `single` exit | Correlated `exists` (`correlatedSubqueries`) | Existing arm in filters; IR question 1 in scalars | Per-target fields (`polymorphicTargetIncludes`) |
+| `single` entry or has side | Existing IR (derived outer operand) | The operand-to-operand `outer` arm | Existing IR (`via`) |
+| `single` exit | Existing IR (parsed id in a semi-join) | The operand-to-operand `outer` arm | Per-target fields (`polymorphicTargetIncludes`) |
 
 The JSON layout's built-reference equality is whole-value JSON equality,
 so every JSON-layout door in a query position follows the `jsonEquality`
@@ -262,10 +289,13 @@ by name. JSON-layout includes keep their existing gate.
 
 - `pair`: ordinary column conditions.
 - `single`: the built reference is evaluated by `Polymorphic.refValue`
-  and compared through the layout column's kind, the parity table of
+  and compared through the layout column's kind; the parsed id is defined
+  by that same comparison. So the parity table of
   [polymorphic-narrowing.md](polymorphic-narrowing.md) ("Matcher parity
-  for the single-column layouts"). The same table holds in every position,
-  because every position compares the same two values.
+  for the single-column layouts") holds in every position. One exception:
+  on SQLite the built JSON form compares bytes, so a reference stored
+  with its keys in another order does not match, which the
+  `canonicalJson` declaration promises does not occur.
 - MySQL: the derivation's output carries a binary collation, so a built
   reference compares byte for byte, as in the matcher. The has side's
   include batch compares literal references (`ref IN ('Owner:1', …)`) and
@@ -300,7 +330,6 @@ by name. JSON-layout includes keep their existing gate.
 | `.is(X)` where X is not one of the member's targets | Type error; reflection | X can never be referenced. |
 | The faced class is not one of an entry door's targets | Type error for later hops; reflection for the first hop (as today for plain doors) | The door can never point back at it. |
 | A JSON-layout door in a query position without `jsonEquality` | Type error; runtime | The JSON equality gate; cure `canonicalJson` or the delimited layout. |
-| A `single` door in a position IR question 1 covers, if Patrick chooses to leave those positions out | Runtime | Gap entry, if so. |
 | The owner's table reappearing in the chain, in a correlated position | Runtime: the existing shadow refusal | Existing gap ("Correlation limits"). |
 
 ## Tests
@@ -330,13 +359,15 @@ by name. JSON-layout includes keep their existing gate.
    on doors, the path checker, door tokens, `Via`'s exit target, the babel
    rule, `DoorRouting` in reflection; every position for `pair` doors (no
    IR change). crux-warden's `BookableTemplate.classTags`.
-2. **Single-column, uncorrelated and includes.** The has side's filters
+2. **Single-column, uncorrelated and includes.** `orm.polymorphic.ref`
+   (three kysely bindings, the matcher); the has side's filters
    over single-column inverses (lifting the gaps.md refusal for filters),
    `single` entry and exit doors in filters and lazy loads, shared nodes
    as levels, includes with the narrowed exit node and the record-layer
    rule.
-3. **Single-column, correlated and scalar positions.** IR question 1's
-   arm; the has side's aggregates, order and aggregate preloads over
+3. **Single-column, correlated and scalar positions.** The
+   operand-to-operand `outer` arm (built in the narrowing record's slice
+   4); the has side's aggregates, order and aggregate preloads over
    single-column inverses; `single` doors in scalars.
 
 ## Left out, each with an entry in docs/gaps.md
@@ -345,41 +376,20 @@ by name. JSON-layout includes keep their existing gate.
    with the column's collation (case-insensitive by default).
 2. Through members still have no `create` (existing; unchanged).
 
-## IR questions for Patrick
+## IR questions, answered 2026-12-22
 
-1. **A correlation whose outer side is derived.** Needed for a
-   single-column entry door or has side in a correlated filter or a
-   scalar, and a single-column exit door in a scalar: the equality is
-   `hop.ref = <built reference of outer.id>`.
-   - Chosen: one new condition arm, an inner operand compared with an
-     operand of an enclosing scope:
-     `{ operand: LocalOperand, op, outer: { table, operand: LocalOperand } }`.
-     SQL is a plain correlated comparison
-     (`stickers.subject_ref = ('Owner' || ':' || owners.id::text)`); the
-     matcher evaluates the outer operand against the enclosing frame; parity
-     is the built-reference parity used everywhere else. To keep one shape
-     per key, the accepted literal arm would take the same
-     `outer: { table, operand }` (core emits a column leaf for the type
-     predicate) instead of `outer: { table, column }`, a change to the shape
-     Patrick accepted, listed here for that reason. The existing
-     `outerColumn` arm stays; it is the bare-column case of the new arm,
-     and folding it in is a separate refactor across every plugin.
-   - Alternative A: a derivation that parses the stored reference into an
-     id (`orm.polymorphic.id`), applied to the inner hop column, which the
-     existing arm can compare with the outer id. No new arm, but queries
-     would then compare references two ways: exactly (the built form, in
-     filters) and leniently (the parsed form, in scalars). For a
-     non-canonical reference, `owner.stickers.some()` and
-     `owner.stickers.count()` would disagree. It also needs a guarded cast
-     per dialect and id kind.
-   - Alternative B: leave those positions out, refused by name, with a gap
-     entry. It restricts real use (counting a has side over a JSON
-     reference is common), so it fails Patrick's refusal rule.
-2. **Is a narrowed exit door's include allowed to over-fetch?** Chosen:
-   yes. Under a single-column exit door the hop rows naming other targets
-   are fetched and dropped, because no column predicate selects them
-   without the target's id. Alternative: a derivation reading the
-   reference's type (`orm.polymorphic.type`), used as a hop condition so
-   only rows naming the target load; one more derivation with its own
-   per-dialect bindings and parity (the type is the text before the first
-   delimiter, or the JSON key `type`).
+1. **A correlation whose outer side is derived.** Accepted: one new
+   condition arm, an inner operand compared with an operand of an
+   enclosing scope,
+   `{ operand: LocalOperand, op, outer: { table, operand: LocalOperand } }`.
+   The literal arm takes the same `outer` shape. The existing
+   `outerColumn` arm stays; it is the bare-column case, and folding it in
+   is a separate refactor across every plugin. The measurement supports
+   this answer: the built form uses the plain index on the reference,
+   where parsing the inner column cannot.
+2. **Over-fetching under a narrowed single-column exit door's include.**
+   Accepted: hop rows naming other targets are fetched and dropped. Since
+   `orm.polymorphic.id` now exists, "the parsed id is not null" would
+   select only the wanted rows without a third derivation. Not adopted
+   here, because Patrick accepted the over-fetch; it is a change to
+   propose when the slice is built.

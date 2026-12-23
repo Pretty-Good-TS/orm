@@ -180,8 +180,9 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     are computed — no semi-join over a raw column). *Update 2026-12-21:
     designed — [polymorphic-narrowing.md](designing/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
-    refs, on every layout (the single-column layouts compare a reference
-    built from the target id, `orm.polymorphic.ref`), and include trees
+    refs, on every layout (the single-column layouts parse the stored
+    reference strictly into the target id, `orm.polymorphic.id`), and
+    include trees
     take one entry per target, `Preload.is(Target, value)`; the member
     answers `is(Target)` loaded or not. Has sides and through doors over
     polymorphic members, every layout, are designed in
@@ -196,11 +197,12 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
       (creating the template inline with the row that references it).
     - **Narrowing to the targets that apply a trait** (`is(Taggable)`):
       `is` takes one declared target.
-    - **Single-column `is` filters need `correlatedSubqueries`**: the
-      filter is a correlated `exists`, so an adapter that only runs
-      uncorrelated subqueries (lowered client-side) cannot run it. An
-      operand in `Subquery.select` would lift it
-      (polymorphic-narrowing.md, IR question 2).
+    - **A single-column `is` filter over a whole table scans it**: the
+      filter parses the stored reference, which a plain index on that
+      column cannot serve (181 ms per 1,000,000 rows on Postgres, against
+      0.4 ms for a comparison that could use it). A hand-written
+      expression index over the parsed id cures it; the ORM has no way to
+      declare one (polymorphic-narrowing.md, "Measurement").
     - **Non-canonical single-column references read and compare
       differently**: the read path parses `Owner:01` (or a JSON id
       stored as text) leniently and loads the record, while queries

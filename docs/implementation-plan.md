@@ -3298,3 +3298,31 @@ section F).
    over polymorphic members, every layout, in their own record.
 7. Open: three IR questions in the narrowing record and two in the doors
    record.
+
+## 2026-12-22: Polymorphic narrowing and doors, IR rulings and the build-or-parse measurement
+
+Records: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+("Measurement") and [polymorphic-doors.md](designing/polymorphic-doors.md).
+Design only; nothing built.
+
+1. Patrick accepted all five IR answers, with one condition: measure
+   building the reference against parsing it first.
+2. Measured on Postgres 18.4, 100,000 targets and 1,000,000 references,
+   JSON and delimited. Through `is`, a scalar over a built reference
+   scans every target per row (annotating 50 rows: 2,419 ms JSON, 464 ms
+   delimited); over a parsed one it uses the target's primary key (0.2 and
+   0.3 ms). Filters split: parse wins for a page or one author, build wins
+   when few targets match and the reference has a plain index.
+3. **`is` now parses**, through a new derivation `orm.polymorphic.id`. The
+   parse is strict: it gives an id exactly when `Polymorphic.refValue`
+   gives the stored value, so results equal the built comparison. Filters
+   become the uncorrelated semi-join and need no `correlatedSubqueries`.
+   This replaces the correlated `exists` accepted the same day and awaits
+   Patrick's confirmation.
+4. **Has sides and entry doors still build** (`orm.polymorphic.ref`): in
+   that direction the plain index on the reference serves the lookup.
+5. The literal `outer` arm takes the shape `{ table, operand }`, shared
+   with the operand-to-operand arm, which moves into the narrowing
+   record's slice 4.
+6. A `uuid` target id needs `Column.dbType("uuid")` for `is` on a
+   single-column layout, because Postgres does not compare uuid with text.
