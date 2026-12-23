@@ -180,6 +180,12 @@ an ordered hasMany" in `tests/rename/rename.test.ts`.
 - The gates still name each form: a node with `order` and no `first`
   needs `orderedIncludes`; a node with `first` needs
   `firstRowPerGroup` and not `orderedIncludes`.
+- **The two fields go together, and core checks it** on every include
+  tree before any round trip: `first` only on a `hasOne` node and only
+  with a non-empty `order`; an `order` with no `first` only on a
+  `hasMany` node. A hand-built node that pairs them otherwise is
+  refused by name. (The type cannot say it: before the change
+  `first.order` was a required field.)
 - **`Scalar.first` and `Select.first` keep their own `order`.** There
   is no duplication there. A scalar has no other order. On a select,
   `order` is the statement's `ORDER BY`, applied to the rows that are

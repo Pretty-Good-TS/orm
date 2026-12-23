@@ -153,6 +153,32 @@ namespace Execute {
     ("order" in node && node.order !== undefined && node.first === undefined) ||
     Query.IncludeNode.branches(node).some((branch) => branch.children.some(nodeHasOrder));
 
+  /** The two fields of a record node that go together, checked on every
+   * tree before any round trip (a hand-built node, or one off the wire):
+   * `first` belongs to a `hasOne` node and needs the node's `order`
+   * (the first row of no order is no row in particular); an `order`
+   * with no `first` belongs to a `hasMany` node (its array's order).
+   * Any other pairing has no one meaning, and is refused by name rather
+   * than read differently by each executor. */
+  const assertOrderFields = (node: Query.IncludeNode): void => {
+    if ("children" in node) {
+      const ordered = node.order !== undefined && node.order.length > 0;
+      if (node.first !== undefined && (node.kind !== "hasOne" || !ordered))
+        throw new Error(
+          `Include node "${node.key}" (${node.kind}) carries \`first\` ` +
+            (node.kind !== "hasOne"
+              ? `but only a hasOne node takes the first row of its order.`
+              : `with no \`order\`: the first row is taken under the node's order, which must name at least one entry.`),
+        );
+      if (node.first === undefined && node.order !== undefined && node.kind !== "hasMany")
+        throw new Error(
+          `Include node "${node.key}" (${node.kind}) carries \`order\` with no \`first\`: an order alone is ` +
+            `the order of a hasMany's array; a hasOne that takes the first row under it also carries \`first\`.`,
+        );
+    }
+    for (const branch of Query.IncludeNode.branches(node)) branch.children.forEach(assertOrderFields);
+  };
+
   /** A polymorphic node with a target that carries its own conditions,
    * children or annotations, at any depth. */
   const nodeHasTargetBranch = (node: Query.IncludeNode): boolean => {
@@ -207,6 +233,7 @@ namespace Execute {
     first?: Query.Select["first"],
     group?: Query.Group,
   ): void => {
+    includes?.forEach(assertOrderFields);
     const capabilities = Adapter.effectiveCapabilities(adapter);
     const conditions = [
       ...statementConditions,

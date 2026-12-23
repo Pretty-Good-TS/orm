@@ -1007,13 +1007,13 @@ describe("where, order and annotations through the member", () => {
     );
   });
 
-  test("one order field on the include node: a hasOne's is gated by firstRowPerGroup, a hasMany's by orderedIncludes", async () => {
+  test("one order field on the include node: a first-row hasOne is gated by firstRowPerGroup, not by orderedIncludes", async () => {
     // a first-row hasOne needs firstRowPerGroup and not orderedIncludes
     const noOrdered = fake({ capabilities: { orderedIncludes: false } });
     expect((await Template.on(noOrdered).where({ id: 1 }).includes({ draftVersion: {} }).first())!.draftVersion?.id).toBe(4);
     const noGroups = fake({ capabilities: { firstRowPerGroup: false } });
     await expect(Template.on(noGroups).includes({ draftVersion: {} }).all()).rejects.toThrow(/firstRowPerGroup/);
-    // a hand-built node: `order` without `first` on a hasOne is not a first row
+    // a hand-built node: `order` and `first` on a hasOne
     const node: Query.IncludeNode = {
       key: "draftVersion",
       kind: "hasOne",
@@ -1037,6 +1037,27 @@ describe("where, order and annotations through the member", () => {
       order: [{ operand: { column: "id" }, direction: "desc" }],
     });
     expect(lowered.selects()[1]!.order).toEqual([]);
+    // the pairings with no one meaning are refused by name, before any round trip
+    const refused = async (malformed: object) => {
+      const on = fake({ plugins: [lowerIncludes()] });
+      await expect(Statements.select(on, { ...select, includes: [malformed as Query.IncludeNode] })).rejects.toThrow(
+        /Include node "draftVersion"/,
+      );
+      expect(on.calls.length).toBe(0);
+    };
+    const { order, first, ...bare } = node as Extract<Query.IncludeNode, { readonly first?: unknown }>;
+    await refused({ ...bare, first }); // first, no order
+    await refused({ ...bare, first, order: [] }); // first, an empty order
+    await refused({ ...bare, order }); // a hasOne's order, no first
+    await refused({ ...bare, kind: "hasMany", order, first }); // first on a hasMany
+    await refused({ ...bare, kind: "belongsTo", order }); // an order on a belongsTo
+    // an order alone on a hasMany is its array's order, gated by orderedIncludes
+    const many = { ...bare, kind: "hasMany", order } as Query.IncludeNode;
+    const arrays = await Statements.select(fake(), { ...select, includes: [many] });
+    expect((arrays[0]!["draftVersion"] as { id: number }[]).map((row) => row.id)).toEqual([4, 2, 1]);
+    await expect(
+      Statements.select(fake({ capabilities: { orderedIncludes: false } }), { ...select, includes: [many] }),
+    ).rejects.toThrow(/orderedIncludes/);
   });
 
   test("each form gates on its own capability, before any round trip", async () => {

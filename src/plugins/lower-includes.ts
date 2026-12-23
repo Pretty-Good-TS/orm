@@ -61,7 +61,13 @@ const childStatement = (node: RecordNode, batch: Query.Condition): Query.Select 
   ...(node.annotations !== undefined ? { annotations: node.annotations } : {}),
   // a first-row hasOne: the node's order is the order within each parent
   ...(node.first !== undefined
-    ? { first: { per: node.foreignKey, order: node.order ?? [], ...node.first } }
+    ? {
+        first: {
+          per: node.foreignKey,
+          order: node.order ?? [],
+          ...(node.first.filter === undefined ? {} : { filter: node.first.filter }),
+        },
+      }
     : {}),
 });
 

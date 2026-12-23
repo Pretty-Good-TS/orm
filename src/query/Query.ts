@@ -396,9 +396,9 @@ namespace Query {
          * values are whole refs, not raw ids.
          */
         readonly foreignKey: string;
-        // Order/limit/offset are deliberately absent: ordering is not a preload
-        // concept (no order guarantee; consumers sort in memory) and per-parent
-        // limits would need window functions.
+        // Limit and offset are deliberately absent: a per-parent limit is
+        // the first N rows per group (see `first` below for N = 1). The
+        // node's order is `order`, below.
         readonly scope: ScopeExpr | null;
         readonly conditions: readonly Condition[];
         readonly children: readonly IncludeNode[];
