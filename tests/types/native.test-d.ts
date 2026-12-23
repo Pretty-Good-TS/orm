@@ -24,9 +24,16 @@ describe("Condition.native types", () => {
     });
   });
 
-  test("table names come from the registered schema; unknown ones are refused", () => {
-    // @ts-expect-error — not a table the registered adapter types
-    void Condition.native("nope", () => {});
+  test("an unknown table is refused by where and by the builder, not by the call itself", () => {
+    // listing the schema's tables here would be circular in a scope of a
+    // model whose table the schema derives (Adapter.NativeTables)
+    const raw = Condition.native("nope", (_eb, sql) => sql<SqlBool>`true`);
+    // @ts-expect-error — the relation is over another table
+    void PaymentMethod.where(raw);
+    // @ts-expect-error — a table the schema lacks has no columns
+    void Condition.native("nope", (eb) => eb("id", ">", 1));
+    // @ts-expect-error — a predicate returns an expression
+    void Condition.native("payment_methods", () => {});
   });
 
   test("columns are checked in DB space by the adapter's own builder", () => {

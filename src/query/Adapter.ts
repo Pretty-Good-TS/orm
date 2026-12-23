@@ -1014,8 +1014,9 @@ namespace Adapter {
 
   /** The forwarded-predicate callback type the registered adapter declares
    * for one table (the `native` member of its `queryTypes`) — what types
-   * `Condition.native`'s second argument. Error types (unregistered, unknown
-   * table) pass through; a registered surface without a `native` entry gets
+   * `Condition.native`'s second argument. The error type of an unregistered
+   * adapter passes through; the kysely adapter types a table it does not
+   * know as one without columns; a registered surface without a `native` entry gets
    * its own explanatory type. */
   export type NativeOf<A, T extends string> = "native" extends keyof QueryEntry<A, T>
     ? QueryMember<A, T, "native">

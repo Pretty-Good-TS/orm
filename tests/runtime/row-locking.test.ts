@@ -7,6 +7,7 @@ import Association from "../../src/model/Association.js";
 import Column from "../../src/model/Column.js";
 import Orm from "../../src/Orm.js";
 import type Query from "../../src/query/Query.js";
+import { stateOf } from "../../src/model/Record.js";
 import { FakeAdapter } from "../helpers/FakeAdapter.js";
 import { capturingDialect } from "../helpers/PGliteDialect.js";
 import { configureAdapter, layerOf } from "../helpers/registry.js";
@@ -279,7 +280,7 @@ describe("record.lock", () => {
     expect(account.balance).toBe(10);
     expect(adapter.tables["accounts"]![0]!["balance"]).toBe(6);
     // the fresh record was the transaction's, which has completed
-    await expect(fresh.lock()).rejects.toThrow(/transaction has completed/);
+    await expect(fresh.lock()).rejects.toThrow(/no transaction/);
   });
 
   test("a record of an earlier transaction is locked in the current one", async () => {
@@ -287,6 +288,26 @@ describe("record.lock", () => {
     const earlier = await inside(adapter, () => Account.find(1));
     const fresh = await inside(adapter, () => earlier!.lock());
     expect(fresh.id).toBe(1);
+  });
+
+  test("a record bound to an open transaction is locked in that one, whatever the calling Effect runs in", async () => {
+    const adapter = fake();
+    const account = (await Account.on(adapter).find(1))!;
+    await inside(adapter, () =>
+      Effect.gen(function* () {
+        const outer = yield* Orm.Adapter;
+        const bound = account.on(outer);
+        // a transaction of its own over the same adapter, not a nested one
+        yield* Orm.transactionOver(adapter, () =>
+          Effect.gen(function* () {
+            const inner = yield* Orm.Adapter;
+            expect(inner).not.toBe(outer);
+            expect(stateOf(yield* bound.lock()).adapter).toBe(outer);
+            expect(stateOf(yield* account.lock()).adapter).toBe(inner);
+          }),
+        );
+      }),
+    );
   });
 
   test("in promise code, record.on(tx) names the transaction", async () => {
@@ -409,6 +430,31 @@ describe("record.on", () => {
       expect((await bound.update({ balance: 3 })).balance).toBe(3);
     });
     expect(account.balance).toBe(10);
+  });
+
+  test("carries the values the record shows, not the row a keepColumns include fetched", async () => {
+    class Page extends Model.define("Page", "pages", { id: Column.Int32, title: Column.String, version: Column.Int32.pipe(Column.lockVersion) }).base() {}
+    const adapter = new FakeAdapter({ pages: [{ id: 1, title: "mine", version: 1 }] }, { models: [Page] });
+    const page = (await Page.on(adapter).find(1))!;
+    Object.assign(adapter.tables["pages"]![0]!, { title: "theirs", version: 2 });
+    const kept = await page.include.keepColumns({});
+    await adapterTransaction(adapter, async (tx) => {
+      const bound = kept.on(tx);
+      expect({ ...bound }).toEqual({ id: 1, title: "mine", version: 1 });
+      // the version read first is the one compared, so their change is not overwritten
+      await expect(bound.update({ title: "again" })).rejects.toBeInstanceOf(Orm.StaleRecord);
+    });
+  });
+
+  test("a column or an association named on or lock is the model's own, and is kept", async () => {
+    class Switch extends Model.define("Switch", "switches", { id: Column.Int32, on: Column.Boolean, lock: Column.String }).base() {}
+    const adapter = new FakeAdapter({ switches: [{ id: 1, on: true, lock: "k" }] }, { models: [Switch] });
+    const found = (await Switch.on(adapter).find(1))!;
+    expect(found.on).toBe(true);
+    expect(found.lock).toBe("k");
+    await adapterTransaction(adapter, async (tx) => {
+      expect((await Switch.on(tx).lock().find(1))!.on).toBe(true);
+    });
   });
 
   test("a model's own on() method is kept", async () => {

@@ -90,9 +90,12 @@ describe.skipIf(url === undefined)("row locks between two connections", () => {
       await fresh.update({ balance: fresh.balance - 5 });
       return fresh.balance;
     });
-    await someoneWaits();
-    first.release();
-    await first.done;
+    try {
+      await someoneWaits();
+    } finally {
+      first.release();
+      await first.done;
+    }
     expect(await second).toBe(9);
     expect((await Account.on(one.adapter).find(1))!.balance).toBe(4);
   });
@@ -117,17 +120,23 @@ describe.skipIf(url === undefined)("row locks between two connections", () => {
   test("a child insert waits for `update`, and not for `noKeyUpdate`", async () => {
     const insert = () => sql`insert into entries (account_id) select id from accounts where id = 1`.execute(two.db);
     const weak = await holding({ mode: "noKeyUpdate" });
-    await insert();
-    weak.release();
-    await weak.done;
+    try {
+      await insert();
+    } finally {
+      weak.release();
+      await weak.done;
+    }
 
     const strong = await holding({ mode: "update" });
     let inserted = false;
     const waiting = insert().then(() => (inserted = true));
-    await someoneWaits();
-    expect(inserted).toBe(false);
-    strong.release();
-    await strong.done;
+    try {
+      await someoneWaits();
+      expect(inserted).toBe(false);
+    } finally {
+      strong.release();
+      await strong.done;
+    }
     await waiting;
     expect(inserted).toBe(true);
   });

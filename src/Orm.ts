@@ -601,7 +601,7 @@ namespace Orm {
         queueAfterCommit(tx, (base) => Execute.callback(() => run(base as DefaultAdapter)), "callback"),
     });
     // defined, not assigned: the inner adapter may answer with a getter
-    Object.defineProperty(tx, "inTransaction", { value: true });
+    Object.defineProperty(tx, "inTransaction", { get: () => !done });
     guardedAdapters.add(tx);
     return [tx as DefaultAdapter, () => (done = true)];
   };

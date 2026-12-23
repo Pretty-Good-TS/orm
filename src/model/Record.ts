@@ -1373,6 +1373,14 @@ export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
   /** Deletes this row (by id, and the lock version when declared); zero
    * affected rows is `Orm.StaleRecord`. */
   delete(): Orm.EffectPromise<void, Payload.DeleteError<Inst>, Payload.DeleteRequirements<Inst>>;
+} & Unshadowed<Inst, BoundVerbs<Inst, N, L>> &
+  AnnotationMembers<I> &
+  Payload.RecordMark<Inst>;
+
+/** The record verbs a model may have a name of its own for (a boolean
+ * column `on`, a method `lock()`): what the model declares is kept, and
+ * `Model.on(tx).find(id)` and `Model.lock().find(id)` do the same there. */
+interface BoundVerbs<Inst, N, L extends Loadedness> {
   /** Reads this row again and holds it until the transaction ends
    * (row-locking.md), as a NEW record of the row's current columns: nothing
    * is loaded on it and the receiver's narrowing is gone, since another
@@ -1389,8 +1397,8 @@ export type RecordType<Inst, I = {}, N = {}, L extends Loadedness = "exact"> = {
    * The receiver stays bound to the adapter it was loaded over, which is
    * where a record's loads and writes run. */
   on(adapter: Adapter): RecordType<Inst, {}, N, L>;
-} & AnnotationMembers<I> &
-  Payload.RecordMark<Inst>;
+}
+type Unshadowed<Inst, Verbs> = { [K in keyof Verbs as K extends keyof Inst ? never : K]: Verbs[K] };
 
 /** One member of the record type: a branch a WRITE built from its
  * payload is that record itself (writes.md §3) or the array of what each
@@ -1907,7 +1915,7 @@ const memoFor = <V>(maps: Map<string, Map<string, V>>, key: string) => {
   return created;
 };
 
-const stateOf = (record: any): RecordState => record[$state];
+export const stateOf = (record: any): RecordState => record[$state];
 
 const matcherFor = (
   adapter: Adapter,
@@ -2010,11 +2018,17 @@ export const materialize = (
     configurable: true,
     value: () => EffectPromise.make(() => Write.delete_(record)),
   });
-  // A class's own `on()` or `lock()` method stays; `Model.on(tx).find(id)`
-  // and `Model.lock().find(id)` do the same through the relation.
+  // What the model itself declares under either name stays, a column, an
+  // association or a method (`BoundVerbs`).
   if (!("on" in record)) Object.defineProperty(record, "on", {
     configurable: true,
-    value: (to: Adapter) => materialize(cls, row, to, {}, new WeakMap()),
+    value: (to: Adapter) => {
+      const bound = materialize(cls, row, to, {}, new WeakMap());
+      // what this record shows, which is not its row after `keepColumns`:
+      // the lock version it was read at above all
+      for (const prop of meta.columnNames.keys()) bound[prop] = record[prop];
+      return bound;
+    },
   });
   if (!("lock" in record)) Object.defineProperty(record, "lock", {
     configurable: true,
@@ -3297,12 +3311,15 @@ const lockRecord = Effect.fn("orm.Record.lock")(function* (record: any, lock: Qu
   const meta = Reflect_.of(state.cls);
   const id = record.id;
   if (id === undefined) throw new Error(`Cannot lock a ${meta.name} record with no "id" column value.`);
-  // The transaction the caller is in, when it is over the record's own
-  // database, else the record's own adapter, when that is a transaction. A
-  // record is usually loaded before the transaction that locks it.
+  // The record's own transaction while it is open; else the one the caller
+  // is in, when it is over the record's own database. A record is usually
+  // loaded before the transaction that locks it.
   const ambient = Option.getOrUndefined(yield* Effect.serviceOption(Orm.Adapter)) as Adapter | undefined;
   const current = ambient?.inTransaction === true ? ambient : undefined;
-  const adapter = current !== undefined && Orm.sameSource(current, state.adapter) ? current : state.adapter;
+  const adapter =
+    state.adapter.inTransaction !== true && current !== undefined && Orm.sameSource(current, state.adapter)
+      ? current
+      : state.adapter;
   if (adapter.inTransaction !== true)
     throw new Error(
       `lock on a ${meta.name} record: a row lock lasts until its transaction ends, and ` +

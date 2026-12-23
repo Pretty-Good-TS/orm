@@ -4073,7 +4073,9 @@ Record: [row-locking.md](implemented/row-locking.md), with the four decisions.
    **`record.on(adapter)`** binds a record to one by name, for promise code.
    Record: [row-locking.md](implemented/row-locking.md), "A record loaded
    before the transaction". `Orm.sameSource` compares what two adapters were
-   opened over. `on` is a reserved column and association name.
+   opened over. `on` and `lock` are not reserved on a record: a model's own
+   column, association or method of that name is kept (two of the suite's own
+   models have a column `on`).
 2. **`Condition.native` in a scope of a model whose table is derived**
    compiled in neither registry form. Three places asked for all the
    schema's table names while the class was being resolved: the table

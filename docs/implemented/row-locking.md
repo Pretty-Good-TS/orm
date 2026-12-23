@@ -43,10 +43,10 @@ key modes, so the Kysely adapter sends the stronger mode that covers each:
 `FOR UPDATE` for `noKeyUpdate`, `FOR SHARE` for `keyShare`.
 
 `record.lock()` takes `mode` and `noWait`, not `skipLocked`: a skipped row
-would read as a missing one. `lock` is a reserved column, association and
-scope name, like `include`, and `on` a column and association name. A model or
-trait with a `lock()` or `on()` method of its own keeps it; `Model.lock().find(id)`
-and `Model.on(tx).find(id)` do the same.
+would read as a missing one. `lock` is a reserved scope name, like `where`. On a
+record neither `lock` nor `on` is reserved: a model that has a column, an
+association or a method of that name keeps it, and `Model.lock().find(id)` and
+`Model.on(tx).find(id)` do the same there.
 
 There is no `withLock(fn)` (Rails' `with_lock`). It is `Orm.transaction` with
 `record.lock()` as its first line, and one spelling keeps the transaction
@@ -111,7 +111,8 @@ its own adapter would read on another connection, outside the transaction.
 Two spellings reach the transaction:
 
 - **`record.lock()` in Effect code** reads in the transaction the calling
-  Effect runs in, when that was opened over the record's adapter. (Built
+  Effect runs in, when that was opened over the record's adapter. (A record
+  bound to a transaction that is still open is locked in that one.) (Built
   first as a refusal; corrected the same day, 2026-12-23.)
 - **`record.on(tx).lock()` in promise code**, which has no ambient
   transaction. `record.on(adapter)` is `Model.on(adapter)` for a record: a new
