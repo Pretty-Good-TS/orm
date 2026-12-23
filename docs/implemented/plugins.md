@@ -38,7 +38,7 @@ new SimpleRestAdapter({ plugins: [tracing()] });
 construction-time composition — defaults + the consumer's `plugins`
 option — arrived 2026-07-11, section below.)
 
-`Adapter.Plugin = { name, capabilities?, conditions?, derivations?, execute? }`.
+`Adapter.Plugin = { name, capabilities?, conditions?, derivations?, definitions?, execute? }`.
 `execute(request, next, context)` receives a reified `Adapter.Request`
 (select / count / group / insert / update / delete, results typed per
 kind; `insert` and `update` carry `returning`, and their result is rows
@@ -200,6 +200,18 @@ point.
   `plugins` can drop them and then owns the refusal. See
   docs/implemented/derived-values.md, "As built, slice 1", and json.md,
   "As built, slice 2".
+- **`Plugin.definitions` (2026-12-22) lists derivation definitions with
+  no SQL**, for an adapter that compiles nothing itself: an in-memory one,
+  or an HTTP one that serves preloads from loaded records. The matcher
+  finds mounted definitions by wire name, whether they came from this
+  facet or from a binding. `arrays()` from
+  `@pretty-good/orm/plugins/arrays` is the first user; on Postgres the
+  kysely adapter mounts `postgresArrays()` (`orm.arrays`) in its default
+  set, with the SQL and the `arrayColumns` capability. An adapter class
+  declares what its default plugins contribute to the types under
+  `Adapter.contributes`, and an app that mounts such a plugin itself
+  registers `& Adapter.Contributes<{ ... }>`. See
+  [array-columns.md](../partially-implemented/array-columns.md).
 
 ### Mounting lists compose by flattening (2026-07-11, later)
 

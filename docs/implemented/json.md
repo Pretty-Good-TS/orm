@@ -484,6 +484,14 @@ same mounting story `among` and `at` use. The IR stays
 adapters without bindings; matcher parity rides each definition's
 `matches`; derived preload serving works with no registration.
 
+*Amended 2026-12-22 ([array-columns.md](../partially-implemented/array-columns.md)
+slice 1): `orm.json.has` and `orm.json.contains` are now boolean
+derivations used through the condition form `{ predicate: operand }`, no
+longer custom conditions. The wire names, the SQL and the semantics below
+are unchanged, and both now also work through a singular association. An
+app that overrides one in the matcher moves the override from
+`conditions.custom` to `derivations`.*
+
 - **`orm.json.contains`**, jsonb `@>`. The `matches` implementation must
   mirror Postgres exactly, quirks included: object containment is
   recursive subset; array containment is "every element of the needle is
@@ -850,7 +858,9 @@ binding receive it beside the args.
   column last. Refusals, each naming column and path: a struct or array
   field (a subtree), no kind at the field, nothing declared at the path,
   an explicit kind disagreeing with the field, an empty path.
-- **The custom conditions.** `Json.contains` and `Json.has`, built in
+- **The custom conditions** (boolean derivations since 2026-12-22, see
+  the amendment under grain 2; `Json.has(r.data, { key })` now takes a
+  ref). `Json.contains` and `Json.has`, built in
   the `Condition.custom` shape inside `Json.ts` (Condition.ts imports
   the model layer, which imports Json). `matches` mirrors jsonb: the
   quirk table in `containsValue` (recursive object subset; array every-

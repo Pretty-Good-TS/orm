@@ -312,6 +312,41 @@ Model.columns(SomeModel);
 SQL NULL); a NOT NULL column has no `nullable` key. A schema-drift check
 compares it with `information_schema.columns.is_nullable`.
 
+#### Array columns
+
+`Column.Array(element)` declares a Postgres array column (`text[]`, an enum
+array, `timestamptz[]`). The element is any scalar column, a literal union
+or your own column included. `Column.Nullable` on the element allows null
+elements; on the array, a NULL column. The two are independent.
+
+```ts
+class Template extends Model.define("Template", "templates", {
+  id: Column.Int32.pipe(Column.primaryKey),
+  methods: Column.Array(Column.Literal("card", "cash", "credits")),
+  tags: Column.Array(Column.String).pipe(Column.defaultTo([])),
+}).base() {}
+
+template.methods; // readonly ("card" | "cash" | "credits")[], frozen
+
+Template.where({ tags: ["a", "b"] });                          // the whole array, in order
+Template.where((t) => t.methods.has("card"));
+Template.where((t) => t.methods.contains(["card", "cash"]));    // holds both
+Template.where((t) => t.methods.containedBy(["card", "cash"])); // holds nothing else
+Template.where((t) => t.methods.overlaps(["card", "credits"])); // holds either
+Template.where((t) => t.tags.length().gte(2));
+Template.order((t) => t.tags.at(0));                            // zero-based; at(-1) is the last
+Booking.where((b) => b.template.methods.has("card"));           // through a belongsTo or hasOne
+Template.select((t) => [t.id, Column.Array.has(t.tags, { value: "urgent" })]); // as a boolean value
+```
+
+A null needle and ordering by a whole array are compile errors, and arrays
+of arrays or of json are refused at the declaration (use `Column.Json`).
+The operators are a plugin that the kysely adapter mounts by default on
+Postgres. On MySQL and SQLite they are a type error once the adapter is
+registered, and are refused by name at run time. An adapter that sends queries elsewhere mounts `arrays()` from
+`@pretty-good/orm/plugins/arrays`, so that loaded records can serve
+preloads filtered by an array operator.
+
 Note the import shape: everything is a named export —
 `import { Model, Association, Column, Preload, Condition } from "@pretty-good/orm"`.
 `Model` carries behavior (defining, querying, combinators); the definition
@@ -1499,7 +1534,8 @@ maps a list of models to their tables, as Kysely table interfaces: each
 column under its stored
 name (the name `Model.cols` qualifies), typed by its kind's wire form — text
 for text, numeric, json and the temporal kinds, numbers for the integer and
-float kinds, `boolean`, and `number | bigint | string` for `int64` — with
+float kinds, `boolean`, `number | bigint | string` for `int64`, and an
+array of the element's form for an array column — with
 `null` added for a `Column.Nullable` column, and Kysely's `Generated<T>`
 around a column the database fills (`Column.generated`, `Column.defaultTo`), so
 a native insert may leave it out. A column the app generates

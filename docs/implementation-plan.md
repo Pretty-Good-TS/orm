@@ -3568,7 +3568,7 @@ relation target with `through`; a relation as a `hasMany` target; the
 
 ## 2026-12-21: Array columns, designed
 
-Design record: [array-columns.md](designing/array-columns.md), status
+Design record: [array-columns.md](partially-implemented/array-columns.md), status
 DESIGN, nothing built. Scope decided by Patrick the same day (Postgres
 behind an adapter capability, three slices); crux-warden's schedule
 endpoint needs slice 1.
@@ -3599,7 +3599,7 @@ type surface was probed in a scratch program; neither probe is kept.
 
 ## 2026-12-21 (later): Array columns, revised after review
 
-[array-columns.md](designing/array-columns.md) revised after the design
+[array-columns.md](partially-implemented/array-columns.md) revised after the design
 review in session b4eaab82 and Patrick's rulings; still DESIGN, nothing
 built. This entry amends the previous one.
 
@@ -3637,7 +3637,7 @@ built. This entry amends the previous one.
 
 ## 2026-12-22: Array columns, the operators as a plugin
 
-[array-columns.md](designing/array-columns.md) revised after Patrick's
+[array-columns.md](partially-implemented/array-columns.md) revised after Patrick's
 rulings on the previous revision; still DESIGN, nothing built. This entry
 amends the two before it.
 
@@ -3673,3 +3673,27 @@ NULL placement, while every value that can be NULL states it (ORM-wide;
 `order()` itself stays a gaps.md ticket for Patrick, because it changes
 released behaviour). No IR question is open. The build waits for the
 hasOne branch to be merged.
+
+## 2026-12-22: Array columns, slice 1 BUILT
+
+[array-columns.md](partially-implemented/array-columns.md), moved to
+`partially-implemented/`; its "As built, slice 1" lists what the build
+changed.
+
+1. **`Column.Array(element)`** over any scalar column, with the kind
+   `"array"` and an `element` beside it. It reads a parsed array or
+   Postgres array text, writes array text, and freezes decoded arrays.
+2. **Operators**: `eq`, `neq`, `in`, `has`, `contains`, `containedBy`,
+   `overlaps`, `length()`, `at(index)`, on an own column and through a
+   singular association, equal in the matcher and on PGlite.
+3. **They are a plugin.** `@pretty-good/orm/plugins/arrays` holds the
+   definitions, `postgresArrays()` the SQL and the `arrayColumns`
+   capability. Core builds each node from a signature, and executors find
+   the mounted definition by wire name (`Plugin.definitions`, a matcher
+   lookup layer, `Adapter.contributes` for the types).
+4. **The condition form `{ predicate: operand }`.** Json's `has` and
+   `contains` use it and now work through a singular association;
+   `CustomCondition.builtins` is gone.
+5. **Criteria narrow** an array of a literal union.
+6. **Tickets** in gaps.md §4: scalar `numeric` and temporal equality in
+   the matcher, and `Column.declarationOrder` on a Postgres enum column.

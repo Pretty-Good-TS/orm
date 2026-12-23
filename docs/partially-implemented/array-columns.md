@@ -1,6 +1,7 @@
 # Array columns: `Column.Array`, its predicates, `pluck` per record and per group, grouping by element
 
-Status: **DESIGN**, not implemented. Date: 2026-12-21, revised the same
+Status: **slice 1 BUILT** (2026-12-22; the record is "As built, slice 1"
+below); slices 2 and 3 are designed and not built. Date: 2026-12-21, revised the same
 day after a design review (session b4eaab82, "Record 1" and section F)
 and Patrick's rulings, and again on 2026-12-22 after his rulings on that
 revision (operators as a plugin, one new condition form, kind `array`
@@ -57,7 +58,7 @@ Rulings after the review:
   `array_cat`, and returns NULL from `array_remove`; see "Derived arrays".)
 - **No new top-level exports.** The helpers live on `Column.Array`.
 - **An unregistered program reads as capable**, as
-  [typed-capabilities.md](typed-capabilities.md) proposes.
+  [typed-capabilities.md](../designing/typed-capabilities.md) proposes.
 - **Every order entry carries explicit NULL placement** (narrowed on
   2026-12-22: not over a non-nullable column), and the record
   states a rule for text collation between SQL and the matcher.
@@ -143,7 +144,7 @@ Rulings on the revision (2026-12-22):
   kept, in the relation's order. `distinct` is projection's word (the
   `distinct()` verb on the projected builder, the IR field
   `projection.distinct`).
-- **The three aggregate grains** ([aggregation.md](../partially-implemented/aggregation.md),
+- **The three aggregate grains** ([aggregation.md](aggregation.md),
   [scalar.md](../implemented/scalar.md),
   [aggregate-preloads.md](../implemented/aggregate-preloads.md),
   [annotations.md](../implemented/annotations.md)). One `Aggregate.Verb`
@@ -293,7 +294,7 @@ at the stack:
   rehydrated from JSON resolves only from core's table or from an
   override the app configures by hand (derived-values.md "Rehydrated
   nodes"). With the layer, mounting the plugin is enough.
-  [plugin-matcher.md](plugin-matcher.md)'s `derivations` table is then
+  [plugin-matcher.md](../designing/plugin-matcher.md)'s `derivations` table is then
   only for overriding an evaluator.
 
 **One correction to the contract, needed wherever the evaluators live.**
@@ -362,8 +363,7 @@ under that principle's own last sentence ("derivations that fail
 either half are legitimate and belong to plugins, refused loudly where
 unbound"), so the principle stands unamended. Confidence that the plugin
 is the better arrangement: medium-high. The by-name path in the adapter
-exists and was read in the source; the matcher layer is designed, not
-built.
+existed before slice 1; the matcher layer was built with it and holds.
 
 ## The capabilities
 
@@ -648,8 +648,7 @@ SomeModel.max((r) => r.tags);                                  // min/max need a
   pick, so the index is the whole path.
 - **Not offered**: `gt`/`gte`/`lt`/`lte`, `like`, ordering, and
   `sum`/`avg`/`min`/`max` picks over a whole array. The array ref carries
-  `unorderableSym` and an `arrayRefSym` that keeps it out of the numeric
-  and min/max picks. Element aggregates are slice 2's
+  `unorderableSym`, which keeps it out of the numeric and min/max picks. Element aggregates are slice 2's
   `r.scores.max()` and friends.
 - **Grouping and `distinct` by a whole array value are offered**: they
   follow from equality; Postgres groups arrays by `=`, and the matcher's
@@ -800,7 +799,8 @@ are other vocabularies.
 
 **Places the compiler would not find.** Each decides by excluding or by
 falling through to "text", so `"array"` would pass silently. The build
-handles each and pins it with a test: `ComparableKind` in `Relation.ts`
+handles each and pins it with a test (it found a seventh, the kysely
+table type `KyselyAdapter.Table`): `ComparableKind` in `Relation.ts`
 (would allow `gt` and ordering), `WireOf` in `Naming.ts` and `Wire` in
 `Serialize.ts` (would call an array a string), `ColumnAgrees` and
 `KindName` in `Trait.ts` (would accept any array for any other), and
@@ -849,9 +849,10 @@ Bound by `postgresArrays()` (plugin name `orm.arrays`).
 The matcher reads an array column's row value through the column
 context (the `columns` hook), normalizing array text to the wire form,
 so evaluators always receive a JS array of element wire forms. Element
-equality is the element kind's equality the matcher already uses for
-scalars (numbers by value, `numeric` through `Decimal.compare`, temporal
-values by value, durations by Postgres' convention).
+equality is `Column.sameElement`: numbers by value, `numeric` through
+`Decimal.compare`, temporal values by value. (The draft said the matcher
+already compared scalars this way. It does not: see "As built, slice 1",
+"Found on the way".)
 
 | Operation | NULL column | Empty array | NULL elements | Duplicates |
 | --- | --- | --- | --- | --- |
@@ -968,6 +969,74 @@ same mechanism:
   key, aggregate pick, projection, `having`, through a singular path; the
   nine plugins pass array derivations and array values through or refuse
   them by name.
+
+## As built, slice 1 (2026-12-22)
+
+Built as designed, on the merged hasOne branch. What follows is what the
+unproven parts showed, what differs from the text above, and what was
+found on the way.
+
+### The four unproven parts
+
+1. **The matcher's lookup of mounted definitions: holds.**
+   `Adapter.definitions` walks the plugin stack, bindings and the
+   `definitions` facet alike, and every matcher made from an adapter
+   carries the result (`Matcher.forAdapter`).
+2. **Nodes built by wire name: hold.** The kysely adapter compiled them
+   through its existing by-name path unchanged, and they evaluate the
+   same after a JSON round trip.
+3. **The operators in the real ref types: hold.** Every compile error
+   listed under "Type-level behaviour" is pinned. No measurable cost:
+   check time 4.3 to 4.8 s before (two runs) and 4.4 to 4.9 s after
+   (three runs), 19.70 million type instantiations before and 19.65
+   million after, 3.0 GB both.
+4. **Criteria narrowing: holds.** `where({ methods: ["card"] })` infers
+   the tuple, so `methods[0]` is `"card"` on the results. The narrowed
+   column is an intersection, so `Column.Untagged` of it still shows the
+   wide array type. A text array does not narrow.
+
+### Where the build differs from the text above
+
+- **`Plugin.definitions` lists carriers**: what `Derivation.define`
+  returns can be listed as it is.
+- **The node carries its input column in process**, beside the output
+  column. The kysely adapter has no `columns` hook, so a client-side
+  plugin over it had no other way to read array text or to know the
+  element kind. A node that crossed JSON has no such annex and uses the
+  hook; with neither, elements compare as text.
+- **An evaluator refuses a value that is still array text** and names the
+  `columns` hook, rather than answering from the text.
+- **`KyselyAdapter.Table` was a seventh silent kind site.** It now writes
+  `Element[]`, takes `{ array: string }`, and applies the per-kind
+  overrides to the element.
+- **More places bind values than the draft listed**: the first-row
+  subquery and the group `having`. `update` bound its values without
+  `bindValue` at all; both write compilers now go through one function.
+- **`ColumnCompatible` does not compare element nullability**: generated
+  kysely schemas cannot express it, since Postgres does not record it.
+- **`Column.Array` is a function with a `length` operator on it.** A
+  function's own `length` is read-only, so the namespace is assembled
+  with `Object.defineProperties`.
+- **The plain door reaches the boolean ref through a symbol on the ref**
+  (`ArrayOperators.tests`), because the ref's own `has` returns a filter.
+- **A correlated comparison of two array columns needs the same element
+  kind**: Postgres has no `int2[] = int4[]`.
+- **A boolean derivation's SQL is wrapped in parentheses**, so it can be
+  negated, selected or compared without a precedence rule.
+- **`CustomCondition.builtins` is removed.** Json's two predicates were
+  its only entries.
+- **The gate reads a literal type.** An adapter whose `capabilities` type
+  is literal and lacks the flag is refused; one whose flag is `boolean`
+  or optional reads as capable.
+
+### Found on the way, not fixed
+
+Both predate this work and have a ticket in [gaps.md](../gaps.md) §4:
+
+- The matcher compares scalar `numeric` and temporal columns by their
+  text or by JavaScript number, where array elements compare by value.
+- `Column.declarationOrder` on a column of a Postgres enum type fails in
+  SQL (`array_position(text[], some_enum)` does not exist).
 
 ## Slice 2: element predicates, derived arrays, element aggregates, `pluck` per record and per group
 
@@ -1697,15 +1766,16 @@ Not IR, decided by the rules above; each with the alternative.
   array through a `const` type parameter; the build's first task is
   those probes, with the width-poisoning pins typed-capabilities.md
   requires.
-- Not probed: the matcher's mounted-definitions layer, and building
-  nodes from signatures; both are designed from reading the source.
+- Not probed before the build: the matcher's mounted-definitions layer,
+  and building nodes from signatures. Slice 1 built both first ("As
+  built, slice 1").
 
 ## Sequencing
 
 The build starts once the hasOne branch is merged into the main branch:
 slice 2 uses its generic `OrderEntry<O>` and its matcher sort.
 
-1. **Slice 1** (crux-warden's milestone 7 needs it), in this order: the
+1. **Slice 1, built 2026-12-22** (crux-warden's milestone 7 needs it), in this order: the
    kind pair with its six silent sites, `ArrayText`, the codec, the
    driver parsers and the `translate-driver-dates` extension, the
    dialect-aware binder, `ColumnCompatible`, serialization, freezing,

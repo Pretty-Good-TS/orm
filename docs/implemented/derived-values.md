@@ -467,7 +467,11 @@ SomeModel.where((r) => r.data.at("weight").gt(3))   // the json sugar, same mach
   no per-family method block to maintain. `at` keeps its typed-path sugar
   on json refs and is one caller of the same machinery.
 - **A derived ref is the column operator block over `T | null`.**
-  Nullable always: an absent path and a null input are NULL, so the honest
+  *(Amended 2026-12-22: a core signature may say its result is NULL only
+  when its input is. The array operators `has`, `contains`,
+  `containedBy`, `overlaps` and `length` do, as Postgres does. This is a
+  fact about types; the IR and the evaluation do not change.)*
+  Otherwise nullable always: an absent path and a null input are NULL, so the honest
   type offers `isNull`. Comparison, `like`, and the order gate follow the
   output kind exactly as they do for an own column; equality on a json
   output is gated by the dialect like a json column.
@@ -733,6 +737,12 @@ carries no reference. Core's two derivations resolve from a built-in table
 with no configuration; a third-party derivation resolves through the
 `Plugin.matcher` evaluator table or is reported unsupported, so serving
 degrades to a lazy query, the custom-condition rule.
+*(Amended 2026-12-22: a definition mounted on the adapter, through a
+binding or through `Plugin.definitions`, is found by wire name too, so
+mounting the plugin is enough. The order is the app's matcher
+configuration, the adapter's `matcher` extension, the definition on the
+node, the mounted definitions, core's table. An evaluator also receives
+the input column as a fourth argument, `undefined` when it is unknown.)*
 
 **The honest cost: availability moves from compile time to runtime.**
 `SomeModel.order((r) => r.data.at("weight"))` compiles
