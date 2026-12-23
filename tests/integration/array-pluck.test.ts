@@ -1,4 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
+import { Schema } from "effect";
 import { Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { KyselyAdapter } from "../../src/adapters/kysely.js";
@@ -513,6 +514,33 @@ describe("a handle's pluck and an aggregate preload of it", () => {
     const all = loaded.items.pluck((i: any) => i.name);
     expect(Array.isArray(all)).toBe(false);
     expect(await all).toEqual(["a", "b", "c", "d"]);
+  });
+
+  test("it reads the rows the database returned, not the decoded values", async () => {
+    // a column whose decode changes the value, and one that cannot encode
+    class Loud extends Model.define("PluckLoudItem", "pluck_items", {
+      id: Column.Int32.pipe(Column.primaryKey),
+      shelfId: Column.Int32.pipe(Column.foreignKey(() => LoudShelf)),
+      name: Column.String.pipe(
+        Column.decodeTo(Schema.String, { decode: (text) => (text === "a" ? "z" : text), encode: (text) => text }),
+      ),
+      label: Column.Nullable(Column.String.pipe(
+        Column.decodeTo(Schema.String, {
+          decode: (text) => text,
+          encode: () => { throw new Error("read only"); },
+        }),
+      )),
+    })
+      .associations((Base) => class extends Base { shelf = Association.belongsTo(LoudShelf); })
+      .base() {}
+    class LoudShelf extends Model.define("PluckLoudShelf", "pluck_shelves", { id: Column.Int32.pipe(Column.primaryKey) })
+      .associations((Base) => class extends Base { items = Association.hasMany(Loud, { inverse: (i) => i.shelf }); })
+      .base() {}
+    const lazy = await (LoudShelf as any).on(adapter).find(1);
+    const loaded = await (LoudShelf as any).on(adapter).includes({ items: {} }).find(1);
+    const served = loaded.items.pluck((i: any) => i.name);
+    expect(served).toEqual(["z", "b", "c", "d"]);
+    expect(await lazy.items.pluck((i: any) => i.name)).toEqual(served);
   });
 
   test("a derived pick or order is the database's, with the records loaded too", async () => {

@@ -2786,10 +2786,15 @@ namespace Column {
   export const isTemporalKind = (kind: Kind | undefined): boolean =>
     kind !== undefined && kind in temporalKinds;
 
+  /** Reads what `sameValue` does: a value in wire or decoded form. */
   const scalarKey = (kind: Kind | undefined, value: unknown): unknown => {
-    if (kind !== "duration" || typeof value !== "string") return canonicalElement(kind, value);
-    const duration = parsed(() => Temporal.Duration.from(value));
-    return duration === undefined ? value : TemporalValues.durationNanos(duration).toString();
+    if (value === null || value === undefined || !isTemporalKind(kind)) return value;
+    const type = temporalKinds[kind as keyof typeof temporalKinds] as { from: (value: unknown) => object };
+    const temporal = parsed(() => type.from(value));
+    if (temporal === undefined) return value;
+    return temporal instanceof Temporal.Duration
+      ? TemporalValues.durationNanos(temporal).toString()
+      : temporal.toString();
   };
 
   /** What a wire value is looked up by where equal values must meet: a group

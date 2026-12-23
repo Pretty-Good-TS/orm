@@ -2752,7 +2752,10 @@ const aggregateCall =
         const served = state.aggregates.get(key);
         if (served !== undefined && served.has(serveKey)) return served.get(serveKey);
         const branch = resolveServed(record, key, association, chain);
-        if (branch.served) {
+        // An adapter with no `arrayAggregates` refuses a pluck in every load
+        // state, below, by name.
+        const refused = agg === "pluck" && state.adapter.capabilities?.arrayAggregates !== true;
+        if (branch.served && !refused) {
           const records = branch.value as readonly any[];
           const targetMeta = Reflect_.of(target);
           // The database's own steps over the rows the records came from:
@@ -2764,7 +2767,7 @@ const aggregateCall =
               prop,
               matcherFor(state.adapter, chainColumns(target)).aggregate(
                 spec,
-                records.map((loaded) => targetMeta.rowOf(loaded)),
+                records.map((loaded) => stateOf(loaded).row),
                 targetMeta.table,
               ),
             );

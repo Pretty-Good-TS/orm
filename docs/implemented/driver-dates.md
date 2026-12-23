@@ -155,6 +155,8 @@ a compile error.
   durations in one spelling never sees it. `groupBy` follows the database:
   where the adapter does not declare `orderableDurations`, each spelling
   keeps its own group, since one key for two returned groups would lose one.
+  Any other key for which the database returns two groups (an instant that
+  SQLite holds in two spellings) is refused by name.
 
   *Limit.* The matcher needs the column's kind. Core supplies it for
   loaded records. The `lower-projection` and `lower-scalar-aggregates`

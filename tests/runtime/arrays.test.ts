@@ -284,6 +284,13 @@ describe("derived arrays and element aggregates", () => {
     }).base() {}
     const own = stateOf(Own.where((d: any) => d.tags.min().eq("A")))!.conditions[0]!;
     expect(Matcher.forAdapter(english).evaluate(own, { tags }, "own_docs")).toBe(true);
+    // and so does an element filter's comparison
+    const some = stateOf(Own.where((d: any) => d.tags.some((t: any) => t.gt("a"))))!.conditions[0]!;
+    const known = Matcher.create(english.matcher, {
+      columns: () => ({ tags: Column.Array(Column.String.pipe(Column.collation("C"))) }),
+    });
+    expect(known.evaluate(some, { tags: ["B"] }, "own_docs")).toBe(false);
+    expect(Matcher.forAdapter(english).evaluate(some, { tags: ["B"] }, "own_docs")).toBe(true);
     // the client-side plugins compute it too
     const condition = stateOf(Doc.where((d: any) => d.tags.max().eq("b")))!.conditions[0]!;
     const [largest] = Query.Condition.operands(condition) as [Query.StatementOperand];

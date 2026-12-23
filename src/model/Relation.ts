@@ -6324,7 +6324,16 @@ export const create = (model: any, seed?: Partial<State>): any => {
                       aggProps[alias],
                       row[alias],
                     );
+                  const { size } = map;
                   map.set(key, value);
+                  // Two returned groups under one key: keeping the last would
+                  // drop the other's rows from every total.
+                  if (map.size === size)
+                    throw new Error(
+                      `groupBy: the database returned two groups for one key, ` +
+                        `${JSON.stringify(key)}: it holds two spellings of that value. ` +
+                        `Store the value in one spelling, or group by another key.`,
+                    );
                 }
                 return map;
               });

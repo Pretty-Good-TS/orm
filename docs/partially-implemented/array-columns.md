@@ -1367,7 +1367,10 @@ its default. This already differs for `Column.String` in `order()` and
 `min`/`max` (custom-columns.md "Dialect notes"), and it matters more
 here because an order now defines a value (`pluck`'s array, an element
 `min`/`max`) that the matcher may compute in place of the database.
-The rule, which follows "the intuitive behaviour wins":
+The rule, which follows "the intuitive behaviour wins" (*amended
+2026-12-23: the adapter now supplies its database's text order to the
+matcher, so nothing below is declined in memory any more; see
+[text-ordering.md](../implemented/text-ordering.md)*):
 
 - **SQL uses the database's collation**: no `COLLATE "C"` is added, so
   `m.things.pluck((t) => t.name)` lists names as `order()` would.

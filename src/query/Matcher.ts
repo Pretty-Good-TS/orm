@@ -470,19 +470,19 @@ namespace Matcher {
         derived: (_inner, node) => Derived.outputOf(node) ?? Column.ofKind(node),
       });
 
-    /** The column an aggregate's value compares through: its declared kind's,
-     * or, undeclared, a min's or max's operand's. */
+    /** The column an aggregate's value compares through: a min's or max's
+     * operand's, which can state a collation, else its declared kind's. */
     const aggregateColumn = (
       aggregate: Query.GroupAggregate,
       table: string | undefined,
-    ): Column.Any | undefined =>
-      aggregate.agg === "pluck"
-        ? Column.ofKind(aggregate)
-        : aggregate.kind !== undefined
-          ? Column.ofKind(aggregate.kind)
-          : aggregate.operand !== undefined && (aggregate.agg === "min" || aggregate.agg === "max")
-            ? operandColumn(aggregate.operand, { table })
-            : undefined;
+    ): Column.Any | undefined => {
+      if (aggregate.agg === "pluck") return Column.ofKind(aggregate);
+      const picked =
+        aggregate.operand !== undefined && (aggregate.agg === "min" || aggregate.agg === "max")
+          ? operandColumn(aggregate.operand, { table })
+          : undefined;
+      return picked ?? (aggregate.kind === undefined ? undefined : Column.ofKind(aggregate.kind));
+    };
 
     /** The declared kind an operand yields, through `operandColumn`. */
     const operandKind = (
@@ -781,7 +781,8 @@ namespace Matcher {
         const array = operandValue(of, stack);
         // Two-valued like EXISTS; unnesting NULL gives no element.
         if (isNullish(array)) return false;
-        const element = Column.ofKind(kind);
+        const list = operandColumn(of, stack[stack.length - 1]!);
+        const element = (list === undefined ? undefined : Column.elementOf(list)) ?? Column.ofKind(kind);
         return ArrayOperators.elementsOf(array, "An array's element filter").some((item) => {
           const row = { value: Column.canonicalElement(kind, item) };
           const scope: readonly Frame[] = [...stack, { table: undefined, element, row }];

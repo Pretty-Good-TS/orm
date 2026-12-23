@@ -143,7 +143,9 @@ interface Adapter {
    * have it. When absent, a Duration column is storage plus by-value
    * equality only; the comparison surface (gt/lt/min/max/order) is gated on
    * it at the type level (the registered adapter's capabilities feed the
-   * relation types).
+   * relation types). `groupBy` reads it too: with it, durations of one
+   * length are one key; without it, each spelling is, because a database
+   * that stores durations as text returns a group for each.
    *
    * `jsonEquality` — this adapter's dialect compares whole json values by
    * VALUE (Postgres jsonb and MySQL JSON normalize on write), or the

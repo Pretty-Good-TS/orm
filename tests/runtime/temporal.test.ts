@@ -179,6 +179,10 @@ describe("Duration / interval columns", () => {
       .where((j) => j.ran.eq(Temporal.Duration.from({ months: 1 })))
       .all();
     expect(hits.map((j) => j.id)).toEqual([1, 2, 3]);
+    const among = await Job.on(adapter)
+      .where((j) => j.ran.in([Temporal.Duration.from({ days: 30 }), Temporal.Duration.from({ days: 1 })]))
+      .all();
+    expect(among.map((j) => j.id)).toEqual([1, 2, 3]);
     const groups = await Job.on(adapter)
       .groupBy((j) => j.ran)
       .aggregate((g) => ({ n: g.count() }))

@@ -3959,5 +3959,8 @@ real correctness issues for something that would matter in practice".
    association is loaded. `picksByOrder` is deleted. Records:
    [array-columns.md](partially-implemented/array-columns.md) and
    [text-ordering.md](implemented/text-ordering.md).
-6. **Tickets** in gaps.md §4, from the review: `numeric` group keys, and
+6. **`groupBy(...).aggregate(...)` refuses two returned groups that decode
+   to one key.** It kept the last one and lost the other's rows from every
+   total. Only a database that compares the key as text can return them.
+7. **Tickets** in gaps.md §4, from the review: `numeric` group keys, and
    temporal values with nanoseconds.

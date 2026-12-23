@@ -142,4 +142,19 @@ describe("a database that stores durations as text", () => {
     expect(buckets.size).toBe(2);
     await lite.destroy();
   });
+
+  test("refuses two groups that decode to one key, where one would be lost", async () => {
+    class Tick extends Model.define("EqualityTick", "equality_ticks", {
+      id: Column.Int32.pipe(Column.primaryKey),
+      at: Column.Instant,
+    }).base() {}
+    const lite = new Kysely<any>({ dialect: sqliteDialect() });
+    await sql`create table equality_ticks (id integer primary key, at text not null)`.execute(lite);
+    await sql`insert into equality_ticks values (1, '2026-01-01T00:00:00Z'), (2, '2026-01-01 00:00:00+00')`.execute(lite);
+    const on = new KyselyAdapter(lite, { dialect: "sqlite" });
+    await expect(
+      Tick.on(on).groupBy((t) => t.at).aggregate((g) => ({ n: g.count() })).all(),
+    ).rejects.toThrow(/two groups for one key/);
+    await lite.destroy();
+  });
 });
