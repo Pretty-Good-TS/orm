@@ -366,10 +366,40 @@ class User extends Model.define(...)
 A has side riding a polymorphic inverse is single-target, so scopes, scoped
 preloads, children, and serving all behave normally; the type filter
 (`subject_type = 'User'`) rides along as an ordinary condition. The
-polymorphic member itself types as the **union** of its targets' record types
-and preloads with `{ subject: {} }` — whole-branch only: scopes and children
-are per-model, and the branch's row comes from whichever table the type
-column names. Narrow a loaded value with `Model.is(note.subject, User)`;
+polymorphic member itself types as the **union** of its targets' record types,
+and `{ subject: {} }` loads every target whole.
+
+`is(Target)` picks one target. In a query it gives what a plain belongsTo to
+that target gives, and `Preload.is(Target, value)` does the same for an
+include:
+
+```ts
+Note.where((n) => n.subject.is(User).some((u) => u.email.like("%@x.com")));
+Note.order((n) => n.subject.is(User).email);   // notes about anything else sort as NULL
+
+const notes = await Note.includes({
+  subject: [
+    Preload.is(User, { paymentMethods: {} }),
+    Preload.is(PaymentMethod, PaymentMethod.scopes.cards),
+  ],
+}).all();
+for (const note of notes) {
+  note.subject.is(User)?.paymentMethods;     // loaded; undefined when the note is about something else
+  note.subject.is(PaymentMethod).cards();    // loaded: the record or undefined
+}
+```
+
+- A target with no entry loads whole, and entries for the same target merge
+  as chained includes do.
+- When an entry is scoped, `note.subject` itself stays unloaded, as after a
+  scoped include of any singular member. `note.subject.is(Target)` works in
+  every state.
+- `none` also holds for a note about another target and for one with no
+  subject. A bare `n.subject.is(User)` is not a condition: `.some()` is.
+- `is` in a query works on the two-column layout only, for now.
+- No column, association, scope or annotation may be named `is`.
+
+You can also narrow a loaded value with `Model.is(note.subject, User)`;
 plain `instanceof` offers the model's columns on the true branch but cannot
 shrink the else branch (record types are structural transforms, not
 class-derived). The unloaded handle reads the stored reference with no
@@ -712,11 +742,11 @@ refs projection, the scope is a scope ref.
 For `none`, a belongsTo with a NULL foreign key counts as *none* — "no
 associated row" plainly includes the unreferenced ones, so the compiled
 condition carries an explicit `IS NULL` arm rather than inheriting SQL's
-`NOT IN` three-valued surprise. Two shapes are excluded: polymorphic
-members (they span several tables — filter per target model) and
+`NOT IN` three-valued surprise. A polymorphic member spans several tables, so
+pick one target first (`n.subject.is(User).some(...)`). One shape is excluded:
 `as`-declared associations under a *single-column* polymorphic layout
-(their ref values are computed, not a raw column; both refusals are
-explanatory errors).
+(their ref values are computed, not a raw column; the refusal is an
+explanatory error).
 
 In the IR these compile to an **uncorrelated semi-join subquery** —
 `id IN (SELECT user_id FROM payment_methods WHERE …)`, one nested subquery
@@ -1699,8 +1729,8 @@ Handles anchor through the **record's own executor**, so a record loaded
 inside a transaction anchors on that transaction automatically. A loaded
 handle exposes the identical anchor (always fresh database builders — the
 surface never flips with preload state). Polymorphic `belongsTo` members
-have no single table to anchor and expose no `query`; narrow with `Model.is`
-and anchor off the concrete record's associations instead. On a loaded
+have no single table to anchor and expose no `query`; pick a target first,
+`note.subject.is(User).query`. On a loaded
 singular handle, `.query` shadows a target column literally named `query` —
 the same regime as `then`/`catch`/`finally`; the column stays reachable on
 the awaited record.

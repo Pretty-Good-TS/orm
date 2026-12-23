@@ -261,6 +261,11 @@ value under its node's `alias`.
      src/model/Record.ts).
 3. **Polymorphic belongsTo nodes.** Parse each row's ref once with
    `Polymorphic.read(node.ref, row)`; default `row[node.key] = null`.
+   Since 2026-12-22 a target may carry its own `conditions`, `children`
+   and `annotations` (`Preload.is`, capability
+   `polymorphicTargetIncludes`, contributed by this plugin): the
+   conditions come before the `id in` condition of that target's
+   statement, and the children are loaded over that target's rows.
    For each `target` in `node.targets`: the rows whose `ref.type ===
    target.type`; their ids restored to what the id column holds
    (`Polymorphic.targetId(node.ref, ref, target.idKind)`: native under
@@ -282,6 +287,9 @@ value under its node's `alias`.
    select's table). The `model` is the enclosing statement's `model`
    (the root's at the root; a node's `model` inside a child statement,
    since child statements are built from the node).
+
+An include node of any other kind is refused by name before any round
+trip (2026-12-22; before that it was executed as a has node).
 
 Statement count for a tree: one root plus one per record or polymorphic
 target plus one per level that has aggregate nodes, independent of row

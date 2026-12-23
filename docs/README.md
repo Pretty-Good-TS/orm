@@ -47,10 +47,15 @@
   - [aggregation.md](partially-implemented/aggregation.md) — grains 1+3 shipped;
     grain 2 (annotations) is [annotations](implemented/annotations.md)'s,
     built 2026-10-14.
+  - [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+    — slices 1–3 shipped (`is(Target)` in query refs over the type/id
+    pair, `Preload.is`, `is` on the record's member); left are `is` in
+    query refs over the single-column layouts and the type column
+    narrowing the member's type.
 - **[designing/](designing/)** — designs awaiting build (typed
   capabilities, the eslint plugin,
   the plugin matcher, narrowed where-refs, adapter authoring, an ordered
-  hasMany, polymorphic narrowing, and polymorphic doors).
+  hasMany, and polymorphic doors).
   Implementation-ready or close; not started.
 - **[exploration/](exploration/)** — explorations with NO decision to
   build (preloadable annotations, the include collapse ladder, required

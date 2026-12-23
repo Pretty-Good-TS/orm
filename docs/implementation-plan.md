@@ -3568,7 +3568,7 @@ relation target with `through`; a relation as a `hasMany` target; the
 
 ## 2026-12-21: Polymorphic narrowing, designed
 
-Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md).
+Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md).
 Requested by crux-warden's schedule endpoint. Design only; nothing built.
 
 1. **Refs.** `r.member.is(Target)` returns a belongsTo's ref surface
@@ -3588,7 +3588,7 @@ Requested by crux-warden's schedule endpoint. Design only; nothing built.
 
 ## 2026-12-21: Polymorphic narrowing, rulings on choices 1–3
 
-Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
 ("Rulings"). Design only; nothing built.
 
 1. **Include-tree form**: `Preload.is(Model, value)`, returning the plain
@@ -3611,7 +3611,7 @@ Record: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
 
 ## 2026-12-21: Polymorphic narrowing revised after review; polymorphic doors designed
 
-Records: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+Records: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
 (revised) and [polymorphic-doors.md](designing/polymorphic-doors.md)
 (new). Design only; nothing built. Driven by Patrick's second batch of
 rulings and the review of 2026-12-21 (session b4eaab82, "Record 2" and
@@ -3644,7 +3644,7 @@ section F).
 
 ## 2026-12-22: Polymorphic narrowing and doors, IR rulings and the build-or-parse measurement
 
-Records: [polymorphic-narrowing.md](designing/polymorphic-narrowing.md)
+Records: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
 ("Measurement") and [polymorphic-doors.md](designing/polymorphic-doors.md).
 Design only; nothing built.
 
@@ -3669,3 +3669,26 @@ Design only; nothing built.
    record's slice 4.
 6. A `uuid` target id needs `Column.dbType("uuid")` for `is` on a
    single-column layout, because Postgres does not compare uuid with text.
+
+## 2026-12-22: Polymorphic narrowing, slices 1 to 3 built
+
+Record: [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md)
+("What building changed" lists the corrections).
+
+1. **Filters**: `r.member.is(Target).some/none/every` on the type/id pair.
+   No IR change.
+2. **Scalars**: columns, further steps and aggregates through `is`, in
+   `where`, `order`, annotations and projections. `Query.Condition` gains
+   the literal `outer` arm.
+3. **Include trees**: `Preload.is(Target, value)` and `Preload.Is`; `is` on
+   the record's member; per-target `conditions`, `children` and
+   `annotations` on the polymorphic include node, gated by
+   `polymorphicTargetIncludes`.
+4. **lower-includes refuses an include node of an unknown kind.** It ran
+   one as a has node.
+5. **A polymorphic member a write built is a view over the passed record**,
+   no longer the same object ([writes.md](implemented/writes.md) §3).
+6. Patrick confirmed that `is` parses the single-column layouts, for order,
+   annotation and filters. That is slice 4, not built; nor are slice 5
+   (the type column narrows the member) and
+   [polymorphic-doors.md](designing/polymorphic-doors.md).

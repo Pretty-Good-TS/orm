@@ -233,7 +233,7 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     (existence filters need a single target), and associations riding a
     single-column `Column.PolymorphicRef` preset are refused (ref values
     are computed — no semi-join over a raw column). *Update 2026-12-21:
-    designed — [polymorphic-narrowing.md](designing/polymorphic-narrowing.md):
+    designed — [polymorphic-narrowing.md](partially-implemented/polymorphic-narrowing.md):
     `r.member.is(Target)` narrows a multi-target member to one target in
     refs, on every layout (the single-column layouts parse the stored
     reference strictly into the target id, `orm.polymorphic.id`), and
@@ -242,14 +242,20 @@ Read-side gaps against AR/Prisma/Kysely, roughly ordered by pain:
     answers `is(Target)` loaded or not. Has sides and through doors over
     polymorphic members, every layout, are designed in
     [polymorphic-doors.md](designing/polymorphic-doors.md), which lifts
-    the single-column refusal above. What both records leave out:*
+    the single-column refusal above.* *Update 2026-12-22: BUILT for the
+    type/id column pair (`is` in filters, orders, annotations and
+    projections), and for every layout in include trees (`Preload.is`) and
+    on the record (`row.member.is(Target)`). What is left:*
+    - **`is` in query refs on the delimited and JSON layouts**: refused by
+      name; slice 4 of the narrowing record. Loading works.
+    - **The type column does not narrow the member's type**:
+      `where({ templateType: X.modelName })` leaves `row.template` a union;
+      slice 5. `row.template.is(X)` meanwhile.
     - **Reading one column from whichever target the member names**
       (`order((b) => b.template.name)` across targets): needs a value
       read from every target, `COALESCE` of one scalar per target, which
       the operand tree cannot express (one leaf per operand). Native
       anchor meanwhile.
-    - **Nested write payloads through a narrowed polymorphic member**
-      (creating the template inline with the row that references it).
     - **Narrowing to the targets that apply a trait** (`is(Taggable)`):
       `is` takes one declared target.
     - **A single-column `is` filter over a whole table scans it**: the

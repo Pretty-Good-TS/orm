@@ -12,7 +12,7 @@ import { Bookable, BookableTemplate, Enrollment, Service, Studio, narrowingModel
 import { filterCases, scalarCases } from "../helpers/narrowing-cases.js";
 import { Badge, Owner, Sticker, polymorphicSeed } from "../helpers/polymorphic.js";
 
-// One target of a polymorphic member (docs/designing/polymorphic-narrowing.md).
+// One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
 
 const fake = (options: ConstructorParameters<typeof FakeAdapter>[1] = {}) =>
   new FakeAdapter(narrowingSeed(), { models: narrowingModels, ...options });

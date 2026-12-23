@@ -1,11 +1,18 @@
 # Polymorphic narrowing: one target of a polymorphic member, in refs and in include trees (plan)
 
-Status: DESIGN, not implemented. Date: 2026-12-21. Revised the same day
-after Patrick's rulings and a design review, and on 2026-12-22 after the
-Postgres measurement he asked for (see "Rulings" and "Measurement").
+Status: PARTLY BUILT. Slices 1 to 3 of "Build order" were built on
+2026-12-22: `is` in filters and scalars on the type/id column pair, and
+`Preload.is` with `is` on the member. Not built: slice 4 (`is` in query
+refs on the delimited and JSON layouts) and slice 5 (the type column
+narrows the member). "What building changed" lists where the built code
+differs from the design; the sections below are corrected to match it.
+
+Date: 2026-12-21. Revised the same day after Patrick's rulings and a
+design review, and on 2026-12-22 after the Postgres measurement he asked
+for (see "Rulings" and "Measurement").
 Through paths and has sides over
 polymorphic members have their own record,
-[polymorphic-doors.md](polymorphic-doors.md).
+[polymorphic-doors.md](../designing/polymorphic-doors.md).
 
 This record designs both halves together, as Patrick decided in 2026-12:
 "built generically and working with every area it should".
@@ -14,7 +21,7 @@ This record designs both halves together, as Patrick decided in 2026-12:
   `where`, `order`, `some`/`none`/`every` builder, annotation pick or
   projection pick returns the ref surface of a plain belongsTo to
   `BookableTemplate`. Patrick ruled this on 2026-10-27, recorded in
-  [joins.md](../partially-implemented/joins.md) ("Refused inputs"), and
+  [joins.md](joins.md) ("Refused inputs"), and
   deferred it until traits were built. Traits are built
   ([traits.md](../implemented/traits.md)). It works for every polymorphic
   column layout: the type/id column pair, the delimited column and the
@@ -72,7 +79,7 @@ From Patrick, second batch (after the design review):
     delimited layout. Both are designed here with matcher parity.
 11. **Through doors over polymorphic members are designed properly**,
     here or in their own record. They are in their own record,
-    [polymorphic-doors.md](polymorphic-doors.md), with the has side over a
+    [polymorphic-doors.md](../designing/polymorphic-doors.md), with the has side over a
     single-column layout, which uses the same routing.
 
 Patrick's rules for deciding without him, applied throughout:
@@ -91,7 +98,56 @@ that building the reference was to be measured against parsing it first.
     the choice for `is`: single-column layouts now PARSE the stored
     reference into the target's id, strictly (see "Measurement"). The
     correlated `exists` he had accepted for single-column filters goes
-    with it. Awaiting his confirmation.
+    with it. Confirmed the same day: `is` parses in filters, orders and
+   annotations, and the full-table filter cost stays a gaps.md entry.
+
+## What building changed (2026-12-22)
+
+1. **Only the first step of a path carries the `outer` arm.** Its
+   enclosing row is the query's own. At a polymorphic member further along
+   (`e.bookable.template.is(T).name`) the type column belongs to the
+   previous step's table, which is inside the subquery, so the condition
+   is an ordinary one there.
+2. **`row.template.is(T)` is not the same object as `row.template`.** It
+   is its own view of the same record, the same object on every call,
+   because it has the scope calls and `query` that the member lacks.
+3. **A singular handle has no aggregate verbs**, so `is(T)` has none.
+4. **The entry's mark holds the target names**
+   (`[entriesKey]: ["Booking::Service"]`), not only a flag. With a flag, an
+   entry of a class that is not a target passed the type check, because
+   TypeScript does not apply its weak-type check to a type with a required
+   key.
+5. **`is` is typed as one overload per target**, not one generic method.
+   Two include states of a generic method do not compare, so a loaded
+   record would not serve a demand.
+6. **`Preload.is(T, value)` does not take an array** as its value. Write an
+   array of entries.
+7. **`Preload.is(T, {})` sends no new IR field**, so it runs on every
+   adapter, as `{}` does.
+8. **The capability check is `Execute.assertCapabilities`**, and
+   FakeAdapter declares `polymorphicTargetIncludes` itself because its
+   default include walk is its own, not lower-includes.
+9. **A member a write built has `is` too.** `Bookable.create({ template:
+   service })` used to serve the passed object itself
+   (`row.template === service`). It now serves a view over it, so that a
+   function that asks for a loaded `template` accepts the created record.
+   What `is(T)` returns there has the accepting type (each branch may be
+   loaded or not), since the passed record may have branches loaded
+   ([writes.md](../implemented/writes.md) §3).
+10. **`is` is reserved for annotations as well**, and association names are
+    now checked against every reserved record member (`update`, `delete`,
+    `include`, `toJSON`, `patch`, `is`).
+11. **`Preload.is` and `row.template.is(T)` already work on the delimited
+    and JSON layouts**, since loading reads the reference in JavaScript.
+    Only `is` in query refs is refused there, by name, until slice 4.
+12. **Nested writes were listed as left out, and are not.** Creating the
+    target inline (`template: Service.values({…})`) and changing it
+    (`Service.changes({…})`) were already built by writes.md. The
+    docs/gaps.md entry is removed.
+13. **Type cost.** The loaded state is chosen by testing the include value
+    against a pattern (`UnscopedEntries`). Reading the entries by index
+    instead made equal record types stop being identical and added 37%
+    instantiations.
 
 ## The cast
 
@@ -341,8 +397,8 @@ record, `undefined`, an unloaded handle, or scope calls. It is
 
 | Include state | `row.template` | `row.template.is(BookableTemplate)` |
 |---|---|---|
-| Not included | Unloaded handle (`await` gives the union) | Unloaded belongsTo handle: `await` runs one select when the stored reference names BookableTemplate, and gives `undefined` with no statement otherwise. Scope calls, aggregate verbs and `query` as on any singular handle. |
-| `{}`, or entries none of which is scoped | The loaded union (a served view) | The served view of the BookableTemplate record with its entry's children, or `undefined`. On a BookableTemplate row it is the same object as `row.template`. |
+| Not included | Unloaded handle (`await` gives the union) | Unloaded belongsTo handle: `await` runs one select when the stored reference names BookableTemplate, and gives `undefined` with no statement otherwise. Scope calls and `query` as on any singular handle. |
+| `{}`, or entries none of which is scoped | The loaded union (a served view) | The served view of the BookableTemplate record with its entry's children, or `undefined`. It is a view of the same record as `row.template`, with its scope calls and `query`. |
 | Any entry is scoped | Unloaded handle | For a target whose entry is not scoped (or which has no entry): loaded, as above. For a target whose entry is scoped: an unloaded handle whose scope call is served, `row.template.is(Service).active()`, the record or `undefined`, as for a scoped singular include. |
 
 ```ts
@@ -425,8 +481,8 @@ rows[0]!.template.classTagLinks; // the member is the BookableTemplate record on
 | Traits | A trait that declares a polymorphic member, or whose hosts are targets | See "Traits". |
 | Grouping | `groupBy` picks | Unchanged: a group key is an own column (grouping is single-model). A path ref through `is` is refused by the type rule that refuses every path ref there. Grouping by the type column works today. |
 | Forwarded scopes | A scope body using `is` | Nothing special: a scope body is conditions, `is` builds conditions, and the forwarding plugins walk the `outer` arm like any leaf arm. |
-| Writes | `updateAll`/`deleteAll` filters | Filters work (they are `where`). Nested write payloads through a narrowed member are left out (docs/gaps.md). |
-| Through paths and has sides | `Association.via(Link, (l) => [l.classTag, l.template.is(T)])`, `owner.stickers.some()` on a single-column layout | [polymorphic-doors.md](polymorphic-doors.md). |
+| Writes | `updateAll`/`deleteAll` filters | Filters work (they are `where`). Creating or changing the target inline needs nothing new: `template: Service.values({…})` and `template: Service.changes({…})` name the target already. |
+| Through paths and has sides | `Association.via(Link, (l) => [l.classTag, l.template.is(T)])`, `owner.stickers.some()` on a single-column layout | [polymorphic-doors.md](../designing/polymorphic-doors.md). |
 
 ## The IR, by layout
 
@@ -495,7 +551,7 @@ on 2026-12-21 knowing it adds an arm (not a new IR kind):
 
 The `{ table, operand }` shape was accepted on 2026-12-22, so that this
 arm and the operand-to-operand arm of
-[polymorphic-doors.md](polymorphic-doors.md) use one shape for the key.
+[polymorphic-doors.md](../designing/polymorphic-doors.md) use one shape for the key.
 
 Its key is `outer`, not `outerColumn`, because consumers detect the
 operand-vs-outer arm with `"outerColumn" in condition` and then read
@@ -555,7 +611,7 @@ starts from, never on the row it looks up**, so the looked-up column is
 bare and its ordinary index applies. `is` starts from the reference and
 looks up the target, so it parses the reference. A has side or an entry
 door starts from the target and looks up references, so it builds the
-reference ([polymorphic-doors.md](polymorphic-doors.md),
+reference ([polymorphic-doors.md](../designing/polymorphic-doors.md),
 `orm.polymorphic.ref`).
 
 One core derivation does the parsing. It rides the existing `Derived`
@@ -613,7 +669,7 @@ Positions:
   `target.id = <parsed id of the enclosing row's reference>`. The parsed
   side belongs to the enclosing scope, which the existing `outerColumn`
   arm cannot say (its outer side is a bare column). It uses the arm
-  accepted in [polymorphic-doors.md](polymorphic-doors.md)
+  accepted in [polymorphic-doors.md](../designing/polymorphic-doors.md)
   (`{ operand, op, outer: { table, operand } }`):
 
   ```json
@@ -783,8 +839,8 @@ readonly targets: readonly {
 An adapter that runs include trees itself and ignores these fields would
 return unfiltered rows without children. Patrick ruled that this must be
 impossible. Chosen: a capability flag, `polymorphicTargetIncludes`, which
-lower-includes contributes (so the kysely adapter and FakeAdapter have
-it). `Lower.assertCapabilities` refuses, before any round trip, a
+lower-includes contributes (so the kysely adapter has it; FakeAdapter,
+whose default include walk is its own, declares it itself). `Execute.assertCapabilities` refuses, before any round trip, a
 statement whose tree carries a per-target field when the adapter's
 effective capabilities lack the flag. Core emits the fields only for a
 target with an entry, so whole loads (`{}`) run on every adapter as
@@ -796,8 +852,8 @@ to `attachHas`, so an include node kind added later would be executed as
 a has node, silently. It becomes an exhaustive switch that throws
 `Adapter.Refusal` on an unknown kind.
 
-Walkers that recurse into `children` (`assertParentTables`, the
-condition-rewriting plugins, `Lower.assertCapabilities`) recurse into each
+Walkers that recurse into `children` (lower-includes' `assertTree`, the
+condition-rewriting plugins, `Execute.assertCapabilities`) recurse into each
 target's `children` and `conditions` too.
 
 ## SQL and execution, per position
@@ -832,8 +888,8 @@ reaches its single-level plan.
 - `orm.polymorphic.id` is evaluated from its definition, with
   `Polymorphic.refValue` as the test ("Matcher parity for the
   single-column layouts").
-- Include entries run through lower-includes on FakeAdapter, so they need
-  no matcher change.
+- Include entries run in FakeAdapter's own include walk and through
+  lower-includes; the tests compare the two.
 - Parity is checked case by case on PGlite (Postgres), and the JSON and
   delimited cases also run against the SQLite and MySQL bindings where the
   suite has them (see "Tests").
@@ -944,7 +1000,7 @@ runtime refusal by name for untyped code.
 | A scope, aggregate marker, child key or annotation slot on the member itself | Type error; runtime (as today) | The entry is the place for it. |
 | `is` on the JSON layout without `jsonEquality` | Type error (`Orm.TypeError`); runtime | The JSON column's existing gate; the cure is `canonicalJson` or the delimited layout. |
 | A column, association or scope named `is` | Definition error | `is` is the member's method; an SQL keyword, unusual as a member name. |
-| A per-target include field on an adapter without `polymorphicTargetIncludes` | `Lower.assertCapabilities`, before any round trip | Ruling 6. |
+| A per-target include field on an adapter without `polymorphicTargetIncludes` | `Execute.assertCapabilities`, before any round trip | Ruling 6. |
 | `is(T)` where T is the owner's own model, in a correlated position | Runtime: the existing shadow refusal (no aliases in the IR) | Existing gap ("Correlation limits"). |
 | A path ref through `is` in a `groupBy` pick | Type error | As for every path ref (grouping is single-model). |
 
@@ -1051,6 +1107,8 @@ which children, whether the bare member is loaded, and what
 
 ## Build order
 
+Slices 1 to 3 are built (2026-12-22); 4 and 5 are not.
+
 1. **Refs, pair layout, filters.** `is` on `WhereRefs` for
    `some`/`none`/`every`, its refusals. No IR change. crux-warden's tag
    filter and template filter.
@@ -1073,7 +1131,7 @@ which children, whether the bare member is loaded, and what
 
 Slices 1–3 are what crux-warden needs. Slice 4 is independent of 3.
 Each slice ends with the package's typecheck, tests and lint, and the
-docs updates below. [polymorphic-doors.md](polymorphic-doors.md) builds
+docs updates below. [polymorphic-doors.md](../designing/polymorphic-doors.md) builds
 after slice 4, whose derivation and arm it reuses.
 
 ## Docs to touch on build
@@ -1091,15 +1149,13 @@ record's status header.
 1. Reading one column from whichever target the member names
    (`order((b) => b.template.name)` across targets, `COALESCE` of one
    scalar per target).
-2. Nested write payloads through a narrowed member (creating the
-   template inline with the bookable).
-3. Narrowing to the targets that apply a trait (`is(Taggable)`).
-4. A single-column `is` filter over the whole referencing table reads
+2. Narrowing to the targets that apply a trait (`is(Taggable)`).
+3. A single-column `is` filter over the whole referencing table reads
    every row: the plain index on the reference cannot serve it (a1 and a2
    in "Measurement").
-5. Non-canonical single-column references: the read path parses them
+4. Non-canonical single-column references: the read path parses them
    leniently, queries compare them exactly.
-6. Criteria narrowing skips nullable literal columns (found here; it
+5. Criteria narrowing skips nullable literal columns (found here; it
    limits the type-column narrowing on nullable pairs).
 
 ## Type probes
@@ -1153,7 +1209,7 @@ statements were written by hand; no adapter generated them.
 
 1. **How per-target include fields are made impossible to ignore.**
    Accepted: the capability flag `polymorphicTargetIncludes`, contributed
-   by lower-includes and checked by `Lower.assertCapabilities` before any
+   by lower-includes and checked by `Execute.assertCapabilities` before any
    round trip, plus lower-includes' switch made exhaustive. The rule for
    both records: a new union member needs no flag; a field that changes
    which rows load needs a flag.

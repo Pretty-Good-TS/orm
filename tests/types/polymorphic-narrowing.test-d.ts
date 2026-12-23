@@ -13,7 +13,7 @@ import {
   type Teacher,
 } from "../helpers/narrowing.js";
 
-// One target of a polymorphic member (docs/designing/polymorphic-narrowing.md).
+// One target of a polymorphic member (docs/partially-implemented/polymorphic-narrowing.md).
 
 describe("is(Target) in scalars", () => {
   test("the narrowed member has the whole surface of a belongsTo to the target", () => {

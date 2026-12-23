@@ -1,7 +1,7 @@
 # Polymorphic doors: has sides and through paths over polymorphic members (plan)
 
 Status: DESIGN, not implemented. Date: 2026-12-21. Split from
-[polymorphic-narrowing.md](polymorphic-narrowing.md) at Patrick's request
+[polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md) at Patrick's request
 that through doors be designed properly. Builds after that record's slice
 4, whose derivation (`orm.polymorphic.id`) and `outer` arm it reuses.
 Revised 2026-12-22: Patrick accepted both IR answers, and the Postgres
@@ -39,7 +39,7 @@ Until this record is built it loads them by nesting
 
 ## The cast
 
-From [polymorphic-narrowing.md](polymorphic-narrowing.md): `Bookable`,
+From [polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md): `Bookable`,
 `BookableTemplate`, `Service`, `ClassTagLink` (pair layout
 `template_type`/`template_id`, plus `classTag`), `ClassTag`. Plus the
 single-column fixtures of tests/helpers/polymorphic.ts: `Sticker`
@@ -130,13 +130,13 @@ links to:
 The two `single` links are the same condition: the parse is strict, so it
 gives an id exactly when the built reference equals the stored one. Which
 is used depends on the direction, so that the looked-up column is always
-bare and its index applies (polymorphic-narrowing.md, "Measurement"). The
+bare and its index applies (../partially-implemented/polymorphic-narrowing.md, "Measurement"). The
 enclosing scope's operand carries the derivation:
 
 - `orm.polymorphic.ref`, applied to the target's id, BUILDS the
   reference. It serves has sides and entry doors.
 - `orm.polymorphic.id`, applied to the reference column, PARSES it
-  (polymorphic-narrowing.md). It serves exit doors, except in a scalar,
+  (../partially-implemented/polymorphic-narrowing.md). It serves exit doors, except in a scalar,
   where the target is the outermost row of the subquery and the hop is
   looked up, so the link builds.
 
@@ -254,7 +254,7 @@ door:
   too (no column predicate can select them without the target's id) and
   read as no exit row, which the path extraction already skips. The scope
   and children of the include ride that target as the per-target fields of
-  [polymorphic-narrowing.md](polymorphic-narrowing.md), under its
+  [polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md), under its
   `polymorphicTargetIncludes` flag. One record-layer rule changes: a
   reference to a type that is one of the member's declared targets but not
   listed on the node reads as absent; only a type that is not a declared
@@ -291,7 +291,7 @@ by name. JSON-layout includes keep their existing gate.
 - `single`: the built reference is evaluated by `Polymorphic.refValue`
   and compared through the layout column's kind; the parsed id is defined
   by that same comparison. So the parity table of
-  [polymorphic-narrowing.md](polymorphic-narrowing.md) ("Matcher parity
+  [polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md) ("Matcher parity
   for the single-column layouts") holds in every position. One exception:
   on SQLite the built JSON form compares bytes, so a reference stored
   with its keys in another order does not match, which the

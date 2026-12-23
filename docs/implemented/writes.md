@@ -444,7 +444,7 @@ applied to the write that just ran; settled 2026-10-21):
   member is a view over the passed record, not the same object, so
   `note.subject === user` is false. The view adds `is(Target)`, which
   every loaded polymorphic member has:
-  [polymorphic-narrowing.md](../designing/polymorphic-narrowing.md).
+  [polymorphic-narrowing.md](../partially-implemented/polymorphic-narrowing.md).
   Its columns, loaded branches and annotations are the passed record's.)
   No extra select, so a plain create stays one
   statement. A record keeps the adapter it was loaded through, so a

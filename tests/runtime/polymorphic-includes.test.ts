@@ -29,7 +29,7 @@ import Statements from "../helpers/statements.js";
 import { Badge, Owner, Sticker, polymorphicSeed } from "../helpers/polymorphic.js";
 
 // `Preload.is(Target, …)` in include trees and `member.is(Target)` on the
-// record (docs/designing/polymorphic-narrowing.md).
+// record (docs/partially-implemented/polymorphic-narrowing.md).
 
 const fake = (options: ConstructorParameters<typeof FakeAdapter>[1] = {}) =>
   new FakeAdapter(narrowingSeed(), { models: narrowingModels, ...options });
