@@ -41,6 +41,13 @@ import {
   type RefOf,
   type RelationQuery,
   type WhereRefs,
+  type CanAggregateArrays,
+  type PluckColumnRef,
+  type PluckOptions,
+  type PluckRef,
+  type PluckRefused,
+  type RefNameOf,
+  type SomeOrderableRef,
 } from "./Relation.js";
 
 // ============================== types ====================================
@@ -286,7 +293,95 @@ type BuilderVerbs<T extends Class, E> = {
   max<V, K>(
     pick: (refs: WhereRefs<InstanceType<T>>) => OrderedPick<V, K>,
   ): AggMarker<"max", K, Column.Untagged<NonNullable<V>> | null, E, InstanceType<T>>;
-};
+} & BuilderPluck<T, E>;
+
+type BuilderPluck<T extends Class, E> = CanAggregateArrays extends true
+  ? {
+      // Two signatures, not a default for `O`: a type parameter's default is
+      // what a callback inside the argument would take its parameter from.
+      pluck<V, Kind, K>(
+        pick: (refs: WhereRefs<InstanceType<T>>) => PluckColumnRef<V, Kind, K>,
+      ): AggMarker<"pluck", PluckName<K, {}>, readonly V[], E, InstanceType<T>>;
+      pluck<V, Kind, K, const O extends PluckOptions<InstanceType<T>, K, SomeOrderableRef>>(
+        pick: (refs: WhereRefs<InstanceType<T>>) => PluckColumnRef<V, Kind, K>,
+        options: O,
+      ): AggMarker<"pluck", PluckName<K, O>, readonly V[], E, InstanceType<T>>;
+    }
+  : { pluck(pick: (refs: WhereRefs<InstanceType<T>>) => unknown, options?: unknown): PluckRefused };
+
+// What a `pluck` demand reads, spelled out: the column, the order entries
+// with their defaults written in, and distinct. The runtime twin is
+// `ResolvedVerb.identity`. Each part distributes, so a demand whose options
+// the types know only as one of several (a direction held in a variable)
+// comes out as a union, and serves nothing.
+type PluckName<K, O> = PluckNames<K, O> extends infer Name
+  ? IsUnion<Name> extends true
+    ? Dynamic
+    : Name
+  : never;
+type Dynamic = { readonly dynamic: true };
+type IsUnion<T, All = T> = [T] extends [never]
+  ? true
+  : T extends unknown
+    ? [All] extends [T]
+      ? false
+      : true
+    : never;
+/** One option as written, `Absent` when it is not there; an option the types
+ * know only as optional may be either. */
+type OptionOf<O, Key extends PropertyKey, Absent> = Key extends keyof O
+  ? {} extends Pick<O, Key>
+    ? O[Key] | Absent
+    : O[Key]
+  : Absent;
+type PluckNames<K, O> = K extends unknown
+  ? OrderNames<OptionOf<O, "order", undefined>> extends infer Order
+    ? Order extends unknown
+      ? OptionOf<O, "distinct", false> extends infer Distinct
+        ? Distinct extends unknown
+          ? {
+              readonly column: K;
+              readonly order: Order;
+              readonly distinct: Distinct extends true ? true : false;
+            }
+          : never
+        : never
+      : never
+    : never
+  : never;
+type OrderNames<Order> = Order extends undefined | readonly []
+  ? readonly []
+  : Order extends readonly [(...args: any) => infer Ref, ...infer Rest]
+    ? Prepend<OrderName<Ref, Rest>, readonly []>
+    : Order extends readonly [infer First extends readonly unknown[], ...infer Rest]
+      ? First extends readonly [(...args: any) => infer Ref, ...infer Options]
+        ? Prepend<OrderName<Ref, Options>, OrderNames<Rest>>
+        : never
+      : never;
+// A union of tuples, never a tuple of unions: `IsUnion` has to see it.
+type Prepend<Name, Names> = Name extends unknown
+  ? Names extends readonly unknown[]
+    ? readonly [Name, ...Names]
+    : never
+  : never;
+type OrderName<Ref, Rest> = RefNameOf<Ref> extends infer Name
+  ? Name extends unknown
+    ? Rest extends readonly [infer D, ...infer Options]
+      ? D extends unknown
+        ? OrderNulls<Options> extends infer Nulls
+          ? Nulls extends unknown
+            ? readonly [Name, D extends undefined ? "asc" : D, Nulls]
+            : never
+          : never
+        : never
+      : readonly [Name, "asc", "last"]
+    : never
+  : never;
+type OrderNulls<Options> = Options extends readonly [{ readonly nulls: infer N }]
+  ? N extends undefined
+    ? "last"
+    : N
+  : "last";
 
 /** The min/max pick in a demand: the column ref itself, so V infers from
  * the alias with its kind brand on and the gate reads the kind off it. The
@@ -379,6 +474,56 @@ type ServedPickSigs<
     : never
 >;
 
+/** The served signature of each `pluck` entry: its column, and every way to
+ * write its order. */
+type ServedPluckSigs<TI, G, Chain extends readonly unknown[]> = Column.UnionToIntersection<
+  ServedAggEntries<G, "pluck", Chain> extends infer E
+    ? E extends {
+        readonly name: {
+          readonly column: infer K;
+          readonly order: infer Order extends readonly unknown[];
+          readonly distinct: infer Distinct;
+        };
+        readonly value: infer V;
+      }
+      ? {
+          pluck(
+            pick: (refs: WhereRefs<TI>) => ColumnPick<K>,
+            ...options: ServedPluckOptions<ServedOrder<TI, Order>, Distinct>
+          ): V;
+        }
+      : never
+    : never
+>;
+type ServedPluckOptions<Order, Distinct> = Distinct extends true
+  ? [options: Order & { readonly distinct: true }]
+  : {} extends Order
+    ? [options?: Order & { readonly distinct?: false | undefined }]
+    : [options: Order & { readonly distinct?: false | undefined }];
+type ServedOrder<TI, Order extends readonly unknown[]> = Order extends readonly []
+  ? { readonly order?: readonly [] | undefined }
+  : Order extends readonly [infer Only]
+    ? { readonly order: OrderSpelling<TI, Only> | readonly [OrderSpelling<TI, Only>] }
+    : { readonly order: { readonly [I in keyof Order]: OrderSpelling<TI, Order[I]> } };
+type OrderSpelling<TI, Entry> = Entry extends readonly [infer K, infer D, infer Nulls]
+  ? Nulls extends "first"
+    ? readonly [(refs: WhereRefs<TI>) => ColumnPick<K>, D, { readonly nulls: "first" }]
+    : D extends "asc"
+      ? readonly [(refs: WhereRefs<TI>) => ColumnPick<K>, "asc"?, { readonly nulls?: "last" }?]
+      : readonly [(refs: WhereRefs<TI>) => ColumnPick<K>, D, { readonly nulls?: "last" }?]
+  : never;
+
+/** A handle's `pluck` where no demand served it: always the database's
+ * answer, since loaded records cannot tell its order of text. */
+type LazyPluck<TI, L extends Loadedness> = CanAggregateArrays extends true
+  ? {
+      pluck<V, Kind, K>(
+        pick: (refs: WhereRefs<TI>) => PluckRef<V, Kind, K>,
+        options?: PluckOptions<TI, NoInfer<K>>,
+      ): Unloaded<L, readonly V[]>;
+    }
+  : { pluck(pick: (refs: WhereRefs<TI>) => unknown, options?: unknown): PluckRefused };
+
 /** The lazy aggregate verbs — PluralAggregates' shapes minus the filter
  * argument (handles scope by CHAINING scope calls; a callback filter has no
  * serializable identity, so it could never be served). */
@@ -423,9 +568,11 @@ export type AggApi<T extends Class, B, Chain extends readonly unknown[], G, L ex
   ServedPickSigs<InstanceType<T>, "avg", "avg", G, Chain> &
   ServedPickSigs<InstanceType<T>, "min", "min", G, Chain> &
   ServedPickSigs<InstanceType<T>, "max", "max", G, Chain> &
+  ServedPluckSigs<InstanceType<T>, G, Chain> &
   (ChainServed<B, Chain> extends true
     ? FoldedAggSigs<InstanceType<T>>
-    : LazyAggSigs<InstanceType<T>, L>);
+    : LazyAggSigs<InstanceType<T>, L>) &
+  LazyPluck<InstanceType<T>, L>;
 
 // Scope-call surface of an association handle. Keyed off the target class's
 // `scopes` static (homomorphic over it, so scope renames propagate to access
@@ -650,8 +797,18 @@ type EntrySet<E> = [E] extends [null]
 // (one value over one row set, no rows to re-filter). `fold` carries whether
 // the chain is eligible for a loaded record branch's in-memory fold —
 // DerivedOk over the demanded chain, exactly as ChainServed reads it.
+// Loaded records never fold a `pluck`, so its point has none of the keys the
+// fold space is made of.
 type AggPoint<A, K, S> = S extends readonly unknown[]
-  ? {
+  ? A extends "pluck"
+    ? K extends Dynamic
+      ? { readonly unreachable: A }
+      : {
+          readonly plucked: K;
+          readonly scopes: BranchObject<S>;
+          readonly calls: S["length"];
+        }
+    : {
       readonly agg: A;
       readonly name: K;
       readonly branch: BranchObject<S>;
@@ -1336,8 +1493,10 @@ export type EntryFor<M extends Class, V> = { readonly [K in ModelNameOf<M>]: V }
  * entry's model anchor must accept the association's target (contravariant
  * `inst`, like Scope.Call), and its scope expression must be the target's. */
 type AggEntryFor<TI> = {
-  readonly agg: "count" | "sum" | "avg" | "min" | "max";
-  readonly name: PropertyKey | null;
+  readonly agg: Query.Aggregate.Verb;
+  /** The picked column's property name (null for count), or a pluck's
+   * `PluckName`. */
+  readonly name: PropertyKey | object | null;
   readonly value: unknown;
   readonly expr: Scope.ExprFor<TI> | null;
   readonly inst: (inst: TI) => void;

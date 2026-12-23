@@ -40,6 +40,7 @@ import type {
   SomeOrderableRef,
   SomeOrderableScalarRef,
   SomeDerivedRef,
+  RelationPluckOptions,
   SomeScalarRef,
   ValidId,
   ValidTags,
@@ -251,6 +252,7 @@ export type ModelStatics<
   pluck<This extends Class, E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     this: This,
     pick: (refs: WhereRefs<InstanceType<This>>) => E,
+    options?: RelationPluckOptions<InstanceType<This>, NoInfer<E>>,
   ): Orm.EffectPromise<ProjectedValue<{}, E>[], Orm.ReadError>;
   ids<This extends Class>(this: This): Orm.EffectPromise<IdValue<InstanceType<This>, {}>[], Orm.ReadError>;
   exists(): Orm.EffectPromise<boolean, Orm.Failure>;

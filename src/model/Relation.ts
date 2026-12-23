@@ -527,6 +527,24 @@ export type CanUseArrays = Orm.DefaultAdapter extends {
         : true
     : false;
 
+// The type-level half of `arrayAggregates` (`pluck` per record and per
+// group), which only an adapter's own declaration can turn on. Read as
+// `CanUseArrays` reads its flag.
+export type CanAggregateArrays = Orm.DefaultAdapter["capabilities"] extends {
+  readonly arrayAggregates?: infer Flag;
+}
+  ? unknown extends Flag
+    ? false
+    : [Flag] extends [false]
+      ? false
+      : true
+  : false;
+
+/** What `pluck` per record and per group returns where the registered
+ * adapter cannot compute it. */
+export type PluckRefused =
+  Orm.TypeError<"The registered adapter does not compute an array of values per record or per group: register the kysely adapter on Postgres, or load the records and collect the values from them">;
+
 /** What an array operator RETURNS, and an array slot of a write payload
  * takes, where the registered adapter has no array columns. */
 export type ArraysRefused =
@@ -1177,6 +1195,77 @@ export type ExistsRef<TI> = {
   every<R extends WhereExpr>(filter: (refs: WhereRefs<TI>) => R): BuildWhere<R>;
 };
 
+/** The `pluck` pick per record and per group: a column ref or a
+ * column-rooted derived ref whose value can be an array's element, so never
+ * a json or an array ref. One structural floor, as `OrderedColumnRef` is;
+ * `K` is the column's property name. */
+export type PluckRef<V, Kind, K = unknown> = {
+  readonly [refValue]?: (value: Column.Untagged<V>) => Column.Untagged<V>;
+  readonly [refName]?: K;
+  readonly [refKind]?: Kind;
+  readonly [scalarSym]?: never;
+  readonly [jsonRefSym]?: never;
+  readonly [refElementKind]?: never;
+  eq(value: never): unknown;
+};
+/** The same pick in a preload demand, which serves by column name. */
+export type PluckColumnRef<V, Kind, K> = PluckRef<V, Kind, K> & {
+  readonly [derivedSym]?: never;
+};
+
+/** The arguments of one `order()` call as a tuple. */
+type OrderArguments<TI, Ref> = readonly [
+  pick: (refs: WhereRefs<TI>) => Ref,
+  direction?: "asc" | "desc",
+  options?: { readonly nulls?: "first" | "last" },
+];
+type PluckOrder<TI, Ref> = OrderArguments<TI, Ref> | readonly OrderArguments<TI, Ref>[];
+type RowOrderRef =
+  | SomeOrderableRef
+  | (SomeOrderableDerivedRef & { readonly [scalarSym]?: never });
+/** The picked value again, which is all distinct values can be ordered by. */
+type SamePick<K> = unknown extends K
+  ? SomeOrderableDerivedRef | SomeOrderableScalarRef
+  : [K] extends [never]
+    ? SomeOrderableDerivedRef | SomeOrderableScalarRef
+    : ColumnPick<K>;
+
+/** `pluck`'s options, at every grain. `order` takes what `order()` takes, as
+ * one tuple of its arguments or a list of them; `distinct` keeps each value
+ * once, and then `order` can name the picked value only. */
+export type PluckOptions<TI, K, Ref = RowOrderRef> =
+  | {
+      readonly order?: PluckOrder<TI, Ref> | undefined;
+      readonly distinct?: false | undefined;
+    }
+  | {
+      readonly order?: PluckOrder<TI, SamePick<K>> | undefined;
+      readonly distinct: true;
+    };
+/** `pluck`'s options on a relation: its order may also read an association,
+ * and a json value the dialect cannot compare has no distinct. */
+export type RelationPluckOptions<Inst, E> = E extends { readonly [jsonGateSym]: true }
+  ? Extract<PluckOptions<Inst, unknown, RelationOrderRef>, { readonly distinct?: false | undefined }>
+  : PluckOptions<Inst, RefNameOf<E>, RelationOrderRef>;
+type RelationOrderRef = SomeOrderableRef | SomeOrderableDerivedRef | SomeOrderableScalarRef;
+
+/** The array a `pluck` gives, as an array column's value type. */
+type PluckedArray<V, Kind> = Column.Branded<
+  Column.ArrayValue<Column.Branded<NonNullable<V>, Kind & Column.ScalarKind> | Extract<V, null>>,
+  "array"
+>;
+
+type PluralPluck<TI> = CanAggregateArrays extends true
+  ? {
+      /** The target rows' values as one array, never NULL: nulls kept, no
+       * rows an empty array, in `order` and then by the value. */
+      pluck<V, Kind, K>(
+        pick: (refs: WhereRefs<TI>) => PluckRef<V, Kind, K>,
+        options?: PluckOptions<TI, NoInfer<K>>,
+      ): ScalarRef<PluckedArray<V, Kind>>;
+    }
+  : { pluck(pick: (refs: WhereRefs<TI>) => unknown, options?: unknown): PluckRefused };
+
 /** The aggregate family on a PLURAL association member (scalar.md): each
  * verb builds a per-outer-row scalar subquery over the target. The
  * optional `filter` is `some`'s — a target scope expression or a nested
@@ -1203,7 +1292,7 @@ export type PluralAggregates<TI> = {
     pick: (refs: WhereRefs<TI>) => OrderedColumnRef<V, Kind>,
     filter?: Scope.ExprFor<TI> | WhereBuild<TI>,
   ): ScalarRef<Column.Untagged<NonNullable<V>> | null>;
-};
+} & PluralPluck<TI>;
 
 type PluralAssociation = {
   readonly kind: "hasMany" | "hasManyThrough";
@@ -1346,20 +1435,49 @@ declare const havingBrand: unique symbol;
  * builder call. */
 export type HavingExpr = { readonly [havingBrand]: true };
 
-/** A typed aggregate reference: an entry value inside
- * `aggregate((g) => ({ ... }))`, and — through its comparison methods — a
- * `having` operand. A null aggregate (empty group's sum) fails every
- * comparison, matching SQL's UNKNOWN. */
-export type AggRef<T> = {
-  readonly [aggValue]?: (value: T) => T;
+type HavingEquality<T> = {
   eq(value: Column.Untagged<NonNullable<T>>): HavingExpr;
   neq(value: Column.Untagged<NonNullable<T>>): HavingExpr;
+  in(values: readonly Column.Untagged<NonNullable<T>>[]): HavingExpr;
+};
+type HavingComparison<T> = {
   gt(value: Column.Untagged<NonNullable<T>>): HavingExpr;
   gte(value: Column.Untagged<NonNullable<T>>): HavingExpr;
   lt(value: Column.Untagged<NonNullable<T>>): HavingExpr;
   lte(value: Column.Untagged<NonNullable<T>>): HavingExpr;
-  in(values: readonly Column.Untagged<NonNullable<T>>[]): HavingExpr;
 };
+/** An entry value inside `aggregate((g) => ({ ... }))`. */
+export type AggEntry<T> = { readonly [aggValue]: (value: T) => T };
+
+/** A typed aggregate reference: an entry value, and, through its comparison
+ * methods, a `having` operand. A null aggregate (empty group's sum) fails
+ * every comparison, matching SQL's UNKNOWN. */
+export type AggRef<T> = AggEntry<T> & HavingEquality<T> & HavingComparison<T>;
+
+/** `g.pluck(...)`: an entry whose value is an array, never null, with an
+ * array's operators in `having`. What `length` and `at` read off it is
+ * compared there and is no entry. */
+export type AggArrayRef<V, Kind> = AggEntry<readonly V[]> &
+  HavingEquality<readonly V[]> & {
+    has(element: NonNullable<V>): HavingExpr;
+    contains(elements: readonly NonNullable<V>[]): HavingExpr;
+    containedBy(elements: readonly NonNullable<V>[]): HavingExpr;
+    overlaps(elements: readonly NonNullable<V>[]): HavingExpr;
+    length(): HavingEquality<number> & HavingComparison<number>;
+    at(
+      index: number,
+    ): HavingEquality<V> & (IsComparable<NonNullable<V>, Kind> extends true ? HavingComparison<V> : {});
+  };
+type GroupPluck<Inst> = CanAggregateArrays extends true
+  ? {
+      /** The group's values as one array: nulls kept, in `order` and then
+       * by the value. */
+      pluck<V, Kind, K>(
+        pick: (refs: WhereRefs<Inst>) => PluckRef<V, Kind, K>,
+        options?: PluckOptions<Inst, NoInfer<K>>,
+      ): AggArrayRef<V, Kind>;
+    }
+  : { pluck(pick: (refs: WhereRefs<Inst>) => unknown, options?: unknown): PluckRefused };
 
 /** The aggregate builder's callback parameter. `sum`/`avg` picks are
  * constrained numeric; `min`/`max` return values FROM the column's domain
@@ -1374,7 +1492,7 @@ export type AggRefs<Inst> = {
   max<V, Kind>(
     pick: (refs: WhereRefs<Inst>) => OrderedColumnRef<V, Kind>,
   ): AggRef<Column.Untagged<NonNullable<V>> | null>;
-};
+} & GroupPluck<Inst>;
 
 /** What a groupBy pick may return: one column ref (bare key), a tuple of
  * refs (positional composite key), or an object of refs (the named form —
@@ -1393,7 +1511,7 @@ type RefValueOf<R> = R extends {
 }
   ? Column.Untagged<V>
   : never;
-type RefNameOf<R> = R extends { readonly [refName]?: infer K } ? K : never;
+export type RefNameOf<R> = R extends { readonly [refName]?: infer K } ? K : never;
 
 type LastOf<U> =
   Column.UnionToIntersection<U extends unknown ? () => U : never> extends () => infer L
@@ -1480,11 +1598,7 @@ export type GroupKeyOf<R> = R extends readonly unknown[]
     : { [A in keyof R]: RefValueOf<R[A]> };
 
 export type AggValues<A> = {
-  [K in keyof A]: A[K] extends {
-    readonly [aggValue]?: (value: infer T) => any;
-  }
-    ? T
-    : never;
+  [K in keyof A]: A[K] extends AggEntry<infer T> ? T : never;
 };
 
 /** `groupBy(pick)` names the intent; what's asked next decides execution.
@@ -1498,7 +1612,7 @@ export interface GroupedRelation<Inst, I, N, R> {
     RecordTuple.Map<BucketEntries<Inst, I, N, R>>,
     Orm.ReadError
   >;
-  aggregate<A extends { readonly [alias: string]: AggRef<any> }>(
+  aggregate<A extends { readonly [alias: string]: AggEntry<any> }>(
     build: (g: AggRefs<Inst>) => A,
   ): AggregatedRelation<Inst, GroupKeyOf<R>, AggValues<A>>;
 }
@@ -1790,9 +1904,10 @@ interface RelationBase<
   ): ProjectedRelation<Inst, N, R>;
   /** One value, unwrapped — chain-terminating like `count()`: a single ref
    * (column, singular path, or aggregate), narrowed by `N` like every
-   * projected entry. */
+   * projected entry. The option's `order` follows the relation's own. */
   pluck<E extends SomeColumnRef | SomeScalarRef | SomeDerivedRef>(
     pick: (refs: WhereRefs<Inst>) => E,
+    options?: RelationPluckOptions<Inst, NoInfer<E>>,
   ): Orm.EffectPromise<ProjectedValue<N, E>[], Orm.ReadError>;
   /** `pluck` of the primary key (`id` — the hardcoded-PK gap applies here
    * unchanged). */
@@ -4214,7 +4329,7 @@ export const resolveAggregate = (
 
 /** A `pluck`'s options as every grain takes them: `order` holds what
  * `order()` takes, one tuple of it or a list of them. */
-type PluckOrder = {
+type AuthoredOrder = {
   readonly pick: (refs: any) => any;
   readonly direction: "asc" | "desc";
   readonly nulls: "first" | "last" | undefined;
@@ -4222,7 +4337,7 @@ type PluckOrder = {
 const pluckOptions = (
   options: unknown,
   what: string,
-): { readonly order: readonly PluckOrder[]; readonly distinct: boolean } => {
+): { readonly order: readonly AuthoredOrder[]; readonly distinct: boolean } => {
   if (options === undefined) return { order: [], distinct: false };
   const { order = [], distinct = false } = (options ?? {}) as {
     readonly order?: unknown;

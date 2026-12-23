@@ -38,13 +38,13 @@ class Item extends Model.define("PluckItem", "pluck_items", {
   rank: Column.Literal("low", "high", "top").pipe(Column.declarationOrder),
   at: Column.Nullable(Column.Instant),
 })
-  .scope({ scored: (q) => q.where((i) => i.score.isNotNull()) })
   .associations(
     (Base) =>
       class extends Base {
         shelf = Association.belongsTo(Shelf);
       },
   )
+  .scope({ scored: (q) => q.where((i) => i.score.isNotNull()) })
   .base() {}
 
 let client: PGlite;
